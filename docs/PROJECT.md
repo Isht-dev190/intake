@@ -165,7 +165,7 @@ Build order (decided 2026-12-21): S0 → S1 → S3 (Eval 0) → S2 → S4 → S5
 
 | Section | Subsections (size) | Done (count · points) |
 |---|---|---|
-| S0 Foundation | 0.1 Research (M) ✅ · 0.2 Going-public decisions (S) ✅ · 0.3 Docs rewrite (M) ✅ · 0.4 ADRs (M) ✅ · 0.5 Repo skeleton and local dev environment (M) ✅ · 0.6 First CI, branch protection, first public push (M) | 5/6 · 13/16 |
+| S0 Foundation | 0.1 Research (M) ✅ · 0.2 Going-public decisions (S) ✅ · 0.3 Docs rewrite (M) ✅ · 0.4 ADRs (M) ✅ · 0.5 Repo skeleton and local dev environment (M) ✅ · 0.6 First CI, branch protection, first public push (M) ✅ | 6/6 · 16/16 |
 | S1 Vertical slice | 1.1 Data model and migrations (M) · 1.2 Upload API and storage (M) · 1.3 Job queue v1 (L) · 1.4 Parse (M) · 1.5 Extract and provider layer (L) · 1.6 Validate and route (M) · 1.7 Bare result page (S) | 0/7 · 0/29 |
 | S3 Evals | 3.1 Dataset and licence (M) · 3.2 Harness and metrics (L) · 3.3 First real run → registry (M) · 3.4 CI eval gate (M) | 0/4 · 0/17 |
 | S2 Reliability | 2.1 Retries, backoff, dead letter (M) · 2.2 Idempotency (M) · 2.3 Failure containment (L) · 2.4 Crash tests (M) | 0/4 · 0/17 |
@@ -174,7 +174,7 @@ Build order (decided 2026-12-21): S0 → S1 → S3 (Eval 0) → S2 → S4 → S5
 | S6 Delivery and integrations | 6.1 Outbox, signed webhooks, delivery log (L) · 6.2 Google Drive (L) · 6.3 Email intake (M) · 6.4 n8n example workflow (M) · 6.5 Sheets export (S) | 0/5 · 0/23 |
 | S7 Operate | 7.1 Sentry (S) · 7.2 Structured logs and Sentry tracing (S) · 7.3 Failure drills and postmortems (M) · 7.4 Runbooks and reliability log (M) | 0/4 · 0/8 |
 | S8 Showcase | 8.0 Hello-world static site on Vercel, plus a Cloudflare dry run (S, was 0.7) · 8.1 Recorded-mode export (M) · 8.2 Landing page (M) · 8.3 README and architecture diagram (S) · 8.4 Write-up and video (M) · 8.5 Ecosystem contribution (L) | 0/6 · 0/19 |
-| **Total** | 46 subsections | **5/46 · 13/179** |
+| **Total** | 46 subsections | **6/46 · 16/179** |
 
 The roadmap covers the MVP up to the showcase. Work after S8 (a live backend, real users) needs new sections and ADRs.
 
@@ -277,7 +277,7 @@ Product layout decided in ADR 0007 (D7): `apps/web`, `apps/api`, `packages/schem
 - [ ] Guardrail test in a fresh default-mode session, then in auto mode. Must prompt: `git push --dry-run`, `git -C <repo> push --dry-run`, `git commit --dry-run -m t && git push --dry-run` (and the PowerShell `;` form), `git commit --dry-run -m t --no-verify`, `git add -f <ignored file>` (then unstage it), `bash infra/github/apply.sh x/y`. Must not prompt: `git commit --dry-run -m t`
 - [x] Pre-commit hook and CI check that fail if a staged path matches `docs/private/`, a private agent file (`.claude/agents/` other than `reviewer.md`) or `.env*` (template excepted), because combined short flags such as `git add -Af` cannot be pattern-matched (0.6)
 - [x] `docs/private/` and the private agent files confirmed untracked (2026-12-23)
-- [ ] README, ADRs, research notes and commit messages contain no private strategy
+- [x] README, ADRs, research notes and commit messages contain no private strategy (2026-12-23: grep of every commit; the two earlier commits were rewritten before the first push to drop a private agent name and a reference file name)
 - [x] `LICENSE` (FSL-1.1-ALv2) added; public wording says "source-available", not "open source"
 - [ ] Results registry matches published claims
 - [ ] Demo links do not expose internal URLs or credentials
