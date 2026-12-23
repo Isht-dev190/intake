@@ -1,0 +1,93 @@
+# 0014 Extraction: text-first by default, input mode measured in Eval 0; Pydantic as schema source
+
+Status: accepted (2026-12-21). Amended the same day after review: Eval 0 screens four modes on the dev split and
+reports on the test split, under a winner rule fixed in advance; the local model's source is pinned. Later rounds: the exact winner rule, a
+default per provider, and the rules baseline's expected behaviour.
+
+## Context
+- **Candidate local models** (`docs/research/2026-12-21-local-models-and-datasets.md`):
+  - `qwen3.5:9b` accepts text and images (Apache-2.0 per its card).
+  - `gemma4:12b` also accepts both; its licence is to be confirmed.
+- **Ollama structured output:** a JSON Schema goes in `format`. Ollama's docs advise also putting the schema in the
+  prompt and setting temperature 0. Vision models accept the same `format`.
+- **Gemini free tier:** used only for documents flagged as public samples (ADR 0004).
+- **Field highlights:** the review screen needs boxes on the page. Docling records where each text block came from
+  (to confirm in 1.4); an image-only answer has no such link.
+- **One schema, four consumers:** the model's output format, validation, the review form and eval scoring
+  (ADR 0007). Gemini and Ollama may each support only part of JSON Schema.
+
+## Options
+1. **Do nothing / simplest:** rules and regex over OCR text. Deterministic and free, but brittle.
+2. **Text-first:** Docling text goes to an LLM with a JSON schema, then validation.
+3. Image-first: the page image goes to a vision model with a JSON schema.
+4. Hybrid: Docling text plus the page image go to a multimodal model.
+5. Fine-tuned document models (the Donut / LayoutLM family).
+
+## Decision
+Option 2 is the default, and the input mode is a configuration setting:
+- **Eval 0 selects on dev and reports on test:**
+  - Screening: all four input modes (rules baseline, text-first, image-first, hybrid) on `qwen3.5:9b` and one Gemini
+    Flash-family model (public samples only), 3 repeats each, over a random 30-document sample of CORD's dev split.
+    The sample's seed is recorded.
+  - Reporting: each model's winning mode and the rules baseline run on the 100-document test split, 3 repeats. Only
+    these numbers are published as results. The screening runs are also in the PROJECT.md registry, marked "dev,
+    selection only", so the choice itself traces to run IDs.
+  - Choosing on dev keeps the test split unseen until the choice is made, so the published numbers are not inflated
+    by selection (test-set contamination).
+  - Planned call count (arithmetic, not a measurement): 630 to screen (3 LLM modes × 2 models × 3 repeats × 30
+    documents = 540, plus 90 for thinking-on with `qwen3.5:9b`) and 600 to report (2 models × 3 repeats × 100
+    documents). Gemini's share is 270 and 300. These counts assume one call per document per repeat; schema-repair
+    calls (at most one per failed call, ADR 0015) come on top and are counted in the run record.
+- **Winner rule, fixed before Eval 0 runs** (applied per model on the dev screening):
+  - Accuracy is micro-averaged over all scalar fields (every field of every document pooled). Line items are reported
+    separately, by item-level precision and recall, and do not decide the winner.
+  - A mode's spread is its best repeat's accuracy minus its worst.
+  - Mode A beats mode B if mean(A) − mean(B) is larger than the larger of the two spreads.
+  - The winner is the mode that beats every other mode. If there is none, the leaders are the modes no other mode
+    beats, and the one with the lower median latency per document wins. Tokens are reported, not used.
+  - Thinking-on runs on the text-first mode and is eligible to win.
+  - The default input mode is set per provider: each model's winning mode becomes that provider's default. If the
+    rules baseline wins for a model, that model is not used for extraction by default, and this is reported as a
+    finding.
+  - By construction, the rules baseline should have a spread of 0 and the lowest latency (it reuses one parse artefact
+    across repeats and makes no model call; confirmed in Eval 0). An LLM mode then beats it only by a lead larger than
+    the LLM mode's own spread, and ties go to the rules. That is intended: a model has to clearly beat the rules to be
+    worth its cost.
+  - The result is recorded by updating this ADR, citing the screening run IDs.
+- **Thinking mode** is off by default for extraction. Thinking-on is screened as one more configuration (text-first, `qwen3.5:9b`),
+  with the same 3 repeats.
+- **Model provenance:** each run records the exact model source (the Ollama library tag or the `hf.co/...` path, which
+  are different artifacts) and its full digest (from Ollama's `/api/tags`), plus the pipeline's git SHA, the parser
+  (Docling) version and the cost, recorded as $0 where it is $0. Before screening, a check confirms that image input is
+  really used in the image and hybrid modes (for example, a question only the image can answer), because an `hf.co`
+  import may load without its vision encoder (not verified).
+- **Calls:** temperature 0, with the schema both in `format` and in the prompt. Every response is validated with
+  Pydantic and treated as untrusted data.
+- **Grounding check (proposal):** each extracted value must appear in the parsed text, or the document goes to review.
+- **Schema source: Pydantic models.**
+  - They live in `packages/schemas` as a small Python package that `apps/api` depends on by path (`evals/` runs in the
+    `apps/api` environment, so there is one Pydantic version), and emit JSON Schema through `model_json_schema()`,
+    committed next to them.
+  - CI fails if the committed schema drifts from the models.
+  - TypeScript types come from the API's OpenAPI document, which includes these models (D31, ADR 0007).
+  - Schemas stay within the JSON Schema subset both providers accept (checked in 1.5).
+
+## Consequences
+- **Easier:**
+  - Small prompts, and every provider works.
+  - Values can be traced to page positions for highlights.
+  - Comparing modes on one model keeps the model constant. Prompt, image size and token counts still differ and are
+    recorded per run.
+- **Harder:** OCR and layout errors flow into extraction unless the hybrid mode wins. Python owns the schema contract.
+- **Regret risk in 12 months:** a vision-first approach turns out clearly better. Mitigation: the input-mode setting
+  and the Eval 0 comparison exist for exactly this.
+
+## Cost
+$0 at 1x, 10x and 100x: local GPU time (electricity only) and the Gemini free tier on public samples. At 100x the
+free-tier rate limits, which are unpublished, may block batches (ADR 0004).
+
+## Revisit when
+- Eval 0 results are in.
+- A needed schema feature falls outside the shared subset.
+- A provider changes how structured output works.
+- Per-field accuracy falls below the review-routing threshold set in S3.

@@ -1,0 +1,149 @@
+# 0017 Tenant isolation: Postgres row-level security from the first migration
+
+Status: accepted (2026-12-21). Amended the same day after review:
+- one database role per service;
+- a fail-closed policy expression that tolerates an unset tenant;
+- the tenant set through a bound parameter;
+- a tenant-by-tenant path for cross-tenant maintenance;
+- `importer` and `maintenance` roles, and enqueue-only rights for the API;
+- tenant IDs inside API keys;
+- a generated `is_public_sample` column;
+- later rounds: the tenant set on every transaction, the key lookup in its own transaction, enqueue rights for
+  `importer`, and an INSERT policy so that only `importer` creates documents in `public-samples`.
+
+## Context
+- **CLAUDE.md §6:** every tenant-owned row carries a `tenant_id` from the first migration. This ADR decides whether
+  Postgres enforces it (D20).
+- **RLS facts** (`docs/research/2026-12-19-intake-architecture-options.md` §5; PostgreSQL docs):
+  - superusers and `BYPASSRLS` roles always bypass RLS;
+  - table owners bypass it unless the table has `FORCE ROW LEVEL SECURITY`;
+  - with RLS enabled and no policy, access is denied.
+- **In practice** (vendor articles, medium confidence):
+  - connect as a non-owner role;
+  - set the tenant inside an explicit transaction;
+  - a transaction-local setting does nothing in autocommit mode;
+  - a plain `SET` can leak to the next request on a pooled connection.
+- **`current_setting('app.tenant_id')`** (general knowledge, high confidence; to be confirmed by a psql test in 1.1):
+  - it raises an error when the setting was never set on the connection;
+  - after a transaction that set it locally, it can return an empty string instead.
+- **Cross-tenant rows and tasks:**
+  - Procrastinate's tables (ADR 0011) hold jobs for every tenant, and every worker must read and update them.
+  - Maintenance tasks, such as the ADR 0011 sweeper and the dataset importer, need documents from every tenant.
+
+## Options
+1. **Do nothing / simplest:** `tenant_id` columns, with every query adding `WHERE tenant_id = ...` by hand. One
+   forgotten filter leaks data, and nothing catches it.
+2. **RLS from the first migration.**
+3. RLS added later, in S5. Retrofitting means a migration on every table and retesting every query.
+4. A schema per tenant.
+5. A database per tenant.
+
+## Decision
+Option 2.
+
+**Policies**
+- Every tenant-owned table has RLS enabled and forced, with a policy on
+  `tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`.
+  - The `true` argument returns NULL instead of an error when the setting is missing.
+  - `NULLIF` turns an empty value into NULL.
+  - With no tenant set, every comparison is NULL, so no row matches and no error is raised.
+- A catalog test fails if any table with a `tenant_id` column lacks `relrowsecurity` or `relforcerowsecurity`.
+
+**Roles: one per service**
+- **`migrator`:** owns every table and runs Alembic (ADR 0009). No running service ever uses it.
+- **`api`, `parse_driver`, `extract`, `validate`, `deliver`, `importer`, `maintenance`:**
+  - one login per service or task, each in its own env file (ADR 0006);
+  - none owns a table, and none has `BYPASSRLS`;
+  - each is granted only the tables and columns its work uses. The list is written in 1.1 and extended with each
+    stage;
+  - `importer` loads public datasets into the `public-samples` tenant; `maintenance` runs the sweeper and the other
+    periodic tasks (ADR 0011);
+  - `importer` and `maintenance` can also enqueue jobs: the importer creates the first parse job for each document it
+    imports.
+- **Logins for people** (Better Auth, S5) are decided at the S5 gate, under the same rule: no bypass role. The options
+  are a `web` role with a user-scoped policy on `app.user_id`, or authentication through the API.
+- **The exceptions:**
+  - Every worker role and `maintenance` can read and update Procrastinate's tables, which hold every tenant's jobs
+    and have no tenant policies. `maintenance` can also delete finished jobs (ADR 0011).
+  - `api` and `importer` can only enqueue (`api`: the first parse job, manual retry, reprocess; `importer`: the first
+    parse job of each imported document), with no read access to those tables. The exact grants are checked in 1.3.
+  - `maintenance` can read the `tenants` table, which has no tenant policy.
+  - Job arguments hold IDs and the document's generation only, never document content. The UI reads job history from our own tenant-scoped
+    `stage_runs` table (one row per stage attempt), never from Procrastinate's.
+- **Grants test:** CI compares the actual grants with a committed list. It also checks that no app role owns a table or
+  has `BYPASSRLS`.
+- **Timeouts:** `statement_timeout` and `idle_in_transaction_session_timeout` are set per role (ADR 0015).
+
+**Setting the tenant**
+- A SQLAlchemy hook on the start of every transaction (`after_begin`), not just every session, makes this the first
+  statement: `SELECT set_config('app.tenant_id', :tenant_id, true)`. A job's second, write transaction therefore sets
+  it again (ADR 0009). Details:
+  - the value is bound as a parameter, after being parsed as a UUID;
+  - the `true` makes the setting transaction-local;
+  - `SET LOCAL` is avoided because it can't take bind parameters, which invites string formatting and SQL injection.
+- **Workers:**
+  - take the tenant ID from the job's arguments, set it the same way, then load the document;
+  - if the document isn't found under that tenant, the job fails permanently and changes no rows.
+
+**Finding the tenant for an API key (S5.4)**
+- Keys have the form `intk_<tenant-id>_<secret>`. The API reads the tenant ID from the key, sets it, and only then
+  looks up the hash of the secret under normal RLS.
+- There is no cross-tenant key lookup. The tenant ID in a key is not secret; only the secret part is.
+- The lookup runs alone in its own transaction, before any other query under that tenant. An unknown tenant and a
+  wrong secret get the same response, so the caller learns nothing about which tenants exist.
+- No API key is ever issued for the `public-samples` tenant (a check constraint enforces it).
+
+**Cross-tenant maintenance: tenant by tenant**
+- The `tenants` table has no tenant policy. Only `maintenance` can read it.
+- The sweeper (ADR 0011) and similar tasks:
+  - read the tenant list;
+  - set each tenant in turn;
+  - run the normal tenant-scoped query for it.
+- No role bypasses RLS. The only cross-tenant reads are the tenant list and Procrastinate's job table, both named
+  exceptions above.
+- **Public dataset documents** (CORD) belong to a dedicated `public-samples` tenant, created by a migration. The
+  `importer` role runs as that tenant.
+- `is_public_sample` (ADR 0004) is a generated column, true exactly when the tenant is `public-samples`. Nobody can
+  write it, the API included, so there is one source of truth, and ADR 0004's "never through the API" is enforced by
+  the schema.
+- Only `importer` can create documents in `public-samples`. A restrictive INSERT policy on `documents` for every other
+  role requires `tenant_id <> '<public-samples id>'`, so the rule holds for every intake path, including the future
+  login, email and Drive paths.
+
+**Negative tests (1.1, extended in 5.3)**
+- With no tenant set, queries return zero rows and raise no error. Tested on a fresh connection and on a reused pooled
+  connection.
+- Tenant A cannot read or write tenant B's rows.
+- The tenant setting does not survive into the next transaction on a pooled connection.
+- A job whose tenant and document don't match fails and changes nothing.
+- Every RLS and grants test connects as the service role it tests, and asserts that the role is neither a superuser
+  nor `BYPASSRLS` (ADR 0009).
+- A job's second (write) transaction still sees its rows.
+- A key whose tenant part doesn't match its secret authenticates nothing.
+- As `api`, with the tenant set to `public-samples`, a document insert fails.
+- The grants test and the catalog test above.
+
+## Consequences
+- **Easier:**
+  - The database enforces isolation even when a query is buggy.
+  - It fails closed: with no tenant set, queries return nothing instead of everything.
+  - Tenant isolation is shown, not claimed.
+- **Harder:**
+  - Every test and script must set a tenant.
+  - Debugging "missing" rows means checking the tenant setting first.
+  - Each service needs its own login, and the grants list changes with every new table.
+- **Known exception:** Procrastinate's job tables are not tenant-isolated. A compromised worker could read, forge or
+  cancel other tenants' job rows, and so trigger, delay or cancel any tenant's stage work. The rows hold IDs, the
+  document's generation and stage names, not document content. Recorded for the S5 threat model.
+- **Regret risk in 12 months:** a connection pooler in transaction mode, or a code path outside the transaction hook,
+  silently skips the tenant setting. Mitigation: fail-closed policies, plus the pooled-connection test.
+
+## Cost
+- $0 in licences at every scale.
+- Policy checks add per-query overhead, not measured; it is benchmarked in 5.3.
+- 100x needs a deployed backend, which is not costed here.
+
+## Revisit when
+- Measured RLS overhead exceeds 10% on the hottest query (a planning threshold).
+- A connection pooler is introduced.
+- A tenant needs physical separation (option 4 or 5).

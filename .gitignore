@@ -1,0 +1,34 @@
+# secrets and local config
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+.claude/settings.local.json
+.claude/agent-memory-local/
+
+# private context (never commit; back up elsewhere)
+docs/private/
+.claude/agents/*
+!.claude/agents/reviewer.md
+
+# build, deps, caches
+node_modules/
+.next/
+dist/
+coverage/
+__pycache__/
+.venv/
+.pytest_cache/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+
+# OS / editor
+.DS_Store
+Thumbs.db
+
+# Local reference material (not part of the repo)
+/*.pdf

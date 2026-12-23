@@ -1,0 +1,115 @@
+# 0010 Parse sandbox boundary: a trusted driver and an untrusted parser
+
+Status: accepted (2026-12-21). Amended the same day after review: the driver's database role, one document per parser
+process, models baked into the image, and the residual-risk wording. Later review rounds the same day: the in-container
+supervisor, file and process cleanup between documents, and the driver's readiness wait.
+
+## Context
+- **CLAUDE.md §9:** untrusted files are parsed in an isolated worker. It runs non-root, with a read-only root
+  filesystem, no network egress, no secrets, and CPU, memory and time limits. The Docker socket is never mounted. The
+  parser therefore cannot hold the database password; something trusted must hand it work and take the result.
+- **ADR 0006:** the parse services always run in Compose, while the other workers run natively on Windows.
+- **Facts and beliefs** (`docs/research/2026-12-21-local-dev-environment.md` §1–2):
+  - `internal: true` networks are "externally isolated".
+  - `network_mode: none` "turns off all container networking".
+  - Folders bind-mounted from the Windows side give containers no file-change events.
+  - We believe, but have not verified, that ports are not published for containers attached only to an internal
+    network. If so, a native process cannot reach such a container. To be tested in 0.5.
+- **Docker Desktop's VM is not a security boundary** (`docs/research/2026-12-18-sandbox-runtime-aws.md`).
+
+## Options
+1. **Do nothing:** parse inside the extract worker's process. This breaks §9.
+2. File hand-off with no network: the parser runs with `network_mode: none`, and a native driver passes files through
+   shared folders. Zero network, but it means polling, a writable shared folder that can be tampered with, and file
+   messaging to design.
+3. **Two containers:** a trusted driver and an untrusted parser on an internal-only network, talking HTTP.
+4. The parser talks to Postgres with a narrow login. This breaks "no secrets".
+5. A fresh container per document via the Docker API. This needs the Docker socket, which §9 forbids. Rejected.
+6. Option 3, run on Docker Engine in a dedicated hardened WSL2 distro from day one.
+
+## Decision
+Option 3.
+
+**Driver** (trusted, always on in Compose):
+- has its own env file and its own database role, `parse_driver` (ADR 0017). Its grants cover reading the document,
+  writing parse artefacts, the parse state transition and enqueueing the extract job. Like every worker role, it can
+  also read and update Procrastinate's job table, which holds every tenant's jobs: a documented exception (ADR 0017);
+- has read access to uploads and write access to parse artefacts in the object store (ADR 0013);
+- sits on the default network and on the parser's internal network;
+- sends each file's bytes to the parser over HTTP, with a timeout;
+- validates the response against a schema and treats it as untrusted data;
+- listens on no port on the internal network: only the driver opens connections, to the parser;
+- waits until the parser reports ready before sending, and that wait does not count as a job attempt (ADR 0015).
+
+**Parser** (untrusted, always on in Compose):
+- on the internal network only, with no env file and no mounts apart from a tmpfs `/tmp` (and `/dev/shm` only if
+  Docling needs it, below);
+- non-root, read-only root filesystem, all capabilities dropped, `no-new-privileges`;
+- process, memory and CPU limits;
+- a per-request time limit enforced inside the service as well as by the driver's timeout;
+- the server is our own thin wrapper around Docling and Tesseract, with docling-serve as the fallback;
+- **one document per process:** a small supervisor inside the container, which never opens documents itself, starts a
+  fresh child process for each document, one child at a time. Each child runs in its own process group. When it exits,
+  the supervisor kills every other process in the container, confirms through `/proc` that none remain (or recycles the
+  container if it can't), and empties all of `/tmp`.
+  `/dev/shm` is turned off (`ipc: none`) if Docling runs without it; otherwise the supervisor empties it too (Docker
+  mounts a writable `/dev/shm` by default; not verified, tested in 1.4). The design aim is that nothing a child writes
+  survives into the next document; 1.4 has to prove it. The container is also recycled every N documents (N set in
+  1.4).
+  - Why not restart the container per document: Docker's docs say a restart policy "only takes effect after a
+    container starts successfully", meaning "up for at least 10 seconds"
+    (https://docs.docker.com/engine/containers/start-containers-automatically/, accessed 2026-12-21). Quick receipts
+    would exit sooner than that.
+  - Residual risk: children share a user ID and the tmpfs with the supervisor, so a compromised child might interfere
+    with the supervisor or leave something the cleanup misses. Whether a same-user process can trace another depends on
+    the kernel and seccomp profile (not verified). 1.4 tests that a child cannot signal or trace the supervisor; the S5 threat model records the rest;
+- Docling's and Tesseract's models are baked into the image at build time, because the parser has no network access
+  at run time.
+
+**CLAUDE.md §9 is clarified to match:** the only permitted network peer is the trusted parse driver, on an
+internal-only network; the untrusted parser holds no credentials, and the trusted driver holds only its scoped
+database and object-store credentials.
+
+**Acceptance tests (1.4):** each of these is proven by a test before 1.4 is done.
+- The parser cannot reach the internet, Postgres, the host, the LAN, the tailnet or the object store.
+- Its environment holds only variables on a committed allowlist of non-secret names.
+- A fixture parses with all networking turned off, which proves the models are in the image.
+- After each document, the next request is served by a new child process with an empty temporary folder.
+- A file that child N writes anywhere it can write (`/tmp`, `/dev/shm`) is gone before child N+1 starts.
+- A child that double-forks a background process leaves no live process when child N+1 starts.
+- A child process cannot signal or trace the supervisor.
+- The parser cannot open a connection to the driver (the driver listens on no internal port).
+- 20 or more consecutive documents parse end to end, measured, before the per-document cost is accepted.
+- It runs as non-root, and its root filesystem is read-only.
+- No other container is attached to its network.
+
+**Where hostile test fixtures run:** the S5 threat model decides. The choices are option 6 on this machine, or an
+ephemeral host, which needs a budget ADR. Until then, only public datasets are parsed.
+
+## Consequences
+- **Easier:** no shared folders at all; standard HTTP timeouts; scale-out by adding parser replicas; the pattern maps
+  to Kubernetes network policies later.
+- **Harder:** two services instead of one, and a test must keep the internal network to two members.
+- **Failure behaviour:**
+  - A poison file hangs or crashes the parser. The driver times out, and the job retries with backoff, then goes
+    dead (ADR 0015).
+  - The supervisor starts a fresh child with a clean temporary folder, as it does after every document.
+  - Other stages are unaffected.
+- **Security:** known residual risks include:
+  - a container escape into the Docker Desktop VM, which may see the Windows drives (not verified; checked in 1.4);
+  - crafted output for the document the parser was given. The driver's schema validation, and later stages treating
+    parsed text as untrusted data, limit this one.
+  - The S5 threat model lists the rest.
+- **Regret risk in 12 months:** per-document child processes make the parser the bottleneck. Mitigation: more
+  replicas (the driver load-balances), or models loaded once in the supervisor if 1.4 shows start-up dominates.
+
+## Cost
+$0 at 1x and 10x (local containers). 100x needs a deployed backend, which is not costed here (a future hosting ADR).
+
+## Revisit when
+- Hostile fixtures are about to be parsed (S5): move to option 6 or an ephemeral host.
+- A test shows another container can join the parser's network.
+- The 0.5 test shows a native process can reach a container on an internal-only network. That is an isolation
+  finding, not an opportunity: the parse network design is re-checked before 1.4, and the parser must also be shown
+  unable to reach the host.
+- The oldest parse job stays older than 5 minutes under normal load (a planning threshold).
