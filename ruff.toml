@@ -8,6 +8,8 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF", "S"]
 "**/tests/**" = ["S101"]
 # CI scripts run git with fixed arguments.
 "scripts/ci/**" = ["S603", "S607"]
+# Migrations build DDL from module constants only, never from input.
+"**/migrations/**" = ["S608"]
 
 [lint.isort]
 known-first-party = ["intake_api", "intake_schemas", "tests"]

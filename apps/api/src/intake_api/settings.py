@@ -9,8 +9,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="INTAKE_", extra="ignore")
 
-    # Local default: Compose Postgres on 127.0.0.1 with trust auth (compose.yaml).
-    database_url: str = "postgresql+psycopg://intake@127.0.0.1:5432/intake"
+    # Local default: the `api` role on the Compose Postgres, trust auth (compose.yaml, ADR 0017).
+    database_url: str = "postgresql+psycopg://api@127.0.0.1:5432/intake"
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     ready_timeout_s: float = Field(default=2.0, gt=0, le=30)

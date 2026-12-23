@@ -57,7 +57,8 @@ jobs:
           --health-timeout 3s
           --health-retries 12
     env:
-      INTAKE_DATABASE_URL: postgresql+psycopg://intake@127.0.0.1:5432/intake
+      # Admin login for test setup only; the tests themselves connect as the service roles.
+      INTAKE_ADMIN_DATABASE_URL: postgresql+psycopg://intake@127.0.0.1:5432/intake
     defaults:
       run:
         working-directory: apps/api
