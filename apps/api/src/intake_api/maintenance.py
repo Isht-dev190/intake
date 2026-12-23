@@ -1,20 +1,19 @@
 """Periodic upkeep, run by the `maintenance` role (ADR 0011, ADR 0017).
 
 - `sweep`: tenant by tenant, finds documents waiting at a stage with no live job. An `ok` stage is
-  re-enqueued (a job deleted by hand, or created before its stage existed), unless that stage's
-  job for this generation already ended failed: then it is marked dead, so a failure the stage
-  couldn't record can't restart the attempts forever (review 1.3, H2). A `retrying` stage whose
-  job is gone can never retry, so it is marked dead (follow-up 4). Normal handoffs don't need
-  it: enqueue is transactional.
+  re-enqueued while it has attempts left, or marked dead (`sweep_decision`; review 1.3, H2 and
+  the re-review's M-a; follow-up 4). Normal handoffs don't need it: enqueue is transactional.
 - `handle_stalled`: a job whose worker died is retried, which uses an attempt; once attempts are
   used up the job fails and the stage goes dead, so a document that kills its worker every time
   can't loop forever.
 - `cleanup`: deletes finished jobs after a retention period.
 """
 
+import json
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Final
 from uuid import UUID
 
 import procrastinate
@@ -39,46 +38,81 @@ class SweepReport:
     marked_dead: int = 0
 
 
+# Per document waiting at an active stage with no live job: the latest job of that stage for
+# this generation (by id, so a manual retry's job counts, not the failed one before it; by task
+# name, so per-provider extract queues don't change it) and the stage runs it has had so far.
 _WAITING_WITHOUT_JOB = text("""
-    SELECT d.id, d.position, d.generation, d.stage_status,
-      ARRAY(
-        SELECT DISTINCT j.queue_name FROM procrastinate_jobs j
-        WHERE j.args->>'document_id' = d.id::text
-          AND j.args->>'generation' = d.generation::text
-          AND j.status IN ('failed', 'cancelled', 'aborted')
-      ) AS ended_queues
-    FROM documents d
-    WHERE d.position = ANY(:positions)
-      AND d.stage_status IN ('ok', 'retrying')
-      AND d.updated_at < now() - make_interval(secs => :grace_s)
-      AND NOT EXISTS (
-        SELECT 1 FROM procrastinate_jobs j
-        WHERE j.args->>'document_id' = d.id::text
-          AND j.status IN ('todo', 'doing')
-      )
-    ORDER BY d.updated_at
+    WITH waiting AS (
+      SELECT d.id, d.position, d.generation, d.stage_status, d.updated_at,
+             CAST(:stage_at AS jsonb) ->> d.position AS stage
+      FROM documents d
+      WHERE d.position = ANY(:positions)
+        AND d.stage_status IN ('ok', 'retrying')
+        AND d.updated_at < now() - make_interval(secs => :grace_s)
+        AND NOT EXISTS (
+          SELECT 1 FROM procrastinate_jobs j
+          WHERE j.args->>'document_id' = d.id::text
+            AND j.status IN ('todo', 'doing')
+        )
+    )
+    SELECT w.id, w.position, w.generation, w.stage_status,
+      (SELECT j.status::text FROM procrastinate_jobs j
+        WHERE j.args->>'document_id' = w.id::text
+          AND j.args->>'generation' = w.generation::text
+          AND j.task_name = 'intake.' || w.stage
+        ORDER BY j.id DESC LIMIT 1) AS latest_job,
+      (SELECT count(*) FROM stage_runs r
+        WHERE r.document_id = w.id AND r.generation = w.generation AND r.stage = w.stage) AS runs
+    FROM waiting w
+    ORDER BY w.updated_at
     LIMIT :limit
 """)
 
+_ENDED: Final = frozenset({"failed", "cancelled", "aborted"})
+
+
+def sweep_decision(latest_job: str | None, runs: int, max_attempts: int) -> str:
+    """`requeue` or `dead` for a document waiting at a stage with no live job.
+
+    - The stage's latest job ended failed: the failure was never recorded on the document (a
+      crash between the two, or a failing finish): dead, or its attempts would restart forever.
+    - Otherwise the job is gone (deleted by hand, never created) or was marked succeeded by a
+      stale run that a newer run had fenced (delivery is at least once): requeue while the
+      stage has attempts left, counted in stage runs, which a requeue never resets.
+    """
+    if latest_job in _ENDED or runs >= max_attempts:
+        return "dead"
+    return "requeue"
+
 
 async def sweep(
-    sessions: async_sessionmaker[AsyncSession], *, grace_s: float = 120, limit: int = 500
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    grace_s: float = 120,
+    limit: int = 500,
+    max_attempts: int = queue.RetryPolicy().max_attempts,
 ) -> SweepReport:
     """The grace period leaves a just-committed state change time to be picked up."""
     async with sessions() as session:
         tenant_ids = list((await session.execute(select(tenants.c.id))).scalars())
     positions = [pos for pos, stage in STAGE_AT.items() if stage in ACTIVE_STAGES]
+    stage_at = json.dumps({pos: STAGE_AT[pos] for pos in positions})
     requeued = dead = 0
     for tenant_id in tenant_ids:
         async with tenant_session(sessions, tenant_id) as session, session.begin():
             rows = (
                 await session.execute(
                     _WAITING_WITHOUT_JOB,
-                    {"positions": positions, "grace_s": grace_s, "limit": limit},
+                    {
+                        "positions": positions,
+                        "stage_at": stage_at,
+                        "grace_s": grace_s,
+                        "limit": limit,
+                    },
                 )
             ).all()
-            for doc_id, position, generation, stage_status, ended_queues in rows:
-                if stage_status == "ok" and STAGE_AT[position] not in ended_queues:
+            for doc_id, position, generation, stage_status, latest_job, runs in rows:
+                if sweep_decision(latest_job, runs, max_attempts) == "requeue":
                     await queue.enqueue(session, STAGE_AT[position], doc_id, generation)
                     requeued += 1
                 elif await _mark_dead(session, doc_id, position, generation, stage_status):
@@ -132,8 +166,8 @@ async def handle_stalled(
         await queue.fail_stalled(app, job.job_id)
         expects = TRANSITIONS[job.stage][0]
         async with tenant_session(sessions, job.tenant_id) as session, session.begin():
-            await _mark_dead(session, job.document_id, expects, job.generation, None)
-            # The attempt that died never closed its stage run.
+            # The attempt that died never closed its stage run. Closed first: stage runs, then
+            # documents, the same lock order as a stage's finish.
             await session.execute(
                 update(stage_runs)
                 .where(
@@ -144,6 +178,7 @@ async def handle_stalled(
                 )
                 .values(outcome="dead", error_class="WorkerLost", finished_at=func.now())
             )
+            await _mark_dead(session, job.document_id, expects, job.generation, None)
         log.error("stalled job out of attempts; stage dead", extra=ctx)
     return len(stalled)
 

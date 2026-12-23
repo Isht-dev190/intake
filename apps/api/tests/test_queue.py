@@ -517,33 +517,63 @@ async def test_procrastinate_worker_runs_the_stage_and_schedules_retries(
     assert row == ("todo", 1, True)  # back in the queue, later, with one attempt used
 
 
-async def test_sweeper_requeues_lost_jobs_and_kills_orphaned_retries(
+async def test_sweeper_requeues_lost_jobs_while_attempts_remain(
     new_doc: Callable[..., Awaitable[UUID]],
     sessions_for: SessionsFor,
     admin_sql: psycopg.Connection,
 ) -> None:
-    lost_ok, lost_retrying, fresh = (
+    lost_ok, lost_retrying, spent, stale_success, fresh = (
         await new_doc(TENANT_A),
         await new_doc(TENANT_B),
         await new_doc(),
+        await new_doc(),
+        await new_doc(),
     )
-    for doc_id in (lost_ok, lost_retrying):
+    for doc_id in (lost_ok, lost_retrying, spent):
         admin_sql.execute(
             "DELETE FROM procrastinate_jobs WHERE args->>'document_id' = %s", (str(doc_id),)
         )
+    # A stale, fenced run marked the job succeeded while the newer run's failure left the
+    # document retrying (re-review M-a): the job row says done, the document says not.
     admin_sql.execute(
-        "UPDATE documents SET stage_status = 'retrying', failed_stage = 'parse' WHERE id = %s",
-        (lost_retrying,),
+        "UPDATE procrastinate_jobs SET status = 'succeeded' WHERE args->>'document_id' = %s",
+        (str(stale_success),),
     )
+    admin_sql.execute(
+        "UPDATE documents SET stage_status = 'retrying', failed_stage = 'parse' WHERE id = ANY(%s)",
+        ([lost_retrying, spent, stale_success],),
+    )
+    for doc_id, runs in ((lost_retrying, 1), (stale_success, 2), (spent, NO_WAIT.max_attempts)):
+        tenant = TENANT_B if doc_id == lost_retrying else TENANT_A
+        for attempt in range(1, runs + 1):
+            admin_sql.execute(
+                "INSERT INTO stage_runs (tenant_id, document_id, generation, stage, attempt,"
+                " outcome, finished_at) VALUES (%s, %s, 1, 'parse', %s, 'retrying', now())",
+                (tenant, doc_id, attempt),
+            )
     admin_sql.execute(
         "UPDATE documents SET updated_at = now() - interval '1 hour' WHERE id = ANY(%s)",
-        ([lost_ok, lost_retrying, fresh],),
+        ([lost_ok, lost_retrying, spent, stale_success, fresh],),
     )
-    report = await maintenance.sweep(sessions_for("maintenance"), grace_s=60)
-    assert report.requeued >= 1 and report.marked_dead >= 1
+    report = await maintenance.sweep(
+        sessions_for("maintenance"), grace_s=60, max_attempts=NO_WAIT.max_attempts
+    )
+    assert report.requeued >= 3 and report.marked_dead >= 1
     assert [j[2] for j in _jobs(admin_sql, lost_ok)] == ["todo"]
-    assert _doc(admin_sql, lost_retrying) == ("received", "dead", "parse", 1)
+    assert [j[2] for j in _jobs(admin_sql, lost_retrying)] == ["todo"]
+    assert [j[2] for j in _jobs(admin_sql, stale_success)] == ["succeeded", "todo"]
+    assert _doc(admin_sql, spent) == ("received", "dead", "parse", 1)
+    assert _jobs(admin_sql, spent) == []
     assert len(_jobs(admin_sql, fresh)) == 1  # its job exists: left alone
+
+
+def test_sweep_decision() -> None:
+    decide = maintenance.sweep_decision
+    assert decide(None, 0, 5) == "requeue"
+    assert decide("succeeded", 4, 5) == "requeue"
+    assert decide(None, 5, 5) == "dead"
+    for ended in ("failed", "cancelled", "aborted"):
+        assert decide(ended, 0, 5) == "dead"
 
 
 def _fake_stalled(admin: psycopg.Connection, doc_id: UUID, attempts: int) -> int:

@@ -178,6 +178,21 @@ class StageRunner:
         self, job: JobInfo, tenant_id: UUID, document_id: UUID, generation: int
     ) -> tuple[StageJob, UUID] | Outcome:
         async with tenant_session(self.sessions, tenant_id) as session, session.begin():
+            # A run left `running` by a worker that stalled or died: the job came back
+            # (stalled-job retry), so that attempt is over. Closed before the document is read:
+            # if the old run is finishing right now, this waits for its fence lock, and the read
+            # below then sees what it committed, so no work is redone for nothing.
+            # Under RLS, another tenant's runs aren't visible: the update matches nothing.
+            await session.execute(
+                update(stage_runs)
+                .where(
+                    stage_runs.c.document_id == document_id,
+                    stage_runs.c.generation == generation,
+                    stage_runs.c.stage == self.stage,
+                    stage_runs.c.outcome == "running",
+                )
+                .values(outcome="retrying", error_class="WorkerLost", finished_at=func.now())
+            )
             row = (
                 await session.execute(select(*_DOC_COLUMNS).where(documents.c.id == document_id))
             ).one_or_none()
@@ -190,18 +205,6 @@ class StageRunner:
                 return early
             if doc.stage_status == "dead":
                 return Outcome.SKIPPED
-            # A run left `running` by a worker that died: the job came back (stalled-job retry),
-            # so that attempt is over.
-            await session.execute(
-                update(stage_runs)
-                .where(
-                    stage_runs.c.document_id == document_id,
-                    stage_runs.c.generation == generation,
-                    stage_runs.c.stage == self.stage,
-                    stage_runs.c.outcome == "running",
-                )
-                .values(outcome="retrying", error_class="WorkerLost", finished_at=func.now())
-            )
             attempt = (
                 await session.execute(
                     select(func.coalesce(func.max(stage_runs.c.attempt), 0) + 1).where(
@@ -361,7 +364,7 @@ class StageRunner:
             )
         ).one_or_none()
         if held is None:
-            log.warning("stage run was taken over by a newer run; writing nothing")
+            log.warning("stage run already closed (a newer run took over); writing nothing")
         return held is not None
 
     async def _close_run(
