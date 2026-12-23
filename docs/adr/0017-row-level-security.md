@@ -147,3 +147,13 @@ Option 2.
 - Measured RLS overhead exceeds 10% on the hottest query (a planning threshold).
 - A connection pooler is introduced.
 - A tenant needs physical separation (option 4 or 5).
+
+## Outcome of 1.3 (2026-12-24): enqueue-only rights
+- Follow-up 6 confirmed that plain grants can't give enqueue-only rights: Procrastinate's defer inserts with
+  `RETURNING id` (needs SELECT) and its triggers write `procrastinate_events`.
+- Instead, `api` and `importer` hold no rights at all on Procrastinate's tables and functions. They can only execute
+  `intake_enqueue_stage`, a `SECURITY DEFINER` function owned by `migrator`. Because the tables use FORCE RLS, the
+  owner is still subject to the tenant policy, so the function can only see, and enqueue work for, the calling
+  transaction's tenant's documents. It writes the tenant into the job's arguments itself.
+- This narrows the known exception: only the worker roles and `maintenance` can read or change job rows. Tested in
+  `test_catalog.py` (grants and function rights) and `test_queue.py` (refusals as `api` and `importer`).

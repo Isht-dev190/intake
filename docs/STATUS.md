@@ -2,9 +2,9 @@
 
 Updated: 2026-12-24
 
-- Phase: S1 Vertical slice, on branch `s1-vertical-slice` (one draft PR for the section). Done: 1.1 data model and migrations (2026-12-23); 1.2 upload API and storage (2026-12-24). Next: 1.3 job queue v1 (Procrastinate, ADR 0011).
+- Phase: S1 Vertical slice, on branch `s1-vertical-slice` (one draft PR for the section). Done: 1.1 data model and migrations (2026-12-23); 1.2 upload API and storage, 1.3 job queue v1 (2026-12-24). Next: 1.4 parse (sandboxed Docling/Tesseract, ADR 0010).
 - Repo: https://github.com/Isht-dev190/intake (public). main is green; changes reach it only through a PR.
-- Progress: 8/46 subsections (17%), 22/179 points (12%; sizes are planning estimates).
+- Progress: 9/46 subsections (20%), 30/179 points (17%; sizes are planning estimates).
 - Build order: S0 → S1 → UI prototype → S3 (Eval 0) → S2 → S4 → S5 → S6 → S7 → S8.
 - 1.2 decisions taken overnight on the maintainer's go-ahead (both were the recorded proposals; review them in the PR): a fixed `local-dev` tenant from config, allowed only on a loopback host, until API keys (S5.4); SeaweedFS 4.59 with aiobotocore as the S3 client (ADR 0013 outcome section).
 - Maintainer to-dos: the guardrail test in a fresh session (PROJECT.md §17); Dependabot PRs #1–#3 were opened before the typecheck fix and need `@dependabot rebase` before review (#2 and #3 are major bumps); `GEMINI_API_KEY` in `.env.local` before 1.5; Tailscale on both machines before Eval 0 uses Ollama; a Google OAuth client and a test IMAP mailbox before S6; Sentry before S7; Vercel and Cloudflare before S8.
@@ -16,6 +16,7 @@ Updated: 2026-12-24
 
 ## Facts for coding
 - Stack: Python 3.12, FastAPI, uv; SQLAlchemy 2 Core (async) with psycopg 3, Alembic; Procrastinate; Postgres 17; SeaweedFS 4.59 via aiobotocore; Next.js 16 (pnpm), Tailwind v4, shadcn/ui, Geist, Lucide.
+- Queue: `intake_api.queue` is the only module importing Procrastinate; `enqueue(session, stage, doc, generation)` runs in the caller's transaction. Stages: `intake_api.stages.StageRunner(stage, work, sessions)`, transition table in `stages.TRANSITIONS`; workers `uv run intake-worker <stage|maintenance>`.
 - Object store: `intake_api.blobstore` (`BlobStore`; keys `{tenant}/{sha256}`; buckets `uploads`, `artefacts`). Each service loads its own keys with `load_settings("<service>")`; tests use `service_settings`/`store_for`.
 - Windows: psycopg async needs a SelectorEventLoop (handled in `intake_api.main` and the test fixtures).
 - Database: `uv run intake-db setup` (admin bootstrap of `migrator`, then Alembic as `migrator`). Services connect as their own roles (`api`, `parse_driver`, `extract`, `validate`, `deliver`, `importer`, `maintenance`); no role bypasses RLS. Tenant is set per transaction by `intake_api.tenancy` (`tenant_session`). New tables: add RLS, grants in the migration, and the grants list in `tests/test_catalog.py`.

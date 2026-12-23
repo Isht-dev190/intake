@@ -5,7 +5,8 @@ line-length = 100
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF", "S"]
 
 [lint.per-file-ignores]
-"**/tests/**" = ["S101"]
+# Tests: asserts, and seeded `random` for the jitter tests.
+"**/tests/**" = ["S101", "S311"]
 # CI scripts run git with fixed arguments.
 "scripts/ci/**" = ["S603", "S607"]
 # Migrations build DDL from module constants only, never from input.

@@ -5,13 +5,14 @@ import base64
 import binascii
 import logging
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel
-from sqlalchemy import insert, select, tuple_
+from pydantic import BaseModel, computed_field
+from sqlalchemy import func, insert, select, tuple_, update
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
 from intake_api.blobstore import (
@@ -22,8 +23,10 @@ from intake_api.blobstore import (
     blob_key,
     sha256_hex,
 )
+from intake_api.queue import enqueue
 from intake_api.schema import documents
 from intake_api.settings import Settings, is_loopback
+from intake_api.stages import ACTIVE_STAGES, RANK, STAGE_AT
 from intake_api.tenancy import tenant_session
 from intake_api.uploads import ACCEPTED_TYPES, clean_filename, sniff_content_type
 
@@ -49,6 +52,32 @@ class DocumentOut(BaseModel):
     is_public_sample: bool
     created_at: datetime
     updated_at: datetime
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def status_label(self) -> str:
+        """The one word the UI shows (ADR 0012): a failing stage outranks the position."""
+        return status_label(self.position, self.stage_status)
+
+
+_LABELS = {
+    "received": "Received",
+    "parsed": "Processing",
+    "extracted": "Processing",
+    "validated": "Processing",
+    "needs_review": "Needs review",
+    "accepted": "Accepted",
+    "rejected": "Rejected",
+    "delivered": "Delivered",
+}
+
+
+def status_label(position: str, stage_status: str) -> str:
+    if stage_status == "retrying":
+        return "Retrying"
+    if stage_status == "dead":
+        return "Failed"
+    return _LABELS[position]
 
 
 class DocumentPage(BaseModel):
@@ -187,6 +216,8 @@ async def upload(request: Request, response: Response, tenant_id: Tenant) -> Doc
                     .returning(*_COLUMNS)
                 )
             ).one()
+            # Same transaction: the document and its parse job exist together or not at all.
+            await enqueue(session, "parse", row.id, row.generation)
     except DBAPIError as exc:
         raise _db_error(exc, "upload") from exc
 
@@ -264,4 +295,101 @@ async def get_document(request: Request, tenant_id: Tenant, document_id: UUID) -
         raise _db_error(exc, "get") from exc
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
+    return DocumentOut.model_validate(row._asdict())
+
+
+class RetryRequest(BaseModel):
+    generation: int
+
+
+class ReprocessRequest(BaseModel):
+    # received: parse again; parsed: extract again from the current parse output.
+    from_position: Literal["received", "parsed"]
+    # The generation the operator was looking at; a stale request is refused (409).
+    generation: int
+
+
+async def _conflict_or_missing(session: AsyncSession, document_id: UUID, why: str) -> HTTPException:
+    exists = (
+        await session.execute(select(documents.c.id).where(documents.c.id == document_id))
+    ).one_or_none()
+    if exists is None:
+        return HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
+    return HTTPException(status.HTTP_409_CONFLICT, why)
+
+
+@router.post("/{document_id}/retry", responses={404: {}, 409: {}, 503: {}})
+async def retry_stage(
+    request: Request, tenant_id: Tenant, document_id: UUID, body: RetryRequest
+) -> DocumentOut:
+    """Run a dead stage again (ADR 0012: only a manual retry moves a dead stage)."""
+    try:
+        async with (
+            tenant_session(request.app.state.sessions, tenant_id) as session,
+            session.begin(),
+        ):
+            row = (
+                await session.execute(
+                    update(documents)
+                    .where(
+                        documents.c.id == document_id,
+                        documents.c.generation == body.generation,
+                        documents.c.stage_status == "dead",
+                        documents.c.position.in_(
+                            [p for p, st in STAGE_AT.items() if st in ACTIVE_STAGES]
+                        ),
+                    )
+                    .values(stage_status="ok", failed_stage=None, updated_at=func.now())
+                    .returning(*_COLUMNS)
+                )
+            ).one_or_none()
+            if row is None:
+                raise await _conflict_or_missing(
+                    session, document_id, "no failed stage at that generation"
+                )
+            await enqueue(session, STAGE_AT[row.position], document_id, row.generation)
+    except DBAPIError as exc:
+        raise _db_error(exc, "retry") from exc
+    log.info("stage retried by operator", extra={"document_id": str(document_id)})
+    return DocumentOut.model_validate(row._asdict())
+
+
+@router.post("/{document_id}/reprocess", responses={404: {}, 409: {}, 503: {}})
+async def reprocess(
+    request: Request, tenant_id: Tenant, document_id: UUID, body: ReprocessRequest
+) -> DocumentOut:
+    """Send a document back to `received` or `parsed` as a new generation (ADR 0012): jobs of
+    the old generation become superseded and store nothing."""
+    guard = [documents.c.id == document_id, documents.c.generation == body.generation]
+    if body.from_position == "parsed":
+        # Only a document that was parsed has a parse output to extract from.
+        guard.append(documents.c.position.in_([p for p, r in RANK.items() if r >= RANK["parsed"]]))
+    try:
+        async with (
+            tenant_session(request.app.state.sessions, tenant_id) as session,
+            session.begin(),
+        ):
+            row = (
+                await session.execute(
+                    update(documents)
+                    .where(*guard)
+                    .values(
+                        generation=documents.c.generation + 1,
+                        position=body.from_position,
+                        stage_status="ok",
+                        failed_stage=None,
+                        rejected_reason=None,
+                        updated_at=func.now(),
+                    )
+                    .returning(*_COLUMNS)
+                )
+            ).one_or_none()
+            if row is None:
+                raise await _conflict_or_missing(
+                    session, document_id, "stale generation, or nothing to reprocess from"
+                )
+            await enqueue(session, STAGE_AT[body.from_position], document_id, row.generation)
+    except DBAPIError as exc:
+        raise _db_error(exc, "reprocess") from exc
+    log.info("document reprocessed", extra={"document_id": str(document_id)})
     return DocumentOut.model_validate(row._asdict())

@@ -9,11 +9,12 @@ import ipaddress
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 from uuid import UUID
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 from intake_api.devsetup import credentials_dir
 from intake_api.tenancy import LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID
@@ -77,11 +78,18 @@ def is_loopback(host: str) -> bool:
 
 
 def load_settings(service: str = "api") -> Settings:
-    """Settings for one service, with its local credential files if they exist."""
+    """Settings for one service: its local credential files if they exist, and, unless
+    INTAKE_DATABASE_URL is set, the local database as the service's own role (ADR 0017)."""
+    overrides: dict[str, Any] = {}
+    if "INTAKE_DATABASE_URL" not in os.environ:
+        default = Settings.model_fields["database_url"].default
+        overrides["database_url"] = (
+            make_url(default).set(username=service).render_as_string(hide_password=False)
+        )
     secrets_dir = Path(os.environ.get("INTAKE_CREDENTIALS_DIR") or credentials_dir(service))
     if secrets_dir.is_dir():
-        return Settings(_secrets_dir=secrets_dir)
-    return Settings()
+        return Settings(_secrets_dir=secrets_dir, **overrides)
+    return Settings(**overrides)
 
 
 @lru_cache

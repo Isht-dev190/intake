@@ -31,6 +31,24 @@ EXPECTED_TABLE = {
         for p in ("SELECT", "INSERT")
     ),
 }
+# Migration 0002: Procrastinate's tables (ADR 0011). `api` and `importer` have nothing here;
+# they enqueue only through intake_enqueue_stage.
+WORKERS = ("parse_driver", "extract", "validate", "deliver")
+EXPECTED_TABLE |= {
+    *((r, "procrastinate_jobs", p) for r in WORKERS for p in ("SELECT", "UPDATE")),
+    *(("maintenance", "procrastinate_jobs", p) for p in ("SELECT", "INSERT", "UPDATE", "DELETE")),
+    *((r, "procrastinate_events", "INSERT") for r in WORKERS),
+    *(("maintenance", "procrastinate_events", p) for p in ("SELECT", "INSERT", "DELETE")),
+    *(
+        (r, "procrastinate_workers", p)
+        for r in (*WORKERS, "maintenance")
+        for p in ("SELECT", "INSERT", "UPDATE", "DELETE")
+    ),
+    *(
+        ("maintenance", "procrastinate_periodic_defers", p)
+        for p in ("SELECT", "INSERT", "UPDATE", "DELETE")
+    ),
+}
 EXPECTED_UPDATE_COLUMNS = {
     ("api", "documents"): TRANSITION | {"generation", "rejected_reason"},
     **{
@@ -38,6 +56,7 @@ EXPECTED_UPDATE_COLUMNS = {
         for r in ("parse_driver", "extract", "validate", "deliver", "maintenance")
     },
     **{(r, "stage_runs"): STAGE_RUN for r in ("parse_driver", "extract", "validate", "deliver")},
+    ("maintenance", "stage_runs"): STAGE_RUN,
 }
 
 
@@ -88,9 +107,40 @@ def test_grants_match_the_committed_list(admin: psycopg.Connection) -> None:
     for grantee, table_name, column, privilege in admin.execute(
         "SELECT grantee, table_name, column_name, privilege_type"
         " FROM information_schema.column_privileges"
-        " WHERE table_schema = 'public' AND grantee = ANY(%s) AND privilege_type = 'UPDATE'",
+        " WHERE table_schema = 'public' AND grantee = ANY(%s) AND privilege_type = 'UPDATE'"
+        # Table-level UPDATE shows up per column too; those tables are checked above.
+        " AND table_name NOT LIKE 'procrastinate%%'",
         (list(SERVICE_ROLES),),
     ).fetchall():
         assert privilege == "UPDATE"
         columns.setdefault((grantee, table_name), set()).add(column)
     assert columns == EXPECTED_UPDATE_COLUMNS
+
+
+def test_function_execute_rights(admin: psycopg.Connection) -> None:
+    def can_execute(role: str, signature: str) -> bool:
+        row = admin.execute(
+            "SELECT has_function_privilege(%s, %s::regprocedure, 'EXECUTE')", (role, signature)
+        ).fetchone()
+        assert row is not None
+        return bool(row[0])
+
+    enqueue = "intake_enqueue_stage(text, uuid, integer)"
+    assert all(can_execute(r, enqueue) for r in SERVICE_ROLES)
+    procrastinate = [
+        f[0]
+        for f in admin.execute(
+            "SELECT p.oid::regprocedure::text FROM pg_proc p"
+            " WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'procrastinate%%'"
+        ).fetchall()
+    ]
+    assert len(procrastinate) > 10
+    for signature in procrastinate:
+        assert not can_execute("api", signature), signature
+        assert not can_execute("importer", signature), signature
+        assert can_execute("parse_driver", signature), signature
+    # Only the owner and the roles above: never PUBLIC.
+    row = admin.execute(
+        "SELECT prosecdef FROM pg_proc WHERE oid = %s::regprocedure", (enqueue,)
+    ).fetchone()
+    assert row is not None and row[0] is True

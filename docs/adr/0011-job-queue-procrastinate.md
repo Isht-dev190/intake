@@ -3,7 +3,8 @@
 Status: accepted (2026-12-21). The maintainer chose option 3; the assistant had recommended option 2.
 Amended the same day after review: the sweeper works tenant by tenant, Procrastinate's migrations go through Alembic,
 and finished jobs are cleaned up. Later rounds: job arguments carry the document's
-generation, the sweeper skips retrying and dead stages, and the `maintenance` role runs it.
+generation, the sweeper skips retrying and dead stages, and the `maintenance` role runs it. Amended 2026-12-24
+(1.3) with what was verified; see "Outcome of 1.3".
 
 ## Context
 - **CLAUDE.md §6:** anything calling a model or a third party runs through a durable queue, with timeouts, retries
@@ -82,3 +83,28 @@ here.
 - Procrastinate has no release for 6 months (a planning threshold), or hits a blocking bug.
 - Transactional enqueue is impossible and the sweeper delays documents by more than 1 minute (a planning threshold).
 - A needed feature is missing (for example, jitter can't be added cleanly).
+
+## Outcome of 1.3 (2026-12-24)
+- **Transactional enqueue: yes.** Procrastinate 3.12.0 defers through a plpgsql function
+  (`procrastinate_defer_jobs_v2`), so a job can be created inside our own SQLAlchemy transaction. Our
+  `intake_enqueue_stage(stage, document_id, generation)` database function (migration 0002) wraps it, and
+  `intake_api.queue.enqueue(session, stage, document_id, generation)` calls it. The tenant comes from the
+  transaction's `app.tenant_id`, not from an argument; the idempotency key is Procrastinate's queueing lock on
+  stage, document and generation, so a second enqueue of a waiting job is a no-op. Upload, stage handoff, retry and
+  reprocess all enqueue in the same transaction as their state change, so the sweeper is a safety net, not the
+  handoff.
+- **Schema:** Procrastinate's `schema.sql` for 3.12.0 is vendored verbatim (`apps/api/migrations/sql/`, with its
+  MIT notice and the original file's SHA-256) and applied by Alembic revision 0002. Upgrades copy the release's
+  migration files into new revisions.
+- **Provider pause without using an attempt: not available.** Every retry increments `attempts`
+  (`procrastinate_retry_job_v2`), so per ADR 0012 extract gets one queue per provider (built with 1.5 / 2.3).
+- **Retries:** `RetryPolicy`: exponential backoff with full jitter; first values 5 attempts, 2 s base, 300 s cap
+  (guesses, tuned in 2.1). Errors are transient unless a stage raises `PermanentError` (or a permanent store error).
+- **Maintenance worker** (`intake-worker maintenance`, role `maintenance`), every minute: the sweeper (tenant by
+  tenant; re-enqueues an `ok` stage with no live job, marks a `retrying` stage with no job `dead`, closing review
+  follow-up 4) and the stalled-job check (a job whose worker stopped heartbeating for 30 s is retried, which uses an
+  attempt; out of attempts, the job fails and the stage goes `dead`). Hourly: finished-job cleanup, succeeded jobs
+  after 7 days, failed, cancelled and aborted after 30 days (first values).
+- **Acceptance test passed:** `test_a_worker_killed_mid_job_is_retried_and_the_document_finishes_once` hard-kills a
+  worker process mid-job; the stalled-job check retries it and a new worker finishes the document with one
+  artefact and one successful stage run (`apps/api/tests/test_queue.py`).

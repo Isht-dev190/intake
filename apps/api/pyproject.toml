@@ -8,6 +8,7 @@ dependencies = [
     "alembic>=1.18",
     "fastapi>=0.168.4",
     "intake-schemas",
+    "procrastinate==3.12.0",
     "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
     "python-multipart>=0.0.37",
@@ -19,6 +20,7 @@ dependencies = [
 intake-api = "intake_api:main"
 intake-db = "intake_api.dbadmin:main"
 intake-dev = "intake_api.devsetup:main"
+intake-worker = "intake_api.worker:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]

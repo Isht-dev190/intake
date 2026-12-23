@@ -2,7 +2,7 @@ import asyncio
 import inspect
 import os
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from typing import Any
 from uuid import UUID, uuid4
@@ -10,12 +10,19 @@ from uuid import UUID, uuid4
 import httpx
 import psycopg
 import pytest
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from intake_api.app import create_app
 from intake_api.blobstore import S3BlobStore, open_s3
 from intake_api.dbadmin import AdminSettings, bootstrap, libpq_dsn, migrate, with_database
 from intake_api.devsetup import credentials_dir
 from intake_api.settings import Settings
+from intake_api.tenancy import session_factory
 
 TEST_DATABASE = "intake_test"
 TENANT_A = UUID("0000000a-0000-4000-8000-00000000000a")
@@ -135,3 +142,28 @@ def new_tenant(db: Db) -> Callable[[], UUID]:
         return tenant_id
 
     return make
+
+
+SessionsFor = Callable[[str], async_sessionmaker[AsyncSession]]
+
+
+@pytest.fixture
+async def sessions_for(db: Db) -> AsyncIterator[SessionsFor]:
+    """Tenant-session factories connecting as a given service role."""
+    engines: list[AsyncEngine] = []
+
+    def make(role: str) -> async_sessionmaker[AsyncSession]:
+        engine = create_async_engine(db.url(role), pool_size=2, max_overflow=0)
+        engines.append(engine)
+        return session_factory(engine)
+
+    yield make
+    for engine in engines:
+        await engine.dispose()
+
+
+@pytest.fixture
+def admin_sql(db: Db) -> Iterator[psycopg.Connection]:
+    """An autocommit admin connection, for inspecting and arranging state outside RLS."""
+    with psycopg.connect(libpq_dsn(db.admin), autocommit=True) as conn:
+        yield conn

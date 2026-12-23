@@ -14,6 +14,7 @@ docker compose up -d                      # Postgres 17 on 127.0.0.1:5432, Seawe
 cd apps/api && uv run intake-db setup     # roles, tables, RLS and the local-dev tenant
 uv run intake-api                         # API on http://127.0.0.1:8000 (docs at /docs)
 curl -F file=@receipt.jpg http://127.0.0.1:8000/documents   # upload one document
+uv run intake-worker maintenance          # sweeper, stalled jobs, cleanup (stage workers join as stages land)
 cd apps/web && pnpm install && pnpm dev   # UI on http://localhost:3000
 ```
 
