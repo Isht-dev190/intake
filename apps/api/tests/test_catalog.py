@@ -139,8 +139,38 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
         assert not can_execute("api", signature), signature
         assert not can_execute("importer", signature), signature
         assert can_execute("parse_driver", signature), signature
-    # Only the owner and the roles above: never PUBLIC.
-    row = admin.execute(
-        "SELECT prosecdef FROM pg_proc WHERE oid = %s::regprocedure", (enqueue,)
-    ).fetchone()
-    assert row is not None and row[0] is True
+    # No function in the schema is executable by PUBLIC, now or (default privileges) later.
+    public_exec = admin.execute(
+        "SELECT p.oid::regprocedure::text FROM pg_proc p, aclexplode(p.proacl) a"
+        " WHERE p.pronamespace = 'public'::regnamespace AND a.grantee = 0"
+        " AND a.privilege_type = 'EXECUTE'"
+    ).fetchall()
+    assert public_exec == []
+    unrevoked = admin.execute(
+        "SELECT p.oid::regprocedure::text FROM pg_proc p"
+        " WHERE p.pronamespace = 'public'::regnamespace AND p.proacl IS NULL"
+    ).fetchall()
+    assert unrevoked == []  # a NULL ACL means the default, which includes PUBLIC
+    defaults = admin.execute(
+        "SELECT defaclacl::text FROM pg_default_acl"
+        " WHERE defaclnamespace = 0 AND defaclrole = 'migrator'::regrole AND defaclobjtype = 'f'"
+    ).fetchall()
+    # PUBLIC is the empty grantee: an entry "=X/..." would mean PUBLIC keeps EXECUTE.
+    assert defaults == [("{migrator=X/migrator}",)]
+
+
+def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None:
+    """Every SECURITY DEFINER function puts `pg_temp` last (review 1.3, H1), and no service can
+    create temporary objects."""
+    definers = admin.execute(
+        "SELECT p.oid::regprocedure::text, p.proconfig FROM pg_proc p"
+        " WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef"
+    ).fetchall()
+    assert [d[0] for d in definers] == ["intake_enqueue_stage(text,uuid,integer)"]
+    for signature, config in definers:
+        assert config == ["search_path=pg_catalog, public, pg_temp"], signature
+    for role in SERVICE_ROLES:
+        row = admin.execute(
+            "SELECT has_database_privilege(%s, current_database(), 'TEMPORARY')", (role,)
+        ).fetchone()
+        assert row == (False,), role

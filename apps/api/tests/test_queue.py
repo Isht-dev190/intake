@@ -646,3 +646,158 @@ async def test_a_worker_killed_mid_job_is_retried_and_the_document_finishes_once
         "SELECT count(*) FROM artefacts WHERE document_id = %s", (doc_id,)
     ).fetchone() == (1,)
     assert [j[2] for j in _jobs(admin_sql, doc_id)] == ["succeeded", "todo"]
+
+
+# -- review 1.3 regressions ---------------------------------------------------------------
+
+
+async def test_a_callers_temp_table_cannot_stand_in_for_documents(
+    db: Db, admin_sql: psycopg.Connection
+) -> None:
+    """H1: a SECURITY DEFINER function that searched `pg_temp` first ran the caller's tables with
+    the owner's rights. Services can't create temporary tables at all, and even a role that can
+    gets no further."""
+    database = admin_sql.execute("SELECT current_database()").fetchone()
+    assert database is not None
+    fake = uuid4()
+    with psycopg.connect(libpq_dsn(db.url("api"))) as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("CREATE TEMP TABLE documents (id uuid)")
+        conn.rollback()
+    admin_sql.execute(f'GRANT TEMPORARY ON DATABASE "{database[0]}" TO api')
+    try:
+        with psycopg.connect(libpq_dsn(db.url("api"))) as conn:
+            conn.execute("CREATE TEMP TABLE documents (id uuid, tenant_id uuid, generation int)")
+            conn.execute("GRANT SELECT ON pg_temp.documents TO PUBLIC")
+            conn.execute("INSERT INTO pg_temp.documents VALUES (%s, %s, 1)", (fake, TENANT_A))
+            conn.execute("SELECT set_config('app.tenant_id', %s, true)", (str(TENANT_A),))
+            with pytest.raises(psycopg.errors.NoDataFound):
+                conn.execute("SELECT intake_enqueue_stage('parse', %s, 1)", (fake,))
+            conn.rollback()
+    finally:
+        admin_sql.execute(f'REVOKE TEMPORARY ON DATABASE "{database[0]}" FROM api')
+    assert _jobs(admin_sql, fake) == []
+
+
+async def test_a_failure_in_the_finishing_transaction_is_recorded_and_never_swept_back(
+    new_doc: Callable[..., Awaitable[UUID]],
+    sessions_for: SessionsFor,
+    admin_sql: psycopg.Connection,
+) -> None:
+    """H2: a bad artefact fails the finishing transaction. That is recorded like any other
+    failure, it is permanent (the same artefact fails again), and the sweeper leaves it dead."""
+
+    async def bad_artefact(job: StageJob) -> StageResult:
+        digest = uuid4().hex * 2
+        return StageResult(
+            "parsed",
+            [NewArtefact("bogus_kind", "t", f"{job.document.tenant_id}/{digest}", digest, 1)],
+        )
+
+    doc_id = await new_doc()
+    with pytest.raises(DBAPIError):
+        await StageRunner("parse", bad_artefact, sessions_for("parse_driver"), NO_WAIT).run(
+            JobInfo(None, 1), TENANT_A, doc_id, 1
+        )
+    assert _doc(admin_sql, doc_id) == ("received", "dead", "parse", 1)
+    assert _runs(admin_sql, doc_id) == [(1, "parse", 1, "dead", "IntegrityError")]
+    assert admin_sql.execute(
+        "SELECT count(*) FROM artefacts WHERE document_id = %s", (doc_id,)
+    ).fetchone() == (0,)
+    assert not queue.is_transient(StageStateError("x"))
+
+
+async def test_the_sweeper_kills_an_ok_stage_whose_job_already_failed(
+    new_doc: Callable[..., Awaitable[UUID]],
+    sessions_for: SessionsFor,
+    admin_sql: psycopg.Connection,
+) -> None:
+    """H2 / L10: a failure the stage never recorded (a crash between failing the job and marking
+    the stage) must not restart the attempts."""
+    doc_id = await new_doc()
+    admin_sql.execute(
+        "UPDATE procrastinate_jobs SET status = 'failed' WHERE args->>'document_id' = %s",
+        (str(doc_id),),
+    )
+    admin_sql.execute(
+        "UPDATE documents SET updated_at = now() - interval '1 hour' WHERE id = %s", (doc_id,)
+    )
+    await maintenance.sweep(sessions_for("maintenance"), grace_s=60)
+    assert _doc(admin_sql, doc_id) == ("received", "dead", "parse", 1)
+    assert [j[2] for j in _jobs(admin_sql, doc_id)] == ["failed"]
+
+
+async def test_a_stale_run_of_a_job_run_twice_writes_nothing(
+    new_doc: Callable[..., Awaitable[UUID]],
+    sessions_for: SessionsFor,
+    admin_sql: psycopg.Connection,
+) -> None:
+    """M3: delivery is at least once. A stalled-but-alive first run finishes after the second
+    run took over: the fence keeps it from writing."""
+    doc_id = await new_doc()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def work(job: StageJob) -> StageResult:
+        if job.job.attempt == 1:
+            started.set()
+            await release.wait()
+        return _parsed(job)
+
+    runner = StageRunner("parse", work, sessions_for("parse_driver"), NO_WAIT)
+    first = asyncio.create_task(runner.run(JobInfo(None, 1), TENANT_A, doc_id, 1))
+    await asyncio.wait_for(started.wait(), timeout=10)
+    assert await runner.run(JobInfo(None, 2), TENANT_A, doc_id, 1) is Outcome.SUCCEEDED
+    release.set()
+    assert await asyncio.wait_for(first, timeout=10) is Outcome.FENCED
+    assert _runs(admin_sql, doc_id) == [
+        (1, "parse", 1, "retrying", "WorkerLost"),
+        (1, "parse", 2, "succeeded", None),
+    ]
+    assert admin_sql.execute(
+        "SELECT count(*) FROM artefacts WHERE document_id = %s", (doc_id,)
+    ).fetchone() == (1,)
+
+
+async def test_maintenance_runs_its_periodic_jobs_and_cleanup_with_its_own_rights(
+    new_doc: Callable[..., Awaitable[UUID]],
+    sessions_for: SessionsFor,
+    db: Db,
+    admin_sql: psycopg.Connection,
+) -> None:
+    """M4: the maintenance worker's schedule and cleanup, as the `maintenance` role."""
+    from intake_api.worker import register_maintenance
+
+    old = await new_doc()
+    admin_sql.execute(
+        "UPDATE procrastinate_jobs SET status = 'succeeded' WHERE args->>'document_id' = %s",
+        (str(old),),
+    )
+    # Every event of the job (deferred, and the status change's) is older than the retention.
+    admin_sql.execute(
+        "UPDATE procrastinate_events SET at = now() - interval '30 days' WHERE job_id IN"
+        " (SELECT id FROM procrastinate_jobs WHERE args->>'document_id' = %s)",
+        (str(old),),
+    )
+    app = queue.create_app(libpq_dsn(db.url("maintenance")))
+    register_maintenance(app, sessions_for("maintenance"), NO_WAIT)
+    async with app.open_async():
+        await maintenance.cleanup(app)
+        # The periodic deferrer runs as the worker starts: it must be able to defer all three.
+        worker = asyncio.create_task(
+            app.run_worker_async(queues=["maintenance"], wait=True, delete_jobs="never")
+        )
+        try:
+            for _ in range(100):
+                deferred = admin_sql.execute(
+                    "SELECT count(DISTINCT task_name) FROM procrastinate_periodic_defers"
+                    " WHERE task_name LIKE 'intake.maintenance.%%'"
+                ).fetchone()
+                if deferred and deferred[0] >= 2:
+                    break
+                await asyncio.sleep(0.1)
+        finally:
+            worker.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await worker
+    assert _jobs(admin_sql, old) == []
+    assert deferred is not None and deferred[0] >= 2

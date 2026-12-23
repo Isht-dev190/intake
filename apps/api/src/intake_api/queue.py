@@ -5,6 +5,9 @@ hand-rolled queue could replace it.
   `intake_enqueue_stage` database function (migration 0002): the job exists exactly when the
   state change that needs it commits. No sweeper is needed for the normal handoff.
 - `RetryPolicy` is the one retry layer (ADR 0015): exponential backoff with full jitter.
+- Delivery is at least once. A job whose worker stops heartbeating for `STALLED_AFTER_S` is run
+  again, even if the first run is only slow; the stage-run fence in `intake_api.stages` keeps a
+  stale run from writing, and the second run costs its work (and, for extract, its model calls).
 """
 
 import logging
@@ -18,12 +21,20 @@ from uuid import UUID
 import procrastinate
 from procrastinate.jobs import Job
 from procrastinate.retry import BaseRetryStrategy, RetryDecision
+from sqlalchemy import exc as sa_exc
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from intake_api.blobstore import BlobAccessDeniedError, BlobCorruptError, BlobNotFoundError
 
 log = logging.getLogger(__name__)
 
 STAGES: Final = ("parse", "extract", "validate", "deliver")
+# A worker that sends no heartbeat (every 10 s, Procrastinate's default) for this long counts as
+# gone: its jobs are run again. Used both for Procrastinate's own worker pruning and for our
+# stalled-job check, so the two agree. A first value: long enough that a busy event loop or a
+# short database blip doesn't cause a double run, short enough to recover a crash in minutes.
+STALLED_AFTER_S: Final = 120.0
 _ENQUEUE = text("SELECT intake_enqueue_stage(:stage, :document_id, :generation)")
 
 
@@ -50,10 +61,23 @@ class PermanentError(Exception):
     """Retrying cannot help (a bad document, a 4xx, a configuration bug). The stage goes dead."""
 
 
+# Errors the same job will hit again however often it runs: a constraint or type violation, a
+# missing privilege or object (configuration), a blob that isn't there or isn't ours.
+_PERMANENT: Final = (
+    PermanentError,
+    sa_exc.IntegrityError,
+    sa_exc.DataError,
+    sa_exc.ProgrammingError,
+    BlobNotFoundError,
+    BlobAccessDeniedError,
+    BlobCorruptError,
+)
+
+
 def is_transient(exc: BaseException) -> bool:
     """Unknown errors count as transient: a few wasted attempts beat dropping a document on an
     error nobody classified. Stages raise PermanentError for what is known to be permanent."""
-    return not isinstance(exc, PermanentError)
+    return not isinstance(exc, _PERMANENT)
 
 
 @dataclass(frozen=True)
@@ -140,6 +164,7 @@ async def run_worker(
             wait=wait,
             # Cleanup is `maintenance`'s job (ADR 0011); workers can't delete jobs.
             delete_jobs="never",
+            stalled_worker_timeout=STALLED_AFTER_S,
             **options,
         )
 

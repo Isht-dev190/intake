@@ -99,12 +99,24 @@ here.
 - **Provider pause without using an attempt: not available.** Every retry increments `attempts`
   (`procrastinate_retry_job_v2`), so per ADR 0012 extract gets one queue per provider (built with 1.5 / 2.3).
 - **Retries:** `RetryPolicy`: exponential backoff with full jitter; first values 5 attempts, 2 s base, 300 s cap
-  (guesses, tuned in 2.1). Errors are transient unless a stage raises `PermanentError` (or a permanent store error).
+  (guesses, tuned in 2.1). Errors are transient unless known to be permanent (`queue.is_transient`): a stage's
+  `PermanentError`, an integrity, data or privilege error from the database, or a missing, refused or corrupt blob.
+  A failure in the stage's finishing transaction is recorded like any other (review 1.3, H2).
+- **Delivery is at least once.** The queue hands out one job per document at a time, but a job whose worker stops
+  heartbeating is run again even if the first run is only slow. A stage run is the fence: the newer run closes the
+  older one's stage run before working, and a run writes only while its own stage run is still `running`, under a
+  row lock (`StageRunner._hold_run`; tested). The cost of a double run is its work, and for extract, its model calls.
 - **Maintenance worker** (`intake-worker maintenance`, role `maintenance`), every minute: the sweeper (tenant by
   tenant; re-enqueues an `ok` stage with no live job, marks a `retrying` stage with no job `dead`, closing review
   follow-up 4) and the stalled-job check (a job whose worker stopped heartbeating for 30 s is retried, which uses an
   attempt; out of attempts, the job fails and the stage goes `dead`). Hourly: finished-job cleanup, succeeded jobs
-  after 7 days, failed, cancelled and aborted after 30 days (first values).
+  after 7 days, failed, cancelled and aborted after 30 days (first values). The sweeper also marks dead an `ok`
+  stage whose job for that generation already failed, so an unrecorded failure can't restart the attempts.
+- **Stall threshold:** 120 s without a heartbeat (Procrastinate sends one every 10 s), used both for Procrastinate's
+  own worker pruning and for the stalled-job check, so the two agree. A first value, traded between crash recovery
+  time and needless double runs.
+- **Tested:** the schedule is deferred by a real maintenance worker and cleanup deletes an expired job, both as
+  the `maintenance` role (`test_maintenance_runs_its_periodic_jobs_and_cleanup_with_its_own_rights`).
 - **Acceptance test passed:** `test_a_worker_killed_mid_job_is_retried_and_the_document_finishes_once` hard-kills a
-  worker process mid-job; the stalled-job check retries it and a new worker finishes the document with one
+  worker process mid-job; the stalled-job check (run with a 2 s threshold in the test) retries it and a new worker finishes the document with one
   artefact and one successful stage run (`apps/api/tests/test_queue.py`).

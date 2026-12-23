@@ -152,8 +152,15 @@ Option 2.
 - Follow-up 6 confirmed that plain grants can't give enqueue-only rights: Procrastinate's defer inserts with
   `RETURNING id` (needs SELECT) and its triggers write `procrastinate_events`.
 - Instead, `api` and `importer` hold no rights at all on Procrastinate's tables and functions. They can only execute
-  `intake_enqueue_stage`, a `SECURITY DEFINER` function owned by `migrator`. Because the tables use FORCE RLS, the
-  owner is still subject to the tenant policy, so the function can only see, and enqueue work for, the calling
-  transaction's tenant's documents. It writes the tenant into the job's arguments itself.
+  `intake_enqueue_stage`, a `SECURITY DEFINER` function owned by `migrator`. It enqueues only for a document that
+  exists at that generation under the tenant the caller set, and writes that tenant into the job's arguments
+  itself. The tenant is a setting any caller can choose, so this is a consistency check, not a boundary against a
+  compromised role. The same holds for RLS as a whole: `app.tenant_id` is set by the service itself, so RLS stops a
+  buggy query from crossing tenants, not an attacker who can run SQL as a service role (that needs per-tenant
+  credentials, out of scope for the MVP).
+- Definer-rights hygiene (review 1.3, H1, reproduced before the fix: as `api`, a temporary table named
+  `documents` made the function enqueue a job for a document that does not exist): the function's search path ends
+  in `pg_temp`, every name in it is schema-qualified, and PUBLIC loses `TEMPORARY` on the database and, by default,
+  `EXECUTE` on new functions. `test_catalog.py` and `test_queue.py` check all of it.
 - This narrows the known exception: only the worker roles and `maintenance` can read or change job rows. Tested in
   `test_catalog.py` (grants and function rights) and `test_queue.py` (refusals as `api` and `importer`).

@@ -22,10 +22,17 @@ ENQUEUERS = f"api, importer, maintenance, {WORKERS}"
 # The one way to create a stage job (ADR 0011's `enqueue`). It runs as its owner (`migrator`),
 # so callers need no rights on Procrastinate's tables at all: `api` and `importer` can enqueue
 # but not read, change or delete any job (follow-up 6). It takes the tenant from the caller's
-# transaction, never from an argument, and the document must be visible under it: FORCE RLS
-# applies to the owner too, so a caller can only enqueue work for its own tenant's documents.
+# transaction, never from an argument, and the document must be visible under it. That tenant is
+# whatever the caller set: this checks consistency, it is not a boundary against a compromised
+# role (ADR 0017).
+# Definer-rights hygiene (PostgreSQL docs, "Writing SECURITY DEFINER Functions Safely"): every
+# name is schema-qualified and `pg_temp` comes last in the search path, so a caller's temporary
+# table can't stand in for `documents` or `procrastinate_jobs` (review 1.3, H1). Temporary
+# objects are also revoked from PUBLIC below.
 #  - queue: the stage, so each stage has its own worker pool (ADR 0012 bulkheads);
-#  - lock: the document, so two jobs for one document never run at once;
+#  - lock: the document, so the queue hands out one job per document at a time. Delivery is
+#    still at least once: a stalled worker's job can run again while the first run goes on, and
+#    the stage-run fence in `intake_api.stages` keeps the stale run from writing;
 #  - queueing lock: stage, document and generation, so a second enqueue of a job that is still
 #    waiting is a no-op (returns NULL) rather than a duplicate.
 ENQUEUE_FUNCTION = f"""
@@ -33,7 +40,7 @@ CREATE FUNCTION intake_enqueue_stage(p_stage text, p_document_id uuid, p_generat
   RETURNS bigint
   LANGUAGE plpgsql
   SECURITY DEFINER
-  SET search_path = pg_catalog, public
+  SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
   v_tenant uuid := NULLIF(current_setting('app.tenant_id', true), '')::uuid;
@@ -45,14 +52,14 @@ BEGIN
   IF v_tenant IS NULL THEN
     RAISE EXCEPTION 'no tenant set' USING ERRCODE = 'insufficient_privilege';
   END IF;
-  PERFORM 1 FROM documents
+  PERFORM 1 FROM public.documents
     WHERE id = p_document_id AND tenant_id = v_tenant AND generation = p_generation;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'no document % at generation % for this tenant', p_document_id, p_generation
       USING ERRCODE = 'no_data_found';
   END IF;
   BEGIN
-    v_ids := procrastinate_defer_jobs_v2(ARRAY[ROW(
+    v_ids := public.procrastinate_defer_jobs_v2(ARRAY[ROW(
       p_stage,
       'intake.' || p_stage,
       0,
@@ -62,7 +69,7 @@ BEGIN
         'tenant_id', v_tenant, 'document_id', p_document_id, 'generation', p_generation),
       NULL,
       'ordered'
-    )::procrastinate_job_to_defer_v2]);
+    )::public.procrastinate_job_to_defer_v2]);
   EXCEPTION WHEN unique_violation THEN
     RETURN NULL;
   END;
@@ -102,6 +109,16 @@ def upgrade() -> None:
     # Functions are executable by PUBLIC by default. Procrastinate's are invoker-rights, so the
     # table grants above are the real limit; revoking still keeps the catalog honest.
     op.execute("REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC")
+    # And for functions later migrations create (review 1.3, L8). Global, for the migrating role:
+    # a schema-level entry can't revoke a global default.
+    op.execute("ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC")
+    # No service needs temporary tables, and they are how a caller shadows tables a definer
+    # function reads (review 1.3, H1). `migrator` owns the database, so it can revoke this.
+    op.execute("""
+        DO $$ BEGIN
+          EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
+        END $$
+    """)
     op.execute(f"""
         DO $$
         DECLARE f regprocedure;
@@ -116,14 +133,18 @@ def upgrade() -> None:
     """)
     for grant in GRANTS:
         op.execute(grant)
-    # Finding a document's jobs (the sweeper, ADR 0011) without a scan of every job.
-    op.execute(
-        "CREATE INDEX intake_jobs_document ON procrastinate_jobs ((args->>'document_id'))"
-        " WHERE status IN ('todo', 'doing')"
-    )
+    # Finding a document's jobs, live or ended (the sweeper, ADR 0011), without a scan of every
+    # job. Cleanup keeps the table bounded.
+    op.execute("CREATE INDEX intake_jobs_document ON procrastinate_jobs ((args->>'document_id'))")
 
 
 def downgrade() -> None:
+    op.execute("ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC")
+    op.execute("""
+        DO $$ BEGIN
+          EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO PUBLIC', current_database());
+        END $$
+    """)
     op.execute("DROP FUNCTION intake_enqueue_stage(text, uuid, integer)")
     op.execute("""
         DROP TABLE procrastinate_events, procrastinate_periodic_defers, procrastinate_jobs,

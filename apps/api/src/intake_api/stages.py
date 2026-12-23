@@ -70,6 +70,9 @@ class Outcome(StrEnum):
     SUPERSEDED = "superseded"
     DUPLICATE = "duplicate"
     SKIPPED = "skipped"  # the stage is dead: only a manual retry moves it
+    # A newer run of the same job took over (this one stalled and was run again): this run
+    # writes nothing. Delivery is at least once (`intake_api.queue`).
+    FENCED = "fenced"
 
 
 @dataclass(frozen=True)
@@ -118,7 +121,7 @@ StageWork = Callable[[StageJob], Awaitable[StageResult]]
 _DOC_COLUMNS = [documents.c[f] for f in Document.__dataclass_fields__]
 
 
-class StageStateError(RuntimeError):
+class StageStateError(PermanentError):
     """The document is in a state this job can't explain: a bug, never retried."""
 
 
@@ -156,13 +159,16 @@ class StageRunner:
                 result = await self.work(stage_job)
             if result.position not in self.allowed:
                 raise PermanentError(f"{self.stage} may not move a document to {result.position}")
+            # A failure in the finishing transaction (a bad artefact, a missing grant) is
+            # recorded like any other, or the document would stay `ok` with no live job and the
+            # sweeper would restart its attempts forever (review 1.3, H2).
+            outcome = await self._finish(stage_job, run_id, result)
         except Exception as exc:
-            outcome = await self._record_failure(stage_job, run_id, exc)
-            if outcome is not None:
-                log.info("failed stage job was %s; nothing recorded", outcome, extra=ctx)
-                return outcome
+            failed = await self._record_failure(stage_job, run_id, exc)
+            if failed is not None:
+                log.info("failed stage job was %s; nothing recorded", failed, extra=ctx)
+                return failed
             raise
-        outcome = await self._finish(stage_job, run_id, result)
         log.info("stage job %s", outcome, extra=ctx)
         return outcome
 
@@ -245,6 +251,8 @@ class StageRunner:
     async def _finish(self, job: StageJob, run_id: UUID, result: StageResult) -> Outcome:
         doc = job.document
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
+            if not await self._hold_run(session, run_id):
+                return Outcome.FENCED
             moved = (
                 await session.execute(
                     update(documents)
@@ -292,6 +300,8 @@ class StageRunner:
         status = "retrying" if retrying else "dead"
         error_class = type(exc).__name__
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
+            if not await self._hold_run(session, run_id):
+                return Outcome.FENCED
             changed = (
                 await session.execute(
                     update(documents)
@@ -333,20 +343,33 @@ class StageRunner:
                     outcome = Outcome.SKIPPED
                 else:
                     raise StageStateError("guarded update matched no row for no known reason")
+            run_outcome = {Outcome.SUPERSEDED: "superseded", Outcome.SKIPPED: "dead"}
             await self._close_run(
-                session,
-                run_id,
-                "superseded" if outcome is Outcome.SUPERSEDED else "duplicate",
-                error_class,
+                session, run_id, run_outcome.get(outcome, "duplicate"), error_class
             )
         return outcome
+
+    async def _hold_run(self, session: AsyncSession, run_id: UUID) -> bool:
+        """The fence: this run may write only while its stage run is still `running`. A newer
+        run of the same job closes it first (`_start`), and the row lock taken here makes the
+        two take turns."""
+        held = (
+            await session.execute(
+                select(stage_runs.c.id)
+                .where(stage_runs.c.id == run_id, stage_runs.c.outcome == "running")
+                .with_for_update()
+            )
+        ).one_or_none()
+        if held is None:
+            log.warning("stage run was taken over by a newer run; writing nothing")
+        return held is not None
 
     async def _close_run(
         self, session: AsyncSession, run_id: UUID, outcome: str, error_class: str | None = None
     ) -> None:
         await session.execute(
             update(stage_runs)
-            .where(stage_runs.c.id == run_id)
+            .where(stage_runs.c.id == run_id, stage_runs.c.outcome == "running")
             .values(outcome=outcome, error_class=error_class, finished_at=func.now())
         )
 

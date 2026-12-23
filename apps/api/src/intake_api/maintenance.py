@@ -1,9 +1,11 @@
 """Periodic upkeep, run by the `maintenance` role (ADR 0011, ADR 0017).
 
 - `sweep`: tenant by tenant, finds documents waiting at a stage with no live job. An `ok` stage is
-  re-enqueued (a job deleted by hand, or created before its stage existed); a `retrying` stage
-  whose job is gone can never retry, so it is marked dead (follow-up 4). Normal handoffs don't
-  need it: enqueue is transactional.
+  re-enqueued (a job deleted by hand, or created before its stage existed), unless that stage's
+  job for this generation already ended failed: then it is marked dead, so a failure the stage
+  couldn't record can't restart the attempts forever (review 1.3, H2). A `retrying` stage whose
+  job is gone can never retry, so it is marked dead (follow-up 4). Normal handoffs don't need
+  it: enqueue is transactional.
 - `handle_stalled`: a job whose worker died is retried, which uses an attempt; once attempts are
   used up the job fails and the stage goes dead, so a document that kills its worker every time
   can't loop forever.
@@ -38,7 +40,13 @@ class SweepReport:
 
 
 _WAITING_WITHOUT_JOB = text("""
-    SELECT d.id, d.position, d.generation, d.stage_status
+    SELECT d.id, d.position, d.generation, d.stage_status,
+      ARRAY(
+        SELECT DISTINCT j.queue_name FROM procrastinate_jobs j
+        WHERE j.args->>'document_id' = d.id::text
+          AND j.args->>'generation' = d.generation::text
+          AND j.status IN ('failed', 'cancelled', 'aborted')
+      ) AS ended_queues
     FROM documents d
     WHERE d.position = ANY(:positions)
       AND d.stage_status IN ('ok', 'retrying')
@@ -69,12 +77,11 @@ async def sweep(
                     {"positions": positions, "grace_s": grace_s, "limit": limit},
                 )
             ).all()
-            for doc_id, position, generation, stage_status in rows:
-                if stage_status == "ok":
+            for doc_id, position, generation, stage_status, ended_queues in rows:
+                if stage_status == "ok" and STAGE_AT[position] not in ended_queues:
                     await queue.enqueue(session, STAGE_AT[position], doc_id, generation)
                     requeued += 1
-                else:
-                    await _mark_dead(session, doc_id, position, generation, "retrying")
+                elif await _mark_dead(session, doc_id, position, generation, stage_status):
                     dead += 1
     if requeued or dead:
         log.warning("sweep: requeued %d, marked dead %d", requeued, dead)
@@ -110,7 +117,7 @@ async def handle_stalled(
     sessions: async_sessionmaker[AsyncSession],
     policy: queue.RetryPolicy,
     *,
-    seconds_since_heartbeat: float = 30,
+    seconds_since_heartbeat: float = queue.STALLED_AFTER_S,
 ) -> int:
     """Returns the number of stalled jobs handled."""
     stalled = await queue.stalled_jobs(app, seconds_since_heartbeat)
