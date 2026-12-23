@@ -6,7 +6,7 @@ Updated: 2026-12-23
 - Repo: https://github.com/Isht-dev190/intake (public). main is green; changes reach it only through a PR.
 - Progress: 7/46 subsections (15%), 19/179 points (11%; sizes are planning estimates).
 - Build order: S0 → S1 → UI prototype → S3 (Eval 0) → S2 → S4 → S5 → S6 → S7 → S8.
-- Blockers: none.
+- Blockers for 1.2 (maintainer decisions): (1) how the upload API picks the tenant before API keys exist (S5.4). Proposal: a fixed local dev tenant from config, API bound to 127.0.0.1, removed when keys land. (2) Object store server: SeaweedFS (Apache-2.0) against ADR 0013's criteria, with an S3 client dependency to name. Proposal: SeaweedFS plus the minimal S3 client that supports presigning.
 - Maintainer to-dos: the guardrail test in a fresh session (PROJECT.md §17); Dependabot PRs #1–#3 were opened before the typecheck fix and need `@dependabot rebase` before review (#2 and #3 are major bumps); `GEMINI_API_KEY` in `.env.local` before 1.5; Tailscale on both machines before Eval 0 uses Ollama; a Google OAuth client and a test IMAP mailbox before S6; Sentry before S7; Vercel and Cloudflare before S8.
 
 ## Where things are
