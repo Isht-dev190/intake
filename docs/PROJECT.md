@@ -4,7 +4,7 @@
 > Legend: **[DECIDED]** confirmed by the maintainer. **[PROPOSED]** suggestion awaiting confirmation. **[OPEN]** undecided.
 > **No secrets in this file.** Names and locations only.
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 ## 1. Status snapshot
 Current status, progress and next step: `docs/STATUS.md` (loaded every session).
@@ -79,7 +79,7 @@ D1–D38 are the major decisions known today (D26–D38 added 2026-12-21). New o
 | D35 | S1 | MVP document type | **[DECIDED]** receipts only (one schema, matching the CORD eval); invoices after the MVP |
 | D36 | S1 | Per-field confidence | **[DECIDED]** deterministic: a field is trusted only if it passes the rules and its value appears in the parsed text; anything else goes to Needs review. The model's own confidence is recorded but not trusted until Eval 0 measures it |
 | D37 | S5 | Web sign-in path | **[DECIDED]** Better Auth in Next.js for login and sessions; every data call goes through FastAPI, which checks the session and sets the tenant; no database role for the web app |
-| D38 | S1 | Object store server | **[DECIDED]** SeaweedFS (licence re-checked at install in 1.2). ADR 0013 |
+| D38 | S1 | Object store server | **[DECIDED]** SeaweedFS (Apache-2.0, re-checked 2026-12-24: 4.59). **[PROPOSED]** aiobotocore as the S3 client, chosen overnight; maintainer to confirm in the S1 PR. ADR 0013 |
 
 ### Stack table
 | Layer | Choice | Status |
@@ -166,7 +166,7 @@ Build order (decided 2026-12-21): S0 → S1 → S3 (Eval 0) → S2 → S4 → S5
 | Section | Subsections (size) | Done (count · points) |
 |---|---|---|
 | S0 Foundation | 0.1 Research (M) ✅ · 0.2 Going-public decisions (S) ✅ · 0.3 Docs rewrite (M) ✅ · 0.4 ADRs (M) ✅ · 0.5 Repo skeleton and local dev environment (M) ✅ · 0.6 First CI, branch protection, first public push (M) ✅ | 6/6 · 16/16 |
-| S1 Vertical slice | 1.1 Data model and migrations (M) ✅ · 1.2 Upload API and storage (M) · 1.3 Job queue v1 (L) · 1.4 Parse (M) · 1.5 Extract and provider layer (L) · 1.6 Validate and route (M) · 1.7 Bare result page (S) | 1/7 · 3/29 |
+| S1 Vertical slice | 1.1 Data model and migrations (M) ✅ · 1.2 Upload API and storage (M) ✅ · 1.3 Job queue v1 (L) · 1.4 Parse (M) · 1.5 Extract and provider layer (L) · 1.6 Validate and route (M) · 1.7 Bare result page (S) | 2/7 · 6/29 |
 | S3 Evals | 3.1 Dataset and licence (M) · 3.2 Harness and metrics (L) · 3.3 First real run → registry (M) · 3.4 CI eval gate (M) | 0/4 · 0/17 |
 | S2 Reliability | 2.1 Retries, backoff, dead letter (M) · 2.2 Idempotency (M) · 2.3 Failure containment (L) · 2.4 Crash tests (M) | 0/4 · 0/17 |
 | S4 UX/UI | 4.1 Flows (M) · 4.2 Design tokens (M) · 4.3 Mockups from real data (M) · 4.4 Inbox (L) · 4.5 Review screen (L) · 4.6 Runs, logs and accuracy dashboard (L) | 0/6 · 0/33 |
@@ -174,7 +174,7 @@ Build order (decided 2026-12-21): S0 → S1 → S3 (Eval 0) → S2 → S4 → S5
 | S6 Delivery and integrations | 6.1 Outbox, signed webhooks, delivery log (L) · 6.2 Google Drive (L) · 6.3 Email intake (M) · 6.4 n8n example workflow (M) · 6.5 Sheets export (S) | 0/5 · 0/23 |
 | S7 Operate | 7.1 Sentry (S) · 7.2 Structured logs and Sentry tracing (S) · 7.3 Failure drills and postmortems (M) · 7.4 Runbooks and reliability log (M) | 0/4 · 0/8 |
 | S8 Showcase | 8.0 Hello-world static site on Vercel, plus a Cloudflare dry run (S, was 0.7) · 8.1 Recorded-mode export (M) · 8.2 Landing page (M) · 8.3 README and architecture diagram (S) · 8.4 Write-up and video (M) · 8.5 Ecosystem contribution (L) | 0/6 · 0/19 |
-| **Total** | 46 subsections | **7/46 · 19/179** |
+| **Total** | 46 subsections | **8/46 · 22/179** |
 
 The roadmap covers the MVP up to the showcase. Work after S8 (a live backend, real users) needs new sections and ADRs.
 
@@ -216,6 +216,7 @@ The roadmap covers the MVP up to the showcase. Work after S8 (a live backend, re
 | 2026-12-21 | Fourth review fixes: a document generation that every reprocess increments; parser children leave no processes behind; only `importer` creates documents in `public-samples` | Design aims, tested in 1.1, 1.3 and 1.4: superseded jobs don't store stale results; no process outlives its document; the data guard covers every intake path | [0004](adr/0004-model-compute.md), [0010](adr/0010-parse-sandbox-boundary.md), [0012](adr/0012-job-per-stage.md), [0017](adr/0017-row-level-security.md) |
 | 2026-12-21 | Decided early, ADR at each section's gate: D15 table inbox with saved views; D16 split-view review; D18 Geist and Lucide; D29 Tailwind v4 and shadcn/ui; D30 warm monochrome; D25 recorded-data showcase with one replay; D34 envelope encryption for integration secrets | Settles the direction now; each is re-checked at its gate | — |
 | 2026-12-21 | Batch 3: code-first working mode (CLAUDE.md v0.5); proof-first build order with 0.7 moved into S8 (section 10); D24 Sentry only; D35 receipts only; D36 deterministic per-field confidence; D37 web sign-in through FastAPI; D38 SeaweedFS; first published numbers marked "labels unaudited"; the CI eval gate re-scores recorded outputs offline; Google Drive stays in 6.2 | A working pipeline and a measured result before polish; fewer moving parts at $0 | [0013](adr/0013-object-storage.md) |
+| 2026-12-24 | 1.2: SeaweedFS 4.59 chosen (MinIO and Garage are AGPL), storage components on loopback behind the S3 gateway; aiobotocore as the S3 client [PROPOSED]; per-service keys generated into gitignored `infra/local/`; a fixed `local-dev` tenant until API keys (S5.4) [PROPOSED], served only to loopback clients with an allowed Host and Origin; upload cap 20 MB; images pinned by digest | The recorded proposals, taken on the maintainer's overnight go-ahead; to be confirmed in the S1 PR | [0013](adr/0013-object-storage.md) |
 
 ## 12. Results registry (every published number must appear here)
 | Run ID | Date | Purpose (split) | Model requested | Model served (source, digest) | Configuration (input mode, thinking) | Prompt/schema hash | Pipeline SHA | Parser version | Dataset, overlay version, seed | Docs | Repeats | Field accuracy (mean, spread) | Doc fully correct (mean, spread) | Line items (precision, recall; mean, spread) | Median latency per doc (spread) | Tokens per doc | Cost per doc | Notes |

@@ -14,7 +14,9 @@ def main() -> None:
 
     settings = get_settings()
     server = uvicorn.Server(
-        uvicorn.Config("intake_api.app:app", host=settings.host, port=settings.port)
+        uvicorn.Config(
+            "intake_api.app:create_app", factory=True, host=settings.host, port=settings.port
+        )
     )
     # psycopg's async mode can't run on Windows' default ProactorEventLoop.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None

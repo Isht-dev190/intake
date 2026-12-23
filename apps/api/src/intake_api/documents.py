@@ -1,0 +1,267 @@
+"""Document intake and reads (1.2). Every query runs in a tenant session, so RLS (ADR 0017)
+decides what exists: another tenant's document is a 404, never a 403."""
+
+import base64
+import binascii
+import logging
+from datetime import datetime
+from typing import Annotated, Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import BaseModel
+from sqlalchemy import insert, select, tuple_
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
+from starlette.datastructures import UploadFile
+
+from intake_api.blobstore import (
+    UPLOADS,
+    BlobStore,
+    BlobStoreError,
+    BlobUnavailableError,
+    blob_key,
+    sha256_hex,
+)
+from intake_api.schema import documents
+from intake_api.settings import Settings, is_loopback
+from intake_api.tenancy import tenant_session
+from intake_api.uploads import ACCEPTED_TYPES, clean_filename, sniff_content_type
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/documents", tags=["documents"])
+
+# Room for multipart boundaries and headers on top of the file itself.
+_MULTIPART_OVERHEAD = 64 * 1024
+
+
+class DocumentOut(BaseModel):
+    id: UUID
+    source: str
+    filename: str
+    content_type: str
+    size_bytes: int
+    sha256: str
+    position: str
+    stage_status: str
+    failed_stage: str | None
+    generation: int
+    rejected_reason: str | None
+    is_public_sample: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class DocumentPage(BaseModel):
+    items: list[DocumentOut]
+    # Opaque cursor: pass as `before` for the next page; null on the last page.
+    next_before: str | None
+
+
+def _cursor(doc: DocumentOut) -> str:
+    raw = f"{doc.created_at.isoformat()}_{doc.id}".encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _parse_cursor(cursor: str) -> tuple[datetime, UUID]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        created_at, doc_id = raw.rsplit("_", 1)
+        parsed = datetime.fromisoformat(created_at)
+        if parsed.tzinfo is None:
+            raise ValueError("naive timestamp")
+        return parsed, UUID(doc_id)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid cursor") from exc
+
+
+_COLUMNS = [documents.c[name] for name in DocumentOut.model_fields]
+
+
+def current_tenant(request: Request) -> UUID:
+    """The caller's tenant. Until API keys (S5.4) it is the configured local dev tenant, served
+    only to loopback clients and never to another web page's cross-origin request: a form on
+    any site can POST to 127.0.0.1 without a CORS preflight, but the browser names its Origin."""
+    settings: Settings = request.app.state.settings
+    if settings.dev_tenant_id is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "authentication required")
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "authentication required")
+    origin = request.headers.get("origin")
+    if origin is not None and origin not in settings.allowed_origins:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "origin not allowed")
+    return settings.dev_tenant_id
+
+
+Tenant = Annotated[UUID, Depends(current_tenant)]
+
+
+def _unavailable(what: str) -> HTTPException:
+    return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"{what} unavailable, retry later")
+
+
+def _db_error(exc: DBAPIError, action: str) -> HTTPException:
+    """Connection and timeout problems are transient (503). Anything else, such as a refused
+    insert (RLS policy, missing tenant row), is a server-side bug or misconfiguration: 500, and
+    never "retry later", so a data-handling guard firing doesn't look like an outage."""
+    if isinstance(exc, (OperationalError, InterfaceError)):
+        log.warning("%s: database unavailable: %s", action, type(exc.orig).__name__)
+        return _unavailable("database")
+    log.error("%s: database refused the request: %s", action, type(exc.orig).__name__)
+    return HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "server configuration error")
+
+
+_UPLOAD_BODY: dict[str, Any] = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "required": ["file"],
+                    "properties": {"file": {"type": "string", "format": "binary"}},
+                }
+            }
+        },
+    }
+}
+
+
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    openapi_extra=_UPLOAD_BODY,
+    responses={
+        411: {"description": "Content-Length header required"},
+        413: {"description": "File larger than the upload cap"},
+        415: {"description": "Not a PDF, PNG, JPEG, TIFF or WebP file"},
+        503: {"description": "Object store or database unavailable; nothing was created"},
+    },
+)
+async def upload(request: Request, response: Response, tenant_id: Tenant) -> DocumentOut:
+    """Store one uploaded file and create its document at position `received`."""
+    settings: Settings = request.app.state.settings
+    data, filename = await _read_single_file(request, settings.upload_max_bytes)
+
+    content_type = sniff_content_type(data)
+    if content_type is None:
+        raise HTTPException(
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            f"unsupported file type; accepted: {', '.join(sorted(ACCEPTED_TYPES))}",
+        )
+    sha256 = sha256_hex(data)
+    key = blob_key(tenant_id, sha256)
+
+    # The file is stored before the row exists, so a document never points at a missing file.
+    # If the insert then fails, the object is an orphan that a later upload of the same file
+    # reuses (same key); it is never visible without a row.
+    store: BlobStore = request.app.state.blobstore
+    try:
+        await store.put(UPLOADS, key, data, content_type)
+    except BlobUnavailableError as exc:
+        log.warning("upload: object store unavailable: %s", exc)
+        raise _unavailable("object store") from exc
+    except BlobStoreError as exc:
+        log.error("upload: object store refused the put: %s", exc)
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, "server configuration error"
+        ) from exc
+
+    try:
+        async with (
+            tenant_session(request.app.state.sessions, tenant_id) as session,
+            session.begin(),
+        ):
+            row = (
+                await session.execute(
+                    insert(documents)
+                    .values(
+                        tenant_id=tenant_id,
+                        source="upload",
+                        filename=clean_filename(filename),
+                        content_type=content_type,
+                        size_bytes=len(data),
+                        sha256=sha256,
+                        object_key=key,
+                    )
+                    .returning(*_COLUMNS)
+                )
+            ).one()
+    except DBAPIError as exc:
+        raise _db_error(exc, "upload") from exc
+
+    document = DocumentOut.model_validate(row._asdict())
+    response.headers["Location"] = f"/documents/{document.id}"
+    log.info("document received", extra={"document_id": str(document.id)})
+    return document
+
+
+async def _read_single_file(request: Request, max_bytes: int) -> tuple[bytes, str | None]:
+    # The body is size-checked before it is parsed: FastAPI would otherwise spool all of it.
+    declared = request.headers.get("content-length")
+    if declared is None:
+        raise HTTPException(status.HTTP_411_LENGTH_REQUIRED, "Content-Length header required")
+    try:
+        declared_bytes = int(declared)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "invalid Content-Length") from exc
+    if declared_bytes > max_bytes + _MULTIPART_OVERHEAD:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, f"upload cap is {max_bytes} bytes")
+    if not request.headers.get("content-type", "").startswith("multipart/form-data"):
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "send multipart/form-data")
+
+    form = await request.form(max_files=1, max_fields=1)
+    try:
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "form field `file` missing")
+        data = await upload.read(max_bytes + 1)
+        filename = upload.filename
+    finally:
+        await form.close()
+    if len(data) > max_bytes:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, f"upload cap is {max_bytes} bytes")
+    if not data:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "file is empty")
+    return data, filename
+
+
+@router.get("", responses={503: {"description": "Database unavailable"}})
+async def list_documents(
+    request: Request,
+    tenant_id: Tenant,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    before: Annotated[str | None, Query(description="next_before from the last page")] = None,
+) -> DocumentPage:
+    """Newest first (the inbox index, ADR 0017). Keyset pagination on (created_at, id), so
+    documents created in one transaction (same timestamp) are neither skipped nor repeated."""
+    query = (
+        select(*_COLUMNS)
+        .order_by(documents.c.created_at.desc(), documents.c.id.desc())
+        .limit(limit + 1)
+    )
+    if before is not None:
+        created_at, doc_id = _parse_cursor(before)
+        query = query.where(tuple_(documents.c.created_at, documents.c.id) < (created_at, doc_id))
+    try:
+        async with tenant_session(request.app.state.sessions, tenant_id) as session:
+            rows = (await session.execute(query)).all()
+    except DBAPIError as exc:
+        raise _db_error(exc, "list") from exc
+    items = [DocumentOut.model_validate(r._asdict()) for r in rows[:limit]]
+    next_before = _cursor(items[-1]) if len(rows) > limit else None
+    return DocumentPage(items=items, next_before=next_before)
+
+
+@router.get("/{document_id}", responses={404: {}, 503: {"description": "Database unavailable"}})
+async def get_document(request: Request, tenant_id: Tenant, document_id: UUID) -> DocumentOut:
+    try:
+        async with tenant_session(request.app.state.sessions, tenant_id) as session:
+            row = (
+                await session.execute(select(*_COLUMNS).where(documents.c.id == document_id))
+            ).one_or_none()
+    except DBAPIError as exc:
+        raise _db_error(exc, "get") from exc
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
+    return DocumentOut.model_validate(row._asdict())

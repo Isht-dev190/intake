@@ -10,7 +10,13 @@ import subprocess
 import sys
 
 FILTERS: dict[str, list[str]] = {
-    "backend": ["apps/api", "packages/schemas", "ruff.toml", ".github/workflows/ci.yml"],
+    "backend": [
+        "apps/api",
+        "packages/schemas",
+        "ruff.toml",
+        "compose.yaml",
+        ".github/workflows/ci.yml",
+    ],
     "frontend": ["apps/web", ".github/workflows/ci.yml"],
     "ci": [".github", "scripts/ci"],
 }

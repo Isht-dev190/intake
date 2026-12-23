@@ -1,10 +1,11 @@
 # Local development (ADR 0006). `docker compose up -d` starts the always-on services.
-# The parse services (1.4) and the object store (1.2) join this file in S1.
+# The parse services (1.4) join this file in S1.
+# Images are pinned by digest; Dependabot's docker-compose ecosystem proposes updates.
 name: intake
 
 services:
   db:
-    image: postgres:17
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
     environment:
       POSTGRES_USER: intake
       POSTGRES_DB: intake
@@ -22,5 +23,83 @@ services:
       retries: 12
     restart: unless-stopped
 
+  # Object store (ADR 0013): SeaweedFS (Apache-2.0), in two services that share one network
+  # namespace. `objects` runs the storage components (master, volume, filer and their admin and
+  # gRPC ports) bound to 127.0.0.1 inside that namespace, so no other container can reach them:
+  # they need no keys. `s3` is the only listener on 0.0.0.0, the S3 gateway, which refuses any
+  # request without a configured identity. Identities and per-bucket actions come from
+  # `uv run intake-dev credentials` (the gitignored infra/local/seaweedfs/s3.json); the bind is
+  # set not to create a missing file, so Compose fails instead of starting an open store.
+  objects:
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    command:
+      - mini
+      - -dir=/data
+      - -ip=127.0.0.1
+      - -ip.bind=127.0.0.1
+      - -admin.allowInsecureBind=false
+      - -webdav.allowInsecureBind=false
+      - -master.telemetry=false
+      # mini's own S3 gateway stays on loopback; the `s3` service below is the exposed one.
+      - -s3.port=18334
+      - -s3.config=/etc/intake/s3.json
+      - -bucket=uploads,artefacts
+      - -webdav=false
+      - -admin.ui=false
+      - -mq.broker=false
+      - -vector=false
+      - -s3.port.iceberg=0
+      - -s3.port.lance=0
+    ports:
+      # Published here because `s3` shares this namespace; only the gateway listens on it.
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - s3-data:/data
+      - type: bind
+        source: ./infra/local/seaweedfs/s3.json
+        target: /etc/intake/s3.json
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8888/"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    restart: unless-stopped
+
+  s3:
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    network_mode: "service:objects"
+    depends_on:
+      objects:
+        condition: service_healthy
+    command:
+      - s3
+      - -ip.bind=0.0.0.0
+      - -port=8333
+      - -filer=127.0.0.1:8888
+      - -config=/etc/intake/s3.json
+      - -port.iceberg=0
+      - -port.lance=0
+      - -allowedOrigins=http://localhost:3000
+    volumes:
+      - type: bind
+        source: ./infra/local/seaweedfs/s3.json
+        target: /etc/intake/s3.json
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      # Up, and refusing anonymous requests (a missing identity file would leave it open).
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1:8333/healthz && ! wget -q -O /dev/null http://127.0.0.1:8333/uploads/
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    restart: unless-stopped
+
 volumes:
   db-data:
+  s3-data:

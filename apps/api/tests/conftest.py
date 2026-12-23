@@ -3,16 +3,18 @@ import inspect
 import os
 import sys
 from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import psycopg
 import pytest
 
 from intake_api.app import create_app
+from intake_api.blobstore import S3BlobStore, open_s3
 from intake_api.dbadmin import AdminSettings, bootstrap, libpq_dsn, migrate, with_database
+from intake_api.devsetup import credentials_dir
 from intake_api.settings import Settings
 
 TEST_DATABASE = "intake_test"
@@ -66,16 +68,34 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.anyio)
 
 
+def service_settings(service: str = "api", **overrides: Any) -> Settings:
+    """Settings as a service would load them: its own object-store keys from the gitignored
+    infra/local folder (`uv run intake-dev credentials`; CI runs it before the tests)."""
+    directory = credentials_dir(service)
+    if not directory.is_dir():
+        pytest.exit("object-store keys missing: run `uv run intake-dev credentials`", 2)
+    return Settings(_secrets_dir=directory, **overrides)
+
+
+def api_settings(**overrides: Any) -> Settings:
+    return service_settings("api", **{"dev_tenant_id": TENANT_A, **overrides})
+
+
 @asynccontextmanager
-async def _client_for(settings: Settings) -> AsyncIterator[httpx.AsyncClient]:
+async def _client_for(
+    settings: Settings, client: tuple[str, int] = ("127.0.0.1", 50000)
+) -> AsyncIterator[httpx.AsyncClient]:
     app = create_app(settings)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    transport = httpx.ASGITransport(app=app, client=client)
+    # ASGITransport doesn't send lifespan events, so run the lifespan here (it opens the store).
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client,
+    ):
         yield client
-    await app.state.engine.dispose()
 
 
-ClientFor = Callable[[Settings], AbstractAsyncContextManager[httpx.AsyncClient]]
+ClientFor = Callable[..., AbstractAsyncContextManager[httpx.AsyncClient]]
 
 
 @pytest.fixture
@@ -86,5 +106,32 @@ def client_for() -> ClientFor:
 
 @pytest.fixture
 async def client() -> AsyncIterator[httpx.AsyncClient]:
-    async with _client_for(Settings()) as c:
+    """The API acting for tenant A."""
+    async with _client_for(api_settings()) as c:
         yield c
+
+
+@pytest.fixture
+async def store_for() -> AsyncIterator[Callable[[str], S3BlobStore]]:
+    """Object-store clients holding a given service's keys."""
+    async with AsyncExitStack() as stack:
+        stores: dict[str, S3BlobStore] = {}
+        for service in ("api", "parse_driver", "extract"):
+            stores[service] = await stack.enter_async_context(open_s3(service_settings(service)))
+        yield stores.__getitem__
+
+
+@pytest.fixture
+def new_tenant(db: Db) -> Callable[[], UUID]:
+    """Create an empty tenant, for tests that count or list a tenant's documents."""
+
+    def make() -> UUID:
+        tenant_id = uuid4()
+        with psycopg.connect(libpq_dsn(db.admin)) as conn:
+            conn.execute(
+                "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, %s)",
+                (tenant_id, f"t-{tenant_id.hex[:12]}", "test tenant"),
+            )
+        return tenant_id
+
+    return make

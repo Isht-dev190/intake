@@ -1,9 +1,22 @@
-"""Validated configuration from INTAKE_* environment variables."""
+"""Validated configuration from INTAKE_* environment variables.
 
+Credentials are never in the environment examples or the repo. Locally they are files under the
+gitignored `infra/local/credentials/<service>/` (written by `intake-dev credentials`), read as
+pydantic-settings secret files; a deployed service sets the variables from its host's secret store.
+"""
+
+import ipaddress
+import os
 from functools import lru_cache
+from pathlib import Path
+from typing import Self
+from uuid import UUID
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from intake_api.devsetup import credentials_dir
+from intake_api.tenancy import LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID
 
 
 class Settings(BaseSettings):
@@ -15,6 +28,23 @@ class Settings(BaseSettings):
     port: int = Field(default=8000, ge=1, le=65535)
     ready_timeout_s: float = Field(default=2.0, gt=0, le=30)
 
+    # Object store (ADR 0013).
+    s3_endpoint_url: str = "http://127.0.0.1:8333"
+    s3_region: str = "us-east-1"
+    s3_access_key_id: SecretStr | None = None
+    s3_secret_access_key: SecretStr | None = None
+    s3_timeout_s: float = Field(default=5.0, gt=0, le=60)
+
+    upload_max_bytes: int = Field(default=20 * 1024 * 1024, gt=0, le=100 * 1024 * 1024)
+
+    # Until API keys land (S5.4), every request acts for this one tenant. Allowed only while the
+    # API is configured for a loopback address; each request must also come from a loopback
+    # client, name an allowed Host (against DNS rebinding) and, if it carries an Origin, an
+    # allowed one (against other web pages posting to 127.0.0.1). Empty turns it off.
+    dev_tenant_id: UUID | None = LOCAL_DEV_TENANT_ID
+    allowed_hosts: list[str] = ["127.0.0.1", "localhost"]
+    allowed_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
+
     @field_validator("database_url")
     @classmethod
     def _async_psycopg_only(cls, value: str) -> str:
@@ -22,7 +52,38 @@ class Settings(BaseSettings):
             raise ValueError("database_url must use the postgresql+psycopg:// driver")
         return value
 
+    @field_validator("dev_tenant_id", mode="before")
+    @classmethod
+    def _empty_means_off(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @model_validator(mode="after")
+    def _dev_tenant_only_on_loopback(self) -> Self:
+        if self.dev_tenant_id is not None and not is_loopback(self.host):
+            raise ValueError("dev_tenant_id is allowed only when host is a loopback address")
+        if self.dev_tenant_id == PUBLIC_SAMPLES_TENANT_ID:
+            # Only `importer` may create public samples (ADR 0017); the API never acts for them.
+            raise ValueError("dev_tenant_id must not be the public-samples tenant")
+        return self
+
+
+def is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def load_settings(service: str = "api") -> Settings:
+    """Settings for one service, with its local credential files if they exist."""
+    secrets_dir = Path(os.environ.get("INTAKE_CREDENTIALS_DIR") or credentials_dir(service))
+    if secrets_dir.is_dir():
+        return Settings(_secrets_dir=secrets_dir)
+    return Settings()
+
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    return load_settings("api")

@@ -15,6 +15,8 @@ from psycopg import sql
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
+from intake_api.tenancy import LOCAL_DEV_TENANT_ID
+
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 
 
@@ -60,6 +62,16 @@ def migrate(migrator_url: str, revision: str = "head") -> None:
     command.upgrade(cfg, revision)
 
 
+def ensure_dev_tenant(migrator_url: str) -> None:
+    """The tenant the API acts for until API keys land (S5.4). Local development only."""
+    with psycopg.connect(libpq_dsn(migrator_url)) as conn:
+        conn.execute(
+            "INSERT INTO tenants (id, slug, name) VALUES (%s, 'local-dev', 'Local development')"
+            " ON CONFLICT (id) DO NOTHING",
+            (LOCAL_DEV_TENANT_ID,),
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="intake-db")
     parser.add_argument("action", choices=["setup", "migrate"])
@@ -69,3 +81,5 @@ def main() -> None:
         database = make_url(settings.migrator_database_url).database or "intake"
         bootstrap(settings.admin_database_url, database)
     migrate(settings.migrator_database_url)
+    if args.action == "setup":
+        ensure_dev_tenant(settings.migrator_database_url)

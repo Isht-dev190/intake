@@ -9,12 +9,16 @@ by a recorded eval run. Status: early development (see `docs/STATUS.md`).
 Needs Docker, [uv](https://docs.astral.sh/uv/) and pnpm.
 
 ```sh
-docker compose up -d                      # Postgres 17 on 127.0.0.1:5432
-cd apps/api && uv run intake-db setup     # roles, tables and RLS (migrations run as `migrator`)
-uv run intake-api                         # API on http://127.0.0.1:8000 (/healthz/live, /healthz/ready)
+(cd apps/api && uv run intake-dev credentials)   # random object-store keys in the gitignored infra/local/
+docker compose up -d                      # Postgres 17 on 127.0.0.1:5432, SeaweedFS S3 on 127.0.0.1:8333
+cd apps/api && uv run intake-db setup     # roles, tables, RLS and the local-dev tenant
+uv run intake-api                         # API on http://127.0.0.1:8000 (docs at /docs)
+curl -F file=@receipt.jpg http://127.0.0.1:8000/documents   # upload one document
 cd apps/web && pnpm install && pnpm dev   # UI on http://localhost:3000
 ```
 
-Tests: `cd apps/api && uv run pytest` (needs the Compose Postgres; builds a fresh `intake_test` database from the migrations and connects as the service roles). Hooks: `uvx pre-commit install`.
+Until API keys exist (S5.4), the API acts for one local tenant: it refuses that setting with a non-loopback `INTAKE_HOST`, and serves it only to loopback clients that send an allowed `Host` and, if any, an allowed `Origin` (so another web page can't post to it).
+
+Tests: `cd apps/api && uv run pytest` (needs the Compose services; builds a fresh `intake_test` database from the migrations and connects as the service roles, with each service's own object-store keys). Hooks: `uvx pre-commit install`.
 
 Design decisions are in `docs/adr/`. Licence: FSL-1.1-ALv2, source-available (see `LICENSE`); each release becomes Apache-2.0 two years after it is published.

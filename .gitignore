@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 secrets/
+infra/local/
 *.pem
 *.key
 .claude/settings.local.json

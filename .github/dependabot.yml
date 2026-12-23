@@ -1,5 +1,4 @@
 # Dependabot (ADR 0008): a cooldown on new releases; minor and patch grouped into one PR per ecosystem.
-# docker and docker-compose join once images are pinned by digest.
 version: 2
 updates:
   - package-ecosystem: uv
@@ -36,3 +35,16 @@ updates:
     groups:
       actions:
         update-types: [minor, patch]
+
+  # compose.yaml images are pinned by digest. The CI Postgres service repeats the Postgres digest:
+  # update it in the same PR (Dependabot does not read workflow service images).
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      # A Postgres major upgrade needs a dump and restore: done by hand with an ADR note.
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]

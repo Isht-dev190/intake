@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session, SessionTransaction
 
 # Fixed, so the generated column and the INSERT policy can name it (migration 0001).
 PUBLIC_SAMPLES_TENANT_ID = UUID("00000000-0000-4000-8000-000000000001")
+# The one tenant the API acts for until API keys land (S5.4); created by `intake-db setup`.
+LOCAL_DEV_TENANT_ID = UUID("00000000-0000-4000-8000-000000000002")
 
 _SET_TENANT = text("SELECT set_config('app.tenant_id', :tenant_id, true)")
 
