@@ -1,0 +1,26 @@
+# Local development (ADR 0006). `docker compose up -d` starts the always-on services.
+# The parse services (1.4) and the object store (1.2) join this file in S1.
+name: intake
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: intake
+      POSTGRES_DB: intake
+      # Local development only: the port is published on 127.0.0.1, so no password
+      # is needed or stored. A deployed database uses the host's secret store.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U intake -d intake"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  db-data:

@@ -1,0 +1,21 @@
+"""Intake API."""
+
+import asyncio
+import sys
+
+__version__ = "0.1.0"
+
+
+def main() -> None:
+    """Run the API server (`uv run intake-api`)."""
+    import uvicorn
+
+    from intake_api.settings import get_settings
+
+    settings = get_settings()
+    server = uvicorn.Server(
+        uvicorn.Config("intake_api.app:app", host=settings.host, port=settings.port)
+    )
+    # psycopg's async mode can't run on Windows' default ProactorEventLoop.
+    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    asyncio.run(server.serve(), loop_factory=loop_factory)
