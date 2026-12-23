@@ -9,7 +9,7 @@ Status: accepted (2026-12-20)
   - created by Sentry and registered with SPDX as `FSL-1.1-ALv2`;
   - forbids only competing use;
   - each release converts to Apache-2.0 two years after it is published;
-  - not OSI-approved (sources: https://fsl.software/ and https://spdx.org/licenses/FSL-1.1-ALv2.html, accessed 2026-12-20). The exact "Competing Use" wording is re-read before the LICENSE file is added in 0.6.
+  - not OSI-approved (sources: https://fsl.software/ and https://spdx.org/licenses/FSL-1.1-ALv2.html, accessed 2026-12-20). The "Competing Use" wording was re-read on 2026-12-23 and matches this ADR; `LICENSE` is the template from https://github.com/getsentry/fsl.software, unchanged apart from year and licensor.
 
 ## Options
 1. **Do nothing / simplest:** no licence. All rights reserved: viewable and forkable on GitHub under GitHub's terms, but nobody may legally use it.

@@ -1,0 +1,38 @@
+# Dependabot (ADR 0008): a cooldown on new releases; minor and patch grouped into one PR per ecosystem.
+# docker and docker-compose join once images are pinned by digest.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /apps/api
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    groups:
+      python:
+        update-types: [minor, patch]
+        # Procrastinate is pinned exactly and updated alone: its releases can ship migrations (ADR 0011).
+        exclude-patterns: [procrastinate]
+
+  - package-ecosystem: npm
+    directory: /apps/web
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    groups:
+      web:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # The semver cooldown keys are not supported for github-actions.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        update-types: [minor, patch]

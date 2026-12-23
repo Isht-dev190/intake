@@ -3,6 +3,15 @@
 Status: accepted (2026-12-21). Amended the same day after review: the path filter fails closed, a Postgres service
 container, CodeQL advanced setup, Dependabot additions, and pre-commit hooks (D32).
 
+Implemented in 0.6 (2026-12-23). Two details differ from the text below: on a PR, `changes` diffs the merge commit
+against its first parent (checked out with `fetch-depth: 2`) instead of fetching the base SHA, which stays exact when the
+base has moved; and CodeQL blocks merges through a `code_scanning` rule in the ruleset, because a separate workflow cannot
+be a `needs` of the gate. The filter and gate logic live in `scripts/ci/` with tests (renames, quoted paths, large
+diffs, failed diffs). Not built yet: the OpenAPI and schema drift checks (they arrive with the generated client in
+S1); the `docker`/`docker-compose` Dependabot entries (with digest-pinned images). The ruleset does not require PR
+branches to be up to date with `main`: the full run on `main` after each merge is the backstop, and rebasing every
+PR is friction for a single maintainer.
+
 ## Context
 - **Runners:** the repo is public, so GitHub Actions standard runners have no minute cap. Larger runners are billed
   even on public repos (`docs/research/2026-12-19-free-tier-limits-and-ci.md`).

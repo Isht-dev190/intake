@@ -2,7 +2,7 @@
 
 Documents in, validated data out. Upload a receipt; it is parsed in a sandbox, an LLM extracts the fields,
 deterministic rules check them, and anything uncertain goes to a review queue. Every accuracy number is backed
-by a recorded eval run. Status: early development (see `docs/PROJECT.md`).
+by a recorded eval run. Status: early development (see `docs/STATUS.md`).
 
 ## Run it locally
 
@@ -16,4 +16,4 @@ cd apps/web && pnpm install && pnpm dev   # UI on http://localhost:3000
 
 Tests: `cd apps/api && uv run pytest` (needs the Compose Postgres). Hooks: `uvx pre-commit install`.
 
-Design decisions are in `docs/adr/`. Licence: FSL-1.1-ALv2 (source-available), added before the first release.
+Design decisions are in `docs/adr/`. Licence: FSL-1.1-ALv2, source-available (see `LICENSE`); each release becomes Apache-2.0 two years after it is published.

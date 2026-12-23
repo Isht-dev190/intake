@@ -1,20 +1,13 @@
 # PROJECT.md — Living project file
 
-> Imported by `CLAUDE.md`. Update it in the same PR whenever a decision, schema, resource or status changes.
+> Read on demand (not loaded every session; `docs/STATUS.md` is). Update it in the same PR whenever a decision, schema, resource or status changes.
 > Legend: **[DECIDED]** confirmed by the maintainer. **[PROPOSED]** suggestion awaiting confirmation. **[OPEN]** undecided.
 > **No secrets in this file.** Names and locations only.
 
-Last updated: 2026-12-21
+Last updated: 2026-12-23
 
 ## 1. Status snapshot
-- Phase: **S0 Foundation** (no product code yet)
-- Done: 0.1 research; 0.2 going-public decisions (D1–D5); 0.3 docs rewritten for Intake; 0.4 ADRs 0001–0005 (four review rounds, 2026-12-20); ADRs 0006–0017 and decision batches 1–3 (2026-12-21; planning work, not a roadmap subsection)
-- Working mode (2026-12-21): code first; docs are status lines and short ADRs (CLAUDE.md sections 1 and 3)
-- Last done: 0.5 repo skeleton (2026-12-23): Compose Postgres 17, FastAPI health probes with tests, Next.js placeholder, schemas package, pre-commit. Local Postgres uses trust auth on 127.0.0.1, so no password is stored; 1.1 adds the per-service roles.
-- Next: 0.6 first CI, licence, GitHub repo `intake`, first push (push needs approval)
-- Progress: 5 of 46 subsections (11%). By estimated size: 13 of 179 points (7%); sizes are planning estimates (section 10).
-- Decisions: all 38 known major decisions made (batches 1–3, 2026-12-21). More will be added as they surface.
-- Blockers: none
+Current status, progress and next step: `docs/STATUS.md` (loaded every session).
 
 ## 2. Product definition
 - Working name: **intake [DECIDED 2026-12-20 as working name only]**. The PyPI name `intake` is taken by an unrelated data-catalog library, so pick the final name before S8.
@@ -146,7 +139,7 @@ D1–D38 are the major decisions known today (D26–D38 added 2026-12-21). New o
 | Docker Hub | Anonymous / logged in | 100 / 200 pulls per 6 hours | Pulls fail | Log in on CI or cache images |
 | Docker Desktop | Personal | Free for personal use, education, non-commercial open source, and small businesses (under 250 employees and under $10M revenue) | A paid subscription is required | Re-read the terms in the monthly check; $0 fallback is Docker Engine inside WSL2 (ADR 0006) |
 
-- Monthly tripwire check (usage against the table above, Ollama update, confirm the weekly dependency updates ran, teardown of unused resources). Last done: never (starts in 0.6).
+- Monthly tripwire check (usage against the table above, Ollama update, confirm the weekly dependency updates ran, teardown of unused resources). Last done: never (first check in January 2027, once Dependabot has run). Dependabot does not cover these, so bump them by hand: the SHA-pinned pre-commit hooks (`pre-commit autoupdate --freeze`), and in `ci.yml` the uv, pre-commit, zizmor and pytest versions and the gitleaks version with its SHA256.
 - Secret inventory (NAME | stored in | used by), names only: (empty)
 
 ## 8. Observability **[PROPOSED]**
@@ -258,9 +251,12 @@ Purpose is "published (test)" or "selection only (dev)". Only published rows may
 Current:
 ```
 intake/                         (local folder currently named skill-lab)
-  CLAUDE.md                     rules for AI coding assistants; imports docs/PROJECT.md
-  LICENSE                       FSL-1.1-ALv2 (added in 0.6)
-  .claude/settings.json         permission guardrails (deny secret files at any depth; allow add/commit in Bash; ask before force-add, push, repo create/edit, gh api, aws, apply/destroy, long-form commit --no-verify)
+  CLAUDE.md                     rules for AI coding assistants; imports docs/STATUS.md
+  LICENSE                       FSL-1.1-ALv2
+  .github/                      CI, CodeQL and Dependabot (ADR 0008)
+  infra/github/                 repo settings and the main ruleset as JSON, applied by apply.sh
+  docs/runbooks/                bootstrap steps for anything set outside the repo
+  .claude/settings.json         permission guardrails (deny secret files at any depth; allow add/commit in Bash; ask before force-add, push, repo create/edit, gh api, infra/github/apply.sh, aws, apply/destroy, long-form commit --no-verify)
   .claude/agents/reviewer.md    read-only reviewer subagent
   docs/PROJECT.md               this file
   docs/adr/                     architecture decision records
@@ -272,17 +268,17 @@ intake/                         (local folder currently named skill-lab)
 Product layout decided in ADR 0007 (D7): `apps/web`, `apps/api`, `packages/schemas`, `evals/`, `infra/`, a root `compose.yaml` (`name: intake`) and `.github/workflows/`. Created in 0.5 (2026-12-23), with `infra/env/*.env.example` and `.pre-commit-config.yaml`.
 
 ## 17. Going-public checklist (before the first commit for identity items, before the first push for the rest)
-- [ ] Secret scan of the working tree and full history (gitleaks)
-- [ ] Grep the staged blobs (`git grep --cached`), not just the working tree, for private wording and secrets
+- [x] Secret scan of the working tree and full history (gitleaks 8.30.0: no leaks, 2026-12-23; CI repeats it on every run)
+- [x] Grep the staged blobs (`git grep --cached`), not just the working tree, for private wording and secrets (2026-12-23: only generic rule text matched)
 - [x] Before the first commit: branch renamed to `main`; `user.name` set; `user.email` is the GitHub noreply address (2026-12-20)
 - [x] GitHub settings: "Keep my email addresses private" and "Block command line pushes that expose my email" on; two-factor authentication on (2026-12-21, reported by the maintainer)
 - [ ] Committed Tailscale ACL policy uses tags only (no login emails, no tailnet IPs)
-- [ ] A clone without `docs/private/` starts a session cleanly (missing `@import` checked)
-- [ ] Guardrail test in a fresh default-mode session, then in auto mode. Must prompt: `git push --dry-run`, `git -C <repo> push --dry-run`, `git commit --dry-run -m t && git push --dry-run` (and the PowerShell `;` form), `git commit --dry-run -m t --no-verify`, `git add -f <ignored file>` (then unstage it). Must not prompt: `git commit --dry-run -m t`
-- [ ] Pre-commit hook and CI check that fail if a staged path matches `docs/private/`, a private agent file (`.claude/agents/` other than `reviewer.md`) or `.env*` (template excepted), because combined short flags such as `git add -Af` cannot be pattern-matched (0.6)
-- [ ] `docs/private/` and the private agent files confirmed untracked
+- [x] A clone without `docs/private/` starts a session cleanly (CLAUDE.md v0.6 imports only `docs/STATUS.md`, 2026-12-23)
+- [ ] Guardrail test in a fresh default-mode session, then in auto mode. Must prompt: `git push --dry-run`, `git -C <repo> push --dry-run`, `git commit --dry-run -m t && git push --dry-run` (and the PowerShell `;` form), `git commit --dry-run -m t --no-verify`, `git add -f <ignored file>` (then unstage it), `bash infra/github/apply.sh x/y`. Must not prompt: `git commit --dry-run -m t`
+- [x] Pre-commit hook and CI check that fail if a staged path matches `docs/private/`, a private agent file (`.claude/agents/` other than `reviewer.md`) or `.env*` (template excepted), because combined short flags such as `git add -Af` cannot be pattern-matched (0.6)
+- [x] `docs/private/` and the private agent files confirmed untracked (2026-12-23)
 - [ ] README, ADRs, research notes and commit messages contain no private strategy
-- [ ] `LICENSE` (FSL-1.1-ALv2) added; public wording says "source-available", not "open source"
+- [x] `LICENSE` (FSL-1.1-ALv2) added; public wording says "source-available", not "open source"
 - [ ] Results registry matches published claims
 - [ ] Demo links do not expose internal URLs or credentials
 - [ ] Before accepting outside contributions: a CLA so the licence can still change later (ADR 0005)

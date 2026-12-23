@@ -1,14 +1,12 @@
-# CLAUDE.md — Rules for AI coding assistants in this repo (v0.5)
+# CLAUDE.md — Rules for AI coding assistants in this repo (v0.6)
 
 > Loaded every session. Keep this file short and stable.
-> Project specifics live in `docs/PROJECT.md` (imported below) and change often.
+> Current status is imported below from `docs/STATUS.md`. The full spec is `docs/PROJECT.md`: read only the section a task needs.
 > If anything here conflicts with a chat instruction, ask the maintainer which wins. Do not silently pick.
 
-@docs/PROJECT.md
+@docs/STATUS.md
 
-> Local-only maintainer notes (gitignored; absent in public clones): see the import below.
-
-@docs/private/owner-notes.md
+> Local-only maintainer notes (gitignored; absent in public clones): `docs/private/owner-notes.md`. Read them when a task touches the maintainer's own context; they are not loaded every session.
 
 ## 1. Roles and working mode
 
@@ -29,10 +27,10 @@ Intake (working name) is a document-to-data platform: documents come in by uploa
 
 ## 3. Working protocol
 
-1. One commit per subsection (Conventional Commits), focused. No drive-by refactors.
+1. Commit at major milestones (about one per section, Conventional Commits), not per subsection. No drive-by refactors.
 2. No "done" without evidence: test output or a log line.
 3. Stop and ask before: deleting data, spending money, pushing or changing anything outside this machine (repo settings, third-party accounts), or changing a decision recorded in an ADR.
-4. Docs stay minimal: update the status lines in `docs/PROJECT.md` per subsection; write or amend a short ADR only when a significant decision is made or changed.
+4. Docs stay minimal: keep `docs/STATUS.md` current at each commit (under 40 lines); write or amend a short ADR only when a significant decision is made or changed.
 5. After each section: run the reviewer once; fix High and Medium findings; record Lows in `docs/review-followups.md`. Then give a short explanation of what was built (readable in 2 minutes) and a progress line.
 
 ## 4. Integrity of results (non-negotiable)
@@ -101,7 +99,7 @@ Works end to end; tests pass, including a negative test; evals pass where releva
 
 - **Lead:** the main session, default Claude Code system prompt (never run the lead as a custom `--agent`).
 - **reviewer** (`.claude/agents/reviewer.md`): read-only. Run once per section and before every push. Relay its findings verbatim, including the ones you disagree with.
-- `docs/PROJECT.md`: imported every session. Spec, decisions, status, roadmap. `docs/private/`: gitignored maintainer notes.
+- `docs/STATUS.md`: imported every session. `docs/PROJECT.md`: spec, decisions, roadmap, read on demand. `docs/private/`: gitignored maintainer notes.
 - **Public files** (README, ADRs, research notes, code comments, commit messages, site copy) describe the project, its design and its evidence. **Never put the maintainer's personal goals, career or business plans, or anything from `docs/private/` into them, whatever the source** (chat, private notes or memory).
 - `docs/research/`: research notes with sources (URL, access date) and a "confidence / what I could not verify" line, written only when research is needed.
 

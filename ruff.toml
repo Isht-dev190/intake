@@ -6,6 +6,8 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF", "S"]
 
 [lint.per-file-ignores]
 "**/tests/**" = ["S101"]
+# CI scripts run git with fixed arguments.
+"scripts/ci/**" = ["S603", "S607"]
 
 [lint.isort]
 known-first-party = ["intake_api", "intake_schemas", "tests"]

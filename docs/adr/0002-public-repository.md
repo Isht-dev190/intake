@@ -16,7 +16,7 @@ Status: accepted (2026-12-19)
 5. Private with a self-hosted runner. Unlimited minutes, but the machine must be on, and self-hosted runners are risky.
 
 ## Decision
-Option 3. Sub-decision: `CLAUDE.md` stays public but impersonal. Personal notes and private agent files move to `docs/private/` and gitignored files, and `CLAUDE.md` imports them locally.
+Option 3. Sub-decision: `CLAUDE.md` stays public but impersonal. Personal notes and private agent files move to `docs/private/` and gitignored files, and `CLAUDE.md` imports them locally. Amended 2026-12-23 (CLAUDE.md v0.6): `CLAUDE.md` only points to the private notes, so nothing is imported from `docs/private/`.
 
 ## Consequences
 - Easier: unlimited standard CI, free secret scanning with push protection, and branch protection with required checks.

@@ -1,6 +1,6 @@
 # Review follow-ups
 
-Findings from the review of ADRs 0006–0017 (2026-12-21) that can only be settled when their mechanism is built.
+Findings that can only be settled when their mechanism is built (review of ADRs 0006–0017, 2026-12-21; 0.6, 2026-12-23).
 Each row is closed in the section named, with a test or a probe, and then deleted from this file.
 
 | # | Section | Finding | Where | What closes it |
@@ -15,3 +15,6 @@ Each row is closed in the section named, with a test or a probe, and then delete
 | 8 | 1.4 | SysV IPC objects (shared memory, semaphores, message queues) outlive the child that made them and are not files. Clear them between children | ADR 0010 | Add `ipcs` (or `/proc/sysvipc/*`) to the leftover-state test; probe `--ipc=none` |
 | 9 | 1.4 | Unverified Docker behaviour: a writable `/dev/shm` by default; what `ipc: none` mounts; same-user tracing under the default seccomp profile on Docker Desktop's kernel | ADR 0010 | `docker run --read-only --ipc=none` probes |
 | 10 | 3.3 | "Tokens per doc" and "Cost per doc" carry no spread in the registry; tokens vary across repeats, especially with thinking on | PROJECT.md §12 | Add spread columns before the first registry row |
+| 11 | 1.2 | CI and Compose pull `postgres:17` by tag (zizmor pedantic `unpinned-images`). Pin by digest in both and add the `docker-compose` Dependabot ecosystem when the next images land, ignoring Postgres major versions | ADR 0008 | `zizmor --persona=pedantic .github/` reports no `unpinned-images` |
+| 12 | 1.1 | CI and local Postgres connect as the superuser `intake`, and superusers bypass RLS, so RLS tests run that way would pass trivially. The RLS tests must connect as the per-service roles (non-superuser, no `BYPASSRLS`) | ADR 0017, ADR 0008 | A test asserts `current_user` is not a superuser before the RLS assertions |
+| 13 | 3.4 | `pnpm audit` fails on high and above, while `uv audit` fails on any advisory. Align the thresholds once real advisories show which is too noisy | ADR 0008 | One threshold recorded in ADR 0008 |

@@ -1,0 +1,80 @@
+"""CI path filter (ADR 0008): decide which jobs a pull request needs.
+
+Git does the path matching (no parsing of `--name-only` output), renames count on both sides,
+and any git error makes every job run, so the filter fails closed.
+"""
+
+import os
+import secrets
+import subprocess
+import sys
+
+FILTERS: dict[str, list[str]] = {
+    "backend": ["apps/api", "packages/schemas", "ruff.toml", ".github/workflows/ci.yml"],
+    "frontend": ["apps/web", ".github/workflows/ci.yml"],
+    "ci": [".github", "scripts/ci"],
+}
+
+
+class DiffError(RuntimeError):
+    pass
+
+
+def _changed(base: str, head: str, paths: list[str]) -> bool:
+    # --quiet exits 0 for no change, 1 for a change, anything else for an error.
+    # --no-renames so a file moved out of a folder still counts as a change to that folder.
+    result = subprocess.run(
+        ["git", "diff", "--quiet", "--no-renames", base, head, "--", *paths], check=False
+    )
+    if result.returncode not in (0, 1):
+        raise DiffError(f"git diff exited {result.returncode}")
+    return result.returncode == 1
+
+
+def _changed_files(base: str, head: str) -> list[str]:
+    result = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base, head],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if result.returncode != 0:
+        raise DiffError(result.stderr.strip() or f"git diff exited {result.returncode}")
+    return result.stdout.splitlines()
+
+
+def decide(event: str, base: str = "HEAD^1", head: str = "HEAD") -> dict[str, bool]:
+    """On a PR, HEAD is the merge commit and its first parent is the base it merges into."""
+    if event != "pull_request":
+        print(f"Full run on {event or 'an unknown event'}.")
+        return dict.fromkeys(FILTERS, True)
+    try:
+        files = _changed_files(base, head)
+        outputs = {job: _changed(base, head, paths) for job, paths in FILTERS.items()}
+    except (OSError, DiffError) as exc:
+        print(f"::warning::Could not diff against the base commit ({exc}); running every job.")
+        return dict.fromkeys(FILTERS, True)
+    # File names are PR-controlled: stop workflow-command parsing while they are printed.
+    token = secrets.token_hex(16)
+    print(f"Changed files ({len(files)}):")
+    print(f"::stop-commands::{token}")
+    for name in files:
+        print(f"  {name}")
+    print(f"::{token}::")
+    return outputs
+
+
+def main() -> int:
+    outputs = decide(os.environ.get("GITHUB_EVENT_NAME", ""))
+    lines = [f"{job}={str(run).lower()}" for job, run in outputs.items()]
+    print("\n".join(lines))
+    output_path = os.environ.get("GITHUB_OUTPUT")
+    if output_path:
+        with open(output_path, "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
