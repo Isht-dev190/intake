@@ -26,7 +26,7 @@ from intake_api.providers import (
 from intake_api.queue import JobInfo, PermanentError
 from intake_api.stages import Outcome, StageRunner
 from intake_schemas.receipt import SCHEMA_VERSION
-from tests.conftest import TENANT_A, SessionsFor
+from tests.conftest import TENANT_A, ClientFor, SessionsFor, api_settings
 from tests.test_parse import (  # noqa: F401 (fixtures)
     FakeParser,
     NewUpload,
@@ -352,14 +352,116 @@ def test_the_prompt_hash_names_the_configuration_not_the_document() -> None:
     assert build_prompt("text", "a") != build_prompt("text", "b")
 
 
-async def test_a_document_with_no_parse_output_goes_dead(
+async def test_extract_refuses_a_document_that_is_not_at_parsed(
     new_upload: NewUpload,  # noqa: F811
     extract_for: ExtractRunner,
-    admin_sql: psycopg.Connection,
 ) -> None:
-    """Negative: extract never runs on a document that wasn't parsed (wrong position)."""
+    """Negative: a `received` document is the wrong position; the runner refuses before any
+    model call."""
     doc_id, _ = await new_upload()
     runner, fake = extract_for(GOOD)
     with pytest.raises(PermanentError):
         await _run(runner, doc_id)
     assert fake.requests == []
+
+
+async def test_a_parsed_document_without_parsed_text_goes_dead(
+    parsed: Parsed, extract_for: ExtractRunner, admin_sql: psycopg.Connection
+) -> None:
+    doc_id = await parsed()
+    admin_sql.execute(
+        "DELETE FROM artefacts WHERE document_id = %s AND kind = 'parsed_text'", (doc_id,)
+    )
+    runner, fake = extract_for(GOOD)
+    with pytest.raises(PermanentError, match="no parse output"):
+        await _run(runner, doc_id)
+    assert fake.requests == []
+    assert _doc(admin_sql, doc_id) == ("parsed", "dead", "extract", 1)
+
+
+async def test_re_extract_reads_the_parse_written_at_the_earlier_generation(
+    parsed: Parsed,
+    extract_for: ExtractRunner,
+    client_for: ClientFor,
+    admin_sql: psycopg.Connection,
+) -> None:
+    """Review 1.5, H1: reprocess from `parsed` raises the generation to 2, while the parse
+    output stays at 1; extract must read it (ADR 0012, follow-up 5), images included."""
+    doc_id = await parsed()
+    async with client_for(api_settings()) as client:
+        response = await client.post(
+            f"/documents/{doc_id}/reprocess", json={"from_position": "parsed", "generation": 1}
+        )
+        assert response.status_code == 200, response.text
+    runner, fake = extract_for(GOOD, mode="hybrid")
+    assert await runner.run(JobInfo(None, 1), TENANT_A, doc_id, 2) is Outcome.SUCCEEDED
+    assert _doc(admin_sql, doc_id) == ("extracted", "ok", None, 2)
+    assert fake.requests[0].images == (_png(1), _png(2))
+    assert _reply()["text"] in fake.requests[0].prompt
+    [row] = _extractions(admin_sql, doc_id)
+    assert row["generation"] == 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "{}",
+        json.dumps({"total": "4.50"}),
+        json.dumps({**RECEIPT, "line_items": [{"name": "FLAT WHITE"}]}),
+    ],
+)
+async def test_a_reply_that_leaves_out_required_keys_is_invalid(
+    reply: str, parsed: Parsed, extract_for: ExtractRunner, admin_sql: psycopg.Connection
+) -> None:
+    """Review 1.5, L3: the model must state every key, null included."""
+    doc_id = await parsed()
+    runner, fake = extract_for(reply, GOOD)
+    assert await _run(runner, doc_id) is Outcome.SUCCEEDED
+    rows = _extractions(admin_sql, doc_id)
+    assert [r["outcome"] for r in rows] == ["invalid", "valid"]
+    assert "missing" in fake.requests[1].prompt
+
+
+async def test_an_invented_key_is_not_named_in_the_repair_or_logs(
+    parsed: Parsed, extract_for: ExtractRunner, caplog: pytest.LogCaptureFixture
+) -> None:
+    doc_id = await parsed()
+    runner, fake = extract_for(json.dumps({**RECEIPT, "CORNER CAFE PTY": "x"}), GOOD)
+    assert await _run(runner, doc_id) is Outcome.SUCCEEDED
+    assert "CORNER CAFE PTY" not in caplog.text
+    errors = fake.requests[1].prompt.split("<validation_errors>")[1]
+    assert "CORNER CAFE PTY" not in errors and "unknown key" in errors
+
+
+async def test_a_call_cut_off_by_the_stage_timeout_is_still_recorded(
+    parsed: Parsed, extract_for: ExtractRunner, admin_sql: psycopg.Connection
+) -> None:
+    """Review 1.5, M2: cancellation is not an Exception, but the call was made."""
+    import asyncio
+
+    doc_id = await parsed()
+    runner, fake = extract_for(GOOD)
+
+    async def hang(request: Any) -> Any:
+        await asyncio.sleep(60)
+
+    fake.complete = hang  # type: ignore[method-assign]
+    runner = StageRunner("extract", runner.work, runner.sessions, NO_WAIT, timeout_s=0.5)
+    with pytest.raises(BaseException):  # noqa: B017 (the runner's own timeout error)
+        await _run(runner, doc_id)
+    [row] = _extractions(admin_sql, doc_id)
+    assert (row["outcome"], row["error_class"]) == ("error", "Cancelled")
+
+
+async def test_provenance_records_the_output_allowance_and_stop_reason(
+    parsed: Parsed, extract_for: ExtractRunner, admin_sql: psycopg.Connection
+) -> None:
+    doc_id = await parsed()
+    runner, _ = extract_for(GOOD)
+    await _run(runner, doc_id)
+    [row] = _extractions(admin_sql, doc_id)
+    assert (row["max_output_tokens"], row["finish_reason"], row["input_truncated"]) == (
+        1024,
+        "stop",
+        False,
+    )

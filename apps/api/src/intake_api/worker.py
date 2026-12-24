@@ -56,6 +56,10 @@ async def stage_work(
         providers = load_providers(provider_settings)
         if not providers:
             raise SystemExit("no model provider configured (INTAKE_OLLAMA_URL or a Gemini key)")
+        names = {p.config.name for p in providers}
+        if settings.extract_provider is not None and settings.extract_provider not in names:
+            # A typo would otherwise send every document dead (review 1.5, L7).
+            raise SystemExit(f"INTAKE_EXTRACT_PROVIDER names no configured provider: {names}")
         async with open_s3(settings) as store:
             yield ExtractStage(
                 store,

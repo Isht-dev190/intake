@@ -10,6 +10,7 @@ image-first and hybrid modes) to a validated receipt, through the provider route
 - No database transaction is open during a model call (ADR 0009, ADR 0015).
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -26,6 +27,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api.blobstore import ARTEFACTS, BlobStore, sha256_hex
 from intake_api.providers import (
+    MAX_REPAIR_ERROR_CHARS,
+    MAX_REPAIR_QUOTE_CHARS,
+    REPAIR_TEMPLATE,
     Completion,
     ModelRequest,
     Provider,
@@ -37,9 +41,9 @@ from intake_api.providers import (
 )
 from intake_api.queue import PermanentError
 from intake_api.schema import artefacts, extraction_runs
-from intake_api.stages import StageJob, StageResult
+from intake_api.stages import StageJob, StageResult, current_artefact
 from intake_api.tenancy import tenant_session
-from intake_schemas.receipt import SCHEMA_VERSION, Receipt, receipt_json_schema
+from intake_schemas.receipt import SCHEMA_VERSION, LineItem, Receipt, receipt_json_schema
 
 log = logging.getLogger(__name__)
 
@@ -74,9 +78,11 @@ HYBRID_INPUT: Final = (
 )
 
 
-# Delimiter breakout: any `<document>` or `</document>` in the text, in any case or spacing, gets
-# a backslash, so the document can neither close its own block nor open a new one. Part of the
-# prompt hash: change the rule, change this version.
+# Delimiter breakout: `<document>` and `</document>` in the text, in any case or spacing, get a
+# backslash, so the plain tags can't close the block or open a new one. Best effort only: it
+# misses attributes and Unicode lookalikes, and delimiters are not a security boundary. The
+# real check is downstream: a value is trusted only if it is found in the parsed text (D36).
+# Part of the prompt hash: change the rule, change this version.
 _TAG = re.compile(r"<(\s*/?\s*)(document)(\s*)>", re.IGNORECASE)
 DEFUSE_VERSION: Final = "tag-backslash-v1"
 
@@ -90,10 +96,23 @@ def _schema_json() -> str:
 
 
 def prompt_hash(mode: InputMode) -> str:
-    """Identifies the configuration, not the document: template, inputs layout, schema, mode."""
+    """Identifies the configuration, not the document: the prompt and repair templates, inputs
+    layout, schema, mode, the defusing rule and every truncation limit. A first call and its
+    repair share it; `repair_attempts` tells them apart (review 1.5, M4)."""
     layout = {"text": TEXT_INPUT, "image": IMAGE_INPUT, "hybrid": HYBRID_INPUT}[mode]
+    limits = f"text={MAX_TEXT_CHARS};pages={MAX_PAGE_IMAGES}"
+    limits += f";repair_quote={MAX_REPAIR_QUOTE_CHARS};repair_errors={MAX_REPAIR_ERROR_CHARS}"
     material = "\x1f".join(
-        [PROMPT_TEMPLATE, layout, _schema_json(), SCHEMA_VERSION, mode, DEFUSE_VERSION]
+        [
+            PROMPT_TEMPLATE,
+            layout,
+            REPAIR_TEMPLATE,
+            _schema_json(),
+            SCHEMA_VERSION,
+            mode,
+            DEFUSE_VERSION,
+            limits,
+        ]
     )
     return hashlib.sha256(material.encode()).hexdigest()
 
@@ -113,6 +132,7 @@ class _Inputs:
     text: str
     text_artefact_id: UUID | None
     images: tuple[bytes, ...]
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -175,9 +195,16 @@ class ExtractStage:
             "model_requested": cfg.model,
             "repair_attempts": repair,
             "parse_artefact_id": inputs.text_artefact_id,
+            "max_output_tokens": cfg.max_output_tokens,
+            "input_truncated": inputs.truncated,
         }
         try:
             completion = await provider.complete(request)
+        except asyncio.CancelledError:
+            # The stage timeout (or shutdown) cut the call off: still a call made, and on a
+            # priced provider possibly a billed one, so it is recorded (review 1.5, M2).
+            await self._record(job, record | {"outcome": "error", "error_class": "Cancelled"})
+            raise
         except Exception as exc:
             # The class name only: provider messages are kept out of the database and logs.
             outcome = "refused" if isinstance(exc, ProviderRefusedError) else "error"
@@ -205,19 +232,26 @@ class ExtractStage:
     async def _inputs(self, job: StageJob) -> _Inputs:
         doc = job.document
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
-            text_row = await _newest(session, doc.id, doc.generation, "parsed_text")
+            # The newest parse, whatever its generation: a re-extract at g+1 reads the parse
+            # written at g (ADR 0012, follow-up 5; review 1.5, H1). Page images come from the
+            # same parse as the text.
+            text_row = await current_artefact(session, doc.id, "parsed_text")
             image_rows = (
-                await _pages(session, doc.id, doc.generation)
-                if self.mode in ("image", "hybrid")
+                await _pages(session, doc.id, text_row["generation"])
+                if text_row is not None and self.mode in ("image", "hybrid")
                 else []
             )
         if text_row is None:
             raise PermanentError("no parse output to extract from")
-        text = (await self._read(text_row)).decode("utf-8")
+        try:
+            text = (await self._read(text_row)).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise PermanentError("parsed text is not UTF-8") from exc
         images = tuple([await self._read(row) for row in image_rows[:MAX_PAGE_IMAGES]])
         if self.mode != "text" and not images:
             raise PermanentError(f"{self.mode} mode needs page images; the parse stored none")
-        return _Inputs(text, text_row["id"], images)
+        truncated = len(text) > MAX_TEXT_CHARS or len(image_rows) > MAX_PAGE_IMAGES
+        return _Inputs(text, text_row["id"], images, truncated)
 
     async def _read(self, row: dict[str, Any]) -> bytes:
         data = await self.store.get(ARTEFACTS, row["object_key"])
@@ -244,14 +278,39 @@ class ExtractStage:
             )
 
 
+def _missing_keys(data: dict[str, Any]) -> list[str]:
+    """Keys the schema requires but the reply left out. The Python model defaults them (so
+    partial ground truth validates); a model reply must state every key, null included
+    (review 1.5, L3), or an empty reply would pass as a valid extraction."""
+    schema = receipt_json_schema()
+    missing = [k for k in schema["required"] if k not in data]
+    item_required = schema["properties"]["line_items"]["items"]["required"]
+    items = data.get("line_items")
+    if isinstance(items, list):
+        for i, item in enumerate(items):
+            if isinstance(item, dict):
+                missing += [f"line_items.{i}.{k}" for k in item_required if k not in item]
+    return missing
+
+
+def _location(loc: tuple[int | str, ...]) -> str:
+    """A field path with any key the schema doesn't know replaced: a key the model invented can
+    be document text, which stays out of logs (review 1.5, L4)."""
+    known = set(Receipt.model_fields) | set(LineItem.model_fields)
+    return ".".join(str(p) if isinstance(p, int) or p in known else "<unknown key>" for p in loc)
+
+
 def _validate(completion: Completion) -> tuple[Receipt | None, str]:
     if completion.data is None:
         return None, "output is not a JSON object"
+    missing = _missing_keys(completion.data)
+    if missing:
+        return None, "; ".join(f"{path}: missing" for path in missing[:20])
     try:
         return Receipt.model_validate(completion.data), ""
     except ValidationError as exc:
         # Field locations and error types only: never echo the model's values into logs.
-        summary = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['type']}" for e in exc.errors())
+        summary = "; ".join(f"{_location(e['loc'])}: {e['type']}" for e in exc.errors())
         return None, summary or "schema validation failed"
 
 
@@ -263,35 +322,18 @@ def _provenance(c: Completion) -> dict[str, Any]:
         "output_tokens": c.output_tokens,
         "latency_ms": c.latency_ms,
         "cost_usd": c.cost_usd,
+        "finish_reason": c.finish_reason[:40] if c.finish_reason else None,
     }
 
 
 def _estimate_usd(cfg: ProviderConfig, request: ModelRequest) -> Decimal:
-    """An upper-bound estimate for the spend guard, not a recorded cost: about 4 characters per
-    input token plus the full output allowance."""
-    input_k = Decimal(len(request.prompt)) / 4 / 1000
+    """A rough estimate for the spend guard, not a recorded cost and not a bound: about 4
+    characters per input token, 1000 tokens per image (a first value), the full output
+    allowance, then doubled for margin. The caps are only as good as the configured prices."""
+    input_k = (Decimal(len(request.prompt)) / 4 + 1000 * len(request.images)) / 1000
     output_k = Decimal(cfg.max_output_tokens) / 1000
     estimate: Decimal = input_k * cfg.cost_per_1k_input_usd + output_k * cfg.cost_per_1k_output_usd
-    return estimate
-
-
-async def _newest(
-    session: AsyncSession, document_id: UUID, generation: int, kind: str
-) -> dict[str, Any] | None:
-    """This generation's artefact of `kind`: a reprocess never reads an older parse."""
-    row = (
-        await session.execute(
-            select(artefacts)
-            .where(
-                artefacts.c.document_id == document_id,
-                artefacts.c.generation == generation,
-                artefacts.c.kind == kind,
-            )
-            .order_by(artefacts.c.created_at.desc())
-            .limit(1)
-        )
-    ).one_or_none()
-    return dict(row._mapping) if row is not None else None
+    return 2 * estimate
 
 
 async def _pages(session: AsyncSession, document_id: UUID, generation: int) -> list[dict[str, Any]]:

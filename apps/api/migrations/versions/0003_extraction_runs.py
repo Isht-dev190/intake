@@ -55,6 +55,11 @@ def upgrade() -> None:
           schema_version text NOT NULL,
           pipeline_version text NOT NULL,
           parse_artefact_id uuid REFERENCES artefacts (id),
+          -- The output allowance asked for, the provider's stop reason (a cut at max tokens
+          -- reads differently from a bad answer), and whether the inputs were cut to fit.
+          max_output_tokens integer CHECK (max_output_tokens > 0),
+          finish_reason text,
+          input_truncated boolean NOT NULL DEFAULT false,
           -- The validated output (a receipt), or NULL when the call or validation failed.
           output jsonb,
           outcome text NOT NULL CHECK (outcome IN ('valid', 'invalid', 'error', 'refused')),
