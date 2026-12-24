@@ -18,6 +18,7 @@ FILTERS: dict[str, list[str]] = {
         ".github/workflows/ci.yml",
     ],
     "frontend": ["apps/web", ".github/workflows/ci.yml"],
+    "parser": ["apps/parser", ".dockerignore", ".github/workflows/ci.yml"],
     "ci": [".github", "scripts/ci"],
 }
 

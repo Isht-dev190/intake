@@ -23,6 +23,7 @@ jobs:
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
+      parser: ${{ steps.filter.outputs.parser }}
       ci: ${{ steps.filter.outputs.ci }}
     steps:
       # A PR checkout is the merge commit; its first parent is the base it merges into.
@@ -183,6 +184,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # The untrusted parser (ADR 0010): its tests run inside its own image, with the restrictions
+  # compose.yaml gives it, and networking off (which also proves the models are in the image).
+  parser:
+    needs: changes
+    if: needs.changes.outputs.parser == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -f apps/parser/Dockerfile --target test -t intake-parser:test .
+      - run: >-
+          docker run --rm --network none --read-only
+          --tmpfs /tmp:size=512m,mode=1777 --ipc none --cap-drop ALL
+          --security-opt no-new-privileges:true --pids-limit 128 --memory 3g --cpus 2 --init
+          intake-parser:test -q -rA
+
   ci-scripts:
     needs: changes
     if: needs.changes.outputs.ci == 'true'
@@ -218,7 +239,7 @@ jobs:
   # The only required check; the rules are in scripts/ci/gate.py.
   all-checks:
     if: always()
-    needs: [changes, backend, frontend, pre-commit, gitleaks, zizmor, ci-scripts, dependency-review]
+    needs: [changes, backend, frontend, parser, pre-commit, gitleaks, zizmor, ci-scripts, dependency-review]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:

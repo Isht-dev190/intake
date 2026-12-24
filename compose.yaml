@@ -1,5 +1,4 @@
 # Local development (ADR 0006). `docker compose up -d` starts the always-on services.
-# The parse services (1.4) join this file in S1.
 # Images are pinned by digest; Dependabot's docker-compose ecosystem proposes updates.
 name: intake
 
@@ -99,6 +98,75 @@ services:
       timeout: 3s
       retries: 24
     restart: unless-stopped
+
+  # The untrusted parser (ADR 0010): on the internal `parse` network only, so it can reach
+  # nothing and only the driver can reach it. No env file, no mounts but a tmpfs /tmp, no IPC
+  # namespace sharing and no /dev/shm. `init` reaps orphans; the supervisor kills them.
+  parser:
+    build:
+      context: .
+      dockerfile: apps/parser/Dockerfile
+      target: runtime
+    image: intake-parser:dev
+    networks: [parse]
+    init: true
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    ipc: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 3g
+    cpus: 2
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # The trusted parse driver: the parse stage's worker, on both networks, holding only the
+  # `parse_driver` database role and object-store keys (ADR 0010, ADR 0013, ADR 0017).
+  # It listens on no port.
+  parse-driver:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: intake-api:dev
+    command: ["intake-worker", "parse"]
+    networks: [default, parse]
+    environment:
+      INTAKE_DATABASE_URL: postgresql+psycopg://parse_driver@db:5432/intake
+      INTAKE_S3_ENDPOINT_URL: http://objects:8333
+      INTAKE_PARSER_URL: http://parser:8080
+      INTAKE_CREDENTIALS_DIR: /run/intake/credentials
+    volumes:
+      - type: bind
+        source: ./infra/local/credentials/parse_driver
+        target: /run/intake/credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+      parser:
+        condition: service_started
+    restart: unless-stopped
+
+networks:
+  # Internal: no route out, and no published ports. Exactly two members: parser, parse-driver.
+  parse:
+    internal: true
 
 volumes:
   db-data:

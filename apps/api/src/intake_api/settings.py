@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     s3_secret_access_key: SecretStr | None = None
     s3_timeout_s: float = Field(default=5.0, gt=0, le=60)
 
+    # The untrusted parser, reached only by the parse driver over the internal network (ADR 0010).
+    parser_url: str = "http://127.0.0.1:8080"
+    parser_timeout_s: float = Field(default=150.0, gt=0, le=900)
+
     upload_max_bytes: int = Field(default=20 * 1024 * 1024, gt=0, le=100 * 1024 * 1024)
 
     # Until API keys land (S5.4), every request acts for this one tenant. Allowed only while the

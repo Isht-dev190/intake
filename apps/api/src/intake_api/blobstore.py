@@ -9,15 +9,18 @@ import logging
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Final, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 from uuid import UUID
 
 from aiobotocore.config import AioConfig
 from aiobotocore.session import get_session
 from botocore.exceptions import BotoCoreError, ClientError
-from types_aiobotocore_s3 import S3Client
 
 from intake_api.settings import Settings
+
+if TYPE_CHECKING:
+    # Type stubs only, a dev dependency: never imported at run time.
+    from types_aiobotocore_s3 import S3Client
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +93,7 @@ def _translate(exc: Exception, bucket: str, op: str) -> BlobStoreError:
 
 
 class S3BlobStore:
-    def __init__(self, client: S3Client) -> None:
+    def __init__(self, client: "S3Client") -> None:
         self._client = client
 
     async def put(self, bucket: str, key: str, data: bytes, content_type: str) -> None:

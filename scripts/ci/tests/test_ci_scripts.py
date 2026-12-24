@@ -31,7 +31,12 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_docs_only_change_skips_every_filtered_job(repo: Path) -> None:
     (repo / "docs/notes.md").write_text("changed\n", encoding="utf-8")
     _commit(repo, "docs")
-    assert changes.decide("pull_request") == {"backend": False, "frontend": False, "ci": False}
+    assert changes.decide("pull_request") == {
+        "backend": False,
+        "frontend": False,
+        "parser": False,
+        "ci": False,
+    }
 
 
 def test_rename_out_of_an_app_counts_for_that_app(repo: Path) -> None:
@@ -72,7 +77,7 @@ def _needs(**results: str) -> dict[str, dict[str, object]]:
     needs: dict[str, dict[str, object]] = {
         "changes": {
             "result": "success",
-            "outputs": {"backend": "false", "frontend": "false", "ci": "false"},
+            "outputs": {"backend": "false", "frontend": "false", "parser": "false", "ci": "false"},
         }
     }
     for job, result in results.items():
@@ -100,7 +105,12 @@ def test_gate_fails_when_changes_failed() -> None:
 
 def test_gate_fails_when_a_needed_job_was_skipped() -> None:
     needs = _needs(backend="skipped")
-    needs["changes"]["outputs"] = {"backend": "true", "frontend": "false", "ci": "false"}
+    needs["changes"]["outputs"] = {
+        "backend": "true",
+        "frontend": "false",
+        "parser": "false",
+        "ci": "false",
+    }
     assert gate.problems(needs)
 
 

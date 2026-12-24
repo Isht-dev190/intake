@@ -7,6 +7,7 @@ dependencies = [
     "aiobotocore>=3.10.0",
     "alembic>=1.18",
     "fastapi>=0.168.4",
+    "httpx>=0.29.0",
     "intake-schemas",
     "procrastinate==3.12.0",
     "psycopg[binary]>=3.3.10",
@@ -31,7 +32,6 @@ intake-schemas = { path = "../../packages/schemas", editable = true }
 
 [dependency-groups]
 dev = [
-    "httpx>=0.29.0",
     "mypy>=2.5.0",
     "pytest>=9.2.0",
     "ruff>=0.17.8",

@@ -1,0 +1,248 @@
+"""The parse stage's driver side (ADR 0010): trusted, holds the `parse_driver` keys.
+
+It reads the upload from the object store, sends the bytes to the untrusted parser over the
+internal network, validates the response as untrusted data, and stores the results as
+immutable artefacts: the parsed text, the layout (lines with boxes, per page) and page images.
+The parser itself holds no credentials and reaches nothing but this driver's requests.
+"""
+
+import asyncio
+import base64
+import json
+import logging
+import time
+from dataclasses import dataclass
+from typing import Annotated, Final
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from intake_api.blobstore import (
+    ARTEFACTS,
+    UPLOADS,
+    BlobAccessDeniedError,
+    BlobCorruptError,
+    BlobNotFoundError,
+    BlobStore,
+    blob_key,
+    sha256_hex,
+)
+from intake_api.queue import PermanentError
+from intake_api.stages import NewArtefact, StageJob, StageResult
+
+log = logging.getLogger(__name__)
+
+# Bounds on what the parser may send back: its output is untrusted (ADR 0010).
+MAX_RESPONSE_BYTES: Final = 64 * 1024 * 1024
+MAX_PAGES: Final = 50
+MAX_LINES_PER_PAGE: Final = 5000
+MAX_TEXT_CHARS: Final = 2_000_000
+MAX_IMAGE_B64_CHARS: Final = 16 * 1024 * 1024
+
+Coordinate = Annotated[float, Field(ge=-1e6, le=1e6, allow_inf_nan=False)]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Line(_Strict):
+    text: str = Field(max_length=4000)
+    # x0, y0, x1, y1 in page points, origin top-left.
+    bbox: tuple[Coordinate, Coordinate, Coordinate, Coordinate]
+    confidence: float | None = Field(default=None, ge=0, le=1)
+
+
+class Page(_Strict):
+    page: int = Field(ge=1, le=MAX_PAGES)
+    width: float = Field(gt=0, le=1e6, allow_inf_nan=False)
+    height: float = Field(gt=0, le=1e6, allow_inf_nan=False)
+    lines: list[Line] = Field(max_length=MAX_LINES_PER_PAGE)
+    image_png_b64: str | None = Field(default=None, max_length=MAX_IMAGE_B64_CHARS)
+
+
+class ParserInfo(_Strict):
+    name: str = Field(max_length=100)
+    version: str = Field(max_length=100)
+    ocr: str = Field(max_length=200)
+
+
+class ParseResponse(_Strict):
+    parser: ParserInfo
+    text: str = Field(max_length=MAX_TEXT_CHARS)
+    pages: list[Page] = Field(min_length=1, max_length=MAX_PAGES)
+
+    @field_validator("pages")
+    @classmethod
+    def _pages_numbered_in_order(cls, pages: list[Page]) -> list[Page]:
+        # Pages 1..n in order. Checked here, before anything is stored: the artefacts table
+        # would refuse duplicate page_image rows only after their objects were written.
+        if [p.page for p in pages] != list(range(1, len(pages) + 1)):
+            raise ValueError("pages must be numbered 1..n in order")
+        return pages
+
+
+@dataclass(frozen=True)
+class ParserClient:
+    """Talks to the parser supervisor. `ready_timeout_s` bounds the wait for an idle parser,
+    which does not count as an attempt; `timeout_s` bounds one parse, start to last byte.
+    `poll_s` is the first wait between readiness checks (doubling up to 5 s); `transport`
+    replaces the network in tests."""
+
+    base_url: str
+    timeout_s: float = 150.0
+    ready_timeout_s: float = 300.0
+    poll_s: float = 0.5
+    transport: httpx.AsyncBaseTransport | None = None
+
+    async def wait_ready(self, http: httpx.AsyncClient, deadline: float | None = None) -> None:
+        if deadline is None:
+            deadline = time.monotonic() + self.ready_timeout_s
+        delay = self.poll_s
+        while True:
+            try:
+                response = await http.get(f"{self.base_url}/ready", timeout=5.0)
+                if response.status_code == 200:
+                    return
+            except httpx.TransportError:
+                pass  # starting up, or recycling between documents
+            if time.monotonic() > deadline:
+                raise TimeoutError("parser not ready")
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 5.0)
+
+    async def parse(self, data: bytes, content_type: str) -> ParseResponse:
+        async with httpx.AsyncClient(follow_redirects=False, transport=self.transport) as http:
+            # One readiness deadline across every busy retry, so the wait is bounded overall.
+            deadline = time.monotonic() + self.ready_timeout_s
+            for _ in range(5):
+                await self.wait_ready(http, deadline)
+                status, body = await self._post(http, data, content_type)
+                # Busy means another driver won the race for the idle parser: wait again.
+                if status != 503:
+                    break
+            return _check(status, body)
+
+    async def _post(
+        self, http: httpx.AsyncClient, data: bytes, content_type: str
+    ) -> tuple[int, bytes]:
+        """One parse request. The body is read in chunks so an oversized reply is cut off at
+        the bound, never held in memory whole; the overall timeout also stops a slow drip
+        (httpx's own timeouts are per read)."""
+        async with (
+            asyncio.timeout(self.timeout_s),
+            http.stream(
+                "POST",
+                f"{self.base_url}/parse",
+                content=data,
+                headers={"content-type": content_type},
+                timeout=self.timeout_s,
+            ) as response,
+        ):
+            if response.status_code != 200:
+                return response.status_code, b""
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body += chunk
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise PermanentError("parser response too large")
+            return 200, bytes(body)
+
+
+def _check(status: int, body: bytes) -> ParseResponse:
+    if status in (413, 415, 422):
+        raise PermanentError(f"parser refused the document ({status})")
+    if status != 200:
+        # 5xx, 504 (parse timed out): transient; the queue retries with backoff, then dead.
+        raise RuntimeError(f"parser answered {status}")
+    try:
+        return ParseResponse.model_validate_json(body)
+    except ValidationError as exc:
+        # The same document gives the same output: retrying won't fix it.
+        raise PermanentError(
+            f"parser response failed validation: {exc.error_count()} errors"
+        ) from exc
+
+
+@dataclass(frozen=True)
+class ParseStage:
+    """The parse stage's work function for `StageRunner("parse", ...)`."""
+
+    store: BlobStore
+    parser: ParserClient
+
+    async def __call__(self, job: StageJob) -> StageResult:
+        doc = job.document
+        try:
+            data = await self.store.get(UPLOADS, doc.object_key)
+        except (BlobNotFoundError, BlobCorruptError, BlobAccessDeniedError) as exc:
+            raise PermanentError(f"upload unreadable: {type(exc).__name__}") from exc
+        if sha256_hex(data) != doc.sha256:
+            raise PermanentError("upload does not match the document's hash")
+
+        parsed = await self.parser.parse(data, doc.content_type)
+        producer = f"{parsed.parser.name}-{parsed.parser.version}"[:100]
+        metadata = {"parser": parsed.parser.model_dump(), "pages": len(parsed.pages)}
+
+        artefacts = [
+            await self._store(
+                job,
+                "parsed_text",
+                producer,
+                None,
+                parsed.text.encode(),
+                "text/plain; charset=utf-8",
+                metadata,
+            ),
+            await self._store(
+                job,
+                "layout",
+                producer,
+                None,
+                json.dumps(
+                    {"pages": [p.model_dump(exclude={"image_png_b64"}) for p in parsed.pages]},
+                    separators=(",", ":"),
+                ).encode(),
+                "application/json",
+                metadata,
+            ),
+        ]
+        for page in parsed.pages:
+            if page.image_png_b64 is None:
+                continue
+            try:
+                png = base64.b64decode(page.image_png_b64, validate=True)
+            except ValueError as exc:  # binascii.Error, or a non-ASCII character
+                raise PermanentError("page image is not base64") from exc
+            if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise PermanentError("page image is not a PNG")
+            page_meta = {"width": page.width, "height": page.height, "parser": metadata["parser"]}
+            artefacts.append(
+                await self._store(
+                    job, "page_image", producer, page.page, png, "image/png", page_meta
+                )
+            )
+        log.info(
+            "parsed: %d pages, %d chars",
+            len(parsed.pages),
+            len(parsed.text),
+            extra={"document_id": str(doc.id)},
+        )
+        return StageResult("parsed", artefacts)
+
+    async def _store(
+        self,
+        job: StageJob,
+        kind: str,
+        producer: str,
+        page: int | None,
+        data: bytes,
+        content_type: str,
+        metadata: dict[str, object],
+    ) -> NewArtefact:
+        digest = sha256_hex(data)
+        key = blob_key(job.document.tenant_id, digest)
+        # Stored before the stage's finishing transaction; an object whose row never lands is
+        # an orphan (follow-up 18), never a row without its object.
+        await self.store.put(ARTEFACTS, key, data, content_type)
+        return NewArtefact(kind, producer, key, digest, len(data), page, dict(metadata))

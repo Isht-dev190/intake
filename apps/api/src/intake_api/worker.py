@@ -5,15 +5,18 @@ import argparse
 import asyncio
 import logging
 import sys
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import procrastinate
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import maintenance, queue
+from intake_api.blobstore import open_s3
 from intake_api.db import create_engine
 from intake_api.dbadmin import libpq_dsn
-from intake_api.settings import load_settings
+from intake_api.parse import ParserClient, ParseStage
+from intake_api.settings import Settings, load_settings
 from intake_api.stages import StageRunner, StageWork
 from intake_api.tenancy import session_factory
 
@@ -28,8 +31,16 @@ STAGE_ROLES: Mapping[str, str] = {
 }
 
 
-def stage_work(stage: str) -> StageWork:
-    """The work function of each built stage. Stages join as they are built (1.4 onwards)."""
+@asynccontextmanager
+async def stage_work(stage: str, settings: Settings) -> AsyncIterator[StageWork]:
+    """The work function of each built stage, with the clients it holds open. Stages join as they
+    are built."""
+    if stage == "parse":
+        async with open_s3(settings) as store:
+            yield ParseStage(
+                store, ParserClient(settings.parser_url, timeout_s=settings.parser_timeout_s)
+            )
+        return
     raise SystemExit(f"stage {stage!r} is not built yet")
 
 
@@ -54,14 +65,15 @@ async def run(name: str, concurrency: int) -> None:
     policy = queue.RetryPolicy()
     if name == "maintenance":
         register_maintenance(app, sessions, policy)
-    else:
-        runner = StageRunner(name, stage_work(name), sessions, policy)
-        queue.register_stage(app, name, runner, policy)
-    log.info("worker starting", extra={"queue": name, "role": role})
-    try:
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(engine.dispose)
+        if name != "maintenance":
+            work = await stack.enter_async_context(stage_work(name, settings))
+            runner = StageRunner(name, work, sessions, policy)
+            # One policy for the handler's retrying/dead decision and the queue's retry (L6).
+            queue.register_stage(app, name, runner, runner.policy)
+        log.info("worker starting", extra={"queue": name, "role": role})
         await queue.run_worker(app, [name], concurrency=concurrency)
-    finally:
-        await engine.dispose()
 
 
 def main() -> None:

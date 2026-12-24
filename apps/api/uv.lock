@@ -402,6 +402,7 @@ dependencies = [
     { name = "aiobotocore" },
     { name = "alembic" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "intake-schemas" },
     { name = "procrastinate" },
     { name = "psycopg", extra = ["binary"] },
@@ -413,7 +414,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "ruff" },
@@ -425,6 +425,7 @@ requires-dist = [
     { name = "aiobotocore", specifier = ">=3.10.0" },
     { name = "alembic", specifier = ">=1.18" },
     { name = "fastapi", specifier = ">=0.168.4" },
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "intake-schemas", editable = "../../packages/schemas" },
     { name = "procrastinate", specifier = "==3.12.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.10" },
@@ -436,7 +437,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx", specifier = ">=0.29.0" },
     { name = "mypy", specifier = ">=2.5.0" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = ">=0.17.8" },

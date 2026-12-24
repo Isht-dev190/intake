@@ -1,0 +1,14 @@
+# Build contexts get only what Dockerfiles copy.
+**/.venv
+**/node_modules
+**/__pycache__
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache
+**/.next
+.git
+infra/local
+docs/private
+.env
+.env.*
+*.pdf

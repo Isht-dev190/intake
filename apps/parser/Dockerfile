@@ -1,0 +1,50 @@
+# The untrusted parser (ADR 0010). Built from the repo root: `docker compose build parser`.
+# Base images are pinned by digest; Dependabot's docker ecosystem proposes updates.
+
+FROM ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
+
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS base
+# Tesseract (Apache-2.0) for OCR, English data only. No compilers in the runtime image.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
+ && rm -rf /var/lib/apt/lists/*
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH=/opt/venv/bin:$PATH \
+    # The parser has no network at run time: every model is baked in below.
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    INTAKE_PARSER_MODELS=/opt/models \
+    OMP_NUM_THREADS=2
+
+FROM base AS build
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+WORKDIR /src
+COPY apps/parser/pyproject.toml apps/parser/uv.lock apps/parser/.python-version ./
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
+COPY apps/parser/src ./src
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-editable
+# Models: fetched once, at build time, from their published sources.
+RUN HF_HUB_OFFLINE=0 TRANSFORMERS_OFFLINE=0 python -m intake_parser.models /opt/models
+
+FROM base AS runtime
+COPY --from=build /opt/venv /opt/venv
+COPY --from=build /opt/models /opt/models
+# A fixed non-root user; nothing in the image is writable by it.
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin parser
+USER 10001:10001
+WORKDIR /tmp
+EXPOSE 8080
+ENTRYPOINT ["python", "-m", "intake_parser.supervisor"]
+
+# Test image: the runtime plus pytest and the tests, run with the same restrictions in CI.
+FROM runtime AS test
+USER root
+COPY --from=uv /uv /usr/local/bin/uv
+COPY apps/parser/pyproject.toml apps/parser/uv.lock /src/
+RUN cd /src && UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --inexact --only-group dev --no-install-project \
+ && rm /usr/local/bin/uv
+COPY apps/parser/tests /opt/tests
+USER 10001:10001
+ENTRYPOINT ["python", "-m", "pytest", "-p", "no:cacheprovider", "/opt/tests"]

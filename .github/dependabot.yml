@@ -14,6 +14,25 @@ updates:
         # Procrastinate is pinned exactly and updated alone: its releases can ship migrations (ADR 0011).
         exclude-patterns: [procrastinate]
 
+  - package-ecosystem: uv
+    directory: /apps/parser
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    groups:
+      parser:
+        update-types: [minor, patch]
+
+  # Base images of apps/api and apps/parser, pinned by digest.
+  - package-ecosystem: docker
+    directories: [/apps/api, /apps/parser]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
   - package-ecosystem: npm
     directory: /apps/web
     schedule:

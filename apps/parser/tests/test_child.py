@@ -1,0 +1,55 @@
+"""The real parser child (Docling with Tesseract) on documents the test draws itself, run in the
+parser image with networking off: this proves every model it needs is baked in (ADR 0010).
+The fixture text is synthetic; no number here is a result."""
+
+import io
+import json
+import time
+
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from intake_parser import supervisor as sup
+
+LINES = ["CORNER CAFE", "FLAT WHITE    4.50", "CROISSANT     3.20", "TOTAL         7.70"]
+
+
+def receipt(fmt: str) -> bytes:
+    image = Image.new("RGB", (800, 600), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=40)
+    for n, line in enumerate(LINES):
+        draw.text((60, 60 + n * 110), line, fill="black", font=font)
+    out = io.BytesIO()
+    image.save(out, format=fmt)
+    return out.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def clean() -> None:
+    sup.clean_slate()
+
+
+@pytest.mark.parametrize(
+    ("fmt", "content_type"), [("PNG", "image/png"), ("PDF", "application/pdf")]
+)
+def test_parses_a_drawn_receipt_offline(fmt: str, content_type: str) -> None:
+    started = time.monotonic()
+    status, payload = sup.Supervisor().parse(content_type, receipt(fmt))
+    elapsed = time.monotonic() - started
+    assert status == 200, payload[:500]
+    result = json.loads(payload)
+    text = result["text"].upper()
+    # This checks that the pipeline runs, not how well it reads: OCR accuracy is measured in
+    # Eval 0. (On the first run, 2026-12-24, Tesseract read the drawn "7.70" as "7./0".)
+    for word in ("CORNER", "CROISSANT", "TOTAL"):
+        assert word in text, result["text"]
+    (page,) = result["pages"]
+    assert page["page"] == 1 and page["width"] > 0 and page["image_png_b64"]
+    assert any("TOTAL" in line["text"].upper() for line in page["lines"])
+    print(f"{content_type}: {elapsed:.1f}s, parser {result['parser']}")
+
+
+def test_garbage_is_refused_not_crashed() -> None:
+    status, payload = sup.Supervisor().parse("application/pdf", b"%PDF-1.7 not really a pdf")
+    assert status == 422, payload
