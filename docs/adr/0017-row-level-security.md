@@ -179,4 +179,3 @@ The API never does that; migration 0009 makes the database refuse it too:
 Other roles are unchanged: `importer` still creates and reads public samples, the stage roles still process them.
 A tenant table added later needs the same policy in its own migration; `tests/test_rls_matrix.py` fails without it.
 The general limit (any role can set any ordinary tenant) stays open as follow-up 65.
-

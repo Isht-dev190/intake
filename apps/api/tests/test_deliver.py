@@ -70,7 +70,7 @@ def verify(secret: str, headers: dict[str, str], body: bytes, tolerance_s: int =
 def test_signer_matches_the_spec_example() -> None:
     # The example from the Standard Webhooks reference tests (quoted from memory; the verifier
     # above, written independently, reproduces the same signature).
-    secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"  # noqa: S105 (a public test vector)
+    secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"  # noqa: S105  gitleaks:allow (public test vector)
     msg_id, ts, body = "msg_p5jXN8AQM9LWM0D4loKWxJek", 1614265330, b'{"test": 2432232314}'
     expected = "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="
     assert sign(secret, msg_id, ts, body) == expected
