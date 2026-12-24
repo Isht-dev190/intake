@@ -19,7 +19,7 @@ Run the commands from the repo root unless they start with `cd`.
 ## Fresh clone (or a new, empty volume)
 
 1. `(cd apps/api && uv run intake-dev credentials)`
-2. `docker compose up -d` (the first start sets the superuser password from `postgres.env`)
+2. `docker compose up -d --build` (the first start sets the superuser password from `postgres.env`)
 3. `cd apps/api && uv run intake-db setup` (it prints `set passwords for roles: migrator, api, ...`)
 
 ## Existing volume, created with trust auth (one-time switch; keeps all data)
@@ -34,7 +34,7 @@ Every step can be re-run safely; role passwords that are already set are set aga
 4. `(cd apps/api && uv run intake-dev set-db-superuser-password)`: over the container's unix socket, psql sets the
    superuser's password from the container's own `POSTGRES_PASSWORD`, so it never appears in an argument list or on
    screen. It prints `superuser password set from POSTGRES_PASSWORD in the db container`.
-5. `docker compose up -d`, then restart any API or worker you run on the host: a service reads its password file
+5. `docker compose up -d --build` (`--build`: the parse-driver image carries `intake_api`, and an image from before the password change sends no password), then restart any API or worker you run on the host: a service reads its password file
    when it starts.
 6. Check: `(cd apps/api && uv run pytest tests/test_db_auth.py -rs)` passes with no skips (a skip with "this Postgres
    trusts TCP logins" means step 3 did not apply), and
