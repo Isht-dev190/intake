@@ -20,6 +20,7 @@ PARSER_ENV_ALLOWLIST = {
     "HOME",
     "HOSTNAME",
     "INTAKE_PARSER_MODELS",
+    "INTAKE_PARSER_SANDBOX",
     "LANG",
     "OMP_NUM_THREADS",
     "PATH",
@@ -98,36 +99,102 @@ def test_the_parser_environment_is_the_committed_allowlist(parser: dict[str, Any
     assert live <= PARSER_ENV_ALLOWLIST, live - PARSER_ENV_ALLOWLIST
 
 
+# Run inside the parser: each probe prints one JSON line `[host, port, outcome]`. "refused" means
+# a packet reached a host that answered, so only no route, no answer or no name count as closed.
+_PROBE = """
+import errno, json, socket
+for host, port in {targets!r}:
+    try:
+        socket.create_connection((host, port), timeout=2).close()
+        outcome = "OPEN"
+    except socket.gaierror:
+        outcome = "gaierror"
+    except TimeoutError:
+        outcome = "timeout"
+    except ConnectionRefusedError:
+        outcome = "refused"
+    except OSError as exc:
+        unreachable = exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH)
+        outcome = "unreachable" if unreachable else f"other:{{type(exc).__name__}}:{{exc.errno}}"
+    print(json.dumps([host, port, outcome]))
+"""
+CLOSED = {"timeout", "unreachable", "gaierror"}
+
+
+def _probe(targets: list[tuple[str, int]]) -> list[tuple[str, int, str]]:
+    out = _exec_python("parser", _PROBE.format(targets=targets))
+    results = [tuple(json.loads(line)) for line in out.splitlines()]
+    assert [(h, p) for h, p, _ in results] == targets, out
+    return results  # type: ignore[return-value]
+
+
+def _network() -> dict[str, Any]:
+    result: dict[str, Any] = json.loads(_run("network", "inspect", "intake_parse").stdout)[0]
+    return result
+
+
+def test_the_parse_network_has_no_way_to_the_host(parser: dict[str, Any]) -> None:
+    """Review 1.4, M5: an internal network's bridge still takes the IPAM gateway address on the
+    Docker host, and the host answered on every port there. The bridge is now given no IPv4
+    address at all, so the parser has no gateway and no route off its own subnet."""
+    network = _network()
+    assert network["Options"].get("com.docker.network.bridge.inhibit_ipv4") == "true", network
+    assert not any(c.get("Gateway") for c in network["IPAM"]["Config"]), network["IPAM"]
+    assert not parser["NetworkSettings"]["Networks"]["intake_parse"]["Gateway"]
+    routes = _exec_python("parser", "print(open('/proc/net/route').read())").splitlines()[1:]
+    gateways = {line.split()[2] for line in routes if line.strip()}
+    assert gateways == {"00000000"}, routes  # on-link routes only: no default, no gateway
+
+
 def test_the_parser_can_reach_nothing(parser: dict[str, Any]) -> None:
-    """Internet, Postgres, the object store, the host, the LAN and the tailnet, by address (the
-    names don't resolve on the internal network, which is itself part of the point)."""
+    """Internet, Postgres, the object store, the Docker host (its bridge address and
+    host.docker.internal, on the database, object-store and Docker API ports), the LAN and the
+    tailnet, by address: names don't resolve on the internal network, which is itself part of
+    the point. Each probe must find no route, no answer or no name (review 1.4, M5)."""
     db = _container("db")["NetworkSettings"]["Networks"]["intake_default"]["IPAddress"]
     objects = _container("objects")["NetworkSettings"]["Networks"]["intake_default"]["IPAddress"]
-    gateway = parser["NetworkSettings"]["Networks"]["intake_parse"]["Gateway"]
+    # The address the bridge held before it was given none (now a peer's or nobody's), and the
+    # name Docker Desktop gives the host.
+    subnet_first = _network()["IPAM"]["Config"][0]["Subnet"].split("/")[0]
+    own = parser["NetworkSettings"]["Networks"]["intake_parse"]["IPAddress"]
+    old_gateway = subnet_first[: subnet_first.rindex(".")] + ".1"
+    hosts = [h for h in (old_gateway, "host.docker.internal") if h != own]
     targets = [
         (db, 5432),
         (objects, 8333),
         (objects, 8888),
-        (gateway, 22),  # the Docker host side of the network
+        *[(host, port) for host in hosts for port in (22, 5432, 8333, 2375)],
         ("host.docker.internal", 8000),
         ("1.1.1.1", 443),
         ("8.8.8.8", 53),
         ("192.168.1.1", 80),
         ("100.100.100.100", 53),  # Tailscale's resolver
-        ("parse-driver", 8000),  # the driver listens on nothing
     ]
-    code = f"""
+    results = _probe(targets)
+    print("\n".join(f"{h}:{p} {o}" for h, p, o in results))  # shown with -s or on failure
+    reached = [r for r in results if r[2] not in CLOSED]
+    assert not reached, reached
+
+
+def test_the_parser_cannot_resolve_outside_names() -> None:
+    """Docker's embedded resolver (127.0.0.11) forwards unknown names to the host's resolvers
+    on ordinary networks: the classic way out of an internal one. Here it must not."""
+    code = """
 import socket
-for host, port in {targets!r}:
-    try:
-        socket.create_connection((host, port), timeout=2).close()
-        print("OPEN", host, port)
-    except OSError as exc:
-        print("closed", host, port, type(exc).__name__)
+try:
+    print("RESOLVED", socket.getaddrinfo("example.com", 443))
+except socket.gaierror as exc:
+    print("gaierror", exc.errno)
 """
     out = _exec_python("parser", code)
-    assert "OPEN" not in out, out
-    assert out.count("closed") == len(targets)
+    print(out)
+    assert out.startswith("gaierror"), out
+
+
+def test_the_driver_is_the_parsers_only_peer_and_listens_on_nothing() -> None:
+    """The one host the parser does reach, by design (ADR 0010): the driver answers, with a
+    refusal, because nothing listens there."""
+    assert _probe([("parse-driver", 8000)])[0][2] == "refused"
 
 
 def test_the_driver_listens_on_no_port(driver: dict[str, Any]) -> None:

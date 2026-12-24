@@ -5,6 +5,8 @@ artefacts. The parser is an `httpx.MockTransport`; Postgres and the object store
 import asyncio
 import base64
 import json
+import tracemalloc
+import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from uuid import UUID, uuid4
@@ -19,6 +21,7 @@ from intake_api.blobstore import ARTEFACTS, UPLOADS, S3BlobStore, blob_key, sha2
 from intake_api.parse import ParserClient, ParseStage
 from intake_api.queue import JobInfo, PermanentError, enqueue
 from intake_api.schema import documents
+from intake_api.settings import Settings
 from intake_api.stages import Outcome, StageRunner
 from intake_api.tenancy import tenant_session
 from tests.conftest import TENANT_A, SessionsFor
@@ -53,6 +56,12 @@ class FakeParser:
             reply = httpx.Response(404)
         if isinstance(reply, Exception):
             raise reply
+        if not isinstance(reply.stream, httpx.AsyncByteStream) or reply.is_stream_consumed:
+            # httpx reads a bytes-content Response on construction; a reply off the network is
+            # never pre-read, so hand the driver an unread stream of the same bytes and headers.
+            reply = httpx.Response(
+                reply.status_code, headers=reply.headers, stream=httpx.ByteStream(reply.content)
+            )
         return reply
 
     def client(self, **overrides: Any) -> ParserClient:
@@ -413,6 +422,104 @@ async def test_an_oversized_reply_is_cut_off_without_reading_it_all(
     with pytest.raises(PermanentError, match="too large"):
         await fake.client().parse(b"x", CONTENT_TYPE)
     assert sent <= 12
+
+
+GZIP_BOMB_BYTES = 100 * 1024 * 1024
+
+
+def _gzip_of_zeros(size: int, layers: int = 1) -> bytes:
+    """`size` zero bytes gzipped `layers` times, built a megabyte at a time: neither the test nor
+    the driver may ever hold the decompressed size (~100 KB on the wire for 100 MB)."""
+    chunk = bytes(1024 * 1024)
+    gz = zlib.compressobj(9, zlib.DEFLATED, 31)  # wbits 31: a gzip container
+    body = b"".join(gz.compress(chunk) for _ in range(size // len(chunk))) + gz.flush()
+    for _ in range(layers - 1):
+        body = zlib.compress(body, 9, wbits=31)
+    return body
+
+
+def _streamed(body: bytes, **headers: str) -> httpx.Response:
+    """A 200 whose body arrives as a stream, in 64 KB chunks, so httpx can't pre-read it."""
+
+    async def chunks() -> AsyncIterator[bytes]:
+        for i in range(0, len(body), 64 * 1024):
+            yield body[i : i + 64 * 1024]
+
+    return httpx.Response(200, headers=headers, content=chunks())
+
+
+async def _refused_within(limit_bytes: int, reply: httpx.Response, match: str) -> FakeParser:
+    """Parse against `reply` and assert, first, that the attempt's peak Python allocation
+    stayed under `limit_bytes`, then that it ended in a PermanentError matching `match`."""
+    fake = FakeParser(reply)
+    tracemalloc.start()
+    try:
+        with pytest.raises(Exception) as caught:  # checked below, after the memory bound
+            await fake.client().parse(b"x", CONTENT_TYPE)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < limit_bytes, f"peak allocation {peak} bytes"
+    assert caught.type is PermanentError and caught.match(match)
+    return fake
+
+
+@pytest.mark.parametrize(
+    "encoding,layers", [("gzip", 1), ("gzip, gzip", 2)], ids=["gzip", "stacked"]
+)
+async def test_a_compressed_reply_is_refused_without_decoding_it(
+    encoding: str, layers: int
+) -> None:
+    """A gzip bomb: 100 MB of zeros in ~100 KB. httpx would inflate it whatever the client asked
+    for; the driver refuses any content-encoding before it reads the body (review 1.4, H3)."""
+    bomb = _gzip_of_zeros(GZIP_BOMB_BYTES, layers)
+    assert len(bomb) < 1024 * 1024
+    fake = await _refused_within(
+        8 * 1024 * 1024, _streamed(bomb, **{"content-encoding": encoding}), "content-encoded"
+    )
+    assert fake.requests[-1].headers["accept-encoding"] == "identity"
+
+
+@pytest.mark.parametrize("encoding", ["identity", "", "IDENTITY"])
+async def test_an_identity_encoding_is_accepted(encoding: str) -> None:
+    reply = _streamed(json.dumps(_reply()).encode(), **{"content-encoding": encoding})
+    parsed = await FakeParser(reply).client().parse(b"x", CONTENT_TYPE)
+    assert len(parsed.pages) == 2
+
+
+async def test_a_declared_length_over_the_bound_is_refused_before_the_body_is_read() -> None:
+    read = 0
+
+    async def body() -> AsyncIterator[bytes]:
+        nonlocal read
+        read += 1
+        yield b"{}"
+
+    reply = httpx.Response(
+        200, headers={"content-length": str(parse.MAX_RESPONSE_BYTES + 1)}, content=body()
+    )
+    await _refused_within(1024 * 1024, reply, "too large")
+    assert read == 0
+
+
+@pytest.mark.parametrize("length", ["lots", "-1", "10, 20"])
+async def test_a_malformed_declared_length_is_refused(length: str) -> None:
+    reply = _streamed(b"{}", **{"content-length": length})
+    await _refused_within(1024 * 1024, reply, "malformed content-length")
+
+
+def test_the_ready_wait_and_the_parse_fit_inside_the_stage_timeout() -> None:
+    """The stage's own timeout must not cut off the ready-wait (review 1.4, Low): the defaults,
+    and the largest parse timeout the settings allow, leave room for both."""
+    stage_timeout = StageRunner.__dataclass_fields__["timeout_s"].default
+    client = ParserClient(BASE)
+    assert isinstance(stage_timeout, float)
+    assert client.ready_timeout_s + client.timeout_s < stage_timeout
+    assert client.timeout_s == Settings.model_fields["parser_timeout_s"].default
+    largest = max(
+        m.le for m in Settings.model_fields["parser_timeout_s"].metadata if hasattr(m, "le")
+    )
+    assert client.ready_timeout_s + largest < stage_timeout
 
 
 async def test_an_upload_that_does_not_match_its_hash_goes_dead_without_parsing(

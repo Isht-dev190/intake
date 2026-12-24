@@ -24,7 +24,8 @@ from intake_api.devsetup import credentials_dir
 from intake_api.settings import Settings
 from intake_api.tenancy import session_factory
 
-TEST_DATABASE = "intake_test"
+# Parallel runs (several worktrees or agents) each set their own; the database is rebuilt per run.
+TEST_DATABASE = os.environ.get("INTAKE_TEST_DATABASE", "intake_test")
 TENANT_A = UUID("0000000a-0000-4000-8000-00000000000a")
 TENANT_B = UUID("0000000b-0000-4000-8000-00000000000b")
 

@@ -17,6 +17,7 @@ import random
 import statistics
 import subprocess
 import time
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -45,6 +46,51 @@ def receipt(rng: random.Random, n: int) -> bytes:
     return out.getvalue()
 
 
+def _docker(*args: str) -> str:
+    return subprocess.run(
+        ["docker", *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=REPO,
+    ).stdout.strip()
+
+
+def parse_attempts(document_ids: list[str]) -> dict[str, int]:
+    """Stage runs per document for `parse`: more than one means a retry happened. Read with a
+    local psql in the dev database container (a measurement read, nothing is written)."""
+    ids = ",".join(f"'{uuid.UUID(i)}'" for i in document_ids)  # parsed, so only hex and dashes
+    sql = (
+        "select document_id, count(*) from stage_runs where stage = 'parse'"  # noqa: S608 (UUIDs only)
+        f" and document_id in ({ids}) group by 1"
+    )
+    out = _docker(
+        "compose",
+        "exec",
+        "-T",
+        "db",
+        "psql",
+        "-U",
+        "intake",
+        "-d",
+        "intake",
+        "-At",
+        "-F",
+        " ",
+        "-c",
+        sql,
+    )
+    return {doc: int(n) for doc, n in (line.split() for line in out.splitlines() if line)}
+
+
+def images() -> dict[str, str]:
+    """The image each sandbox service ran, so a result names the exact parser build."""
+    return {
+        service: _docker("inspect", "--format", "{{.Image}}", f"intake-{service}-1")
+        for service in ("parser", "parse-driver")
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--count", type=int, default=20)
@@ -55,7 +101,11 @@ def main() -> None:
 
     rng = random.Random(args.seed)
     sha = subprocess.run(
-        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True, cwd=REPO
+        ["git", "rev-parse", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=REPO,
     ).stdout.strip()
     dirty = bool(
         subprocess.run(
@@ -91,6 +141,9 @@ def main() -> None:
                 }
             )
             print(f"{n:3d} {doc['position']:>9} {doc['stage_status']:>8} {elapsed:6.2f}s")
+    attempts = parse_attempts([d["document_id"] for d in docs])
+    for d in docs:
+        d["parse_attempts"] = attempts.get(d["document_id"], 0)
     ok = [d["seconds_upload_to_parsed"] for d in docs if d["position"] == "parsed"]
     record = {
         "run_id": run_id,
@@ -108,6 +161,9 @@ def main() -> None:
             "min": min(ok, default=None),
             "max": max(ok, default=None),
         },
+        "parse_attempts_total": sum(attempts.values()),
+        "documents_retried": sum(1 for n in attempts.values() if n > 1),
+        "images": images(),
         "machine": "maintainer's dev machine, Docker Desktop (parser: 2 CPUs, 3 GB limit)",
         "docs": docs,
     }

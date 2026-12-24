@@ -15,7 +15,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1 \
     INTAKE_PARSER_MODELS=/opt/models \
-    OMP_NUM_THREADS=2
+    OMP_NUM_THREADS=2 \
+    # Cleanup kills processes and empties /tmp: the supervisor refuses to run without this.
+    INTAKE_PARSER_SANDBOX=1
 
 FROM base AS build
 COPY --from=uv /uv /usr/local/bin/uv
@@ -27,6 +29,11 @@ COPY apps/parser/src ./src
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-editable
 # Models: fetched once, at build time, from their published sources.
 RUN HF_HUB_OFFLINE=0 TRANSFORMERS_OFFLINE=0 python -m intake_parser.models /opt/models
+# The models must be exactly the committed ones (review 1.4, M9). After a Docling upgrade, copy
+# the new manifest out of the build (`/opt/models/MANIFEST.sha256`) and review the change.
+COPY apps/parser/models.sha256 /src/models.sha256
+RUN cmp /src/models.sha256 /opt/models/MANIFEST.sha256 \
+ || { diff /src/models.sha256 /opt/models/MANIFEST.sha256; exit 1; }
 
 FROM base AS runtime
 COPY --from=build /opt/venv /opt/venv
@@ -46,5 +53,8 @@ COPY apps/parser/pyproject.toml apps/parser/uv.lock /src/
 RUN cd /src && UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --inexact --only-group dev --no-install-project \
  && rm /usr/local/bin/uv
 COPY apps/parser/tests /opt/tests
+# For the type check in CI (`--entrypoint python ... -m mypy`), against the installed packages.
+COPY apps/parser/src /src/src
+WORKDIR /src
 USER 10001:10001
 ENTRYPOINT ["python", "-m", "pytest", "-p", "no:cacheprovider", "/opt/tests"]

@@ -13,7 +13,6 @@ import time
 from pathlib import Path
 
 import pytest
-
 from intake_parser import supervisor as sup
 
 
@@ -26,11 +25,15 @@ REPORT = """
     import json, os, sys
     from pathlib import Path
     def listing(p):
+        # The supervisor's own files for this child (input, output, errors) aren't leftovers.
         p = Path(p)
-        return sorted(str(x) for x in p.rglob("*")) if p.is_dir() else None
+        if not p.is_dir():
+            return None
+        return sorted(str(x) for x in p.rglob("*") if not str(x).startswith("/tmp/.supervisor"))
     shm_ids = [l.split()[1] for l in Path("/proc/sysvipc/shm").read_text().splitlines()[1:]]
     print(json.dumps({"pid": os.getpid(), "tmp": listing("/tmp"), "shm": listing("/dev/shm"),
-                      "sysv_shm": shm_ids, "env": sorted(os.environ)}))
+                      "mqueue": listing("/dev/mqueue"), "sysv_shm": shm_ids,
+                      "env": sorted(os.environ)}))
 """
 
 
@@ -55,14 +58,16 @@ def test_runs_as_non_root_on_a_read_only_root() -> None:
 
 
 def test_each_document_gets_a_new_child_and_an_empty_tmp() -> None:
-    s = sup.Supervisor(child(textwrap.dedent(REPORT) + 'Path("/tmp/left-behind").write_text("x")\n'))
+    s = sup.Supervisor(
+        child(textwrap.dedent(REPORT) + 'Path("/tmp/left-behind").write_text("x")\n')
+    )
     first, second = run(s), run(s)
     assert first["pid"] != second["pid"]
     assert second["tmp"] == []
 
 
 def test_child_environment_is_the_committed_allowlist() -> None:
-    os.environ["INTAKE_SECRET_PROBE"] = "must-not-leak"
+    os.environ["INTAKE_SECRET_PROBE"] = "must-not-leak"  # noqa: S105 (a probe value, not a secret)
     try:
         env = run(sup.Supervisor(child(REPORT)))["env"]
     finally:
@@ -137,7 +142,7 @@ def test_a_child_cannot_trace_the_supervisor() -> None:
         print(json.dumps({{"rc": rc, "errno": ctypes.get_errno()}}))
     """
     result = run(sup.Supervisor(child(tracer)))
-    assert result["rc"] == -1, result  # EPERM: Yama or the seccomp profile refuses it
+    assert (result["rc"], result["errno"]) == (-1, 1), result  # EPERM, not some other failure
 
 
 @pytest.mark.xfail(
@@ -163,3 +168,114 @@ def test_unsupported_documents_are_a_422_and_crashes_a_500() -> None:
     assert (status, json.loads(payload)["error"]) == (422, "not a receipt")
     crash = sup.Supervisor(child("import os; os.abort()"))
     assert crash.parse("application/pdf", b"x")[0] == 500
+
+
+# -- review 1.4 regressions ---------------------------------------------------------------
+
+
+def test_a_read_only_or_deep_tree_is_still_emptied() -> None:
+    """H1: a child that takes its own write permission away, or nests deeper than a recursive
+    delete can follow, still leaves nothing."""
+    tricky = """
+        import os
+        from pathlib import Path
+        Path("/tmp/locked").mkdir()
+        Path("/tmp/locked/secret").write_text("x")
+        os.chmod("/tmp/locked", 0o500)
+        os.chmod("/tmp/locked/secret", 0o000)
+        # Built a level at a time (os.makedirs itself recurses), deeper than Python's default
+        # recursion limit of 1000.
+        os.mkdir("/tmp/deep")
+        os.chdir("/tmp/deep")
+        for _ in range(1500):
+            os.mkdir("d")
+            os.chdir("d")
+        Path("secret").write_text("x")
+        os.chdir("/")
+        print("{}")
+    """
+    run(sup.Supervisor(child(tricky)))
+    assert run(sup.Supervisor(child(REPORT)))["tmp"] == []
+
+
+def test_a_posix_message_queue_does_not_survive() -> None:
+    """H2: message queues live in the IPC namespace, not in /tmp."""
+    maker = """
+        import ctypes, json, os
+        libc = ctypes.CDLL(None, use_errno=True)
+        fd = libc.mq_open(b"/leak", os.O_CREAT | os.O_RDWR, 0o600, None)
+        assert fd >= 0, ctypes.get_errno()
+        assert libc.mq_send(fd, b"secret", 6, 0) == 0
+        print("{}")
+    """
+    opener = """
+        import ctypes, json, os
+        libc = ctypes.CDLL(None, use_errno=True)
+        fd = libc.mq_open(b"/leak", os.O_RDONLY)
+        print(json.dumps({"fd": fd, "errno": ctypes.get_errno()}))
+    """
+    run(sup.Supervisor(child(maker)))
+    assert run(sup.Supervisor(child(opener)))["fd"] == -1
+    assert run(sup.Supervisor(child(REPORT)))["mqueue"] in (None, [])
+
+
+def test_the_only_places_a_child_can_write_are_the_ones_cleaned() -> None:
+    """H2: every mount in the container that this user can write to is one the supervisor
+    empties (the kernel's own pseudo-filesystems aside)."""
+    writable = []
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        mount_point = line.split()[4]
+        if mount_point.startswith(("/proc", "/sys", "/dev/pts")):
+            continue
+        if os.access(mount_point, os.W_OK):
+            writable.append(mount_point)
+    assert set(writable) <= {str(p) for p in sup.WRITABLE}, writable
+
+
+def test_huge_child_output_is_refused_without_holding_it() -> None:
+    """M2: the child's output is read with a cap."""
+    flood = """
+        import sys
+        chunk = b"x" * (1024 * 1024)
+        for _ in range(70):
+            sys.stdout.buffer.write(chunk)
+    """
+    status, payload = sup.Supervisor(child(flood)).parse("application/pdf", b"x")
+    assert status == 502, payload
+
+
+def test_a_child_cannot_post_to_its_own_supervisor() -> None:
+    """M1: a POST from inside the container is refused; health checks still work."""
+    import http.client
+    import threading
+
+    server = sup.ThreadingHTTPServer(("0.0.0.0", 0), sup.make_handler(sup.Supervisor()))  # noqa: S104
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        conn.request("POST", "/parse", body=b"%PDF", headers={"content-type": "application/pdf"})
+        assert conn.getresponse().status == 403
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        conn.request("GET", "/healthz")
+        assert conn.getresponse().status == 200
+    finally:
+        server.shutdown()
+
+
+def test_cleanup_refuses_to_run_outside_the_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """M8: run on a developer's machine, cleanup would kill their processes."""
+    monkeypatch.delenv(sup.SANDBOX_MARKER)
+    with pytest.raises(RuntimeError):
+        sup.clean_slate()
+
+
+def test_any_cleanup_failure_recycles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """H1: cleanup fails closed."""
+
+    def broken(path: Path) -> None:
+        raise PermissionError("simulated")
+
+    monkeypatch.setattr(sup, "empty_dir", broken)
+    with pytest.raises(sup.Recycle):
+        sup.clean_slate()

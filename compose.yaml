@@ -154,6 +154,9 @@ services:
       - /tmp:size=64m
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # Bounds what an untrusted reply can make the driver hold (review 1.4, H3).
+    mem_limit: 512m
+    pids_limit: 128
     depends_on:
       db:
         condition: service_healthy
@@ -167,6 +170,11 @@ networks:
   # Internal: no route out, and no published ports. Exactly two members: parser, parse-driver.
   parse:
     internal: true
+    # The bridge itself takes no IPv4 address, so the parser has no gateway to reach the Docker
+    # host through (review 1.4, M5: with one, the host answered on every port). The parser and
+    # its driver talk directly on the bridge.
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
 
 volumes:
   db-data:

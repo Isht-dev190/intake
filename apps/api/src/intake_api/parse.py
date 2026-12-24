@@ -87,11 +87,12 @@ class ParserClient:
     """Talks to the parser supervisor. `ready_timeout_s` bounds the wait for an idle parser,
     which does not count as an attempt; `timeout_s` bounds one parse, start to last byte.
     `poll_s` is the first wait between readiness checks (doubling up to 5 s); `transport`
-    replaces the network in tests."""
+    replaces the network in tests. The defaults keep `ready_timeout_s + timeout_s` under the
+    stage's own timeout (`StageRunner.timeout_s`), so the ready-wait is not cut off by it."""
 
     base_url: str
     timeout_s: float = 150.0
-    ready_timeout_s: float = 300.0
+    ready_timeout_s: float = 120.0
     poll_s: float = 0.5
     transport: httpx.AsyncBaseTransport | None = None
 
@@ -126,27 +127,49 @@ class ParserClient:
     async def _post(
         self, http: httpx.AsyncClient, data: bytes, content_type: str
     ) -> tuple[int, bytes]:
-        """One parse request. The body is read in chunks so an oversized reply is cut off at
-        the bound, never held in memory whole; the overall timeout also stops a slow drip
-        (httpx's own timeouts are per read)."""
+        """One parse request. The reply is read raw, in chunks, so an oversized one is cut off at
+        the bound and never held whole. It must come uncompressed: httpx would decode any
+        `content-encoding` (stacked ones too) without limiting the expansion, so a small gzip
+        body could inflate to gigabytes before a decoded-size check ran (review 1.4, H3). The
+        overall timeout also stops a slow drip (httpx's own timeouts are per read)."""
         async with (
             asyncio.timeout(self.timeout_s),
             http.stream(
                 "POST",
                 f"{self.base_url}/parse",
                 content=data,
-                headers={"content-type": content_type},
+                headers={"content-type": content_type, "accept-encoding": "identity"},
                 timeout=self.timeout_s,
             ) as response,
         ):
             if response.status_code != 200:
                 return response.status_code, b""
+            _check_framing(response.headers)
             body = bytearray()
-            async for chunk in response.aiter_bytes():
+            async for chunk in response.aiter_raw():
                 body += chunk
                 if len(body) > MAX_RESPONSE_BYTES:
                     raise PermanentError("parser response too large")
             return 200, bytes(body)
+
+
+def _check_framing(headers: httpx.Headers) -> None:
+    """Refuse, before reading any of the body, a reply that is encoded or declares too much."""
+    encodings = [
+        e.strip().lower() for v in headers.get_list("content-encoding") for e in v.split(",")
+    ]
+    if any(e not in ("", "identity") for e in encodings):
+        raise PermanentError("parser response is content-encoded")
+    declared = headers.get_list("content-length")
+    if declared:
+        try:
+            sizes = {int(v) for v in declared}
+        except ValueError:
+            sizes = set()
+        if len(sizes) != 1 or min(sizes) < 0:
+            raise PermanentError("parser response has a malformed content-length")
+        if sizes.pop() > MAX_RESPONSE_BYTES:
+            raise PermanentError("parser response too large")
 
 
 def _check(status: int, body: bytes) -> ParseResponse:

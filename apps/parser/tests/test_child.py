@@ -7,9 +7,8 @@ import json
 import time
 
 import pytest
-from PIL import Image, ImageDraw, ImageFont
-
 from intake_parser import supervisor as sup
+from PIL import Image, ImageDraw, ImageFont
 
 LINES = ["CORNER CAFE", "FLAT WHITE    4.50", "CROISSANT     3.20", "TOTAL         7.70"]
 
@@ -46,7 +45,18 @@ def test_parses_a_drawn_receipt_offline(fmt: str, content_type: str) -> None:
         assert word in text, result["text"]
     (page,) = result["pages"]
     assert page["page"] == 1 and page["width"] > 0 and page["image_png_b64"]
-    assert any("TOTAL" in line["text"].upper() for line in page["lines"])
+    lines = {line["text"].upper(): line["bbox"] for line in page["lines"]}
+    first = next(text for text in lines if "CORNER" in text)
+    last = next(text for text in lines if "TOTAL" in text)
+    # Boxes are top-left origin: the first printed line is above the last. (Docling may merge
+    # all lines into one text item, as it does for this PDF; then there is nothing to compare.)
+    if first != last:
+        assert lines[first][1] < lines[last][1], lines
+    for box in lines.values():
+        assert 0 <= box[0] < box[2] <= page["width"] and 0 <= box[1] < box[3] <= page["height"]
+    parser = result["parser"]
+    assert parser["version"].startswith("2.159.2+models."), parser
+    assert parser["ocr"].startswith("tesseract 5."), parser
     print(f"{content_type}: {elapsed:.1f}s, parser {result['parser']}")
 
 

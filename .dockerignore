@@ -9,6 +9,9 @@
 .git
 infra/local
 docs/private
-.env
-.env.*
+# Env files and generated credentials anywhere in the tree, not only at the root (review 1.4).
+**/.env
+**/.env.*
 *.pdf
+**/credentials
+**/secrets

@@ -203,6 +203,22 @@ jobs:
           --tmpfs /tmp:size=512m,mode=1777 --ipc none --cap-drop ALL
           --security-opt no-new-privileges:true --pids-limit 128 --memory 3g --cpus 2 --init
           intake-parser:test -q -rA
+      - name: Type check (in the image, where Docling and its stubs are installed)
+        run: >-
+          docker run --rm --network none --entrypoint python intake-parser:test
+          -m mypy --cache-dir=/dev/null
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      # GHSA-rr9w-vmjp-9cg9 (Pillow ImageMath division; no fix released as of 2026-12-24): no
+      # code in the image calls ImageMath (checked by grep over site-packages). Ignored only
+      # until a fix exists, so the audit fails again as soon as an upgrade is possible.
+      - name: Dependency audit
+        working-directory: apps/parser
+        run: >-
+          uv audit --locked --preview-features audit-command
+          --ignore-until-fixed GHSA-rr9w-vmjp-9cg9
 
   ci-scripts:
     needs: changes

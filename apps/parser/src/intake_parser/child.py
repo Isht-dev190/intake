@@ -6,9 +6,11 @@ allowlisted environment; the supervisor kills it and wipes what it wrote once it
 """
 
 import base64
+import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -51,6 +53,24 @@ def _converter() -> Any:
     )
 
 
+def _models_digest() -> str:
+    """The first 12 hex digits of the model manifest's SHA-256 (written at build, checked
+    against the committed one): which models produced this parse."""
+    root = Path(os.environ.get("INTAKE_PARSER_MODELS", "/opt/models"))
+    return hashlib.sha256((root / "MANIFEST.sha256").read_bytes()).hexdigest()[:12]
+
+
+def _tesseract_version() -> str:
+    out = subprocess.run(
+        ["tesseract", "--version"],  # noqa: S607 (fixed command, from the image)
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    ).stdout
+    return out.splitlines()[0].removeprefix("tesseract ").strip()[:40]
+
+
 def _png_b64(image: Any) -> str | None:
     if image is None:
         return None
@@ -60,7 +80,7 @@ def _png_b64(image: Any) -> str | None:
 
 
 def parse(path: Path) -> dict[str, Any]:
-    from docling_core.types.doc import TextItem
+    from docling_core.types.doc.items.text import TextItem
 
     result = _converter().convert(path, raises_on_error=True, max_num_pages=MAX_PAGES)
     doc = result.document
@@ -85,8 +105,9 @@ def parse(path: Path) -> dict[str, Any]:
     return {
         "parser": {
             "name": "docling",
-            "version": version("docling-slim"),
-            "ocr": f"tesseract-cli ({'+'.join(TESSERACT_LANG)})",
+            # Docling's version and the models' manifest digest, e.g. "2.159.2+models.6d1430a4608a".
+            "version": f"{version('docling-slim')}+models.{_models_digest()}",
+            "ocr": f"tesseract {_tesseract_version()} ({'+'.join(TESSERACT_LANG)})",
         },
         "text": doc.export_to_markdown(),
         "pages": list(pages.values()),
