@@ -56,13 +56,20 @@ def _status(verdict: Any, rule: str) -> list[str]:
         ("(1.00)", -100),
         ("12000", 1_200_000),
         ("0", 0),
+        ("12\t000", 1_200_000),
+        ("12 000", 1_200_000),
+        ("$-4.50", -450),
+        ("Rp -4.50", -450),
     ],
 )
 def test_printed_amounts_read_in_minor_units(printed: str, minor: int) -> None:
     assert amount_minor(printed) == minor
 
 
-@pytest.mark.parametrize("printed", [None, "", "free", "4.50.1", "12,34,5", "1.2.3", "--"])
+@pytest.mark.parametrize(
+    "printed",
+    [None, "", "free", "4.50.1", "12,34,5", "1.2.3", "--", "10%", "(1.00", "9" * 5000, "1 2"],
+)
 def test_text_that_is_not_an_amount_reads_as_none(printed: str | None) -> None:
     assert amount_minor(printed) is None
 
@@ -118,14 +125,15 @@ def test_items_that_dont_sum_to_the_subtotal_fail() -> None:
 def test_tax_included_in_prices_is_accepted() -> None:
     text = TEXT.replace("TOTAL 13.42", "TOTAL 12.20").replace("CHANGE 6.58", "CHANGE 7.80")
     verdict = check(_receipt(total="12.20", change="7.80"), text)
-    assert _status(verdict, "subtotal_to_total") == ["pass"]
+    assert _status(verdict, "sums_to_total") == ["pass"]
+    assert _status(verdict, "tax_included") == ["not_applicable"]
     assert verdict.decision == "accepted"
 
 
 def test_a_total_that_matches_neither_reading_fails() -> None:
     text = TEXT.replace("13.42", "14.00").replace("6.58", "6.00")
     verdict = check(_receipt(total="14.00", change="6.00"), text)
-    assert _status(verdict, "subtotal_to_total") == ["fail"]
+    assert _status(verdict, "sums_to_total") == ["fail"]
     assert verdict.fields["total"] == "untrusted"
 
 
@@ -146,9 +154,10 @@ def test_an_unreadable_amount_makes_rules_not_applicable_not_passing() -> None:
     verdict = check(_receipt(line_items=items), TEXT + " nine")
     assert _status(verdict, "line_amount")[0] == "not_applicable"
     assert _status(verdict, "items_sum_to_subtotal") == ["not_applicable"]
-    # Nothing failed and everything is grounded, so this one is accepted; the arithmetic that
-    # could have caught a misread simply didn't apply.
-    assert verdict.decision == "accepted"
+    # The unreadable amount itself fails, so the receipt goes to review (review 1.6, H2).
+    assert "fail" in _status(verdict, "amount_readable")
+    assert verdict.fields["line_items[0].price"] == "untrusted"
+    assert verdict.decision == "needs_review"
 
 
 def test_indonesian_receipt_with_thousands_separators() -> None:
@@ -172,7 +181,7 @@ def test_the_verdict_is_plain_json() -> None:
 
     out = check(_receipt(), TEXT).as_json()
     assert json.loads(json.dumps(out)) == out
-    assert out["version"] == "receipt-rules-v1"
+    assert out["version"] == "receipt-rules-v2"
 
 
 @pytest.mark.parametrize(
@@ -185,7 +194,44 @@ def test_the_verdict_is_plain_json() -> None:
         ("1", "qty 1 x", True),
         ("flat white", "flat white 4.50", True),
         ("Rp 12.000", "rp 12.000", True),
+        ("13", "total 13.42", False),
+        ("25", "x 25.000", False),
+        ("50", "price 4.50", False),
+        ("4.50", "total 4.50.", True),
     ],
 )
 def test_grounding_matches_whole_tokens_only(value: str, text: str, found: bool) -> None:
     assert grounded(value, text) is found
+
+
+def test_a_truncated_total_is_not_accepted() -> None:
+    """Review 1.6, H1: "13" for "13.42" is neither grounded nor consistent."""
+    receipt = Receipt.model_validate({"tax": "1.22", "total": "13"})
+    assert check(receipt, "TAX 1.22 TOTAL 13.42").decision == "needs_review"
+
+
+def test_without_a_subtotal_the_items_and_extras_must_give_the_total() -> None:
+    items = [{"name": "TEA", "quantity": "1", "unit_price": "3.00", "price": "3.00"}]
+    text = "TEA 1 x 3.00 3.00\nTAX 0.30\nTOTAL 3.30\nTOTAL 9.99"
+    ok = Receipt.model_validate({"line_items": items, "tax": "0.30", "total": "3.30"})
+    assert _status(check(ok, text), "sums_to_total") == ["pass"]
+    bad = Receipt.model_validate({"line_items": items, "tax": "0.30", "total": "9.99"})
+    assert check(bad, text).decision == "needs_review"
+
+
+def test_a_total_that_is_not_an_amount_is_not_trusted() -> None:
+    """Review 1.6, H2."""
+    receipt = Receipt.model_validate({"subtotal": "12.20", "total": "TOTAL"})
+    verdict = check(receipt, "SUBTOTAL 12.20 TOTAL 12.20")
+    assert verdict.fields["total"] == "untrusted"
+    assert verdict.decision == "needs_review"
+
+
+def test_tax_left_unchecked_by_the_included_reading_does_not_pass() -> None:
+    """Review 1.6, M2: subtotal = total with any tax matches the "included" reading; the tax
+    is then not passed by arithmetic (it rests on grounding: an open question)."""
+    receipt = Receipt.model_validate({"subtotal": "12.20", "tax": "9.99", "total": "12.20"})
+    verdict = check(receipt, "SUBTOTAL 12.20 TAX 9.99 TOTAL 12.20")
+    sums = [r for r in verdict.rules if r.rule == "sums_to_total"]
+    assert sums[0].status == "pass" and "tax" not in sums[0].fields
+    assert _status(verdict, "tax_included") == ["not_applicable"]

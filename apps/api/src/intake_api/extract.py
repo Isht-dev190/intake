@@ -11,6 +11,7 @@ image-first and hybrid modes) to a validated receipt, through the provider route
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -203,7 +204,12 @@ class ExtractStage:
         except asyncio.CancelledError:
             # The stage timeout (or shutdown) cut the call off: still a call made, and on a
             # priced provider possibly a billed one, so it is recorded (review 1.5, M2).
-            await self._record(job, record | {"outcome": "error", "error_class": "Cancelled"})
+            # Shielded from a second cancel, and a failure to record must not replace the
+            # cancellation (re-review 1.5).
+            with contextlib.suppress(Exception):
+                await asyncio.shield(
+                    self._record(job, record | {"outcome": "error", "error_class": "Cancelled"})
+                )
             raise
         except Exception as exc:
             # The class name only: provider messages are kept out of the database and logs.

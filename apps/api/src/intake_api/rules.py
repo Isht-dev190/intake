@@ -13,8 +13,13 @@ Printed amounts are compared in minor units, inferred per value:
   receipts in CORD print them);
 - currency marks, letters and spaces are ignored; a leading "-" or surrounding parentheses make
   the amount negative.
-A value that doesn't read as an amount makes the rules that need it not applicable, never a
-pass. Three-decimal currencies would be misread; receipts in our datasets don't use them.
+A stated amount that doesn't read as one fails `amount_readable`, so the receipt goes to
+review; the arithmetic it would feed is then not applicable. Three-decimal currencies would be
+misread; receipts in our datasets don't use them.
+
+Open question for the maintainer (review 1.6): a field that no arithmetic rule could check (an
+item name, or a tax the "included in prices" reading leaves unchecked) is trusted on grounding
+alone.
 """
 
 import re
@@ -30,7 +35,9 @@ Status = Literal["pass", "fail", "not_applicable"]
 FieldState = Literal["trusted", "untrusted", "absent"]
 Decision = Literal["accepted", "needs_review"]
 
-RULES_VERSION: Final = "receipt-rules-v1"
+RULES_VERSION: Final = "receipt-rules-v2"
+MAX_AMOUNT_CHARS: Final = 32  # longer is not a receipt amount, and keeps int() bounded
+AMOUNT_FIELDS: Final = ("subtotal", "tax", "service_charge", "discount", "total", "cash", "change")
 
 _AMOUNT = re.compile(
     r"^\(?-?\d{1,3}(?:[.,\s]?\d{3})*(?:[.,]\d{1,2})?\)?$|^\(?-?\d+(?:[.,]\d{1,2})?\)?$"
@@ -70,15 +77,21 @@ def amount_minor(printed: str | None) -> int | None:
     if printed is None:
         return None
     text = unicodedata.normalize("NFKC", printed).strip()
-    negative = text.startswith("-") or (text.startswith("(") and text.endswith(")"))
-    # Drop currency marks and letters (Rp, $, RM, IDR...) but keep digits, separators, sign.
-    core = re.sub(r"[^\d.,()\-\s]", "", text).strip()
-    core = core.replace(" ", "")
-    if negative and core.startswith("-"):
-        core = core[1:]
-    core = core.strip("()")
+    if len(text) > MAX_AMOUNT_CHARS or "%" in text:
+        return None
+    # Drop currency marks and letters (Rp, $, RM, IDR...); keep digits, separators, sign,
+    # parentheses, and single spaces (a thousands separator in some receipts).
+    core = re.sub(r"\s+", " ", re.sub(r"[^\d.,()\-\s]", "", text)).strip()
+    if core.startswith("(") != core.endswith(")"):
+        return None  # an unclosed parenthesis
+    negative = core.startswith("(")
+    core = core.strip("()").strip()
+    if core.startswith("-"):
+        negative = True
+        core = core[1:].strip()
     if not core or not _AMOUNT.match(core):
         return None
+    core = core.replace(" ", "")
     match = re.search(r"[.,](\d{1,2})$", core)
     if match:
         whole = re.sub(r"[.,]", "", core[: match.start()]) or "0"
@@ -104,8 +117,11 @@ def _norm(text: str) -> str:
 
 def grounded(value: str, normalised_text: str) -> bool:
     """`value` appears in the text as a whole token run: "4.50" is not found inside "14.50",
-    nor "1" inside "12". Case and spacing are ignored."""
-    pattern = r"(?<![0-9a-z])" + re.escape(_norm(value)) + r"(?![0-9a-z])"
+    "1" not inside "12", and "13" not inside "13.42" (a separator between digits joins them).
+    Case and spacing are ignored."""
+    pattern = (
+        r"(?<![0-9a-z])(?<![0-9][.,])" + re.escape(_norm(value)) + r"(?![0-9a-z])(?![.,][0-9])"
+    )
     return re.search(pattern, normalised_text) is not None
 
 
@@ -146,6 +162,11 @@ def check(receipt: Receipt, parsed_text: str) -> Verdict:
         if value is not None:
             results.append(_check("grounded", [path], grounded(value, text)))
 
+    for path, value in values:
+        name = path.rsplit(".", 1)[-1]
+        if value is not None and (name in AMOUNT_FIELDS or name in ("unit_price", "price")):
+            results.append(_check("amount_readable", [path], amount_minor(value) is not None))
+
     sub, tax, svc, disc, total = (
         amount_minor(receipt.subtotal),
         amount_minor(receipt.tax),
@@ -172,16 +193,37 @@ def check(receipt: Receipt, parsed_text: str) -> Verdict:
     if sub is not None:
         ok = None if items_total is None else items_total == sub
         results.append(_check("items_sum_to_subtotal", [*item_paths, "subtotal"], ok))
-    elif receipt.tax is None and receipt.service_charge is None and receipt.discount is None:
-        ok = None if items_total is None or total is None else items_total == total
-        results.append(_check("items_sum_to_total", [*item_paths, "total"], ok))
 
-    if sub is not None and total is not None:
-        extras = (svc or 0) - abs(disc or 0)
-        # Tax added on top, or already included in the prices (then printed for information).
-        ok = total in (sub + (tax or 0) + extras, sub + extras)
-        parts = [f for f, v in (("tax", tax), ("service_charge", svc), ("discount", disc)) if v]
-        results.append(_check("subtotal_to_total", ["subtotal", *parts, "total"], ok))
+    # Subtotal (or, without one, the items) plus tax, service and less discount must give the
+    # total. A stated extra that doesn't read makes this not applicable (amount_readable has
+    # already failed it). Tax may also be already included in the prices: then the total
+    # checks without it, and the tax itself is left unchecked (not passed).
+    base, base_paths = (sub, ["subtotal"]) if sub is not None else (items_total, item_paths)
+    stated = [
+        (f, receipt_value, minor)
+        for f, receipt_value, minor in (
+            ("tax", receipt.tax, tax),
+            ("service_charge", receipt.service_charge, svc),
+            ("discount", receipt.discount, disc),
+        )
+        if receipt_value is not None
+    ]
+    if total is not None and base_paths:
+        if base is None or any(minor is None for _, _, minor in stated):
+            results.append(_check("sums_to_total", [*base_paths, "total"], None))
+        else:
+            extras = (svc or 0) - abs(disc or 0)
+            on_top = base + (tax or 0) + extras
+            others = [f for f, _, _ in stated if f != "tax"]
+            if total == on_top:
+                fields = [*base_paths, *[f for f, _, _ in stated], "total"]
+                results.append(_check("sums_to_total", fields, True))
+            elif tax is not None and total == base + extras:
+                results.append(_check("sums_to_total", [*base_paths, *others, "total"], True))
+                results.append(_check("tax_included", ["tax"], None, "tax not checked"))
+            else:
+                fields = [*base_paths, *[f for f, _, _ in stated], "total"]
+                results.append(_check("sums_to_total", fields, False))
 
     cash, change = amount_minor(receipt.cash), amount_minor(receipt.change)
     if cash is not None and change is not None:

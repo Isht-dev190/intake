@@ -152,7 +152,7 @@ Acceptance tests (`apps/parser/tests` in the image with `--network none` and the
 | Environment only on a committed allowlist | Passed: container and child |
 | A fixture parses with all networking off | Passed: drawn PNG and PDF receipts, `--network none` |
 | Each document gets a new child and an empty `/tmp` | Passed |
-| Nothing child N writes survives into N+1 | Passed for `/tmp` (including read-only and 1500-level trees), `/dev/mqueue`, SysV IPC, and a process behind a zombie leader; there is no `/dev/shm`. A tree deeper than PATH_MAX makes cleanup fail and recycles the container (fails closed) |
+| Nothing child N writes survives into N+1 | Passed for `/tmp` (including read-only and 1500-level trees), `/dev/mqueue`, SysV IPC, and a process behind a zombie leader; there is no `/dev/shm`. A tree deeper than PATH_MAX should make cleanup fail and recycle the container (fails closed by design; untested) |
 | A double-forked background process doesn't outlive its document | Passed |
 | A child can't trace the supervisor | Passed (EPERM, from Yama); the supervisor is also not dumpable, so its `/proc` environment and open files are denied to children (tested) |
 | A child can't signal the supervisor | **Failed**: children share its user ID, so one can kill or stop it (strict xfail, follow-up 24). Not accepted: needs the maintainer's decision |

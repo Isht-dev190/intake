@@ -447,7 +447,7 @@ async def test_a_call_cut_off_by_the_stage_timeout_is_still_recorded(
 
     fake.complete = hang  # type: ignore[method-assign]
     runner = StageRunner("extract", runner.work, runner.sessions, NO_WAIT, timeout_s=0.5)
-    with pytest.raises(BaseException):  # noqa: B017 (the runner's own timeout error)
+    with pytest.raises(TimeoutError):
         await _run(runner, doc_id)
     [row] = _extractions(admin_sql, doc_id)
     assert (row["outcome"], row["error_class"]) == ("error", "Cancelled")
