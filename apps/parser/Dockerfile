@@ -38,9 +38,14 @@ RUN cmp /src/models.sha256 /opt/models/MANIFEST.sha256 \
 FROM base AS runtime
 COPY --from=build /opt/venv /opt/venv
 COPY --from=build /opt/models /opt/models
-# A fixed non-root user; nothing in the image is writable by it.
-RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin parser
-USER 10001:10001
+# Two user IDs (ADR 0010, amended 2026-12-24). The supervisor runs as root, but Compose and CI
+# drop every capability except SETUID, SETGID and KILL (Docker gives none to a non-root user, and
+# the supervisor needs those to start children as another user and to kill what they leave). It
+# refuses to start with any other capability. Each child runs as parse-child (10010, below), with
+# no capabilities; nothing in the image is writable by either.
+RUN groupadd --gid 10010 parse-child \
+ && useradd --uid 10010 --gid 10010 --no-create-home --shell /usr/sbin/nologin parse-child
+USER 0:0
 WORKDIR /tmp
 EXPOSE 8080
 ENTRYPOINT ["python", "-m", "intake_parser.supervisor"]
@@ -56,5 +61,6 @@ COPY apps/parser/tests /opt/tests
 # For the type check in CI (`--entrypoint python ... -m mypy`), against the installed packages.
 COPY apps/parser/src /src/src
 WORKDIR /src
-USER 10001:10001
+# Root with only SETUID, SETGID and KILL, as in production (see the runtime stage).
+USER 0:0
 ENTRYPOINT ["python", "-m", "pytest", "-p", "no:cacheprovider", "/opt/tests"]

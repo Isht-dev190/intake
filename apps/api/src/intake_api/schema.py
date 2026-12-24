@@ -118,3 +118,19 @@ extraction_runs = Table(
     Column("cost_usd", Numeric(12, 6), nullable=False, server_default=FetchedValue()),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
 )
+
+validation_results = Table(
+    "validation_results",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("document_id", Uuid, nullable=False),
+    Column("generation", Integer, nullable=False),
+    Column("stage_run_id", Uuid),
+    Column("extraction_run_id", Uuid, nullable=False),
+    Column("parse_artefact_id", Uuid),
+    Column("rules_version", Text, nullable=False),
+    Column("decision", Text, nullable=False),
+    Column("verdict", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+)

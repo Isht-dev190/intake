@@ -26,6 +26,7 @@ from intake_api.providers import (
 from intake_api.settings import Settings, load_settings
 from intake_api.stages import StageRunner, StageWork
 from intake_api.tenancy import session_factory
+from intake_api.validate import ValidateStage
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +72,11 @@ async def stage_work(
                 preferred_provider=settings.extract_provider,
                 pipeline_version=settings.pipeline_version,
             )
+        return
+    if stage == "validate":
+        # Read-only artefact keys: validate grounds each value in the parsed text (D36).
+        async with open_s3(settings) as store:
+            yield ValidateStage(store, sessions)
         return
     raise SystemExit(f"stage {stage!r} is not built yet")
 

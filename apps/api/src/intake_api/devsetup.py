@@ -1,15 +1,18 @@
-"""Local development setup: `intake-dev credentials` generates per-service object-store keys.
+"""Local development setup: `intake-dev credentials` generates per-service object-store keys
+and the database passwords.
 
 Nothing here is committed. The keys are random, written once to the gitignored `infra/local/`
 folder, and read from there by SeaweedFS (its identity file) and by each service (one file per
 setting, the Docker-secrets layout pydantic-settings reads). Each service gets only the
-buckets and actions ADR 0013 lists for it; the parser gets none.
+buckets and actions ADR 0013 lists for it; the parser gets none. Each database role gets its
+own password, and the Compose Postgres superuser one in `postgres.env`.
 """
 
 import argparse
 import json
 import os
 import secrets
+import subprocess
 import sys
 from pathlib import Path
 
@@ -22,7 +25,11 @@ S3_ACTIONS: dict[str, list[str]] = {
     "api": ["Write:uploads", "Read:artefacts"],
     "parse_driver": ["Read:uploads", "Write:artefacts"],
     "extract": ["Read:artefacts"],
+    # Maintainer decision 2026-12-24 (amends ADR 0013): validate reads the parsed text the
+    # extraction cites, to check each value is grounded in it (D36).
+    "validate": ["Read:artefacts"],
 }
+KEY_FILES = ("intake_s3_access_key_id", "intake_s3_secret_access_key")
 
 
 def credentials_dir(service: str, root: Path = LOCAL_DIR) -> Path:
@@ -36,49 +43,142 @@ def _write_private(path: Path, content: str) -> None:
         f.write(content)
 
 
+def _existing_keys(service: str, root: Path) -> tuple[str, str] | None:
+    files = [credentials_dir(service, root) / name for name in KEY_FILES]
+    if not all(f.is_file() for f in files):
+        return None
+    access_key, secret_key = (f.read_text(encoding="utf-8").strip() for f in files)
+    return (access_key, secret_key) if access_key and secret_key else None
+
+
 def generate(root: Path = LOCAL_DIR, *, rotate: bool = False) -> bool:
-    """Write the SeaweedFS identity file and each service's key files. Returns False if they
-    already exist and `rotate` is not set."""
+    """Write the SeaweedFS identity file and each service's key files. Keys a service already
+    has are kept (unless `rotate` is set); a service without a complete pair gets a new one.
+    Returns False if nothing changed."""
     identity_file = root / "seaweedfs" / "s3.json"
-    key_files = [
-        credentials_dir(service, root) / name
-        for service in S3_ACTIONS
-        for name in ("intake_s3_access_key_id", "intake_s3_secret_access_key")
-    ]
     if identity_file.is_dir():
         # Docker creates a directory when it bind-mounts a missing file (compose.yaml now
         # refuses to); it holds nothing, so replace it.
         identity_file.rmdir()
-    if identity_file.is_file() and all(f.is_file() for f in key_files) and not rotate:
-        return False
     identities = []
+    added = False
     for service, actions in S3_ACTIONS.items():
-        access_key = "intk" + secrets.token_hex(8)
-        secret_key = secrets.token_urlsafe(30)
+        keys = None if rotate else _existing_keys(service, root)
+        if keys is None:
+            keys = ("intk" + secrets.token_hex(8), secrets.token_urlsafe(30))
+            service_dir = credentials_dir(service, root)
+            for name, value in zip(KEY_FILES, keys, strict=True):
+                _write_private(service_dir / name, value)
+            added = True
         identities.append(
             {
                 "name": service,
-                "credentials": [{"accessKey": access_key, "secretKey": secret_key}],
+                "credentials": [{"accessKey": keys[0], "secretKey": keys[1]}],
                 "actions": actions,
             }
         )
-        service_dir = credentials_dir(service, root)
-        _write_private(service_dir / "intake_s3_access_key_id", access_key)
-        _write_private(service_dir / "intake_s3_secret_access_key", secret_key)
+    content = json.dumps({"identities": identities}, indent=2)
+    if not added and identity_file.is_file() and identity_file.read_text("utf-8") == content:
+        return False
     # Read by the SeaweedFS container, which runs as its own user: readable, but only ever
     # inside the gitignored folder.
     identity_file.parent.mkdir(parents=True, exist_ok=True)
-    identity_file.write_text(json.dumps({"identities": identities}, indent=2), encoding="utf-8")
+    identity_file.write_text(content, encoding="utf-8")
     return True
+
+
+# Postgres logins (ADR 0017; runbook docs/runbooks/local-db-auth.md). The Compose `db` service
+# reads the superuser password from `postgres.env`; each role's password is a secrets file in
+# its credentials folder, which the service reads as `INTAKE_DATABASE_PASSWORD` and
+# `intake-db setup` applies to the role.
+DATABASE_ROLES = (
+    "migrator",
+    "api",
+    "parse_driver",
+    "extract",
+    "validate",
+    "deliver",
+    "importer",
+    "maintenance",
+)
+DATABASE_PASSWORD_FILE = "intake_database_password"  # noqa: S105 (a file name)
+
+# Run by psql over the db container's unix socket (the only trusted path): it takes the password
+# from the container's own environment, so it never appears in an argument list or on screen.
+SUPERUSER_BOOTSTRAP_SQL = """\\getenv pw POSTGRES_PASSWORD
+\\if :{?pw}
+ALTER ROLE CURRENT_USER PASSWORD :'pw';
+\\echo superuser password set from POSTGRES_PASSWORD in the db container
+\\else
+DO $$ BEGIN RAISE EXCEPTION 'POSTGRES_PASSWORD is not set in the db container'; END $$;
+\\endif
+"""
+
+
+def postgres_env_file(root: Path = LOCAL_DIR) -> Path:
+    return root / "postgres.env"
+
+
+def database_password(role: str, root: Path = LOCAL_DIR) -> str | None:
+    path = credentials_dir(role, root) / DATABASE_PASSWORD_FILE
+    if not path.is_file():
+        return None
+    return path.read_text(encoding="utf-8").strip() or None
+
+
+def _new_password() -> str:
+    # URL-safe characters only: the password goes into connection URLs and an env file unquoted.
+    return secrets.token_urlsafe(32)
+
+
+def generate_database_passwords(root: Path = LOCAL_DIR, *, rotate: bool = False) -> bool:
+    """Write the Postgres superuser's env file and one password file per role. Existing ones
+    are kept unless `rotate` is set. Returns False if nothing changed."""
+    changed = False
+    env_file = postgres_env_file(root)
+    if rotate or not env_file.is_file():
+        _write_private(env_file, f"POSTGRES_PASSWORD={_new_password()}\n")
+        changed = True
+    for role in DATABASE_ROLES:
+        if rotate or database_password(role, root) is None:
+            _write_private(credentials_dir(role, root) / DATABASE_PASSWORD_FILE, _new_password())
+            changed = True
+    return changed
+
+
+def set_superuser_password() -> int:
+    """Set the Compose db superuser's password from its POSTGRES_PASSWORD, over the socket."""
+    result = subprocess.run(  # noqa: S603 (fixed arguments)
+        [
+            *("docker", "compose", "exec", "-T", "db"),
+            *("psql", "-U", "intake", "-d", "intake", "-q", "-v", "ON_ERROR_STOP=1"),
+        ],
+        input=SUPERUSER_BOOTSTRAP_SQL,
+        text=True,
+        cwd=REPO_ROOT,
+        check=False,
+    )
+    return result.returncode
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="intake-dev")
-    parser.add_argument("action", choices=["credentials"])
-    parser.add_argument("--rotate", action="store_true", help="replace existing keys")
+    parser.add_argument("action", choices=["credentials", "set-db-superuser-password"])
+    parser.add_argument("--rotate", action="store_true", help="replace existing object-store keys")
+    parser.add_argument(
+        "--rotate-db", action="store_true", help="replace existing database passwords"
+    )
     args = parser.parse_args()
+    if args.action == "set-db-superuser-password":
+        sys.exit(set_superuser_password())
     if generate(rotate=args.rotate):
         print(f"wrote object-store keys under {LOCAL_DIR} (restart the s3 service to load them)")
     else:
-        print(f"keys already exist under {LOCAL_DIR}; pass --rotate to replace them")
-        sys.exit(0)
+        print(f"object-store keys already exist under {LOCAL_DIR}; --rotate replaces them")
+    if generate_database_passwords(rotate=args.rotate_db):
+        print(
+            f"wrote database passwords under {LOCAL_DIR} (then: docker compose up -d db,"
+            " uv run intake-dev set-db-superuser-password, uv run intake-db setup)"
+        )
+    else:
+        print(f"database passwords already exist under {LOCAL_DIR}; --rotate-db replaces them")

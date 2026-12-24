@@ -107,7 +107,14 @@ class DataGuardRefusal(PermanentError):
 
 
 class SpendCapReached(PermanentError):
-    """CLAUDE.md §5: a per-run or per-day model-spend cap would be exceeded."""
+    """CLAUDE.md §5: a per-run or per-day model-spend cap would be exceeded. The extract stage
+    defers the document (the total can drop below the cap later); see `SpendEstimateOverCap`
+    for the case that can't."""
+
+
+class SpendEstimateOverCap(SpendCapReached):
+    """The call's estimate alone is above the per-run or per-day cap: no total ever lets it
+    through, so waiting can't help. The document goes dead, never deferred (review M2)."""
 
 
 # --- Interface --------------------------------------------------------------------------------
@@ -692,7 +699,9 @@ class SpendGuard:
     """Per-run and per-day model-spend caps (CLAUDE.md §5), checked before every call.
 
     - `check(estimated)` refuses a call whose estimate would take this run, or today, past its
-      cap. A cap of 0 allows only free calls: the $0 budget.
+      cap. A cap of 0 allows only free calls: the $0 budget. An estimate above a cap on its
+      own raises `SpendEstimateOverCap` (permanent); otherwise `SpendCapReached` (it may pass
+      once the total drops: a new day, or a new run).
     - `record(actual)` adds a call's recorded cost to this run's total.
     - `spent_today()` returns today's spend as recorded in the database, including this run's
       calls once they are recorded there.
@@ -720,6 +729,12 @@ class SpendGuard:
     async def check(self, estimated_usd: Decimal) -> None:
         if estimated_usd < 0:
             raise ValueError("a cost estimate must not be negative")
+        if estimated_usd > min(self.per_run_cap_usd, self.per_day_cap_usd):
+            log.warning("spend cap: estimate alone is above a cap")
+            raise SpendEstimateOverCap(
+                f"estimated ${estimated_usd} is above the per-run cap of ${self.per_run_cap_usd}"
+                f" or the per-day cap of ${self.per_day_cap_usd}"
+            )
         if self.run_spent_usd + estimated_usd > self.per_run_cap_usd:
             log.warning("spend cap: per-run cap reached")
             raise SpendCapReached(f"per-run model-spend cap of ${self.per_run_cap_usd} reached")

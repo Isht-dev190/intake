@@ -10,7 +10,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, computed_field
-from sqlalchemy import func, insert, select, tuple_, update
+from sqlalchemy import Select, func, insert, select, true, tuple_, update
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
@@ -23,8 +23,8 @@ from intake_api.blobstore import (
     blob_key,
     sha256_hex,
 )
-from intake_api.queue import enqueue
-from intake_api.schema import documents
+from intake_api.queue import enqueue, next_utc_midnight
+from intake_api.schema import documents, stage_runs
 from intake_api.settings import Settings, is_loopback
 from intake_api.stages import ACTIVE_STAGES, RANK, STAGE_AT
 from intake_api.tenancy import tenant_session
@@ -52,12 +52,24 @@ class DocumentOut(BaseModel):
     is_public_sample: bool
     created_at: datetime
     updated_at: datetime
+    # Only while `stage_status` is `waiting`: the error class of the stage's latest deferred run
+    # (`SpendCapReached`, `ProviderUnavailableError` for HTTP 429) and when it was deferred.
+    waiting_reason: str | None = None
+    waiting_since: datetime | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def status_label(self) -> str:
         """The one word the UI shows (ADR 0012): a failing stage outranks the position."""
         return status_label(self.position, self.stage_status)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def resumes_after(self) -> datetime | None:
+        """The earliest time a waiting document runs again, when it is known: a spend cap
+        resumes after the next UTC midnight (plus up to 15 minutes of jitter). A quota's
+        Retry-After is not stored, so null for it."""
+        return resumes_after(self.waiting_reason, self.waiting_since)
 
 
 _LABELS = {
@@ -72,9 +84,18 @@ _LABELS = {
 }
 
 
+def resumes_after(waiting_reason: str | None, waiting_since: datetime | None) -> datetime | None:
+    if waiting_reason == "SpendCapReached" and waiting_since is not None:
+        return next_utc_midnight(waiting_since)
+    return None
+
+
 def status_label(position: str, stage_status: str) -> str:
     if stage_status == "retrying":
         return "Retrying"
+    if stage_status == "waiting":
+        # Deferred by a spend cap or a provider quota; resumes on its own (ADR 0015).
+        return "Waiting"
     if stage_status == "dead":
         return "Failed"
     return _LABELS[position]
@@ -103,7 +124,34 @@ def _parse_cursor(cursor: str) -> tuple[datetime, UUID]:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid cursor") from exc
 
 
-_COLUMNS = [documents.c[name] for name in DocumentOut.model_fields]
+_WAITING_FIELDS = ("waiting_reason", "waiting_since")
+_COLUMNS = [documents.c[name] for name in DocumentOut.model_fields if name not in _WAITING_FIELDS]
+
+# The latest deferred stage run of a waiting document's current stage and generation; no row
+# for a document that isn't waiting. A lateral join, so a list page costs one query.
+_LATEST_DEFERRAL = (
+    select(stage_runs.c.error_class, stage_runs.c.finished_at)
+    .where(
+        documents.c.stage_status == "waiting",
+        stage_runs.c.tenant_id == documents.c.tenant_id,
+        stage_runs.c.document_id == documents.c.id,
+        stage_runs.c.generation == documents.c.generation,
+        stage_runs.c.stage == documents.c.failed_stage,
+        stage_runs.c.outcome == "deferred",
+    )
+    .order_by(stage_runs.c.attempt.desc())
+    .limit(1)
+    .lateral("latest_deferral")
+)
+
+
+def _read_documents() -> Select[Any]:
+    """Every DocumentOut field, the waiting reason included."""
+    return select(
+        *_COLUMNS,
+        _LATEST_DEFERRAL.c.error_class.label("waiting_reason"),
+        _LATEST_DEFERRAL.c.finished_at.label("waiting_since"),
+    ).select_from(documents.outerjoin(_LATEST_DEFERRAL, true()))
 
 
 def current_tenant(request: Request) -> UUID:
@@ -267,7 +315,7 @@ async def list_documents(
     """Newest first (the inbox index, ADR 0017). Keyset pagination on (created_at, id), so
     documents created in one transaction (same timestamp) are neither skipped nor repeated."""
     query = (
-        select(*_COLUMNS)
+        _read_documents()
         .order_by(documents.c.created_at.desc(), documents.c.id.desc())
         .limit(limit + 1)
     )
@@ -289,7 +337,7 @@ async def get_document(request: Request, tenant_id: Tenant, document_id: UUID) -
     try:
         async with tenant_session(request.app.state.sessions, tenant_id) as session:
             row = (
-                await session.execute(select(*_COLUMNS).where(documents.c.id == document_id))
+                await session.execute(_read_documents().where(documents.c.id == document_id))
             ).one_or_none()
     except DBAPIError as exc:
         raise _db_error(exc, "get") from exc
@@ -322,7 +370,10 @@ async def _conflict_or_missing(session: AsyncSession, document_id: UUID, why: st
 async def retry_stage(
     request: Request, tenant_id: Tenant, document_id: UUID, body: RetryRequest
 ) -> DocumentOut:
-    """Run a dead stage again (ADR 0012: only a manual retry moves a dead stage)."""
+    """Run a dead stage again (ADR 0012: only a manual retry moves a dead stage). A `waiting`
+    stage is refused (409): it already has a job scheduled and resumes on its own, and running
+    it now would hit the same cap or quota. Reprocess still works on it: the new generation
+    supersedes the scheduled job."""
     try:
         async with (
             tenant_session(request.app.state.sessions, tenant_id) as session,

@@ -23,8 +23,11 @@ from intake_api.tenancy import LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="INTAKE_", extra="ignore")
 
-    # Local default: the `api` role on the Compose Postgres, trust auth (compose.yaml, ADR 0017).
-    database_url: str = "postgresql+psycopg://api@127.0.0.1:5432/intake"
+    # Local default: the `api` role on the Compose Postgres (compose.yaml, ADR 0017). The role's
+    # password comes from `database_password` (locally its credentials file) and is put into the
+    # URL unless the URL already has one; the URL is kept out of the repr either way.
+    database_url: str = Field(default="postgresql+psycopg://api@127.0.0.1:5432/intake", repr=False)
+    database_password: SecretStr | None = None
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     ready_timeout_s: float = Field(default=2.0, gt=0, le=30)
@@ -71,6 +74,12 @@ class Settings(BaseSettings):
         return None if value == "" else value
 
     @model_validator(mode="after")
+    def _password_into_url(self) -> Self:
+        if self.database_password is not None:
+            self.database_url = with_password(self.database_url, self.database_password)
+        return self
+
+    @model_validator(mode="after")
     def _dev_tenant_only_on_loopback(self) -> Self:
         if self.dev_tenant_id is not None and not is_loopback(self.host):
             raise ValueError("dev_tenant_id is allowed only when host is a loopback address")
@@ -78,6 +87,14 @@ class Settings(BaseSettings):
             # Only `importer` may create public samples (ADR 0017); the API never acts for them.
             raise ValueError("dev_tenant_id must not be the public-samples tenant")
         return self
+
+
+def with_password(url: str, password: SecretStr | None) -> str:
+    """The URL with the password added, unless it has one already or there is none to add."""
+    parsed = make_url(url)
+    if password is None or parsed.password is not None:
+        return url
+    return parsed.set(password=password.get_secret_value()).render_as_string(hide_password=False)
 
 
 def is_loopback(host: str) -> bool:

@@ -7,7 +7,10 @@ A stage job runs in three steps, and never holds a transaction across its work:
    parser or a model);
 3. finish: one transaction that moves the document with a guarded update, stores the stage's
    artefacts, closes the stage run and enqueues the next stage. A failure instead records
-   `retrying` or `dead` with the same guard.
+   `retrying` or `dead` with the same guard. Work that raises `Deferred` (a spend cap, a
+   provider quota) instead closes the run as `deferred`, sets the document `waiting` and
+   schedules the same job for later. Deferred runs are not attempts: a stage's attempt count
+   (`StageJob.run_attempt`) is its stage runs for the generation, deferred ones left out.
 
 When a guarded update changes no rows, the job re-reads the document: a newer generation means
 it was superseded by a reprocess, a position already past the expected one means it is a
@@ -17,15 +20,24 @@ duplicate. Both end as logged successes that change nothing. Anything else is an
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Final
 from uuid import UUID
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import Interval, func, insert, select, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from intake_api.queue import JobInfo, PermanentError, RetryPolicy, enqueue
+from intake_api.queue import (
+    MAX_DEFERRED_WAIT,
+    DeferralLimitReached,
+    Deferred,
+    JobInfo,
+    PermanentError,
+    RetryPolicy,
+    enqueue,
+)
 from intake_api.schema import artefacts, documents, stage_runs
 from intake_api.tenancy import tenant_session
 
@@ -73,6 +85,8 @@ class Outcome(StrEnum):
     # A newer run of the same job took over (this one stalled and was run again): this run
     # writes nothing. Delivery is at least once (`intake_api.queue`).
     FENCED = "fenced"
+    # The work raised `Deferred`: the document waits and the same job is scheduled for later.
+    DEFERRED = "deferred"
 
 
 @dataclass(frozen=True)
@@ -113,7 +127,9 @@ class StageJob:
     stage: str
     document: Document
     job: JobInfo
-    run_attempt: int  # this stage's attempt for this generation, across jobs (stage_runs)
+    # This stage's attempt for this generation, across jobs: its stage runs so far, deferred ones
+    # left out, plus this one. Retry decisions use it, so a new job never resets the count.
+    run_attempt: int
     run_id: UUID | None = None  # this attempt's `stage_runs` row, for records that cite it
 
 
@@ -135,6 +151,8 @@ class StageRunner:
     sessions: async_sessionmaker[AsyncSession]
     policy: RetryPolicy = field(default_factory=RetryPolicy)
     timeout_s: float = 300.0
+    # How long the stage may keep deferring before it goes dead (`queue.MAX_DEFERRED_WAIT`).
+    max_wait: timedelta = MAX_DEFERRED_WAIT
 
     def __post_init__(self) -> None:
         if self.stage not in TRANSITIONS:
@@ -156,14 +174,21 @@ class StageRunner:
             return started
         stage_job, run_id = started
         try:
-            async with asyncio.timeout(self.timeout_s):
-                result = await self.work(stage_job)
-            if result.position not in self.allowed:
-                raise PermanentError(f"{self.stage} may not move a document to {result.position}")
-            # A failure in the finishing transaction (a bad artefact, a missing grant) is
-            # recorded like any other, or the document would stay `ok` with no live job and the
-            # sweeper would restart its attempts forever (review 1.3, H2).
-            outcome = await self._finish(stage_job, run_id, result)
+            try:
+                async with asyncio.timeout(self.timeout_s):
+                    result = await self.work(stage_job)
+            except Deferred as deferred:
+                # Not a failure; the current job ends succeeded and a new one waits for `until`.
+                outcome = await self._defer(stage_job, run_id, deferred)
+            else:
+                if result.position not in self.allowed:
+                    raise PermanentError(
+                        f"{self.stage} may not move a document to {result.position}"
+                    )
+                # A failure in the finishing transaction (a bad artefact, a missing grant) is
+                # recorded like any other, or the document would stay `ok` with no live job and
+                # the sweeper would restart its attempts forever (review 1.3, H2).
+                outcome = await self._finish(stage_job, run_id, result)
         except Exception as exc:
             failed = await self._record_failure(stage_job, run_id, exc)
             if failed is not None:
@@ -206,15 +231,28 @@ class StageRunner:
                 return early
             if doc.stage_status == "dead":
                 return Outcome.SKIPPED
-            attempt = (
+            if doc.stage_status == "waiting":
+                # A deferred job's time has come (or the sweeper requeued it): the stage runs
+                # again, so the document is no longer waiting.
                 await session.execute(
-                    select(func.coalesce(func.max(stage_runs.c.attempt), 0) + 1).where(
+                    update(documents)
+                    .where(*self._guard(doc), documents.c.stage_status == "waiting")
+                    .values(stage_status="ok", failed_stage=None, updated_at=func.now())
+                )
+                doc = replace(doc, stage_status="ok", failed_stage=None)
+            # `attempt` numbers the rows; `counted` is the stage's attempt, deferrals left out.
+            attempt, counted = (
+                await session.execute(
+                    select(
+                        func.coalesce(func.max(stage_runs.c.attempt), 0) + 1,
+                        func.count().filter(stage_runs.c.outcome != "deferred") + 1,
+                    ).where(
                         stage_runs.c.document_id == document_id,
                         stage_runs.c.generation == generation,
                         stage_runs.c.stage == self.stage,
                     )
                 )
-            ).scalar_one()
+            ).one()
             run_id = (
                 await session.execute(
                     insert(stage_runs)
@@ -228,7 +266,7 @@ class StageRunner:
                     .returning(stage_runs.c.id)
                 )
             ).scalar_one()
-        return StageJob(self.stage, doc, job, attempt, run_id), run_id
+        return StageJob(self.stage, doc, job, counted, run_id), run_id
 
     def _classify(self, doc: Document, generation: int) -> Outcome | None:
         """None if the job applies to the document as it is; otherwise why it doesn't."""
@@ -326,7 +364,79 @@ class StageRunner:
         return await self._explain_no_change(job, run_id, error_class=error_class)
 
     def job_will_retry(self, job: StageJob, exc: BaseException) -> bool:
-        return self.policy.will_retry(exc, job.job.attempt)
+        # The stage's attempts are counted in stage runs, across jobs: a deferral's new job
+        # starts again at Procrastinate attempt 1 and must not get a fresh set of attempts.
+        # Procrastinate's own count is never higher for the same job, so the queue always
+        # retries when this says `retrying`; when this says `dead` and the queue retries anyway,
+        # the retry finds a dead stage and ends as SKIPPED.
+        return self.policy.will_retry(exc, max(job.job.attempt, job.run_attempt))
+
+    async def _defer(self, job: StageJob, run_id: UUID, deferred: Deferred) -> Outcome:
+        """Record `waiting` and schedule the same job at `deferred.until`, with the same guard
+        and fence as a failure. The new job can be created while this one runs: the queueing
+        lock only covers jobs still waiting. If one is already waiting, that one runs.
+
+        A stage that has already waited `max_wait` raises `DeferralLimitReached` instead,
+        before anything is written: the runner records it as a permanent failure (dead)."""
+        doc = job.document
+        async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
+            if not await self._hold_run(session, run_id):
+                return Outcome.FENCED
+            waited = await self._waited(session, doc, run_id)
+            if waited is not None and waited >= self.max_wait:
+                raise DeferralLimitReached(
+                    f"still deferred ({deferred.reason}) after waiting {waited}"
+                )
+            changed = (
+                await session.execute(
+                    update(documents)
+                    .where(*self._guard(doc))
+                    .values(stage_status="waiting", failed_stage=self.stage, updated_at=func.now())
+                    .returning(documents.c.id)
+                )
+            ).one_or_none()
+            if changed is not None:
+                await self._close_run(session, run_id, "deferred", deferred.reason)
+                await enqueue(session, self.stage, doc.id, doc.generation, at=deferred.until)
+                log.warning(
+                    "stage deferred until %s: %s",
+                    deferred.until.isoformat(),
+                    deferred.reason,
+                    extra={"document_id": str(doc.id), "stage": self.stage},
+                )
+                return Outcome.DEFERRED
+        return await self._explain_no_change(job, run_id, error_class=deferred.reason)
+
+    async def _waited(self, session: AsyncSession, doc: Document, run_id: UUID) -> timedelta | None:
+        """How long this stage has been deferring, by the database clock: from the start of the
+        first deferred run after its last other closed run (this generation) to now. None if
+        this is the first deferral of the streak. A failed attempt in between ends the streak;
+        attempts bound those."""
+        other = stage_runs.alias("other")
+        same = [
+            stage_runs.c.document_id == doc.id,
+            stage_runs.c.generation == doc.generation,
+            stage_runs.c.stage == self.stage,
+        ]
+        last_other = (
+            select(func.coalesce(func.max(other.c.attempt), 0))
+            .where(
+                other.c.document_id == doc.id,
+                other.c.generation == doc.generation,
+                other.c.stage == self.stage,
+                other.c.outcome != "deferred",
+                other.c.id != run_id,
+            )
+            .scalar_subquery()
+        )
+        waited: timedelta | None = (
+            await session.execute(
+                select(type_coerce(func.now() - func.min(stage_runs.c.started_at), Interval)).where(
+                    *same, stage_runs.c.outcome == "deferred", stage_runs.c.attempt > last_other
+                )
+            )
+        ).scalar_one()
+        return waited
 
     async def _explain_no_change(
         self, job: StageJob, run_id: UUID, *, error_class: str | None = None

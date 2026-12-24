@@ -1,0 +1,140 @@
+/**
+ * Server-side reads from the Intake API. Every read is uncached (`no-store`) and waits for a
+ * real request (`connection()`), so nothing is fetched at build time.
+ *
+ * Shapes mirror apps/api/src/intake_api/documents.py (DocumentOut, DocumentPage) and
+ * results.py (ResultOut). Extracted values are untrusted document data: callers render them
+ * as text only.
+ */
+
+import { connection } from "next/server";
+
+import { config } from "@/lib/config";
+
+export type Position =
+  | "received"
+  | "parsed"
+  | "extracted"
+  | "validated"
+  | "needs_review"
+  | "accepted"
+  | "rejected"
+  | "delivered";
+export type StageStatus = "ok" | "retrying" | "waiting" | "dead";
+export type Stage = "parse" | "extract" | "validate" | "deliver";
+
+export type DocumentSummary = {
+  id: string;
+  source: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  position: Position;
+  stage_status: StageStatus;
+  failed_stage: Stage | null;
+  generation: number;
+  rejected_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  status_label: string;
+  // Only while stage_status is "waiting": the error class of the stage's latest deferred run,
+  // when it was deferred, and the earliest resume time when known (a spend cap; ADR 0015).
+  waiting_reason: string | null;
+  waiting_since: string | null;
+  resumes_after: string | null;
+};
+
+export type DocumentPage = { items: DocumentSummary[]; next_before: string | null };
+
+export type FieldState = "trusted" | "untrusted" | "absent";
+export type RuleStatus = "pass" | "fail" | "not_applicable";
+
+export type RuleResult = { rule: string; status: RuleStatus; fields: string[]; detail: string };
+
+export type Verdict = {
+  version: string;
+  decision: "accepted" | "needs_review";
+  fields: Record<string, FieldState>;
+  rules: RuleResult[];
+};
+
+export type Extraction = {
+  id: string;
+  provider: string;
+  model_served: string | null;
+  input_mode: string;
+  repair_attempts: number;
+  created_at: string;
+  // Receipt JSON (packages/schemas/src/intake_schemas/receipt.py), read defensively.
+  output: Record<string, unknown>;
+};
+
+export type Validation = {
+  decision: "accepted" | "needs_review";
+  rules_version: string;
+  created_at: string;
+  verdict: Verdict;
+};
+
+export type DocumentResult = {
+  document_id: string;
+  filename: string;
+  generation: number;
+  position: Position;
+  stage_status: StageStatus;
+  failed_stage: Stage | null;
+  // Only while stage_status is "waiting": the error class of the stage's latest deferred run,
+  // when it was deferred, and the earliest resume time when known (a spend cap; ADR 0015).
+  waiting_reason: string | null;
+  waiting_since: string | null;
+  resumes_after: string | null;
+  extraction: Extraction | null;
+  validation: Validation | null;
+};
+
+/** The API could not be reached, or answered with something other than success or 404. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+const TIMEOUT_MS = 5000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function get<T>(path: string): Promise<T | null> {
+  await connection();
+  let res: Response;
+  try {
+    res = await fetch(`${config.apiUrl}${path}`, {
+      cache: "no-store",
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (cause) {
+    throw new ApiError(`Intake API unreachable at ${config.apiUrl} (${String(cause)})`, null);
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new ApiError(`Intake API answered ${res.status} for ${path}`, res.status);
+  }
+  return (await res.json()) as T;
+}
+
+export async function listDocuments(before?: string): Promise<DocumentPage> {
+  const params = new URLSearchParams({ limit: "50" });
+  if (before) params.set("before", before);
+  const page = await get<DocumentPage>(`/documents?${params}`);
+  if (page === null) throw new ApiError("Intake API has no /documents route", 404);
+  return page;
+}
+
+/** The document's result, or null when there is no such document (or the id isn't one). */
+export async function getResult(id: string): Promise<DocumentResult | null> {
+  if (!UUID.test(id)) return null;
+  return get<DocumentResult>(`/documents/${id}/result`);
+}

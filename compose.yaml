@@ -3,18 +3,37 @@
 name: intake
 
 services:
+  # Every TCP login needs its role's password (SCRAM), from any network: a container on the
+  # default network can't log in as the superuser or a service role without it. The superuser
+  # password is in the gitignored infra/local/postgres.env and each role's in its credentials
+  # folder (`uv run intake-dev credentials`); `uv run intake-db setup` sets the roles' passwords.
+  # Only the unix socket inside the container is trusted (infra/postgres/pg_hba.conf), for the
+  # bootstrap step in docs/runbooks/local-db-auth.md. A deployed database uses the host's
+  # secret store.
   db:
     image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    command:
+      - postgres
+      - -c
+      - hba_file=/etc/intake/pg_hba.conf
+      - -c
+      - password_encryption=scram-sha-256
     environment:
       POSTGRES_USER: intake
       POSTGRES_DB: intake
-      # Local development only: the port is published on 127.0.0.1, so no password
-      # is needed or stored. A deployed database uses the host's secret store.
-      POSTGRES_HOST_AUTH_METHOD: trust
+    env_file:
+      - path: ./infra/local/postgres.env
+        required: true
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - db-data:/var/lib/postgresql/data
+      - type: bind
+        source: ./infra/postgres/pg_hba.conf
+        target: /etc/intake/pg_hba.conf
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U intake -d intake"]
       interval: 5s
@@ -110,12 +129,16 @@ services:
     image: intake-parser:dev
     networks: [parse]
     init: true
-    user: "10001:10001"
+    # Root holding only SETUID, SETGID and KILL: the supervisor starts each child as uid 10010
+    # with no capabilities and kills what it leaves. Docker gives no capabilities to a non-root
+    # user, hence root; the supervisor refuses to start with any other (ADR 0010, 2026-12-24).
+    user: "0:0"
     read_only: true
     tmpfs:
       - /tmp:size=512m,mode=1777
     ipc: none
     cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 128
     mem_limit: 3g

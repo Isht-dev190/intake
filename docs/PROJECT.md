@@ -77,7 +77,7 @@ D1–D38 are the major decisions known today (D26–D38 added 2026-12-21). New o
 | D33 | S1 | Database test strategy | **[DECIDED]** real Postgres: rolled-back tests, fresh databases for committing tests. ADR 0009 |
 | D34 | S5 | Integration secrets at rest | **[DECIDED]** app-level envelope encryption. ADR at the S5 gate |
 | D35 | S1 | MVP document type | **[DECIDED]** receipts only (one schema, matching the CORD eval); invoices after the MVP |
-| D36 | S1 | Per-field confidence | **[DECIDED]** deterministic: a field is trusted only if it passes the rules and its value appears in the parsed text; anything else goes to Needs review. The model's own confidence is recorded but not trusted until Eval 0 measures it |
+| D36 | S1 | Per-field confidence | **[DECIDED]** deterministic: a field is trusted only if it passes the rules and its value appears in the parsed text; anything else goes to Needs review. The model's own confidence is not collected in the MVP (maintainer decision 2026-12-24) |
 | D37 | S5 | Web sign-in path | **[DECIDED]** Better Auth in Next.js for login and sessions; every data call goes through FastAPI, which checks the session and sets the tenant; no database role for the web app |
 | D38 | S1 | Object store server | **[DECIDED]** SeaweedFS (Apache-2.0, re-checked 2026-12-24: 4.59). **[PROPOSED]** aiobotocore as the S3 client, chosen overnight; maintainer to confirm in the S1 PR. ADR 0013 |
 
@@ -103,7 +103,7 @@ D1–D38 are the major decisions known today (D26–D38 added 2026-12-21). New o
 - **Tenant** (a `public-samples` tenant owns the dataset documents; ADR 0017), **ApiKey** (`intk_<tenant-id>_<secret>`; only the secret's hash is stored; ADR 0017), **Integration** (OAuth connection; secrets encrypted at rest, D34)
 - **Document**: source, file hash, position state, stage status and generation (ADR 0012), `is_public_sample` (a generated column, true only for the `public-samples` tenant, so it can never be set through the API; ADRs 0004, 0017)
 - **Artefact**: immutable output of a stage (page images, parsed text, layout)
-- **ExtractionRun**: model source and digest (requested and served), input mode, thinking on or off, prompt hash, schema version, pipeline SHA, fields, tokens, latency, cost, and the model's self-reported confidence (recorded, not trusted; D36)
+- **ExtractionRun**: model source and digest (requested and served), input mode, thinking on or off, prompt hash, schema version, pipeline SHA, fields, tokens, latency, cost. The model's self-reported confidence is not collected in the MVP (maintainer decision 2026-12-24: models change, so add it later if Eval 0 shows a use)
 - **ValidationResult** (rule results and per-field confidence, D36), **ReviewTask**, and **ReviewEdit** (audit log of reviewer changes)
 - **Job**: a row in Procrastinate's job table (queue, status, attempts, lock), plus our idempotency key (ADR 0011)
 - **StageRun**: one row per stage attempt (stage, attempt, outcome, timings, error class), tenant-scoped; the UI's job history (ADR 0017)
@@ -166,7 +166,7 @@ Build order (decided 2026-12-21): S0 → S1 → S3 (Eval 0) → S2 → S4 → S5
 | Section | Subsections (size) | Done (count · points) |
 |---|---|---|
 | S0 Foundation | 0.1 Research (M) ✅ · 0.2 Going-public decisions (S) ✅ · 0.3 Docs rewrite (M) ✅ · 0.4 ADRs (M) ✅ · 0.5 Repo skeleton and local dev environment (M) ✅ · 0.6 First CI, branch protection, first public push (M) ✅ | 6/6 · 16/16 |
-| S1 Vertical slice | 1.1 Data model and migrations (M) ✅ · 1.2 Upload API and storage (M) ✅ · 1.3 Job queue v1 (L) ✅ · 1.4 Parse (M) ✅ · 1.5 Extract and provider layer (L) · 1.6 Validate and route (M) · 1.7 Bare result page (S) | 4/7 · 17/29 |
+| S1 Vertical slice | 1.1 Data model and migrations (M) ✅ · 1.2 Upload API and storage (M) ✅ · 1.3 Job queue v1 (L) ✅ · 1.4 Parse (M) ✅ · 1.5 Extract and provider layer (L) · 1.6 Validate and route (M) ✅ · 1.7 Bare result page (S) | 5/7 · 21/29 |
 | S3 Evals | 3.1 Dataset and licence (M) · 3.2 Harness and metrics (L) · 3.3 First real run → registry (M) · 3.4 CI eval gate (M) | 0/4 · 0/17 |
 | S2 Reliability | 2.1 Retries, backoff, dead letter (M) · 2.2 Idempotency (M) · 2.3 Failure containment (L) · 2.4 Crash tests (M) | 0/4 · 0/17 |
 | S4 UX/UI | 4.1 Flows (M) · 4.2 Design tokens (M) · 4.3 Mockups from real data (M) · 4.4 Inbox (L) · 4.5 Review screen (L) · 4.6 Runs, logs and accuracy dashboard (L) | 0/6 · 0/33 |
@@ -174,7 +174,7 @@ Build order (decided 2026-12-21): S0 → S1 → S3 (Eval 0) → S2 → S4 → S5
 | S6 Delivery and integrations | 6.1 Outbox, signed webhooks, delivery log (L) · 6.2 Google Drive (L) · 6.3 Email intake (M) · 6.4 n8n example workflow (M) · 6.5 Sheets export (S) | 0/5 · 0/23 |
 | S7 Operate | 7.1 Sentry (S) · 7.2 Structured logs and Sentry tracing (S) · 7.3 Failure drills and postmortems (M) · 7.4 Runbooks and reliability log (M) | 0/4 · 0/8 |
 | S8 Showcase | 8.0 Hello-world static site on Vercel, plus a Cloudflare dry run (S, was 0.7) · 8.1 Recorded-mode export (M) · 8.2 Landing page (M) · 8.3 README and architecture diagram (S) · 8.4 Write-up and video (M) · 8.5 Ecosystem contribution (L) | 0/6 · 0/19 |
-| **Total** | 46 subsections | **10/46 · 33/179** |
+| **Total** | 46 subsections | **11/46 · 37/179** |
 
 The roadmap covers the MVP up to the showcase. Work after S8 (a live backend, real users) needs new sections and ADRs.
 
@@ -217,6 +217,7 @@ The roadmap covers the MVP up to the showcase. Work after S8 (a live backend, re
 | 2026-12-21 | Decided early, ADR at each section's gate: D15 table inbox with saved views; D16 split-view review; D18 Geist and Lucide; D29 Tailwind v4 and shadcn/ui; D30 warm monochrome; D25 recorded-data showcase with one replay; D34 envelope encryption for integration secrets | Settles the direction now; each is re-checked at its gate | — |
 | 2026-12-21 | Batch 3: code-first working mode (CLAUDE.md v0.5); proof-first build order with 0.7 moved into S8 (section 10); D24 Sentry only; D35 receipts only; D36 deterministic per-field confidence; D37 web sign-in through FastAPI; D38 SeaweedFS; first published numbers marked "labels unaudited"; the CI eval gate re-scores recorded outputs offline; Google Drive stays in 6.2 | A working pipeline and a measured result before polish; fewer moving parts at $0 | [0013](adr/0013-object-storage.md) |
 | 2026-12-24 | 1.2: SeaweedFS 4.59 chosen (MinIO and Garage are AGPL), storage components on loopback behind the S3 gateway; aiobotocore as the S3 client [PROPOSED]; per-service keys generated into gitignored `infra/local/`; a fixed `local-dev` tenant until API keys (S5.4) [PROPOSED], served only to loopback clients with an allowed Host and Origin; upload cap 20 MB; images pinned by digest | The recorded proposals, taken on the maintainer's overnight go-ahead; to be confirmed in the S1 PR | [0013](adr/0013-object-storage.md) |
+| 2026-12-24 | Maintainer decisions on the 1.4 and 1.5 reviews: parser children run under a second user ID; the dev Postgres gets generated passwords (scram, no trust); the C: drive exposure through the Docker Desktop VM is not accepted (to be fixed, not recorded as residual); 8.22 s per parsed document (median, run `parse-soak-20261224-054907`, before the second-UID change) accepted for the MVP; validate gets read access to parse artefacts (ADR 0013 amended); no model self-reported confidence for now; a document stopped by a spend cap or provider quota waits instead of going dead (ADR 0015 amended); fields no arithmetic checks are trusted on grounding (D36) | Recorded review findings; maintainer chat 2026-12-24 | [0010](adr/0010-parse-sandbox-boundary.md), [0013](adr/0013-object-storage.md), [0015](adr/0015-failure-strategy.md) |
 | 2026-12-24 | 1.3: transactional enqueue through a tenant-checked `SECURITY DEFINER` function, so `api` and `importer` have no rights on Procrastinate's tables; Procrastinate's schema vendored into Alembic; full-jitter retries; maintenance worker (sweeper, stalled jobs, cleanup); provider pause needs per-provider queues | Verified against Procrastinate 3.12.0's SQL and real Postgres | [0011](adr/0011-job-queue-procrastinate.md), [0017](adr/0017-row-level-security.md) |
 
 ## 12. Results registry (every published number must appear here)

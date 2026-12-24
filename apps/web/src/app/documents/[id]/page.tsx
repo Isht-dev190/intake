@@ -1,0 +1,325 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+
+import { StatusMark } from "@/components/status-mark";
+import { Timestamp } from "@/components/timestamp";
+import { getResult, type DocumentResult, type Extraction, type Validation } from "@/lib/api";
+import {
+  DECISION_MARK,
+  FIELD_MARK,
+  NOT_VALIDATED_MARK,
+  POSITION_LABEL,
+  RULE_MARK,
+  STAGE_STATUS_MARK,
+  describeProgress,
+  describeWaitingReason,
+} from "@/lib/status";
+
+export const metadata: Metadata = { title: "Document · Intake" };
+
+// Receipt header fields in schema order (packages/schemas/src/intake_schemas/receipt.py).
+const HEADER_FIELDS = [
+  ["subtotal", "Subtotal"],
+  ["tax", "Tax"],
+  ["service_charge", "Service charge"],
+  ["discount", "Discount"],
+  ["total", "Total"],
+  ["cash", "Cash"],
+  ["change", "Change"],
+] as const;
+
+const ITEM_FIELDS = [
+  ["name", "Name"],
+  ["quantity", "Quantity"],
+  ["unit_price", "Unit price"],
+  ["price", "Price"],
+] as const;
+
+/** An extracted value as printed. Untrusted: rendered as text, never as HTML. */
+function printed(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+function FieldValue({
+  value,
+  path,
+  validation,
+}: {
+  value: unknown;
+  path: string;
+  validation: Validation | null;
+}) {
+  const text = printed(value);
+  const state = validation?.verdict.fields[path];
+  const mark = state ? FIELD_MARK[state] : NOT_VALIDATED_MARK;
+  return (
+    <span className="flex flex-col gap-1">
+      {text === null ? (
+        <span className="text-muted italic">not printed</span>
+      ) : (
+        <span className="font-mono whitespace-pre-wrap break-all">{text}</span>
+      )}
+      <span className="text-small">
+        <StatusMark mark={mark} />
+      </span>
+    </span>
+  );
+}
+
+function StatusSection({ result }: { result: DocumentResult }) {
+  return (
+    <section aria-labelledby="status-heading" className="flex flex-col gap-2">
+      <h2 id="status-heading" className="text-heading font-semibold">
+        Status
+      </h2>
+      <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1">
+        <dt className="text-muted">Position</dt>
+        <dd>{POSITION_LABEL[result.position] ?? result.position}</dd>
+        <dt className="text-muted">Stage status</dt>
+        <dd>
+          <StatusMark mark={STAGE_STATUS_MARK[result.stage_status]} />
+          {result.failed_stage ? (
+            <span className="text-muted"> at {result.failed_stage}</span>
+          ) : null}
+        </dd>
+        {result.stage_status === "waiting" ? (
+          <>
+            <dt className="text-muted">Waiting because</dt>
+            <dd className="flex flex-col">
+              <span>
+                {describeWaitingReason(result.waiting_reason)}.{" "}
+                {result.resumes_after ? (
+                  <>
+                    Resumes after <Timestamp iso={result.resumes_after} />, within 15 minutes.
+                  </>
+                ) : (
+                  "Resumes on its own after the provider's retry time."
+                )}
+              </span>
+              {result.waiting_since ? (
+                <span className="text-muted">
+                  Deferred <Timestamp iso={result.waiting_since} />. If it is still waiting after 7
+                  days, it stops and needs a manual retry.
+                </span>
+              ) : null}
+            </dd>
+          </>
+        ) : null}
+        <dt className="text-muted">Generation</dt>
+        <dd className="tabular-nums">{result.generation}</dd>
+      </dl>
+      <p>{describeProgress(result.position, result.stage_status, result.failed_stage)}</p>
+    </section>
+  );
+}
+
+function DecisionSection({ validation }: { validation: Validation | null }) {
+  if (validation === null) {
+    return (
+      <section aria-labelledby="decision-heading" className="flex flex-col gap-2">
+        <h2 id="decision-heading" className="text-heading font-semibold">
+          Decision
+        </h2>
+        <p className="text-muted">
+          Validation hasn’t run on this extraction yet, so no field is trusted or flagged.
+        </p>
+      </section>
+    );
+  }
+  const rules = validation.verdict.rules;
+  const failed = rules.filter((r) => r.status === "fail").length;
+  return (
+    <section aria-labelledby="decision-heading" className="flex flex-col gap-2">
+      <h2 id="decision-heading" className="text-heading font-semibold">
+        Decision: <StatusMark mark={DECISION_MARK[validation.decision]} />
+      </h2>
+      <p className="text-muted">
+        Rules <code>{validation.rules_version}</code>, validated{" "}
+        <Timestamp iso={validation.created_at} />. A value is trusted when it appears in the parsed
+        text and no rule that covers it fails; “Check” marks a value to compare against the
+        document.
+      </p>
+      <details className="rounded-panel border border-border bg-surface">
+        <summary className="cursor-pointer px-3 py-2">
+          Rule results: {rules.length} run, {failed} failed
+        </summary>
+        <table className="w-full border-collapse text-left">
+          <caption className="sr-only">Rule results</caption>
+          <thead className="text-muted">
+            <tr className="border-y border-border">
+              <th scope="col" className="px-3 py-2 font-medium">
+                Rule
+              </th>
+              <th scope="col" className="px-3 py-2 font-medium">
+                Result
+              </th>
+              <th scope="col" className="px-3 py-2 font-medium">
+                Fields
+              </th>
+              <th scope="col" className="px-3 py-2 font-medium">
+                Detail
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rules.map((rule, i) => (
+              <tr key={i} className="border-b border-border last:border-b-0">
+                <th scope="row" className="px-3 py-2 font-mono font-normal">
+                  {rule.rule}
+                </th>
+                <td className="px-3 py-2">
+                  <StatusMark mark={RULE_MARK[rule.status]} />
+                </td>
+                <td className="px-3 py-2 font-mono break-all">{rule.fields.join(", ")}</td>
+                <td className="px-3 py-2 text-muted">{rule.detail}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
+    </section>
+  );
+}
+
+function ReceiptSection({
+  extraction,
+  validation,
+}: {
+  extraction: Extraction;
+  validation: Validation | null;
+}) {
+  const output = extraction.output;
+  const items = Array.isArray(output.line_items) ? (output.line_items as unknown[]) : [];
+  return (
+    <section aria-labelledby="receipt-heading" className="flex flex-col gap-4">
+      <h2 id="receipt-heading" className="text-heading font-semibold">
+        Extracted receipt
+      </h2>
+      <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-3">
+        {HEADER_FIELDS.map(([key, label]) => (
+          <div key={key} className="contents">
+            <dt className="text-muted">{label}</dt>
+            <dd>
+              <FieldValue value={output[key]} path={key} validation={validation} />
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <h3 className="font-semibold">Line items</h3>
+      {items.length === 0 ? (
+        <p className="text-muted">The extraction lists no line items.</p>
+      ) : (
+        <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+          <table className="w-full border-collapse text-left align-top">
+            <caption className="sr-only">Line items, in printed order</caption>
+            <thead className="text-muted">
+              <tr className="border-b border-border">
+                <th scope="col" className="px-3 py-2 text-right font-medium">
+                  #
+                </th>
+                {ITEM_FIELDS.map(([key, label]) => (
+                  <th key={key} scope="col" className="px-3 py-2 font-medium">
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((item, i) => {
+                const row =
+                  typeof item === "object" && item !== null
+                    ? (item as Record<string, unknown>)
+                    : {};
+                return (
+                  <tr key={i} className="border-b border-border align-top last:border-b-0">
+                    <th scope="row" className="px-3 py-2 text-right font-normal tabular-nums">
+                      {i + 1}
+                    </th>
+                    {ITEM_FIELDS.map(([key]) => (
+                      <td key={key} className="px-3 py-2">
+                        <FieldValue
+                          value={row[key]}
+                          path={`line_items[${i}].${key}`}
+                          validation={validation}
+                        />
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ProvenanceSection({ extraction }: { extraction: Extraction }) {
+  const repairs = extraction.repair_attempts;
+  return (
+    <section aria-labelledby="provenance-heading" className="flex flex-col gap-2">
+      <h2 id="provenance-heading" className="text-heading font-semibold">
+        Extraction provenance
+      </h2>
+      <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1">
+        <dt className="text-muted">Provider</dt>
+        <dd className="font-mono">{extraction.provider}</dd>
+        <dt className="text-muted">Model served</dt>
+        <dd className="font-mono">
+          {extraction.model_served ?? <span className="text-muted">not reported</span>}
+        </dd>
+        <dt className="text-muted">Input mode</dt>
+        <dd className="font-mono">{extraction.input_mode}</dd>
+        <dt className="text-muted">Repair</dt>
+        <dd>
+          {repairs === 0
+            ? "Not repaired: the first output was valid"
+            : `Repaired: ${repairs} repair ${repairs === 1 ? "attempt" : "attempts"}`}
+        </dd>
+        <dt className="text-muted">Extracted</dt>
+        <dd>
+          <Timestamp iso={extraction.created_at} />
+        </dd>
+      </dl>
+    </section>
+  );
+}
+
+export default async function DocumentPage({ params }: PageProps<"/documents/[id]">) {
+  const { id } = await params;
+  const result = await getResult(id);
+  if (result === null) notFound();
+
+  return (
+    <main className="mx-auto flex w-full max-w-content flex-col gap-8 px-6 py-8">
+      <div className="flex flex-col gap-1">
+        <p>
+          <Link href="/documents">All documents</Link>
+        </p>
+        <h1 className="text-title font-semibold tracking-tight break-all">{result.filename}</h1>
+        <p className="font-mono text-small text-muted">{result.document_id}</p>
+      </div>
+      <StatusSection result={result} />
+      {result.extraction === null ? (
+        <section aria-labelledby="result-heading" className="flex flex-col gap-2">
+          <h2 id="result-heading" className="text-heading font-semibold">
+            Result
+          </h2>
+          <p>
+            No extraction yet for generation {result.generation}. The document is at “
+            {POSITION_LABEL[result.position] ?? result.position}”.
+          </p>
+        </section>
+      ) : (
+        <>
+          <DecisionSection validation={result.validation} />
+          <ReceiptSection extraction={result.extraction} validation={result.validation} />
+          <ProvenanceSection extraction={result.extraction} />
+        </>
+      )}
+    </main>
+  );
+}

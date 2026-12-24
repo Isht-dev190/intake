@@ -79,6 +79,11 @@ Option 4:
   check; a deleted one fails the parse as missing. A strict expected-failure test marks the gap; follow-up 14
   (S5.1) tries SeaweedFS's policy-based IAM (`s3:PutObject` only) or object lock.
 
+## Amendment 2026-12-24: validate reads artefacts
+The validate worker gets `Read:artefacts` (maintainer decision 2026-12-24): the D36 grounding check needs the parsed
+text, which lives in the object store. It gets no write access and no access to `uploads`. Its keys are generated
+by `intake-dev credentials` like the others.
+
 ## Consequences
 - **Easier:** practice with the S3 API, presigned URLs and per-service credentials that carry over to any cloud.
   Moving to a cloud bucket later should be mostly configuration plus a review of credentials and policies (not

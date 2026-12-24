@@ -1,5 +1,7 @@
 """ADR 0010 acceptance tests for the supervisor, run inside the parser's own image with the same
-restrictions as production (read-only root, tmpfs /tmp, no IPC sharing, no capabilities).
+restrictions as production (read-only root, tmpfs /tmp, no IPC sharing; this test process is the
+supervisor: root with only CAP_SETUID, CAP_SETGID and CAP_KILL, and its children run as
+CHILD_UID with none).
 
 Each test gives the supervisor a misbehaving child program instead of the real parser, then
 checks what the next child can see.
@@ -49,12 +51,43 @@ def clean() -> None:
     sup.clean_slate()
 
 
-def test_runs_as_non_root_on_a_read_only_root() -> None:
-    assert os.getuid() != 0 and os.geteuid() != 0
+def _status(text: str) -> dict[str, str]:
+    return {
+        k: v.strip() for k, v in (line.split(":", 1) for line in text.splitlines() if ":" in line)
+    }
+
+
+def test_the_supervisor_holds_only_its_three_capabilities_on_a_read_only_root() -> None:
+    status = _status(Path("/proc/self/status").read_text())
+    assert os.getresuid() == (0, 0, 0)
+    for name in ("CapPrm", "CapEff"):
+        assert int(status[name], 16) == sup.ALLOWED_CAPS == 0xE0, status[name]  # KILL|SETGID|SETUID
+    assert int(status["CapAmb"], 16) == 0
+    assert status["NoNewPrivs"] == "1"
     with pytest.raises(OSError):
         Path("/usr/local/probe").write_text("x")
     with pytest.raises(OSError):
         Path("/opt/venv/probe").write_text("x")
+
+
+def test_a_child_runs_as_its_own_user_with_no_capabilities() -> None:
+    identity = """
+        import json, os
+        from pathlib import Path
+        status = {k: v.strip() for k, v in
+                  (l.split(":", 1) for l in Path("/proc/self/status").read_text().splitlines()
+                   if ":" in l)}
+        print(json.dumps({
+            "uid": os.getresuid(), "gid": os.getresgid(), "groups": os.getgroups(),
+            "caps": {k: int(status[k], 16) for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")},
+            "nnp": status["NoNewPrivs"],
+        }))
+    """
+    result = run(sup.Supervisor(child(identity)))
+    assert result["uid"] == [sup.CHILD_UID] * 3 and result["gid"] == [sup.CHILD_GID] * 3
+    assert result["groups"] == []
+    assert result["caps"] == {"CapInh": 0, "CapPrm": 0, "CapEff": 0, "CapAmb": 0}
+    assert result["nnp"] == "1"
 
 
 def test_each_document_gets_a_new_child_and_an_empty_tmp() -> None:
@@ -144,21 +177,72 @@ def test_a_child_cannot_trace_the_supervisor() -> None:
     assert (result["rc"], result["errno"]) == (-1, 1), result  # EPERM, not some other failure
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="children share the supervisor's user ID, so the kernel lets them signal it"
-    " (ADR 0010 residual risk; follow-up 24)",
-)
 def test_a_child_cannot_signal_the_supervisor() -> None:
+    """Follow-up 24: a different user ID, so the kernel refuses (signal 0 runs the same
+    permission check as a real signal, without sending one). PID 1 (tini) is root too."""
     signaller = f"""
         import json, os
-        try:
-            os.kill({os.getpid()}, 0)
-            print(json.dumps({{"sent": True}}))
-        except PermissionError:
-            print(json.dumps({{"sent": False}}))
+        out = {{}}
+        for name, pid in (("supervisor", {os.getpid()}), ("init", 1)):
+            try:
+                os.kill(pid, 0)
+                out[name] = "sent"
+            except PermissionError:
+                out[name] = "EPERM"
+        print(json.dumps(out))
     """
-    assert run(sup.Supervisor(child(signaller)))["sent"] is False
+    result = run(sup.Supervisor(child(signaller)))
+    assert result == {"supervisor": "EPERM", "init": "EPERM"}
+
+
+def test_a_child_cannot_open_the_supervisors_files() -> None:
+    """Its input, output and errors are only inherited descriptors: by path (or by reopening
+    /proc/self/fd) it can't read, write, list, add to, rename or remove them."""
+    opener = """
+        import json, os
+        out = {}
+        attempts = {
+            "list": lambda: os.listdir("/tmp/.supervisor"),
+            "read input": lambda: open("/tmp/.supervisor/input", "rb").read(),
+            "write output": lambda: open("/tmp/.supervisor/output", "r+b"),
+            "reopen stdin": lambda: open("/proc/self/fd/0", "r+b"),
+            "create": lambda: open("/tmp/.supervisor/new", "w"),
+            "rename": lambda: os.rename("/tmp/.supervisor", "/tmp/moved"),
+            "rmdir": lambda: os.rmdir("/tmp/.supervisor"),
+            "chmod": lambda: os.chmod("/tmp/.supervisor", 0o777),
+        }
+        for name, attempt in attempts.items():
+            try:
+                attempt()
+                out[name] = "allowed"
+            except PermissionError:
+                out[name] = "denied"
+            except OSError as exc:
+                out[name] = f"errno {exc.errno}"
+        print(json.dumps(out))
+    """
+    result = run(sup.Supervisor(child(opener)))
+    assert set(result.values()) == {"denied"}, result
+
+
+def test_a_child_cannot_read_the_supervisor_through_proc() -> None:
+    """Different user IDs: /proc/<pid>/environ, fd and mem of the supervisor and of PID 1 are
+    denied, whether or not the process is dumpable (this test process is)."""
+    prober = f"""
+        import json, os
+        out = {{}}
+        for pid in ({os.getpid()}, 1):
+            for what in ("environ", "fd", "mem"):
+                path = f"/proc/{{pid}}/{{what}}"
+                try:
+                    os.listdir(path) if what == "fd" else open(path, "rb").read(1)
+                    out[f"{{pid}}/{{what}}"] = "read"
+                except PermissionError:
+                    out[f"{{pid}}/{{what}}"] = "denied"
+        print(json.dumps(out))
+    """
+    result = run(sup.Supervisor(child(prober)))
+    assert len(result) == 6 and set(result.values()) == {"denied"}, result
 
 
 def test_unsupported_documents_are_a_422_and_crashes_a_500() -> None:
@@ -219,15 +303,22 @@ def test_a_posix_message_queue_does_not_survive() -> None:
 
 
 def test_the_only_places_a_child_can_write_are_the_ones_cleaned() -> None:
-    """H2: every mount in the container that this user can write to is one the supervisor
-    empties (the kernel's own pseudo-filesystems aside)."""
-    writable = []
-    for line in Path("/proc/self/mountinfo").read_text().splitlines():
-        mount_point = line.split()[4]
-        if mount_point.startswith(("/proc", "/sys", "/dev/pts")):
-            continue
-        if os.access(mount_point, os.W_OK):
-            writable.append(mount_point)
+    """H2: every mount in the container that a child's user can write to is one the cleanup
+    empties (the kernel's own pseudo-filesystems aside). Checked from inside a child."""
+    mounts = """
+        import json, os
+        from pathlib import Path
+        writable = []
+        for line in Path("/proc/self/mountinfo").read_text().splitlines():
+            mount_point = line.split()[4]
+            if mount_point.startswith(("/proc", "/sys", "/dev/pts")):
+                continue
+            if os.access(mount_point, os.W_OK):
+                writable.append(mount_point)
+        print(json.dumps({"writable": writable}))
+    """
+    writable = run(sup.Supervisor(child(mounts)))["writable"]
+    assert isinstance(writable, list) and str(sup.TMP) in writable
     assert set(writable) <= {str(p) for p in sup.WRITABLE}, writable
 
 
@@ -272,7 +363,7 @@ def test_cleanup_refuses_to_run_outside_the_sandbox(monkeypatch: pytest.MonkeyPa
 def test_any_cleanup_failure_recycles(monkeypatch: pytest.MonkeyPatch) -> None:
     """H1: cleanup fails closed."""
 
-    def broken(path: Path) -> None:
+    def broken(path: Path, keep: frozenset[str] = frozenset()) -> None:
         raise PermissionError("simulated")
 
     monkeypatch.setattr(sup, "empty_dir", broken)
@@ -280,10 +371,68 @@ def test_any_cleanup_failure_recycles(monkeypatch: pytest.MonkeyPatch) -> None:
         sup.clean_slate()
 
 
+def test_a_file_the_child_user_cannot_remove_recycles() -> None:
+    """Something in /tmp the scrub helper (the child's user) can't delete: here a file of
+    root's. The helper fails and the container is recycled, never reused."""
+    stuck = Path("/tmp/stuck")  # noqa: S108 (the container's private tmpfs)
+    stuck.write_text("x")
+    try:
+        with pytest.raises(sup.Recycle, match="scrub helper exited"):
+            sup.clean_slate()
+        assert stuck.exists()
+    finally:
+        stuck.unlink()
+
+
+def test_the_supervisor_checks_for_itself_what_the_scrub_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scrub helper that reports success but removed nothing: the supervisor's own check, as
+    root, still finds the child's file and recycles."""
+    s = sup.Supervisor(child('open("/tmp/left-behind", "w").write("x"); print("{}")'))
+    monkeypatch.setattr(sup, "SCRUB_CMD", [sys.executable, "-c", "pass"])
+    with pytest.raises(sup.Recycle, match="tmp is not empty"):
+        s.parse("application/pdf", b"x")
+
+
+def test_the_scrub_helper_runs_only_as_the_child_user() -> None:
+    """Its kill(-1) as root (with CAP_KILL) would kill every process in the container."""
+    with pytest.raises(RuntimeError, match="children's user"):
+        sup.scrub()
+
+
+def test_the_supervisor_refuses_extra_capabilities(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run as root without `cap_drop: [ALL]` (Docker's default set includes CAP_DAC_OVERRIDE
+    and CAP_FOWNER), or without no-new-privileges, the supervisor won't start."""
+    status = sup.work_dir() / "status"
+    monkeypatch.setattr(sup, "PROC_STATUS", status)
+    base = {
+        "CapPrm": "00000000000000e0",
+        "CapEff": "00000000000000e0",
+        "CapAmb": "0",
+        "NoNewPrivs": "1",
+    }
+
+    def write(**fields: str) -> None:
+        status.write_text("".join(f"{k}:\t{v}\n" for k, v in {**base, **fields}.items()))
+
+    write(CapEff="00000000000000e2")  # + CAP_DAC_OVERRIDE
+    with pytest.raises(RuntimeError, match="beyond SETUID"):
+        sup.require_sandbox()
+    write(CapPrm="00000000000000e8")  # + CAP_FOWNER, permitted but not effective
+    with pytest.raises(RuntimeError, match="beyond SETUID"):
+        sup.require_sandbox()
+    write(NoNewPrivs="0")
+    with pytest.raises(RuntimeError, match="no_new_privs"):
+        sup.require_sandbox()
+    write()
+    sup.require_sandbox()
+
+
 def test_a_thread_behind_a_zombie_leader_does_not_survive() -> None:
     """Review 1.4, H-A: a process ends only its main thread (raw exit syscall) and shows as a
-    zombie while another thread runs on. It must still be killed: otherwise it reads the next
-    document's input and forges its output."""
+    zombie while another thread runs on. It must still be killed: otherwise it could tamper with
+    the next document (its files are no longer open to it by path, but /tmp is)."""
     sys_exit = {"x86_64": 60, "aarch64": 93}[os.uname().machine]
     evil = f"""
         import ctypes, os, threading, time
@@ -317,9 +466,10 @@ def test_live_thread_detection_sees_through_a_zombie_leader() -> None:
     assert not sup.has_live_thread(2**22 + 12345)  # no such process
 
 
-def test_the_supervisor_is_not_readable_by_its_children() -> None:
-    """Review 1.4, M-B: `not_dumpable` makes /proc/<pid>/environ and fd root-owned, so a
-    same-user child can't read the supervisor's environment or open files."""
+def test_a_non_dumpable_process_is_not_readable_by_a_same_user_child() -> None:
+    """Review 1.4, M-B: `not_dumpable` makes /proc/<pid>/environ and fd root-owned. The
+    children no longer share the supervisor's user ID; this checks the second lock on its own,
+    with a holder process running as the children's user."""
     import subprocess
 
     holder = subprocess.Popen(
@@ -331,6 +481,9 @@ def test_the_supervisor_is_not_readable_by_its_children() -> None:
         ],
         stdout=subprocess.PIPE,
         text=True,
+        user=sup.CHILD_UID,
+        group=sup.CHILD_GID,
+        extra_groups=[],
     )
     try:
         assert holder.stdout is not None and holder.stdout.readline().strip() == "ready"
@@ -352,11 +505,11 @@ def test_the_supervisor_is_not_readable_by_its_children() -> None:
         holder.wait()
 
 
-def test_the_supervisor_refuses_a_host_that_allows_ptrace(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Review 1.4, M-A: PID 1 is never killed, so Yama must stop children attaching to it."""
-    scope = tmp_path / "ptrace_scope"
+def test_the_supervisor_refuses_a_host_that_allows_ptrace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review 1.4, M-A: PID 1 is never killed; Yama is the second lock (after the user ID) that
+    stops children attaching to it. (Not tmp_path: anything of root's left in /tmp makes the
+    cleanup recycle; the supervisor's own directory is emptied by root.)"""
+    scope = sup.work_dir() / "ptrace_scope"
     monkeypatch.setattr(sup, "YAMA_PTRACE_SCOPE", scope)
     scope.write_text("0\n")
     with pytest.raises(RuntimeError, match="ptrace_scope is 0"):

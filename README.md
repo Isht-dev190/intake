@@ -9,15 +9,18 @@ by a recorded eval run. Status: early development (see `docs/STATUS.md`).
 Needs Docker, [uv](https://docs.astral.sh/uv/) and pnpm.
 
 ```sh
-(cd apps/api && uv run intake-dev credentials)   # random object-store keys in the gitignored infra/local/
+(cd apps/api && uv run intake-dev credentials)   # random object-store keys and database passwords in the
+                                          # gitignored infra/local/ (existing ones are kept)
 docker compose up -d                      # Postgres 17 on 127.0.0.1:5432, SeaweedFS S3 on 127.0.0.1:8333, and the
                                           # parse sandbox (the first build downloads the layout model, ~330 MB)
-cd apps/api && uv run intake-db setup     # roles, tables, RLS and the local-dev tenant
+cd apps/api && uv run intake-db setup     # roles and their passwords, tables, RLS and the local-dev tenant
 uv run intake-api                         # API on http://127.0.0.1:8000 (docs at /docs)
 curl -F file=@receipt.jpg http://127.0.0.1:8000/documents   # upload one document
 uv run intake-worker maintenance          # sweeper, stalled jobs, cleanup (stage workers join as stages land)
 cd apps/web && pnpm install && pnpm dev   # UI on http://localhost:3000
 ```
+
+Postgres accepts password logins only (SCRAM; `infra/postgres/pg_hba.conf`): each service connects as its own role with the password from its credentials folder. A database volume created before passwords existed needs a one-time switch, in `docs/runbooks/local-db-auth.md`.
 
 Until API keys exist (S5.4), the API acts for one local tenant: it refuses that setting with a non-loopback `INTAKE_HOST`, and serves it only to loopback clients that send an allowed `Host` and, if any, an allowed `Origin` (so another web page can't post to it).
 

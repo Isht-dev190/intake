@@ -36,6 +36,7 @@ from intake_api.providers import (
     ProviderSettings,
     ProviderUnavailableError,
     SpendCapReached,
+    SpendEstimateOverCap,
     SpendGuard,
     fake_config,
     load_providers,
@@ -783,6 +784,20 @@ async def test_per_day_cap() -> None:
     await guard.check(Decimal("0.10"))
     with pytest.raises(SpendCapReached, match="per-day"):
         await guard.check(Decimal("0.11"))
+
+
+async def test_an_estimate_above_a_cap_on_its_own_is_its_own_permanent_error() -> None:
+    """Review M2: no total ever lets such a call through, so it must not be deferred."""
+    with pytest.raises(SpendEstimateOverCap):
+        await _guard("1.00", "100").check(Decimal("1.01"))
+    with pytest.raises(SpendEstimateOverCap):
+        await _guard("100", "1.00").check(Decimal("1.01"))
+    # Negative: up to the cap it is the ordinary, transient-by-design cap.
+    guard = _guard("1.00", "100", today="0")
+    await guard.record(Decimal("0.50"))
+    with pytest.raises(SpendCapReached) as caught:
+        await guard.check(Decimal("1.00"))
+    assert not isinstance(caught.value, SpendEstimateOverCap)
 
 
 async def test_spend_guard_rejects_negative_amounts() -> None:

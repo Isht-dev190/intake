@@ -5,6 +5,8 @@ hand-rolled queue could replace it.
   `intake_enqueue_stage` database function (migration 0002): the job exists exactly when the
   state change that needs it commits. No sweeper is needed for the normal handoff.
 - `RetryPolicy` is the one retry layer (ADR 0015): exponential backoff with full jitter.
+- `Deferred` is not a failure: stage work that can't run yet raises it, and the stage runner
+  schedules the same job for later without using an attempt.
 - Delivery is at least once. A job whose worker stops heartbeating for `STALLED_AFTER_S` is run
   again, even if the first run is only slow; the stage-run fence in `intake_api.stages` keeps a
   stale run from writing, and the second run costs its work (and, for extract, its model calls).
@@ -35,19 +37,30 @@ STAGES: Final = ("parse", "extract", "validate", "deliver")
 # stalled-job check, so the two agree. A first value: long enough that a busy event loop or a
 # short database blip doesn't cause a double run, short enough to recover a crash in minutes.
 STALLED_AFTER_S: Final = 120.0
-_ENQUEUE = text("SELECT intake_enqueue_stage(:stage, :document_id, :generation)")
+_ENQUEUE = text(
+    "SELECT intake_enqueue_stage(:stage, :document_id, :generation, CAST(:at AS timestamptz))"
+)
 
 
 async def enqueue(
-    session: AsyncSession, stage: str, document_id: UUID, generation: int
+    session: AsyncSession,
+    stage: str,
+    document_id: UUID,
+    generation: int,
+    *,
+    at: datetime | None = None,
 ) -> int | None:
     """Create the job for `stage` of this document generation, in the session's transaction and
-    under its tenant. Returns the job ID, or None when that job is already waiting (the
-    database's queueing lock on stage, document and generation is the idempotency key)."""
+    under its tenant; `at` schedules it for later (at most two days ahead, migration 0005).
+    Returns the job ID, or None when that job is already waiting (the database's queueing lock
+    on stage, document and generation is the idempotency key)."""
     if stage not in STAGES:
         raise ValueError(f"unknown stage {stage!r}")
+    if at is not None and at.tzinfo is None:
+        raise ValueError("a schedule time must be timezone-aware")
     result = await session.execute(
-        _ENQUEUE, {"stage": stage, "document_id": document_id, "generation": generation}
+        _ENQUEUE,
+        {"stage": stage, "document_id": document_id, "generation": generation, "at": at},
     )
     job_id: int | None = result.scalar_one()
     log.info(
@@ -57,8 +70,46 @@ async def enqueue(
     return job_id
 
 
+class Deferred(Exception):
+    """Raised by stage work that can't run yet but will be able to later (a spend cap, a provider
+    quota). The stage runner closes the stage run as `deferred`, sets the document `waiting` and
+    schedules the same job at `until`. Not an attempt: deferrals never use up a stage's attempts
+    (ADR 0015, amendment 2026-12-24); only waiting longer than `MAX_DEFERRED_WAIT` makes the
+    stage dead. `reason` is a class name such as "SpendCapReached", stored as the run's error
+    class; never a provider message."""
+
+    def __init__(self, until: datetime, reason: str) -> None:
+        if until.tzinfo is None:
+            raise ValueError("Deferred needs a timezone-aware time")
+        super().__init__(f"deferred until {until.isoformat()}: {reason}")
+        self.until = until
+        self.reason = reason
+
+
 class PermanentError(Exception):
     """Retrying cannot help (a bad document, a 4xx, a configuration bug). The stage goes dead."""
+
+
+class DeferralLimitReached(PermanentError):
+    """A stage asked to defer again after it had already waited `MAX_DEFERRED_WAIT` in one
+    unbroken run of deferrals: it goes dead, where an operator sees it (review M2)."""
+
+
+# The longest a stage may keep deferring before it goes dead: from the start of its first
+# deferred stage run in an unbroken run of deferrals (for the same stage and generation) to the
+# deferral that would exceed it. A first value, not measured. The total wait can pass it by one
+# deferral at most (up to a day, plus the midnight jitter): a stage that might run at its next
+# resume is not cut short.
+MAX_DEFERRED_WAIT: Final = timedelta(days=7)
+
+
+def next_utc_midnight(after: datetime) -> datetime:
+    """The first UTC midnight strictly after `after` (timezone-aware): when the per-day spend
+    total starts again."""
+    if after.tzinfo is None:
+        raise ValueError("next_utc_midnight needs a timezone-aware time")
+    tomorrow = after.astimezone(UTC).date() + timedelta(days=1)
+    return datetime.combine(tomorrow, datetime.min.time(), UTC)
 
 
 # Errors the same job will hit again however often it runs: a constraint or type violation, a

@@ -3,7 +3,9 @@ parsed through the real parse stage (with a scripted parser), then extracted wit
 model provider. No real model is called."""
 
 import json
+import random
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -12,7 +14,18 @@ import psycopg
 import pytest
 
 from intake_api.blobstore import S3BlobStore
-from intake_api.extract import ExtractStage, InputMode, build_prompt, prompt_hash, spent_today
+from intake_api.extract import (
+    MIDNIGHT_JITTER_MAX_S,
+    QUOTA_WAIT_DEFAULT_S,
+    QUOTA_WAIT_MAX_S,
+    QUOTA_WAIT_MIN_S,
+    ExtractStage,
+    InputMode,
+    build_prompt,
+    deferral_for,
+    prompt_hash,
+    spent_today,
+)
 from intake_api.providers import (
     DataGuardRefusal,
     FakeProvider,
@@ -20,6 +33,7 @@ from intake_api.providers import (
     ProviderRouter,
     ProviderUnavailableError,
     SpendCapReached,
+    SpendEstimateOverCap,
     SpendGuard,
     fake_config,
 )
@@ -27,6 +41,7 @@ from intake_api.queue import JobInfo, PermanentError
 from intake_api.stages import Outcome, StageRunner
 from intake_schemas.receipt import SCHEMA_VERSION
 from tests.conftest import TENANT_A, ClientFor, SessionsFor, api_settings
+from tests.test_deferral import _run_as_worker, _scheduled
 from tests.test_parse import (  # noqa: F401 (fixtures)
     FakeParser,
     NewUpload,
@@ -84,6 +99,8 @@ def extract_for(
         flagged: bool = False,
         cost_per_1k: str = "0",
         per_run_cap: str = "0",
+        per_day_cap: str = "0",
+        run_spent: str = "0",
     ) -> tuple[StageRunner, FakeProvider]:
         config = fake_config(allows_human_review=flagged)
         if cost_per_1k != "0":
@@ -93,9 +110,10 @@ def extract_for(
         fake = FakeProvider(config, list(replies), model_digest="sha256:fake")
         guard = SpendGuard(
             per_run_cap_usd=Decimal(per_run_cap),
-            per_day_cap_usd=Decimal("0"),
+            per_day_cap_usd=Decimal(per_day_cap),
             spent_today=spent_today(sessions),
         )
+        guard.run_spent_usd = Decimal(run_spent)
         stage = ExtractStage(
             store_for("extract"),
             ProviderRouter([fake]),
@@ -233,15 +251,102 @@ async def test_a_preferred_human_review_provider_is_refused_too(
     assert fake.requests == []
 
 
-async def test_a_call_over_the_spend_cap_is_never_made(
+async def test_a_call_over_the_spend_cap_is_never_made_and_the_document_waits_a_day(
+    parsed: Parsed, extract_for: ExtractRunner, admin_sql: psycopg.Connection
+) -> None:
+    """Maintainer decision 2026-12-24: waiting beats dropping. A cap the total has reached defers
+    the document to just after the next UTC midnight, without using an attempt, however often
+    it happens."""
+    doc_id = await parsed()
+    runner, fake = extract_for(
+        GOOD, cost_per_1k="0.01", per_run_cap="1", per_day_cap="1", run_spent="1"
+    )
+    midnight = datetime.combine(
+        datetime.now(UTC).date() + timedelta(days=1), datetime.min.time(), UTC
+    )
+    for _ in range(NO_WAIT.max_attempts + 1):
+        assert await _run_as_worker(runner, admin_sql, doc_id) is Outcome.DEFERRED
+    assert fake.requests == []
+    assert _extractions(admin_sql, doc_id) == []
+    assert _doc(admin_sql, doc_id) == ("parsed", "waiting", "extract", 1)
+    runs = [r for r in _runs(admin_sql, doc_id) if r[1] == "extract"]
+    assert {(r[3], r[4]) for r in runs} == {("deferred", "SpendCapReached")}
+    assert len(runs) == NO_WAIT.max_attempts + 1
+    [(at, mode, attempts)] = _scheduled(admin_sql, doc_id, "extract")
+    assert midnight <= at <= midnight + timedelta(seconds=MIDNIGHT_JITTER_MAX_S)
+    assert (mode, attempts) == ("mutex", 0)
+
+
+async def test_a_call_whose_estimate_alone_is_over_the_cap_goes_dead_not_waiting(
+    parsed: Parsed, extract_for: ExtractRunner, admin_sql: psycopg.Connection
+) -> None:
+    """Review M2, negative: no day's total ever lets this call through, so deferring it would
+    wait forever. It goes dead with its own error class, makes no call and schedules nothing."""
+    doc_id = await parsed()
+    runner, fake = extract_for(GOOD, cost_per_1k="0.01", per_run_cap="0", per_day_cap="1")
+    with pytest.raises(SpendEstimateOverCap):
+        await _run_as_worker(runner, admin_sql, doc_id)
+    assert fake.requests == []
+    assert _extractions(admin_sql, doc_id) == []
+    assert _doc(admin_sql, doc_id) == ("parsed", "dead", "extract", 1)
+    runs = [(r[3], r[4]) for r in _runs(admin_sql, doc_id) if r[1] == "extract"]
+    assert runs == [("dead", "SpendEstimateOverCap")]
+    assert _scheduled(admin_sql, doc_id, "extract") == []
+
+
+async def test_a_provider_quota_defers_until_its_retry_after(
     parsed: Parsed, extract_for: ExtractRunner, admin_sql: psycopg.Connection
 ) -> None:
     doc_id = await parsed()
-    runner, fake = extract_for(GOOD, cost_per_1k="0.01", per_run_cap="0")
-    with pytest.raises(SpendCapReached):
-        await _run(runner, doc_id)
-    assert fake.requests == []
-    assert _extractions(admin_sql, doc_id) == []
+    quota = ProviderUnavailableError("fake", "HTTP 429", status=429, retry_after_s=120)
+    runner, _ = extract_for(quota)
+    before = datetime.now(UTC)
+    assert await _run_as_worker(runner, admin_sql, doc_id) is Outcome.DEFERRED
+    after = datetime.now(UTC)
+    assert _doc(admin_sql, doc_id) == ("parsed", "waiting", "extract", 1)
+    assert (1, "extract", 1, "deferred", "ProviderUnavailableError") in _runs(admin_sql, doc_id)
+    [(at, _, attempts)] = _scheduled(admin_sql, doc_id, "extract")
+    assert before + timedelta(seconds=120) <= at <= after + timedelta(seconds=120)
+    assert attempts == 0
+    # The call that got the 429 was made, so it is recorded.
+    [row] = _extractions(admin_sql, doc_id)
+    assert (row["outcome"], row["error_class"]) == ("error", "ProviderUnavailableError")
+    # When the job comes due, the stage runs again and finishes.
+    resumed, _ = extract_for(GOOD)
+    assert await _run_as_worker(resumed, admin_sql, doc_id) is Outcome.SUCCEEDED
+    assert _doc(admin_sql, doc_id) == ("extracted", "ok", None, 1)
+
+
+def test_which_errors_defer_and_for_how_long() -> None:
+    now = datetime(2026, 12, 24, 23, 59, 30, tzinfo=UTC)
+    rng = random.Random(7)
+    midnight = datetime(2026, 12, 25, tzinfo=UTC)
+    # A spend cap: after the next UTC midnight, jittered within its bound (review L7).
+    resumes = []
+    for _ in range(200):
+        cap = deferral_for(SpendCapReached("per-day cap"), now, rng)
+        assert cap is not None
+        assert cap.reason == "SpendCapReached"
+        assert midnight <= cap.until <= midnight + timedelta(seconds=MIDNIGHT_JITTER_MAX_S)
+        resumes.append(cap.until)
+    assert len(set(resumes)) > 1  # spread, not all at 00:00:00
+    # Negative: an estimate above a cap on its own is permanent, never deferred.
+    assert deferral_for(SpendEstimateOverCap("over"), now, rng) is None
+
+    def quota_wait(retry_after_s: float | None) -> float:
+        error = ProviderUnavailableError("fake", "429", status=429, retry_after_s=retry_after_s)
+        deferred = deferral_for(error, now, rng)
+        assert deferred is not None
+        return (deferred.until - now).total_seconds()
+
+    assert quota_wait(120) == 120
+    assert quota_wait(None) == QUOTA_WAIT_DEFAULT_S
+    assert quota_wait(1) == QUOTA_WAIT_MIN_S
+    assert quota_wait(10**9) == QUOTA_WAIT_MAX_S
+    # Negative: other transient errors are ordinary retries that use attempts.
+    for status in (None, 408, 500, 503):
+        assert deferral_for(ProviderUnavailableError("fake", "x", status=status), now, rng) is None
+    assert deferral_for(TimeoutError(), now, rng) is None
 
 
 async def test_todays_spend_is_summed_across_tenants_by_the_definer_only(

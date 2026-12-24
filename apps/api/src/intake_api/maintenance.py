@@ -3,9 +3,15 @@
 - `sweep`: tenant by tenant, finds documents waiting at a stage with no live job. An `ok` stage is
   re-enqueued while it has attempts left, or marked dead (`sweep_decision`; review 1.3, H2 and
   the re-review's M-a; follow-up 4). Normal handoffs don't need it: enqueue is transactional.
+  A `waiting` document (a deferred stage) has a job scheduled for later, which counts as live,
+  so it is left alone; if that job vanished, it is requeued now. Deferred stage runs are not
+  attempts, so they never make the sweeper mark a stage dead.
 - `handle_stalled`: a job whose worker died is retried, which uses an attempt; once attempts are
   used up the job fails and the stage goes dead, so a document that kills its worker every time
-  can't loop forever.
+  can't loop forever. A stalled job whose stage job is already waiting again (the worker died
+  after a deferral committed) is only ended: the waiting job does the work, and the document is
+  never marked dead for it. Each job is handled on its own: one that fails is logged and left
+  for the next pass, and never stops the others (review H1).
 - `cleanup`: deletes finished jobs after a retention period.
 """
 
@@ -17,8 +23,9 @@ from typing import Final
 from uuid import UUID
 
 import procrastinate
-from sqlalchemy import func, select, text, update
+from sqlalchemy import column, exists, func, literal_column, not_, select, table, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.sql.expression import Exists
 
 from intake_api import queue
 from intake_api.schema import documents, stage_runs, tenants
@@ -47,7 +54,7 @@ _WAITING_WITHOUT_JOB = text("""
              CAST(:stage_at AS jsonb) ->> d.position AS stage
       FROM documents d
       WHERE d.position = ANY(:positions)
-        AND d.stage_status IN ('ok', 'retrying')
+        AND d.stage_status IN ('ok', 'retrying', 'waiting')
         AND d.updated_at < now() - make_interval(secs => :grace_s)
         AND NOT EXISTS (
           SELECT 1 FROM procrastinate_jobs j
@@ -62,7 +69,8 @@ _WAITING_WITHOUT_JOB = text("""
           AND j.task_name = 'intake.' || w.stage
         ORDER BY j.id DESC LIMIT 1) AS latest_job,
       (SELECT count(*) FROM stage_runs r
-        WHERE r.document_id = w.id AND r.generation = w.generation AND r.stage = w.stage) AS runs
+        WHERE r.document_id = w.id AND r.generation = w.generation AND r.stage = w.stage
+          AND r.outcome <> 'deferred') AS runs
     FROM waiting w
     ORDER BY w.updated_at
     LIMIT :limit
@@ -122,14 +130,29 @@ async def sweep(
     return SweepReport(requeued=requeued, marked_dead=dead)
 
 
+_jobs = table("procrastinate_jobs", column("queueing_lock"), column("status"))
+
+
+def _waiting_job(stage: str, doc_id: UUID, generation: int) -> Exists:
+    """The stage job of one document generation waiting in the queue, found by the queueing lock
+    `intake_enqueue_stage` gives it (at most one job holds it)."""
+    return exists().where(
+        _jobs.c.queueing_lock == f"{stage}:{doc_id}:{generation}",
+        _jobs.c.status == literal_column("'todo'"),
+    )
+
+
 async def _mark_dead(
     session: AsyncSession, doc_id: UUID, position: str, generation: int, from_status: str | None
 ) -> bool:
+    """Never marks dead a `waiting` document whose stage job is scheduled: that job is live, and
+    it resumes the stage (review H1)."""
     stage = STAGE_AT[position]
     guard = [
         documents.c.id == doc_id,
         documents.c.position == position,
         documents.c.generation == generation,
+        not_((documents.c.stage_status == "waiting") & _waiting_job(stage, doc_id, generation)),
     ]
     if from_status is not None:
         guard.append(documents.c.stage_status == from_status)
@@ -153,34 +176,68 @@ async def handle_stalled(
     *,
     seconds_since_heartbeat: float = queue.STALLED_AFTER_S,
 ) -> int:
-    """Returns the number of stalled jobs handled."""
-    stalled = await queue.stalled_jobs(app, seconds_since_heartbeat)
-    for job in stalled:
-        attempt = job.attempts + 1
-        ctx = {"document_id": str(job.document_id), "stage": job.stage}
-        if attempt < policy.max_attempts:
-            at = datetime.now(UTC) + timedelta(seconds=policy.wait_s(attempt))
-            await queue.retry_stalled(app, job.job_id, at)
-            log.warning("stalled job retried", extra=ctx)
-            continue
-        await queue.fail_stalled(app, job.job_id)
-        expects = TRANSITIONS[job.stage][0]
-        async with tenant_session(sessions, job.tenant_id) as session, session.begin():
-            # The attempt that died never closed its stage run. Closed first: stage runs, then
-            # documents, the same lock order as a stage's finish.
-            await session.execute(
-                update(stage_runs)
-                .where(
-                    stage_runs.c.document_id == job.document_id,
-                    stage_runs.c.generation == job.generation,
-                    stage_runs.c.stage == job.stage,
-                    stage_runs.c.outcome == "running",
-                )
-                .values(outcome="dead", error_class="WorkerLost", finished_at=func.now())
+    """Returns the number of stalled jobs handled. A job whose handling fails is logged and left
+    `doing` for the next pass; the jobs after it are still handled."""
+    handled = 0
+    for job in await queue.stalled_jobs(app, seconds_since_heartbeat):
+        try:
+            await _handle_stalled_job(app, sessions, policy, job)
+        except Exception:
+            log.exception(
+                "stalled job not handled; left for the next pass",
+                extra={"document_id": str(job.document_id), "stage": job.stage},
             )
-            await _mark_dead(session, job.document_id, expects, job.generation, None)
+        else:
+            handled += 1
+    return handled
+
+
+async def _handle_stalled_job(
+    app: procrastinate.App,
+    sessions: async_sessionmaker[AsyncSession],
+    policy: queue.RetryPolicy,
+    job: queue.StalledJob,
+) -> None:
+    ctx = {"document_id": str(job.document_id), "stage": job.stage}
+    async with tenant_session(sessions, job.tenant_id) as session, session.begin():
+        superseded = await session.scalar(
+            select(_waiting_job(job.stage, job.document_id, job.generation))
+        )
+    if superseded:
+        # The same stage job is waiting again: the worker died after a deferral (or a manual
+        # retry) committed. A retry would collide with its queueing lock, and this job, left
+        # `doing`, would hold the document's lock so the waiting one could never start. It is
+        # only ended; the waiting job does the work, so the document's state is left as it is.
+        # (Procrastinate's retry does the same if the waiting job appears after this check.)
+        await queue.fail_stalled(app, job.job_id)
+        log.warning("stalled job ended: its stage job is already waiting again", extra=ctx)
+        return
+    attempt = job.attempts + 1
+    if attempt < policy.max_attempts:
+        at = datetime.now(UTC) + timedelta(seconds=policy.wait_s(attempt))
+        await queue.retry_stalled(app, job.job_id, at)
+        log.warning("stalled job retried", extra=ctx)
+        return
+    await queue.fail_stalled(app, job.job_id)
+    expects = TRANSITIONS[job.stage][0]
+    async with tenant_session(sessions, job.tenant_id) as session, session.begin():
+        # The attempt that died never closed its stage run. Closed first: stage runs, then
+        # documents, the same lock order as a stage's finish.
+        await session.execute(
+            update(stage_runs)
+            .where(
+                stage_runs.c.document_id == job.document_id,
+                stage_runs.c.generation == job.generation,
+                stage_runs.c.stage == job.stage,
+                stage_runs.c.outcome == "running",
+            )
+            .values(outcome="dead", error_class="WorkerLost", finished_at=func.now())
+        )
+        dead = await _mark_dead(session, job.document_id, expects, job.generation, None)
+    if dead:
         log.error("stalled job out of attempts; stage dead", extra=ctx)
-    return len(stalled)
+    else:
+        log.warning("stalled job out of attempts; document already moved on", extra=ctx)
 
 
 async def cleanup(app: procrastinate.App) -> None:

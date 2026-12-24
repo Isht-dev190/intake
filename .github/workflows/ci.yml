@@ -42,24 +42,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    services:
-      # The same image as compose.yaml, pinned by digest (D33); Dependabot updates both.
-      postgres:
-        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
-        env:
-          POSTGRES_USER: intake
-          POSTGRES_DB: intake
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U intake -d intake"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 12
-    env:
-      # Admin login for test setup only; the tests themselves connect as the service roles.
-      INTAKE_ADMIN_DATABASE_URL: postgresql+psycopg://intake@127.0.0.1:5432/intake
     defaults:
       run:
         working-directory: apps/api
@@ -76,17 +58,20 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      # Fresh random keys per run, in the gitignored infra/local folder; nothing is stored as a secret.
+      # Fresh random keys and database passwords per run, in the gitignored infra/local folder;
+      # nothing is stored as a secret.
       - run: uv run intake-dev credentials
-      # The object store runs from compose.yaml, so CI tests the same configuration as local development.
-      - name: Start the object store
+      # Postgres and the object store run from compose.yaml, so CI tests the same configuration
+      # as local development: password logins only (infra/postgres/pg_hba.conf), which the
+      # tests' negative login checks exercise. The tests set each role's password themselves.
+      - name: Start Postgres and the object store
         working-directory: .
-        run: docker compose up -d --wait --wait-timeout 120 s3
+        run: docker compose up -d --wait --wait-timeout 120 db s3
       - run: uv run pytest
-      - name: Object store logs on failure
+      - name: Service logs on failure
         if: failure()
         working-directory: .
-        run: docker compose logs --tail 200 objects s3
+        run: docker compose logs --tail 200 db objects s3
       # `uv audit` is a preview command; the uv version above is pinned so its output can't shift silently.
       - name: Dependency audit
         run: uv audit --locked --preview-features audit-command
@@ -200,7 +185,8 @@ jobs:
       - run: docker build -f apps/parser/Dockerfile --target test -t intake-parser:test .
       - run: >-
           docker run --rm --network none --read-only
-          --tmpfs /tmp:size=512m,mode=1777 --ipc none --cap-drop ALL
+          --tmpfs /tmp:size=512m,mode=1777 --ipc none --user 0:0 --cap-drop ALL
+          --cap-add SETUID --cap-add SETGID --cap-add KILL
           --security-opt no-new-privileges:true --pids-limit 128 --memory 3g --cpus 2 --init
           intake-parser:test -q -rA
       - name: Type check (in the image, where Docling and its stubs are installed)

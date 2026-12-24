@@ -3,7 +3,8 @@
 Status: accepted (2026-12-21). Amended the same day after review: no transaction across a network call, Postgres
 timeouts, which errors are transient, and client retries turned off. Amended again after the second review: waiting
 for the parser to report ready is not an attempt. Later round: the idempotency key includes the document's generation
-(ADR 0012), and `dead` is a stage status, not a document state.
+(ADR 0012), and `dead` is a stage status, not a document state. Amended 2026-12-24: a spend cap or a provider quota
+defers the document instead of failing it (section at the end).
 
 ## Context
 - **CLAUDE.md §2 edge 2 and §6:**
@@ -88,3 +89,36 @@ $0 at 1x, 10x and 100x. Sentry's Developer plan allows 5,000 errors a month; noi
 - A drill or a real incident shows a failure that crosses stages.
 - Retries exceed the retry budget during an outage (measured).
 - A live backend is deployed (add automatic rollback, CLAUDE.md §7).
+
+## Amendment 2026-12-24: deferral
+Maintainer decision: waiting is better than dropping. A document stopped by a spend cap or a provider quota waits and
+resumes on its own; it does not go dead (follow-ups 35 and 38 recorded that it did).
+- **Mechanism:** stage work raises `intake_api.queue.Deferred(until, reason)`. The stage runner closes the stage run
+  as `deferred` (error class = the reason's class name), sets the document's stage status to `waiting` (position
+  unchanged) and, in the same transaction, schedules the same stage job for `until` (`intake_enqueue_stage`'s new
+  `p_scheduled_at`, migration 0005; at most two days ahead). The current job ends succeeded. On resume the stage
+  status goes back to `ok`.
+- **Not an attempt:** a stage's attempts are counted in its stage runs for the generation, `deferred` runs left out,
+  in both the stage runner and the sweeper. Deferrals never use up attempts and never reset them.
+- **Bounded (review M2):** a stage may keep deferring for at most 7 days (`queue.MAX_DEFERRED_WAIT`, a first value),
+  counted by the database clock from the start of the first deferred run since the stage's last other run for that
+  generation. The deferral that finds the wait used up goes dead instead (`DeferralLimitReached`), so a document can
+  wait past 7 days by one deferral at most and never waits unseen for ever.
+- **What defers (extract):** `SpendCapReached`, per day or per run, until the next UTC midnight plus a random 0 to
+  15 min (review L7, a first value), so capped documents don't all resume at 00:00:00. Midnight resets only the
+  per-day total: in the extract worker the per-run cap spans the worker's life (follow-up 38), so a document deferred
+  by it can pass only at a resume after the worker restarts (a restart does not run it early; it waits for its
+  scheduled time), and goes dead when the 7 days run out. HTTP 429 (rate limit or quota) until now + Retry-After,
+  kept within 30 s to 24 h, or 15 min without one: first values, not measured.
+- **What doesn't:** timeouts, 5xx and 408 stay normal retries that use attempts; permanent errors still go dead. A
+  call whose estimate alone is above the per-run or per-day cap can never pass, so it is permanent
+  (`SpendEstimateOverCap`, dead), not deferred.
+- **Shown:** `GET /documents` and `/documents/{id}` return `waiting_reason` (the error class of the stage's latest
+  deferred run) and `waiting_since` while a document waits, and `resumes_after` (the next UTC midnight) for a spend
+  cap; a quota's Retry-After is not stored, so its resume time is not shown.
+- **Around it:** a scheduled job takes the document lock in `mutex` mode, so a reprocess isn't stuck behind it. The
+  sweeper leaves a `waiting` document with its scheduled job alone and requeues one whose job vanished. Manual retry
+  stays for dead stages only (409 for `waiting`); reprocess works and supersedes the scheduled job. The UI label is
+  "Waiting".
+- **Still open:** the provider pause (2.3) is not built; each waiting document re-calls the provider once when it
+  comes due.

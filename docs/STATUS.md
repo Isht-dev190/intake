@@ -2,12 +2,12 @@
 
 Updated: 2026-12-24
 
-- Phase: S1 Vertical slice, on branch `s1-vertical-slice` (one draft PR for the section). Done: 1.1 data model and migrations (2026-12-23); 1.2 upload API and storage, 1.3 job queue v1, 1.4 parse in a sandbox (2026-12-24). 1.5 extract and provider layer is built and tested with a scripted provider (receipt schema `receipt-v1`, Ollama and Gemini providers, data guard, spend caps, one repair, `extraction_runs`); it is not done until a first real model call (needs Ollama over Tailscale or the Gemini key). Next: 1.6 validate and route.
+- Phase: S1 Vertical slice, on branch `s1-vertical-slice` (one draft PR for the section). Done: 1.1 data model and migrations (2026-12-23); 1.2 upload API and storage, 1.3 job queue v1, 1.4 parse in a sandbox, 1.6 validate and route (2026-12-24). 1.5 extract is built and tested with a scripted provider; it is not done until a first real model call (needs Ollama over Tailscale or the Gemini key). 1.7 result page (API `GET /documents/{id}/result` and web `/documents`) is built; it needs a browser check and a real extraction to show. Next: S1 gate, then the UI prototype.
 - Repo: https://github.com/Isht-dev190/intake (public). main is green; changes reach it only through a PR.
-- Progress: 10/46 subsections (22%), 33/179 points (18%; sizes are planning estimates).
+- Progress: 11/46 subsections (24%), 37/179 points (21%; sizes are planning estimates).
 - Build order: S0 → S1 → UI prototype → S3 (Eval 0) → S2 → S4 → S5 → S6 → S7 → S8.
 - 1.2 decisions taken overnight on the maintainer's go-ahead (both were the recorded proposals; review them in the PR): a fixed `local-dev` tenant from config, allowed only on a loopback host, until API keys (S5.4); SeaweedFS 4.59 with aiobotocore as the S3 client (ADR 0013 outcome section).
-- Maintainer decisions from 1.4 (ADR 0010 outcome): accept or fix the child-can-signal-supervisor gap (follow-up 24); a Postgres superuser password instead of `trust` (28); the C: drive being read-write in the Docker VM (29); the 8.22 s per-document parse cost (run `parse-soak-20261224-054907`); validate's object-store access (ADR 0013 lists none; needed for D36 grounding); the model's self-reported confidence (40); spend-cap and quota behaviour (35, 38).
+- Maintainer decisions of 2026-12-24 are built: parser children as uid 10010 (supervisor root with SETUID, SETGID, KILL only; ADR 0010); Postgres passwords with scram (runbook `local-db-auth.md`); validate reads artefacts (ADR 0013); a spend cap or 429 defers instead of going dead (ADR 0015); no model confidence. Open: the Docker VMM switch for the C: exposure (runbook `docker-vmm.md`, follow-up 29); CLAUDE.md §8 still says the parse worker is non-root.
 - Maintainer to-dos: the guardrail test in a fresh session (PROJECT.md §17); Dependabot PRs #1–#3 were opened before the typecheck fix and need `@dependabot rebase` before review (#2 and #3 are major bumps); `GEMINI_API_KEY` in `.env.local` before 1.5; Tailscale on both machines before Eval 0 uses Ollama; a Google OAuth client and a test IMAP mailbox before S6; Sentry before S7; Vercel and Cloudflare before S8.
 
 ## Where things are

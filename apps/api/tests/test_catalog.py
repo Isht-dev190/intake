@@ -56,6 +56,12 @@ EXPECTED_TABLE |= {
     ("api", "extraction_runs", "SELECT"),
     ("validate", "extraction_runs", "SELECT"),
 }
+# Migration 0004: validation results (1.6). Written only by `validate`; read by the API.
+EXPECTED_TABLE |= {
+    ("validate", "validation_results", "SELECT"),
+    ("validate", "validation_results", "INSERT"),
+    ("api", "validation_results", "SELECT"),
+}
 EXPECTED_UPDATE_COLUMNS = {
     ("api", "documents"): TRANSITION | {"generation", "rejected_reason"},
     **{
@@ -80,7 +86,13 @@ def test_every_tenant_table_has_forced_rls(admin: psycopg.Connection) -> None:
         WHERE a.attname = 'tenant_id' AND c.relkind = 'r'
           AND c.relnamespace = 'public'::regnamespace
     """).fetchall()
-    assert {r[0] for r in rows} >= {"documents", "artefacts", "stage_runs", "extraction_runs"}
+    assert {r[0] for r in rows} >= {
+        "documents",
+        "artefacts",
+        "stage_runs",
+        "extraction_runs",
+        "validation_results",
+    }
     assert [r[0] for r in rows if not (r[1] and r[2])] == []
 
 
@@ -132,7 +144,8 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
         assert row is not None
         return bool(row[0])
 
-    enqueue = "intake_enqueue_stage(text, uuid, integer)"
+    # Migration 0005 replaced the three-argument form with one taking a schedule time.
+    enqueue = "intake_enqueue_stage(text, uuid, integer, timestamptz)"
     assert all(can_execute(r, enqueue) for r in SERVICE_ROLES)
     spend = "intake_model_spend_today()"
     assert [r for r in SERVICE_ROLES if can_execute(r, spend)] == ["extract"]
@@ -176,7 +189,7 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         " WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef"
     ).fetchall()
     assert sorted(d[0] for d in definers) == [
-        "intake_enqueue_stage(text,uuid,integer)",
+        "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
         "intake_model_spend_today()",
     ]
     for signature, config in definers:

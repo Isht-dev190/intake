@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 import httpx
 import psycopg
 import pytest
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -19,9 +20,17 @@ from sqlalchemy.ext.asyncio import (
 
 from intake_api.app import create_app
 from intake_api.blobstore import S3BlobStore, open_s3
-from intake_api.dbadmin import AdminSettings, bootstrap, libpq_dsn, migrate, with_database
-from intake_api.devsetup import credentials_dir
-from intake_api.settings import Settings
+from intake_api.dbadmin import (
+    AdminSettings,
+    bootstrap,
+    libpq_dsn,
+    local_role_passwords,
+    migrate,
+    set_role_passwords,
+    with_database,
+)
+from intake_api.devsetup import credentials_dir, database_password
+from intake_api.settings import Settings, with_password
 from intake_api.tenancy import session_factory
 
 # Parallel runs (several worktrees or agents) each set their own; the database is rebuilt per run.
@@ -31,13 +40,16 @@ TENANT_B = UUID("0000000b-0000-4000-8000-00000000000b")
 
 
 class Db:
-    """URLs for the test database: one per role (ADR 0017), plus the admin login."""
+    """URLs for the test database: one per role (ADR 0017), with the role's local password if it
+    has one (`uv run intake-dev credentials`), plus the admin login."""
 
     def __init__(self, admin_url: str) -> None:
         self.admin = with_database(admin_url, database=TEST_DATABASE)
 
     def url(self, role: str) -> str:
-        return with_database(self.admin, user=role)
+        password = database_password(role)
+        url = with_database(self.admin, user=role)
+        return with_password(url, SecretStr(password) if password else None)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -45,8 +57,12 @@ def db() -> Db:
     """A fresh database built from the migrations, with two tenants and one document each."""
     admin_url = AdminSettings().admin_database_url
     bootstrap(admin_url, TEST_DATABASE, recreate=True)
+    # Roles are cluster-wide: the same passwords `intake-db setup` sets for the dev database.
+    passwords = local_role_passwords()
+    set_role_passwords(admin_url, passwords)
     db = Db(admin_url)
     migrate(db.url("migrator"))
+    set_role_passwords(admin_url, passwords)
     # Seeded as the admin (a superuser bypasses RLS); tests themselves run as service roles.
     with psycopg.connect(libpq_dsn(db.admin)) as conn:
         for tenant, slug in ((TENANT_A, "tenant-a"), (TENANT_B, "tenant-b")):
@@ -124,7 +140,7 @@ async def store_for() -> AsyncIterator[Callable[[str], S3BlobStore]]:
     """Object-store clients holding a given service's keys."""
     async with AsyncExitStack() as stack:
         stores: dict[str, S3BlobStore] = {}
-        for service in ("api", "parse_driver", "extract"):
+        for service in ("api", "parse_driver", "extract", "validate"):
             stores[service] = await stack.enter_async_context(open_s3(service_settings(service)))
         yield stores.__getitem__
 

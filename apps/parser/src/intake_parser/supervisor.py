@@ -8,8 +8,17 @@ message queues), /dev/shm (if mounted) and System V IPC objects. Cleanup fails c
 anything survives, or cleanup itself fails in any way, the supervisor exits and the container
 is recycled, so the next document never sees the previous one's leftovers.
 
+Two user IDs (ADR 0010, amended 2026-12-24): the supervisor runs as root holding only
+CAP_SETUID, CAP_SETGID and CAP_KILL (Docker gives no capabilities to a non-root process), and
+each child runs as CHILD_UID with no capabilities and no supplementary groups. A child can't
+signal, trace or read the supervisor (or tini, PID 1, also root), and can't open its files.
+Root without CAP_DAC_OVERRIDE or CAP_FOWNER can't delete what a child leaves in its own
+directories, so the wiping is done by a short helper running as the child's user (`scrub`);
+the supervisor then checks, as root, that nothing is left.
+
 The child gets no pipes: its input, output and error streams are files the supervisor opened,
-so a process it leaves behind can't hold the supervisor up, and its output is read with a cap.
+in a directory only root can enter, so it holds them only as inherited descriptors; a process
+it leaves behind can't hold the supervisor up, and its output is read with a cap.
 
 Standard library only: the trusted part stays small enough to read.
 """
@@ -56,14 +65,28 @@ CHILD_ENV_NAMES: Final = (
 TMP: Final = Path("/tmp")  # noqa: S108 (the container's private tmpfs)
 MQUEUE: Final = Path("/dev/mqueue")
 SHM: Final = Path("/dev/shm")  # noqa: S108 (the container's own, if mounted)
-# Every place a child (same user) can write in this container; a test checks the mount table.
+# Every place a child can write in this container; a test checks the mount table.
 WRITABLE: Final = (TMP, MQUEUE, SHM)
+# The supervisor's own files for the current child: root's, mode 0700. In sticky /tmp a child
+# can't remove, rename or replace it, nor open anything inside.
 WORK: Final = TMP / ".supervisor"
+# The children's user and group (ADR 0010): no name needed, no supplementary groups, owns nothing
+# in the image. Only ever used for children and the scrub helper.
+CHILD_UID: Final = 10010
+CHILD_GID: Final = 10010
+# The supervisor's whole privilege: CAP_KILL (5), CAP_SETGID (6) and CAP_SETUID (7). It refuses to
+# run with any other capability (no CAP_DAC_OVERRIDE, CAP_FOWNER, CAP_SYS_PTRACE, ...).
+ALLOWED_CAPS: Final = (1 << 5) | (1 << 6) | (1 << 7)
+PROC_STATUS: Final = Path("/proc/self/status")
+# The scrub helper: isolated mode (no PYTHON* variables, no current directory on the path).
+SCRUB_CMD: list[str] = [sys.executable, "-I", "-m", "intake_parser.supervisor", "--scrub"]
+SCRUB_TIMEOUT_S: Final = 30.0
 EXIT_UNSUPPORTED: Final = 3  # the child's "this is not a document I can parse"
 EXIT_RECYCLE: Final = 75
 SANDBOX_MARKER: Final = "INTAKE_PARSER_SANDBOX"
-# PID 1 (tini) runs as the children's user and is never killed: only Yama's ptrace restriction
-# (1 = descendants only, or stricter) stops a child from attaching to it (review 1.4, M-A).
+# PID 1 (tini) is never killed. It runs as root, so a child's user ID can't attach to it; Yama's
+# ptrace restriction (1 = descendants only, or stricter) is kept as a second lock (review 1.4,
+# M-A).
 YAMA_PTRACE_SCOPE: Final = Path("/proc/sys/kernel/yama/ptrace_scope")
 
 
@@ -82,6 +105,25 @@ def require_sandbox() -> None:
         raise RuntimeError("cannot confirm Yama ptrace restriction; refusing to start") from exc
     if scope < 1:
         raise RuntimeError(f"kernel.yama.ptrace_scope is {scope}; the parser needs 1 or more")
+    _require_privileges()
+
+
+def _require_privileges() -> None:
+    """No capability beyond ALLOWED_CAPS, and no way to gain one (no_new_privs): run as root
+    without `cap_drop: [ALL]`, the supervisor would hold Docker's whole default set."""
+    try:
+        fields = dict(
+            line.split(":", 1) for line in PROC_STATUS.read_text().splitlines() if ":" in line
+        )
+        caps = {name: int(fields[name].strip(), 16) for name in ("CapPrm", "CapEff", "CapAmb")}
+        no_new_privs = fields["NoNewPrivs"].strip()
+    except (OSError, KeyError, ValueError) as exc:
+        raise RuntimeError("cannot read this process's capabilities; refusing to start") from exc
+    extra = {name: hex(value) for name, value in caps.items() if value & ~ALLOWED_CAPS}
+    if extra:
+        raise RuntimeError(f"capabilities beyond SETUID, SETGID and KILL: {extra}")
+    if no_new_privs != "1":
+        raise RuntimeError("no_new_privs is not set; the parser needs no-new-privileges")
 
 
 def child_env() -> dict[str, str]:
@@ -128,7 +170,8 @@ def live_pids(keep: Iterable[int]) -> list[int]:
 def kill_everything_else(deadline_s: float = 5.0) -> None:
     """SIGKILL every process but PID 1 (the init that reaps orphans) and this one, zombies
     included: SIGKILL to a zombie leader kills its remaining threads, and to a plain zombie it
-    does nothing. Done when no other process has a live thread."""
+    does nothing. Done when no other process has a live thread. The supervisor holds CAP_KILL,
+    so a refusal means something is wrong: recycle."""
     keep = {1, os.getpid()}
     end = time.monotonic() + deadline_s
     while True:
@@ -155,13 +198,28 @@ def kill_everything_else(deadline_s: float = 5.0) -> None:
             break
 
 
-def empty_dir(path: Path) -> None:
-    """Delete everything under `path`, iteratively (no recursion limit on deep trees), first
-    giving back to the owner any permission a child took away (a read-only directory can't be
-    emptied otherwise). Symlinks are removed, never followed."""
+def empty_dir(path: Path, keep: frozenset[str] = frozenset()) -> None:
+    """Delete everything under `path` except the top-level names in `keep`, iteratively (no
+    recursion limit on deep trees), first giving back to the owner any permission a child took
+    away (a read-only directory can't be emptied otherwise). Symlinks are removed, never
+    followed. Only works on what the calling user owns: the scrub helper runs as the child."""
     if not path.is_dir():
         return
-    top = os.fspath(path)
+    with os.scandir(path) as entries:
+        for entry in list(entries):
+            if entry.name in keep:
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                _remove_tree(entry.path)
+            else:
+                os.unlink(entry.path)
+    left = sorted(set(os.listdir(path)) - keep)
+    if left:
+        raise Recycle(f"could not empty {path}: {left[:5]}")
+
+
+def _remove_tree(top: str) -> None:
+    os.chmod(top, stat.S_IRWXU)
     for root, dirs, _files in os.walk(top, topdown=True, followlinks=False):
         for name in dirs:
             full = os.path.join(root, name)
@@ -176,9 +234,7 @@ def empty_dir(path: Path) -> None:
                 os.unlink(full)
             else:
                 os.rmdir(full)
-    left = os.listdir(top)
-    if left:
-        raise Recycle(f"could not empty {path}: {left[:5]}")
+    os.rmdir(top)
 
 
 _IPC_RMID: Final = 0
@@ -186,7 +242,8 @@ _IPC_RMID: Final = 0
 
 def clear_sysv_ipc() -> None:
     """Shared memory, semaphores and message queues outlive their creator and are not files
-    (review follow-up 8). Remove every one this user can see."""
+    (review follow-up 8). Remove every one in the namespace: run as the child's user, which
+    created them (root without CAP_SYS_ADMIN can't)."""
     libc = ctypes.CDLL(None, use_errno=True)
     removers: tuple[tuple[str, Callable[[int], int]], ...] = (
         ("shm", lambda ident: int(libc.shmctl(ident, _IPC_RMID, None))),
@@ -209,14 +266,91 @@ def _ipc_ids(table: Path) -> list[int]:
     return [int(line.split()[1]) for line in lines if line.strip()]
 
 
+def work_dir() -> Path:
+    """The supervisor's private directory, created on first use and checked every time: a
+    directory (not a link), root's, mode 0700. Anything else and the container goes."""
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(WORK, 0o700)
+    info = os.lstat(WORK)
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        raise Recycle(f"{WORK} is not the supervisor's private directory")
+    return WORK
+
+
+def scrub() -> int:
+    """The scrub helper (`python -I -m intake_parser.supervisor --scrub`), run as CHILD_UID with
+    no capabilities: kill every process this user can signal, then empty /tmp (all but the
+    supervisor's directory), /dev/mqueue, /dev/shm and SysV IPC. Exit 0 only if all of it went."""
+    require_sandbox()
+    if os.getuid() != CHILD_UID or os.geteuid() != CHILD_UID:
+        # kill(-1) as anyone else would hit processes that aren't the child's.
+        raise RuntimeError("the scrub helper runs only as the children's user")
+    with contextlib.suppress(OSError):
+        os.kill(-1, signal.SIGKILL)  # every process this user may signal, except PID 1 and us
+    try:
+        empty_dir(TMP, keep=frozenset({WORK.name}))
+        empty_dir(MQUEUE)
+        empty_dir(SHM)
+        clear_sysv_ipc()
+    except Exception:  # any failure is the same answer: not clean
+        return 1
+    return 0
+
+
+def _scrub_as_child() -> None:
+    try:
+        done = subprocess.run(  # noqa: S603 (fixed command)
+            SCRUB_CMD,
+            user=CHILD_UID,
+            group=CHILD_GID,
+            extra_groups=[],
+            env={SANDBOX_MARKER: "1"},
+            cwd="/",
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=SCRUB_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise Recycle("the scrub helper timed out") from exc
+    if done.returncode != 0:
+        raise Recycle(f"the scrub helper exited {done.returncode}")
+
+
+def _verify_clean() -> None:
+    """Checked as root, independently of what the scrub helper reported."""
+    alive = live_pids({1, os.getpid()})
+    if alive:
+        raise Recycle(f"processes survived: {alive}")
+    left = sorted(set(os.listdir(TMP)) - {WORK.name})
+    if left:
+        raise Recycle(f"{TMP} is not empty: {len(left)} entries")
+    if os.listdir(work_dir()):
+        raise Recycle(f"{WORK} is not empty")
+    for path in (MQUEUE, SHM):
+        if path.is_dir() and os.listdir(path):
+            raise Recycle(f"{path} is not empty")
+    for kind in ("shm", "sem", "msg"):
+        table = Path(f"/proc/sysvipc/{kind}")
+        if table.exists() and _ipc_ids(table):
+            raise Recycle(f"sysv {kind} objects remain")
+
+
 def clean_slate() -> None:
-    """Fails closed: any error here, of any kind, becomes Recycle (review 1.4, H1)."""
+    """Kill everything, wipe the supervisor's own files, scrub as the child's user, kill again,
+    then check. Fails closed: any error here, of any kind, becomes Recycle (review 1.4, H1)."""
     require_sandbox()
     try:
         kill_everything_else()
-        for path in WRITABLE:
-            empty_dir(path)
-        clear_sysv_ipc()
+        empty_dir(work_dir())
+        _scrub_as_child()
+        kill_everything_else()
+        _verify_clean()
     except Recycle:
         raise
     except Exception as exc:
@@ -225,7 +359,8 @@ def clean_slate() -> None:
 
 def not_dumpable() -> None:
     """Same-user processes can't read this one's memory, environment or file descriptors
-    through /proc, whatever the kernel's ptrace policy (review 1.4, M3; defence in depth)."""
+    through /proc, whatever the kernel's ptrace policy (review 1.4, M3). The children no longer
+    share the supervisor's user ID; kept as defence in depth."""
     pr_set_dumpable = 4
     if ctypes.CDLL(None, use_errno=True).prctl(pr_set_dumpable, 0, 0, 0, 0) != 0:
         raise RuntimeError("prctl(PR_SET_DUMPABLE) failed")
@@ -233,7 +368,9 @@ def not_dumpable() -> None:
 
 @contextlib.contextmanager
 def _workfile(name: str, data: bytes | None = None) -> Iterator[int]:
-    fd = os.open(WORK / name, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+    """A new file (a new inode each document) in the private directory, removed afterwards."""
+    path = work_dir() / name
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         if data is not None:
             os.write(fd, data)
@@ -241,6 +378,7 @@ def _workfile(name: str, data: bytes | None = None) -> Iterator[int]:
         yield fd
     finally:
         os.close(fd)
+        os.unlink(path)
 
 
 def _read_capped(fd: int, cap: int) -> bytes | None:
@@ -278,7 +416,6 @@ class Supervisor:
     def parse(self, content_type: str, body: bytes) -> tuple[int, bytes]:
         """Run one child for one document. Returns an HTTP status and a JSON body."""
         started = time.monotonic()
-        WORK.mkdir(mode=0o700, exist_ok=True)
         try:
             with (
                 _workfile("input", body) as stdin,
@@ -294,6 +431,10 @@ class Supervisor:
                     cwd=TMP,
                     start_new_session=True,  # its own process group and session
                     close_fds=True,
+                    # Its own user ID: setuid from root drops every capability.
+                    user=CHILD_UID,
+                    group=CHILD_GID,
+                    extra_groups=[],
                 )
                 self.last_child_pid = child.pid
                 try:
@@ -411,6 +552,8 @@ def make_handler(supervisor: Supervisor) -> type[BaseHTTPRequestHandler]:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--scrub"]:
+        sys.exit(scrub())
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     require_sandbox()
     not_dumpable()

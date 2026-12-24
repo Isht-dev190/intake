@@ -134,14 +134,31 @@ Built as decided: `apps/parser` (supervisor, child, image) and `intake_api.parse
   zombies, so it survived and could read the next document's input and forge its output. Fixed and tested. The
   child's input and output go through files in `/tmp`, read with a cap, so a process that keeps a pipe open can't stall
   the supervisor.
-- **PID 1 is never killed** and runs as the children's user, so only the kernel's Yama ptrace restriction stops a child
-  attaching to it. The supervisor refuses to start unless `kernel.yama.ptrace_scope` is 1 or more (it is 1 on Docker
+- **PID 1 is never killed** and ran as the children's user (root since the amendment below), so only the kernel's
+  Yama ptrace restriction stopped a child attaching to it. The supervisor refuses to start unless `kernel.yama.ptrace_scope` is 1 or more (it is 1 on Docker
   Desktop); a host where it is 0 can't run the parser.
 - **The parse network's gateway was reachable.** An internal network's bridge still holds the IPAM gateway address on
   the Docker host, and the host answered there on every port probed. The bridge now takes no IPv4 address
   (`com.docker.network.bridge.inhibit_ipv4`), so the parser has no gateway and no route off its subnet (tested).
 - **The driver bounds what it reads:** identity encoding only, raw bytes counted against a cap, content-length checked
   first; `parse-driver` has a 512 MB memory and 128-process limit.
+- **Amendment (2026-12-24, maintainer decision; closes follow-up 24): two user IDs.** Children now run as uid/gid 10010
+  (`parse-child`, no supplementary groups, no capabilities); the supervisor and tini (PID 1) run as root holding only
+  `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL` (`cap_drop: [ALL]` plus those three; read-only root, `no-new-privileges`
+  and the other limits unchanged). Why root: Docker gives no capabilities to a non-root user's process (no ambient
+  capabilities, and `no-new-privileges` blocks file capabilities), and starting children as another user needs
+  SETUID/SETGID. The supervisor refuses to start with any other capability or without `no_new_privs`. This closes:
+  a child signalling, stopping or tracing the supervisor or PID 1, reading their `/proc` entries, and opening the
+  supervisor's files (input, output, errors live in a root-only `0700` directory in sticky `/tmp`, which a child can't
+  remove or rename; the child holds them only as inherited descriptors, and each document gets new files). Root
+  without `CAP_DAC_OVERRIDE`/`CAP_FOWNER`/`CAP_SYS_ADMIN` can't delete a child's files or IPC objects, so cleanup runs
+  a short helper as uid 10010 (`kill(-1, SIGKILL)`, then it empties `/tmp` but the supervisor's directory,
+  `/dev/mqueue`, `/dev/shm` and SysV IPC); the supervisor then checks, as root, that no other process has a live
+  thread and that all of those are empty, and recycles otherwise. Residual risks: the supervisor is uid 0, so a bug
+  in it (it never opens documents) runs as root with those three capabilities, inside the same container limits;
+  `CAP_KILL` lets it kill any process in the container, by design; children still share the kernel, the tmpfs and
+  each other's uid (one child at a time, and nothing survives a document); a kernel exploit from a child is not
+  addressed by user IDs (S5 threat model).
 
 Acceptance tests (`apps/parser/tests` in the image with `--network none` and the Compose restrictions;
 `apps/api/tests/test_parse_sandbox.py` against the running stack; `apps/api/tests/test_parse.py` for the driver):
@@ -155,10 +172,10 @@ Acceptance tests (`apps/parser/tests` in the image with `--network none` and the
 | Nothing child N writes survives into N+1 | Passed for `/tmp` (including read-only and 1500-level trees), `/dev/mqueue`, SysV IPC, and a process behind a zombie leader; there is no `/dev/shm`. A tree deeper than PATH_MAX should make cleanup fail and recycle the container (fails closed by design; untested) |
 | A double-forked background process doesn't outlive its document | Passed |
 | A child can't trace the supervisor | Passed (EPERM, from Yama); the supervisor is also not dumpable, so its `/proc` environment and open files are denied to children (tested) |
-| A child can't signal the supervisor | **Failed**: children share its user ID, so one can kill or stop it (strict xfail, follow-up 24). Not accepted: needs the maintainer's decision |
+| A child can't signal the supervisor | Passed after the 2026-12-24 amendment (children as uid 10010): EPERM for the supervisor and PID 1 (`test_a_child_cannot_signal_the_supervisor`); also `test_a_child_cannot_open_the_supervisors_files` and `test_a_child_cannot_read_the_supervisor_through_proc` |
 | The parser can't open a connection to the driver | Passed: refused; the driver listens on nothing but Docker's embedded DNS resolver (127.0.0.11) |
 | 20+ consecutive documents end to end, measured | Passed: run `parse-soak-20261224-054907` (PROJECT.md §12) |
-| Non-root, read-only root | Passed |
+| Non-root, read-only root | Passed: read-only root; since the 2026-12-24 amendment the children are non-root (uid 10010, no capabilities) and the supervisor is root with only SETUID, SETGID and KILL (tested in the image and on the running container) |
 | No other container on its network | Passed |
 
 The Compose-level tests run only on the dev machine, not in CI (follow-up 25).
@@ -173,10 +190,14 @@ maintainer's call.
 **Residual risks found in 1.4:**
 - **The Docker Desktop VM mounts the Windows C: drive read-write as root** (`/mnt/host/c`, 9p drvfs; checked
   2026-12-24 with a privileged throwaway container). A container escape from the parser would reach the whole drive.
-  This is why hostile fixtures stay off this machine until S5 decides (above); whether Docker Desktop can drop the
-  mount is not verified.
-- **The dev Postgres trusts every connection** (`POSTGRES_HOST_AUTH_METHOD: trust`), so any container on the default
-  network, `parse-driver` included, can connect as the `intake` superuser; the per-service roles are honoured only by
-  convention. The parser itself is not on that network. Fixing it needs a superuser password in the generated
-  credentials (follow-up 28; the maintainer's decision).
+  This is why hostile fixtures stay off this machine until S5 decides (above). Maintainer decision 2026-12-24: not
+  accepted. Options reviewed the same day: no Docker Desktop setting drops the mount on the WSL 2 engine; a second WSL 2
+  distro doesn't isolate (all distros share one kernel, and root can mount drvfs again); Enhanced Container Isolation
+  needs Docker Business; a dedicated Hyper-V VM for the parser works but was judged too much to run by hand. Chosen:
+  Docker Desktop's Docker VMM engine, which runs in its own VM and lets containers bind-mount only the folders in File
+  sharing, set to `infra/` alone (runbook `docs/runbooks/docker-vmm.md`). Open until the switch is made and the VM's
+  mounts are checked (follow-up 29); the parser would still share that VM with Postgres and the dev credentials.
+- **The dev Postgres trusted every connection** (fixed 2026-12-24, follow-up 28): generated passwords per role and for
+  the superuser, scram-sha-256 for every TCP connection, trust only on the container's own Unix socket (runbook
+  `docs/runbooks/local-db-auth.md`; test `tests/test_db_auth.py`).
 - **`inhibit_ipv4`** is verified only on Docker Desktop (engine 29.9.3); on a Linux engine it is untested.

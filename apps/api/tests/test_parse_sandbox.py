@@ -84,9 +84,12 @@ def test_only_the_parser_and_its_driver_are_on_the_parse_network(
 
 def test_the_parser_runs_locked_down(parser: dict[str, Any]) -> None:
     config, host = parser["Config"], parser["HostConfig"]
-    assert config["User"] == "10001:10001"
+    # Root holding only the three capabilities the supervisor needs to start children as their
+    # own user and kill what they leave (ADR 0010, amended 2026-12-24).
+    assert config["User"] == "0:0"
     assert host["ReadonlyRootfs"] is True
-    assert host["CapDrop"] == ["ALL"] and not host["CapAdd"]
+    assert host["CapDrop"] == ["ALL"]
+    assert sorted(c.removeprefix("CAP_") for c in host["CapAdd"]) == ["KILL", "SETGID", "SETUID"]
     assert "no-new-privileges:true" in host["SecurityOpt"]
     assert host["IpcMode"] == "none"
     assert host["Privileged"] is False
@@ -96,6 +99,36 @@ def test_the_parser_runs_locked_down(parser: dict[str, Any]) -> None:
     assert mounts == []  # no volumes or binds: only the tmpfs below
     assert set(host["Tmpfs"]) == {"/tmp"}  # noqa: S108
     assert not any("docker.sock" in str(m) for m in parser["Mounts"])
+
+
+_IDENTITY = """
+import json
+from pathlib import Path
+out = {}
+for proc in Path("/proc").iterdir():
+    if not proc.name.isdigit():
+        continue
+    try:
+        cmdline = (proc / "cmdline").read_bytes().split(b"\\0")
+        status = dict(l.split(":", 1) for l in (proc / "status").read_text().splitlines())
+    except OSError:
+        continue
+    if proc.name == "1" or (b"intake_parser.supervisor" in cmdline and b"--scrub" not in cmdline):
+        name = "init" if proc.name == "1" else "supervisor"
+        out[name] = {k: status[k].split() for k in ("Uid", "CapEff", "CapPrm", "NoNewPrivs")}
+print(json.dumps(out))
+"""
+
+
+def test_the_running_supervisor_holds_only_its_three_capabilities() -> None:
+    """The live processes, not just the config: tini and the supervisor are root with exactly
+    CAP_KILL, CAP_SETGID and CAP_SETUID (0xe0), and no way to gain more."""
+    procs = json.loads(_exec_python("parser", _IDENTITY))
+    assert set(procs) == {"init", "supervisor"}, procs
+    for status in procs.values():
+        assert status["Uid"] == ["0"] * 4
+        assert status["CapEff"] == status["CapPrm"] == ["00000000000000e0"]
+        assert status["NoNewPrivs"] == ["1"]
 
 
 def test_the_parser_environment_is_the_committed_allowlist(parser: dict[str, Any]) -> None:

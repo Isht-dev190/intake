@@ -8,6 +8,11 @@ image-first and hybrid modes) to a validated receipt, through the provider route
   its outcome. Schema-invalid output gets one repair call in the same job attempt; a second
   invalid output is permanent (ADR 0015).
 - No database transaction is open during a model call (ADR 0009, ADR 0015).
+- A spend cap or a provider quota (HTTP 429) defers the document instead of failing it: it
+  waits for the next UTC day or the provider's Retry-After, without using an attempt (ADR 0015,
+  amendment 2026-12-24). A call whose estimate alone is above a cap can never run: that one
+  goes dead (`SpendEstimateOverCap`). The stage runner ends any wait after
+  `queue.MAX_DEFERRED_WAIT`.
 """
 
 import asyncio
@@ -15,9 +20,11 @@ import contextlib
 import hashlib
 import json
 import logging
+import random
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final, Literal
 from uuid import UUID
@@ -37,10 +44,13 @@ from intake_api.providers import (
     ProviderConfig,
     ProviderRefusedError,
     ProviderRouter,
+    ProviderUnavailableError,
+    SpendCapReached,
+    SpendEstimateOverCap,
     SpendGuard,
     repair_prompt,
 )
-from intake_api.queue import PermanentError
+from intake_api.queue import Deferred, PermanentError, next_utc_midnight
 from intake_api.schema import artefacts, extraction_runs
 from intake_api.stages import StageJob, StageResult, current_artefact
 from intake_api.tenancy import tenant_session
@@ -54,6 +64,15 @@ SpentToday = Callable[[], Awaitable[Decimal]]
 # Bounds on what goes into one prompt (a first value; receipts are short).
 MAX_TEXT_CHARS: Final = 30_000
 MAX_PAGE_IMAGES: Final = 4
+
+# How long a quota or rate limit (HTTP 429) defers a document: the provider's Retry-After, kept
+# within these bounds, or the default when it sends none. First values, not measured.
+QUOTA_WAIT_MIN_S: Final = 30.0
+QUOTA_WAIT_MAX_S: Final = 24 * 3600.0
+QUOTA_WAIT_DEFAULT_S: Final = 15 * 60.0
+# A spend-capped document resumes at a random time this long after UTC midnight at most, so the
+# waiting documents don't all call the provider at 00:00:00 (review L7). A first value.
+MIDNIGHT_JITTER_MAX_S: Final = 15 * 60.0
 
 # The prompt template. Its hash, with the schema and mode, is the run's prompt hash: change a
 # word here and the registry sees a new configuration.
@@ -149,8 +168,18 @@ class ExtractStage:
     thinking: bool = False
     preferred_provider: str | None = None
     pipeline_version: str = "dev"
+    rng: random.Random = field(default_factory=random.Random, compare=False, repr=False)
 
     async def __call__(self, job: StageJob) -> StageResult:
+        try:
+            return await self._extract(job)
+        except (SpendCapReached, ProviderUnavailableError) as exc:
+            deferral = deferral_for(exc, datetime.now(UTC), self.rng)
+            if deferral is None:
+                raise
+            raise deferral from exc
+
+    async def _extract(self, job: StageJob) -> StageResult:
         doc = job.document
         provider = self.router.choose(
             is_public_sample=doc.is_public_sample, preferred=self.preferred_provider
@@ -330,6 +359,34 @@ def _provenance(c: Completion) -> dict[str, Any]:
         "cost_usd": c.cost_usd,
         "finish_reason": c.finish_reason[:40] if c.finish_reason else None,
     }
+
+
+def deferral_for(exc: Exception, now: datetime, rng: random.Random) -> Deferred | None:
+    """When an error means "not now" rather than "never" (maintainer decision 2026-12-24:
+    waiting beats dropping), the deferral for it; None for every other error.
+
+    - A spend cap: the next UTC midnight, when the per-day total starts again, plus a random
+      0 to `MIDNIGHT_JITTER_MAX_S`. The per-run cap waits the same way, but midnight doesn't
+      reset it: in the extract worker it spans the worker's life (follow-up 38), so such a
+      document can only pass at a resume after the worker has restarted, and goes dead once
+      the stage runner's `MAX_DEFERRED_WAIT` is used up.
+    - Not `SpendEstimateOverCap`: an estimate above a cap on its own never passes, so it is
+      permanent (dead), not deferred.
+    - HTTP 429 (a rate limit or a quota, Gemini's daily one included): the provider's
+      Retry-After within the bounds above, or the default. Other transient errors (5xx,
+      timeouts, 408) stay normal retries that use attempts.
+    """
+    if isinstance(exc, SpendEstimateOverCap):
+        return None
+    if isinstance(exc, SpendCapReached):
+        jitter = rng.uniform(0, MIDNIGHT_JITTER_MAX_S)
+        until = next_utc_midnight(now) + timedelta(seconds=jitter)
+        return Deferred(until, type(exc).__name__)
+    if isinstance(exc, ProviderUnavailableError) and exc.status == 429:
+        wait = QUOTA_WAIT_DEFAULT_S if exc.retry_after_s is None else exc.retry_after_s
+        wait = min(max(wait, QUOTA_WAIT_MIN_S), QUOTA_WAIT_MAX_S)
+        return Deferred(now + timedelta(seconds=wait), type(exc).__name__)
+    return None
 
 
 def _estimate_usd(cfg: ProviderConfig, request: ModelRequest) -> Decimal:
