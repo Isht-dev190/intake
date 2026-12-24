@@ -161,9 +161,11 @@ def main() -> None:
         set_role_passwords(settings.admin_database_url, passwords)
     migrate(settings.migrator_database_url)
     if args.action == "setup":
-        done = set_role_passwords(settings.admin_database_url, passwords)
-        missing = sorted(set(DATABASE_ROLES) - set(done))
-        print(f"set passwords for roles: {', '.join(done) or 'none'}")
+        done = set(set_role_passwords(settings.admin_database_url, passwords))
+        # Names from the fixed role list, so nothing derived from the password map is printed.
+        set_names = [role for role in DATABASE_ROLES if role in done]
+        missing = [role for role in DATABASE_ROLES if role not in done]
+        print(f"set passwords for roles: {', '.join(set_names) or 'none'}")
         if missing:
             print(f"no password set for: {', '.join(missing)} (run `intake-dev credentials`)")
         ensure_dev_tenant(settings.migrator_database_url)

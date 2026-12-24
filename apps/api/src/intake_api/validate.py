@@ -10,7 +10,6 @@ the deterministic rules in `intake_api.rules`, to `accepted` or `needs_review`.
 """
 
 import logging
-from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -70,13 +69,13 @@ class ValidateStage:
                 )
             )
         failed = sorted({r.rule for r in verdict.rules if r.status == "fail"})
-        states = Counter(verdict.fields.values())
+        states = list(verdict.fields.values())
         log.info(
-            "validated: %s (failed rules: %s; fields trusted %d, untrusted %d)",
+            "validated: %s (failed rules: %s; fields passing %d, to check %d)",
             verdict.decision,
             ", ".join(failed) or "none",
-            states["trusted"],
-            states["untrusted"],
+            states.count("trusted"),
+            states.count("untrusted"),
             extra={"document_id": str(doc.id), "rules_version": verdict.version},
         )
         return StageResult(verdict.decision)
