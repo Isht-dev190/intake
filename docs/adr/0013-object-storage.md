@@ -84,6 +84,12 @@ The validate worker gets `Read:artefacts` (maintainer decision 2026-12-24): the 
 text, which lives in the object store. It gets no write access and no access to `uploads`. Its keys are generated
 by `intake-dev credentials` like the others.
 
+## Amendment 2026-12-24: the importer writes uploads [PROPOSED: awaiting the maintainer's decision]
+The `importer` (ADR 0017: the only role that creates documents in `public-samples`) gets `Write:uploads` for the
+dataset documents it imports, and nothing else: no reads, no artefacts, no listing. Its keys come from
+`intake-dev credentials` like the others. Reading parsed text for evals is not granted to it here: until a decision,
+the eval adapter reads as the `extract` role scoped to `public-samples` (follow-up 61).
+
 ## Consequences
 - **Easier:** practice with the S3 API, presigned URLs and per-service credentials that carry over to any cloud.
   Moving to a cloud bucket later should be mostly configuration plus a review of credentials and policies (not

@@ -8,6 +8,14 @@ image-first and hybrid modes) to a validated receipt, through the provider route
   its outcome. Schema-invalid output gets one repair call in the same job attempt; a second
   invalid output is permanent (ADR 0015).
 - No database transaction is open during a model call (ADR 0009, ADR 0015).
+- The `rules` mode is the rules baseline (ADR 0014, option 1; `intake_api.baseline`): it reads
+  the parsed text with regular expressions and never reaches the router, the spend guard or a
+  provider. Its run is recorded in `extraction_runs` like a model call: provider `rules` (the
+  only column that tells a rules run from a model run), the baseline's version as the model,
+  input mode `text` (what it reads), `thinking` false, the baseline's `config_hash()` as the
+  prompt hash, cost and tokens 0, and `input_truncated` when the text is longer than the
+  baseline's `MAX_INPUT_CHARS`. The rules run in a worker thread, so a long text never blocks
+  the event loop (heartbeats, the stage timeout).
 - A spend cap or a provider quota (HTTP 429) defers the document instead of failing it: it
   waits for the next UTC day or the provider's Retry-After, without using an attempt (ADR 0015,
   amendment 2026-12-24). A call whose estimate alone is above a cap can never run: that one
@@ -22,6 +30,7 @@ import json
 import logging
 import random
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -33,6 +42,7 @@ from pydantic import ValidationError
 from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from intake_api import baseline
 from intake_api.blobstore import ARTEFACTS, BlobStore, sha256_hex
 from intake_api.providers import (
     MAX_REPAIR_ERROR_CHARS,
@@ -59,6 +69,8 @@ from intake_schemas.receipt import SCHEMA_VERSION, LineItem, Receipt, receipt_js
 log = logging.getLogger(__name__)
 
 InputMode = Literal["text", "image", "hybrid"]
+# The extract worker's setting: a model input mode, or the rules baseline (no model).
+ExtractMode = Literal["text", "image", "hybrid", "rules"]
 SpentToday = Callable[[], Awaitable[Decimal]]
 
 # Bounds on what goes into one prompt (a first value; receipts are short).
@@ -164,7 +176,7 @@ class ExtractStage:
     router: ProviderRouter
     spend: SpendGuard
     sessions: async_sessionmaker[AsyncSession]
-    mode: InputMode = "text"
+    mode: ExtractMode = "text"
     thinking: bool = False
     preferred_provider: str | None = None
     pipeline_version: str = "dev"
@@ -180,12 +192,15 @@ class ExtractStage:
             raise deferral from exc
 
     async def _extract(self, job: StageJob) -> StageResult:
+        if self.mode == "rules":
+            return await self._rules(job)
+        mode = self.mode
         doc = job.document
         provider = self.router.choose(
             is_public_sample=doc.is_public_sample, preferred=self.preferred_provider
         )
         inputs = await self._inputs(job)
-        prompt = build_prompt(self.mode, inputs.text)
+        prompt = build_prompt(mode, inputs.text)
         request = ModelRequest(
             prompt=prompt,
             schema=receipt_json_schema(),
@@ -205,6 +220,39 @@ class ExtractStage:
         if receipt is not None:
             return StageResult("extracted", [])
         raise PermanentError("model output failed the schema twice")
+
+    async def _rules(self, job: StageJob) -> StageResult:
+        """The rules baseline: no router, no spend guard, no provider. Recorded like a call."""
+        inputs = await self._inputs(job)
+        record: dict[str, Any] = {
+            "provider": baseline.PROVIDER_NAME,
+            "model_requested": baseline.BASELINE_VERSION,
+            "model_served": baseline.BASELINE_VERSION,
+            "repair_attempts": 0,
+            "parse_artefact_id": inputs.text_artefact_id,
+            "input_truncated": baseline.input_truncated(inputs.text),
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost_usd": Decimal(0),
+        }
+        started = time.perf_counter()
+        try:
+            # CPU-bound: off the event loop (review M1). Linear in the text, which the baseline
+            # caps; a cancelled stage leaves the thread to finish that bounded work.
+            receipt = await asyncio.to_thread(baseline.extract_receipt, inputs.text)
+        except Exception as exc:
+            # A bug in the rules, not a property of the document: recorded, then the queue's
+            # retry policy decides.
+            await self._record(
+                job, record | {"outcome": "error", "error_class": type(exc).__name__}
+            )
+            raise
+        latency_ms = round((time.perf_counter() - started) * 1000)
+        await self._record(
+            job,
+            record | {"outcome": "valid", "latency_ms": latency_ms, "output": receipt.model_dump()},
+        )
+        return StageResult("extracted", [])
 
     async def _call(
         self,
@@ -283,7 +331,7 @@ class ExtractStage:
         except UnicodeDecodeError as exc:
             raise PermanentError("parsed text is not UTF-8") from exc
         images = tuple([await self._read(row) for row in image_rows[:MAX_PAGE_IMAGES]])
-        if self.mode != "text" and not images:
+        if self.mode in ("image", "hybrid") and not images:
             raise PermanentError(f"{self.mode} mode needs page images; the parse stored none")
         truncated = len(text) > MAX_TEXT_CHARS or len(image_rows) > MAX_PAGE_IMAGES
         return _Inputs(text, text_row["id"], images, truncated)
@@ -296,6 +344,16 @@ class ExtractStage:
 
     async def _record(self, job: StageJob, values: dict[str, Any]) -> None:
         doc = job.document
+        # The rules read the parsed text: input mode `text`, configuration hashed by the baseline.
+        config: dict[str, Any] = (
+            {"input_mode": "text", "thinking": False, "prompt_hash": baseline.config_hash()}
+            if self.mode == "rules"
+            else {
+                "input_mode": self.mode,
+                "thinking": self.thinking,
+                "prompt_hash": prompt_hash(self.mode),
+            }
+        )
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
             await session.execute(
                 insert(extraction_runs).values(
@@ -303,9 +361,7 @@ class ExtractStage:
                     document_id=doc.id,
                     generation=doc.generation,
                     stage_run_id=job.run_id,
-                    input_mode=self.mode,
-                    thinking=self.thinking,
-                    prompt_hash=prompt_hash(self.mode),
+                    **config,
                     schema_version=SCHEMA_VERSION,
                     pipeline_version=self.pipeline_version,
                     **values,

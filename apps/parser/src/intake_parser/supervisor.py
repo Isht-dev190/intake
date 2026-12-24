@@ -59,9 +59,12 @@ CHILD_ENV_NAMES: Final = (
     "TRANSFORMERS_OFFLINE",
     "INTAKE_PARSER_MODELS",
     "OMP_NUM_THREADS",
-    "PYTHONDONTWRITEBYTECODE",
-    "PYTHONUNBUFFERED",
 )
+# The real child runs isolated (-I): PYTHON* variables and the user site are ignored, and neither
+# the current directory (/tmp, where documents are written) nor the script's is on sys.path. It
+# needs no PYTHON* setting: its stdout is one JSON write at a normal exit, so PYTHONUNBUFFERED is
+# moot, and -B does what PYTHONDONTWRITEBYTECODE did (the root filesystem is read-only anyway).
+CHILD_CMD: Final = (sys.executable, "-I", "-B", "-m", "intake_parser.child")
 TMP: Final = Path("/tmp")  # noqa: S108 (the container's private tmpfs)
 MQUEUE: Final = Path("/dev/mqueue")
 SHM: Final = Path("/dev/shm")  # noqa: S108 (the container's own, if mounted)
@@ -407,7 +410,7 @@ class Supervisor:
     def __init__(
         self, child_cmd: list[str] | None = None, timeout_s: float = CHILD_TIMEOUT_S
     ) -> None:
-        self.child_cmd = child_cmd or [sys.executable, "-m", "intake_parser.child"]
+        self.child_cmd = child_cmd or list(CHILD_CMD)
         self.timeout_s = timeout_s
         self.lock = threading.Lock()
         self.served = 0

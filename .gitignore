@@ -36,3 +36,9 @@ Thumbs.db
 
 # Local reference material (not part of the repo)
 /*.pdf
+
+# CORD v2 snapshot (fetched by scripts/fetch_cord.py; CC-BY-4.0, not redistributed here)
+evals/data/cord-v2/raw/
+
+# Docling text of CORD v2 samples parsed by our stack (evals/src/intake_evals/adapters.py)
+evals/data/cord-v2/parsed/

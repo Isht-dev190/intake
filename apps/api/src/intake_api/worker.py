@@ -7,6 +7,7 @@ import logging
 import sys
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
+from decimal import Decimal
 
 import procrastinate
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -19,6 +20,7 @@ from intake_api.extract import ExtractStage, spent_today
 from intake_api.parse import ParserClient, ParseStage
 from intake_api.providers import (
     ProviderRouter,
+    SpendGuard,
     load_provider_settings,
     load_providers,
     spend_guard,
@@ -49,6 +51,25 @@ async def stage_work(
         async with open_s3(settings) as store:
             yield ParseStage(
                 store, ParserClient(settings.parser_url, timeout_s=settings.parser_timeout_s)
+            )
+        return
+    if stage == "extract" and settings.extract_mode == "rules":
+        # The rules baseline: no provider keys are loaded and the router is empty, so even a
+        # bug that reached the provider path could call nothing. The guard is never consulted.
+        if settings.extract_provider is not None or settings.extract_thinking:
+            raise SystemExit("INTAKE_EXTRACT_PROVIDER and _THINKING have no effect in rules mode")
+        async with open_s3(settings) as store:
+            yield ExtractStage(
+                store,
+                ProviderRouter([]),
+                SpendGuard(
+                    per_run_cap_usd=Decimal(0),
+                    per_day_cap_usd=Decimal(0),
+                    spent_today=spent_today(sessions),
+                ),
+                sessions,
+                mode="rules",
+                pipeline_version=settings.pipeline_version,
             )
         return
     if stage == "extract":

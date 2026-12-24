@@ -252,9 +252,13 @@ async def stalled_jobs(app: procrastinate.App, seconds_since_heartbeat: float) -
     return found
 
 
-async def retry_stalled(app: procrastinate.App, job_id: int, at: datetime) -> None:
-    """Put a stalled job back in the queue; this uses up an attempt."""
+async def retry_stalled(app: procrastinate.App, job_id: int, at: datetime) -> str:
+    """Put a stalled job back in the queue; this uses up an attempt. Returns the job's status
+    afterwards: `todo` if it was retried, `failed` if Procrastinate ended it instead because
+    another job holds its queueing lock (Procrastinate 3.12 does that without raising)."""
     await app.job_manager.retry_job_by_id_async(job_id, retry_at=at)
+    status = await app.job_manager.get_job_status_async(job_id)
+    return str(status.value)
 
 
 async def fail_stalled(app: procrastinate.App, job_id: int) -> None:

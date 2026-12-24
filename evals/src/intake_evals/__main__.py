@@ -1,0 +1,134 @@
+"""CLI: `python -m intake_evals run|score|winner` (run from apps/api with `uv run`).
+
+- `run --config CONFIG.json --samples MOD:ATTR --extractor MOD:ATTR [--out-dir DIR]`:
+  CONFIG.json holds the `RunConfig` fields; `--samples` names a zero-argument callable that
+  returns the samples; `--extractor` names a zero-argument factory that returns the
+  extractor (a callable `Sample -> Prediction`). Writes `docs/runs/eval-<id>.json`.
+  If the samples object has `run_fields`, or the extractor a `prepare(samples)` method, what
+  they return fills the config's null fields and must agree with the ones it sets
+  (`harness.fill_config`); `prepare` runs once, before the timed repeats.
+- `score RECORD.json ...`: re-score recorded predictions offline (no model calls); exit 1 if
+  any recomputed result differs from the stored one.
+- `winner RECORD.json ...`: apply the ADR 0014 winner rule to one model's screening records
+  (plus the rules baseline's); exit 2 without a decision if the records are not comparable
+  (`harness.check_comparable`: same dev sample, overlay, versions and schema; one model).
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from intake_evals.harness import (
+    RUNS_DIR,
+    RunConfig,
+    check_comparable,
+    fill_config,
+    load_record,
+    mode_result,
+    rescore,
+    run_eval,
+    summary_lines,
+    write_record,
+)
+from intake_evals.winner import choose
+
+
+def _resolve(spec: str) -> Any:
+    module, sep, attr = spec.partition(":")
+    if not sep or not module or not attr:
+        raise SystemExit(f"expected MODULE:ATTRIBUTE, got {spec!r}")
+    return getattr(importlib.import_module(module), attr)
+
+
+def _run(args: argparse.Namespace) -> int:
+    config = RunConfig.from_json(json.loads(Path(args.config).read_text(encoding="utf-8")))
+    sample_set = _resolve(args.samples)()
+    samples = list(sample_set)
+    extractor = _resolve(args.extractor)()
+    # Optional hooks (intake_evals.adapters): the samples say which snapshot they came from, and
+    # `prepare` does the untimed work (parsing) before the repeats and reports what it used.
+    found = [getattr(sample_set, "run_fields", {})]
+    prepare = getattr(extractor, "prepare", None)
+    if callable(prepare):
+        found.append(prepare(samples))
+    try:
+        config = fill_config(config, *found)
+    except ValueError as exc:
+        raise SystemExit(f"{args.config}: {exc}") from exc
+    record = run_eval(config, samples, extractor)
+    path = write_record(record, Path(args.out_dir))
+    print(f"wrote {path}")
+    print("\n".join(summary_lines(record)))
+    return 0
+
+
+def _score(args: argparse.Namespace) -> int:
+    status = 0
+    for name in args.records:
+        record = load_record(Path(name))
+        results, same = rescore(record)
+        print("\n".join(summary_lines({**record, "results": results})))
+        if same:
+            print(f"{record['run_id']}: re-scored results equal the recorded results")
+        else:
+            status = 1
+            changed = sorted(
+                k
+                for k in results["summary"]
+                if results["summary"][k] != record["results"]["summary"].get(k)
+            )
+            where = ", ".join(changed) or "per-repeat detail"
+            print(f"{record['run_id']}: re-scored results DIFFER from the record ({where})")
+    return status
+
+
+def _winner(args: argparse.Namespace) -> int:
+    records = [load_record(Path(name)) for name in args.records]
+    try:
+        check_comparable(records)
+        modes = [mode_result(r) for r in records]
+        decision = choose(modes)
+    except ValueError as exc:  # incomparable records, or a mode name given twice
+        print(f"winner: refused: {exc}", file=sys.stderr)
+        return 2
+    # CLAUDE.md section 4: numbers before the label audit say so wherever they are printed.
+    audited = all(r["configuration"].get("labels_audited") is True for r in records)
+    marker = "labels audited" if audited else "labels unaudited"
+    for m in modes:
+        print(
+            f"{m.name}: mean {float(m.mean):.4f}, spread {float(m.spread):.4f}, "
+            f"median latency {m.median_latency_s:.3f} s ({marker})"
+        )
+    leaders = ", ".join(decision.leaders)
+    print(f"winner: {decision.winner or 'none'} ({decision.reason}); leaders: {leaders}")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m intake_evals")
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", help="run a configuration and write its record")
+    run.add_argument("--config", required=True)
+    run.add_argument("--samples", required=True)
+    run.add_argument("--extractor", required=True)
+    run.add_argument("--out-dir", default=str(RUNS_DIR))
+    run.set_defaults(func=_run)
+    score = sub.add_parser("score", help="re-score recorded runs offline")
+    score.add_argument("records", nargs="+")
+    score.set_defaults(func=_score)
+    win = sub.add_parser("winner", help="apply the ADR 0014 winner rule to records")
+    win.add_argument("records", nargs="+")
+    win.set_defaults(func=_winner)
+    args = parser.parse_args(argv)
+    result: int = args.func(args)
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(main())

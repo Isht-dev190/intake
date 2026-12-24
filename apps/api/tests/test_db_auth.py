@@ -2,14 +2,17 @@
 
 import base64
 import os
+import subprocess
 import sys
 from pathlib import Path
+from typing import Any, NoReturn
 
 import psycopg
 import pytest
 from pydantic import SecretStr
 from sqlalchemy.engine import make_url
 
+from intake_api import devsetup
 from intake_api.dbadmin import AdminSettings, scram_sha256, set_role_passwords, with_database
 from intake_api.devsetup import (
     DATABASE_PASSWORD_FILE,
@@ -18,11 +21,16 @@ from intake_api.devsetup import (
     database_password,
     generate_database_passwords,
     postgres_env_file,
+    superuser_password,
+    superuser_password_sql,
 )
 from intake_api.settings import Settings, with_password
 from tests.conftest import Db
 
 SAMPLE = "not-a-real-password-0123456789"
+# CI sets this (ci.yml), so a Postgres that drifted back to trusting TCP fails the login tests
+# instead of skipping them (follow-up 54).
+REQUIRE_AUTH = os.environ.get("INTAKE_REQUIRE_DB_AUTH") == "1"
 
 
 def test_generate_writes_each_password_once(tmp_path: Path) -> None:
@@ -106,6 +114,37 @@ def test_scram_verifier_matches_the_servers(admin_sql: psycopg.Connection) -> No
         admin_sql.execute("DROP ROLE intake_test_scram_probe")
 
 
+def test_superuser_password_goes_as_a_verifier_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Follow-up 53: psql gets the SCRAM verifier on stdin; the password is in neither the script
+    nor the argument list."""
+    generate_database_passwords(tmp_path)
+    password = superuser_password(tmp_path)
+    assert password
+    calls: list[tuple[list[str], str]] = []
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append((args, kwargs["input"]))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert devsetup.set_superuser_password(tmp_path) == 0
+    [(args, script)] = calls
+    assert "SCRAM-SHA-256$4096:" in script
+    assert ":'verifier'" in script
+    assert password not in script
+    assert not any(password in arg for arg in args)
+
+
+def test_superuser_script_takes_only_a_verifier(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="verifier"):
+        superuser_password_sql(SAMPLE)
+    with pytest.raises(ValueError, match="verifier"):
+        superuser_password_sql(scram_sha256(SAMPLE) + "';DROP ROLE x;--")
+    assert devsetup.set_superuser_password(tmp_path) == 1  # no postgres.env: nothing is run
+
+
 def test_set_role_passwords_skips_missing_roles(db: Db) -> None:
     assert set_role_passwords(db.admin, {"intake_no_such_role": SAMPLE}) == []
 
@@ -115,6 +154,26 @@ def _trusts_tcp(admin_sql: psycopg.Connection) -> bool:
         "SELECT count(*) FROM pg_hba_file_rules WHERE type LIKE 'host%' AND auth_method = 'trust'"
     ).fetchone()
     return rules is not None and rules[0] > 0
+
+
+def _skip_or_fail(reason: str) -> NoReturn:
+    if REQUIRE_AUTH:
+        pytest.fail(f"INTAKE_REQUIRE_DB_AUTH=1 but {reason}")
+    pytest.skip(reason)
+
+
+def _require_password_logins(admin_sql: psycopg.Connection) -> None:
+    if _trusts_tcp(admin_sql):
+        _skip_or_fail("this Postgres trusts TCP logins (Compose and CI use infra/postgres/)")
+
+
+def test_required_auth_turns_the_skips_into_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "REQUIRE_AUTH", True)
+    with pytest.raises(pytest.fail.Exception, match="INTAKE_REQUIRE_DB_AUTH=1"):
+        _skip_or_fail("this Postgres trusts TCP logins")
+    monkeypatch.setattr(sys.modules[__name__], "REQUIRE_AUTH", False)
+    with pytest.raises(pytest.skip.Exception):
+        _skip_or_fail("this Postgres trusts TCP logins")
 
 
 def _connect(db: Db, user: str, password: str | None) -> psycopg.Connection:
@@ -137,8 +196,7 @@ def test_login_without_the_right_password_is_refused(
     user: str,
     password: str | None,
 ) -> None:
-    if _trusts_tcp(admin_sql):
-        pytest.skip("this Postgres trusts TCP logins (Compose and CI use infra/postgres/)")
+    _require_password_logins(admin_sql)
     monkeypatch.delenv("PGPASSWORD", raising=False)
     with pytest.raises(psycopg.OperationalError) as refused:
         _connect(db, user, password).close()
@@ -149,11 +207,10 @@ def test_login_without_the_right_password_is_refused(
 def test_login_with_the_roles_own_password_works(
     db: Db, admin_sql: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if _trusts_tcp(admin_sql):
-        pytest.skip("this Postgres trusts TCP logins")
+    _require_password_logins(admin_sql)
     password = database_password("api")
     if password is None:
-        pytest.skip("no local password for `api`: run `uv run intake-dev credentials`")
+        _skip_or_fail("no local password for `api`: run `uv run intake-dev credentials`")
     monkeypatch.delenv("PGPASSWORD", raising=False)
     with _connect(db, "api", password) as conn:
         assert conn.execute("SELECT current_user").fetchone() == ("api",)

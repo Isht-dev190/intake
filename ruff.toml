@@ -15,4 +15,4 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF", "S"]
 "**/migrations/**" = ["S608"]
 
 [lint.isort]
-known-first-party = ["intake_api", "intake_schemas", "tests"]
+known-first-party = ["intake_api", "intake_evals", "intake_schemas", "tests"]

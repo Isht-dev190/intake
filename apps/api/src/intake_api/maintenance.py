@@ -215,8 +215,19 @@ async def _handle_stalled_job(
     attempt = job.attempts + 1
     if attempt < policy.max_attempts:
         at = datetime.now(UTC) + timedelta(seconds=policy.wait_s(attempt))
-        await queue.retry_stalled(app, job.job_id, at)
-        log.warning("stalled job retried", extra=ctx)
+        status = await queue.retry_stalled(app, job.job_id, at)
+        if status == "failed":
+            # Its stage job started waiting again after the check above (the queueing lock is
+            # taken), so Procrastinate ended this one instead; the waiting job does the work.
+            log.warning(
+                "stalled job not retried: its stage job is already waiting again; ended as %s",
+                status,
+                extra=ctx,
+            )
+        else:
+            # Retried. `todo` as a rule; with a short jittered wait a worker can take the job
+            # before its status is read, so `doing` or `succeeded` also mean retried (review L1).
+            log.warning("stalled job retried", extra=ctx)
         return
     await queue.fail_stalled(app, job.job_id)
     expects = TRANSITIONS[job.stage][0]

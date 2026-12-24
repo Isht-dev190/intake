@@ -1,0 +1,320 @@
+import copy
+import json
+import re
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from intake_evals.__main__ import main
+from intake_evals.harness import (
+    RunConfig,
+    check_comparable,
+    compute_results,
+    load_record,
+    mode_result,
+    rescore,
+    run_eval,
+    summary_lines,
+    write_record,
+)
+from intake_evals.types import Prediction, Sample
+from intake_schemas.receipt import LineItem, Receipt
+
+NOW = datetime(2026, 12, 24, 12, 0, 0, tzinfo=UTC)
+
+SAMPLES = [
+    Sample(
+        "dev-0001",
+        "dev",
+        Path("unused-1.png"),
+        Receipt(line_items=[LineItem(name="Tea", price="5.000")], total="5.000"),
+    ),
+    Sample("dev-0002", "dev", Path("unused-2.png"), Receipt(subtotal="10.000", total="11.000")),
+]
+
+CONFIG = RunConfig(
+    name="fake/text-first",
+    purpose="test fixture (not a result)",
+    provider="fake",
+    input_mode="text-first",
+    thinking=False,
+    split="dev",
+    model_requested="fake-model",
+    sample_seed=7,
+    repeats=3,
+)
+
+
+def ticking_clock() -> Callable[[], float]:
+    ticks: Iterator[float] = iter(float(i) for i in range(1000))
+    return lambda: next(ticks)
+
+
+def scripted_extractor() -> Callable[[Sample], Prediction]:
+    """Correct on dev-0001 always; on dev-0002 right in repeat 1 only; raises once."""
+    calls: dict[str, int] = {}
+
+    def extract(sample: Sample) -> Prediction:
+        n = calls[sample.id] = calls.get(sample.id, 0) + 1
+        if sample.id == "dev-0001":
+            return Prediction(
+                sample.id, sample.truth, 0.5, Decimal(0), None, 100, 20, "fake@sha256:x"
+            )
+        if n == 3:
+            raise RuntimeError("document text that must not reach the record")
+        total = "11.000" if n == 1 else "12.000"
+        receipt = Receipt(subtotal="10,000", total=total)
+        return Prediction(sample.id, receipt, 1.5, Decimal("0.001"), None, 120, 30, "fake@sha256:x")
+
+    return extract
+
+
+def record() -> dict[str, object]:
+    return run_eval(
+        CONFIG,
+        SAMPLES,
+        scripted_extractor(),
+        now=NOW,
+        git=lambda: ("abc1234", False),
+        clock=ticking_clock(),
+    )
+
+
+def test_record_has_provenance_and_computed_results() -> None:
+    rec = record()
+    assert re.fullmatch(r"eval-20261224-120000-000-[0-9a-f]{4}", rec["run_id"])
+    assert rec["pipeline_sha"] == "abc1234" and rec["working_tree_dirty"] is False
+    assert rec["configuration"]["model_requested"] == "fake-model"  # type: ignore[index]
+    assert rec["schema"]["version"] == "receipt-v1"  # type: ignore[index]
+    assert len(rec["schema"]["sha256"]) == 64  # type: ignore[index]
+    s = rec["results"]["summary"]  # type: ignore[index]
+    # 3 scored fields per repeat. Repeat 1: 3/3; 2: 2/3 (wrong total); 3: 1/3 (failed call).
+    per_repeat = [r["field_accuracy"]["value"] for r in rec["results"]["per_repeat"]]  # type: ignore[index]
+    assert per_repeat == [1.0, 2 / 3, 1 / 3]
+    assert s["field_accuracy"]["mean"] == {"num": 2, "den": 3, "value": 2 / 3}
+    assert s["field_accuracy"]["spread"]["value"] == 2 / 3
+    assert s["failed_calls"] == 1
+    assert s["model_served"] == ["fake@sha256:x"]
+    assert s["cost_usd"]["total"] == "0.002"
+    assert s["input_tokens"]["reported_for"] == 5
+
+
+def test_extractor_exception_is_recorded_without_its_message() -> None:
+    text = json.dumps(record())
+    assert "extractor raised RuntimeError" in text
+    assert "must not reach the record" not in text
+
+
+def test_round_trip_and_rescore_equals_original(tmp_path: Path) -> None:
+    rec = record()
+    path = write_record(rec, tmp_path)
+    loaded = load_record(path)
+    assert loaded == json.loads(json.dumps(rec))
+    results, same = rescore(loaded)
+    assert same
+    assert results == rec["results"]
+
+
+def test_rescore_detects_a_tampered_record(tmp_path: Path) -> None:
+    loaded = load_record(write_record(record(), tmp_path))
+    loaded["repeats"][1]["predictions"][1]["receipt"]["total"] = "11.000"
+    _, same = rescore(loaded)
+    assert not same
+
+
+def test_never_overwrites_a_record(tmp_path: Path) -> None:
+    rec = record()
+    write_record(rec, tmp_path)
+    with pytest.raises(FileExistsError):
+        write_record(rec, tmp_path)
+
+
+def test_runs_started_in_the_same_millisecond_both_write(tmp_path: Path) -> None:
+    first, second = record(), record()  # both started at NOW exactly
+    assert first["run_id"] != second["run_id"]
+    assert write_record(first, tmp_path) != write_record(second, tmp_path)
+    assert len(list(tmp_path.glob("eval-*.json"))) == 2
+
+
+def test_record_carries_the_cord_attribution() -> None:
+    config = RunConfig(**{**CONFIG.__dict__, **SCREENING})
+    text = run_eval(config, SAMPLES, scripted_extractor(), git=lambda: ("x", False))["attribution"]
+    assert "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)" in text
+    assert "revision `7f0115a`" in text and "overlay `v0`" in text
+    assert "Recorded model outputs derived from CORD carry the same attribution" in text
+
+
+@pytest.mark.parametrize(
+    ("audited", "marker"),
+    [(False, "labels unaudited"), (None, "labels unaudited"), (True, "labels audited")],
+)
+def test_summary_says_whether_labels_are_audited(audited: bool | None, marker: str) -> None:
+    rec = record()
+    rec["configuration"]["labels_audited"] = audited  # type: ignore[index]
+    header = summary_lines(rec)[0]
+    assert marker in header
+    if audited is not True:
+        assert "labels audited" not in header
+
+
+def test_score_cli_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = write_record(record(), tmp_path)
+    assert main(["score", str(path)]) == 0
+    assert "equal the recorded results" in capsys.readouterr().out
+    tampered = json.loads(path.read_text(encoding="utf-8"))
+    tampered["results"]["summary"]["field_accuracy"]["mean"]["value"] = 0.99
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps(tampered), encoding="utf-8")
+    assert main(["score", str(bad)]) == 1
+
+
+def test_mode_result_feeds_the_winner_rule() -> None:
+    m = mode_result(record())
+    assert m.name == "fake/text-first"
+    assert m.mean == Fraction(2, 3) and m.spread == Fraction(2, 3)
+
+
+# What the dev adapter fills in for a screening run (values are fixtures, not results).
+SCREENING = {
+    "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+    "overlay_version": "v0",
+    "overlay_sha256": "a" * 64,
+    "labels_audited": False,
+}
+
+
+def screening(name: str, provider: str, model: str, **config: object) -> dict[str, Any]:
+    run_config = RunConfig(
+        **{
+            **CONFIG.__dict__,
+            **SCREENING,
+            "name": name,
+            "provider": provider,
+            "model_requested": model,
+            **config,
+        }
+    )
+    return run_eval(
+        run_config, SAMPLES, scripted_extractor(), now=NOW, git=lambda: ("abc1234", False)
+    )
+
+
+def screening_set() -> list[dict[str, Any]]:
+    return [
+        screening("rules", "rules", "rules-baseline-v1"),
+        screening("fake/text-first", "fake", "fake-model"),
+        screening("fake/text-first-thinking", "fake", "fake-model", thinking=True),
+    ]
+
+
+def test_comparable_screening_records_pass() -> None:
+    check_comparable(screening_set())
+
+
+def _set(path: tuple[str, ...], value: object) -> Callable[[dict[str, Any]], None]:
+    def change(rec: dict[str, Any]) -> None:
+        holder = rec
+        for key in path[:-1]:
+            holder = holder[key]
+        holder[path[-1]] = value
+
+    return change
+
+
+def _drop_sample(rec: dict[str, Any]) -> None:
+    rec["samples"].pop()
+
+
+def _change_truth(rec: dict[str, Any]) -> None:
+    rec["samples"][0]["truth"]["total"] = "6.000"
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_set(("configuration", "split"), "test"), "split 'test'"),
+        (_set(("configuration", "overlay_sha256"), None), "does not state overlay_sha256"),
+        (_set(("configuration", "sample_seed"), None), "does not state sample_seed"),
+        (_set(("configuration", "overlay_version"), "v1"), "differ in overlay_version"),
+        (_set(("configuration", "overlay_sha256"), "b" * 64), "differ in overlay_sha256"),
+        (_set(("configuration", "dataset_revision"), "0" * 40), "differ in dataset_revision"),
+        (_set(("configuration", "sample_seed"), 8), "differ in sample_seed"),
+        (_set(("metric_version",), "metric-v0"), "differ in metric_version"),
+        (_set(("normalisation_version",), "norm-v0"), "differ in normalisation_version"),
+        (_set(("schema", "sha256"), "c" * 64), "differ in schema sha256"),
+        (_drop_sample, "differ in sample ids"),
+        (_change_truth, "differ in truth labels"),
+    ],
+)
+def test_incomparable_records_are_refused(
+    change: Callable[[dict[str, Any]], None], message: str
+) -> None:
+    records = screening_set()
+    change(records[1])
+    with pytest.raises(ValueError, match=re.escape(message)):
+        check_comparable(records)
+
+
+def test_more_than_one_llm_model_is_refused() -> None:
+    records = [*screening_set(), screening("other/text-first", "fake", "other-model")]
+    with pytest.raises(ValueError, match="more than one model"):
+        check_comparable(records)
+    digest = copy.deepcopy(records[1])
+    digest["configuration"].update(name="fake/other-digest", model_digest_requested="sha256:d")
+    with pytest.raises(ValueError, match="more than one model"):
+        check_comparable([records[0], records[1], digest])
+
+
+def test_winner_cli_refuses_incomparable_records(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rules, model, _ = screening_set()
+    paths = [str(write_record(r, tmp_path)) for r in (rules, model)]
+    assert main(["winner", *paths]) == 0
+    assert "winner:" in capsys.readouterr().out
+    model["configuration"]["overlay_version"] = "v1"
+    model["run_id"] += "-changed"
+    changed = str(write_record(model, tmp_path))
+    assert main(["winner", paths[0], changed]) == 2
+    captured = capsys.readouterr()
+    assert "refused" in captured.err and "differ in overlay_version" in captured.err
+    assert "winner:" not in captured.out
+
+
+def test_split_mismatch_and_wrong_sample_id_are_refused() -> None:
+    with pytest.raises(ValueError, match="split"):
+        run_eval(RunConfig(**{**CONFIG.__dict__, "split": "test"}), SAMPLES, scripted_extractor())
+
+    def liar(sample: Sample) -> Prediction:
+        return Prediction("other", None, 0.0, Decimal(0), "x")
+
+    with pytest.raises(ValueError, match="answered"):
+        run_eval(CONFIG, SAMPLES, liar, git=lambda: ("x", True))
+
+
+def test_compute_results_rejects_incomplete_repeat() -> None:
+    rec = record()
+    rec["repeats"][0]["predictions"].pop()  # type: ignore[index]
+    with pytest.raises(ValueError, match="cover"):
+        compute_results(rec)
+
+
+def test_winner_cli_marks_unaudited_labels_and_refuses_a_name_given_twice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rules, model, _ = screening_set()
+    paths = [str(write_record(r, tmp_path)) for r in (rules, model)]
+    assert main(["winner", *paths]) == 0
+    out = capsys.readouterr().out
+    assert all("(labels unaudited)" in line for line in out.splitlines() if "mean" in line)
+    model["configuration"]["name"] = rules["configuration"]["name"]
+    model["run_id"] += "-same-name"
+    twice = str(write_record(model, tmp_path))
+    assert main(["winner", paths[0], twice]) == 2
+    captured = capsys.readouterr()
+    assert "refused" in captured.err and "winner:" not in captured.out

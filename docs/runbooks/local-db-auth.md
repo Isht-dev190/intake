@@ -31,9 +31,10 @@ Every step can be re-run safely; role passwords that are already set are set aga
 2. `(cd apps/api && uv run intake-db setup)` while the database still trusts connections: sets every role's password
    (check that the printed list names all eight roles), so the services keep working after the switch.
 3. `docker compose up -d db`: recreates the db container with the password-only rules; the volume is kept.
-4. `(cd apps/api && uv run intake-dev set-db-superuser-password)`: over the container's unix socket, psql sets the
-   superuser's password from the container's own `POSTGRES_PASSWORD`, so it never appears in an argument list or on
-   screen. It prints `superuser password set from POSTGRES_PASSWORD in the db container`.
+4. `(cd apps/api && uv run intake-dev set-db-superuser-password)`: computes the SCRAM verifier of `postgres.env`'s
+   `POSTGRES_PASSWORD` and sends only that, on stdin to psql over the container's unix socket, so the password never
+   reaches the server, an argument list or the screen. It prints
+   `superuser password set from POSTGRES_PASSWORD in postgres.env, as a verifier`. Safe to re-run.
 5. `docker compose up -d --build` (`--build`: the parse-driver image carries `intake_api`, and an image from before the password change sends no password), then restart any API or worker you run on the host: a service reads its password file
    when it starts.
 6. Check: `(cd apps/api && uv run pytest tests/test_db_auth.py -rs)` passes with no skips (a skip with "this Postgres

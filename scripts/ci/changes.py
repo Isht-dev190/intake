@@ -13,6 +13,10 @@ FILTERS: dict[str, list[str]] = {
     "backend": [
         "apps/api",
         "packages/schemas",
+        "evals",
+        # Linted by the backend job (scripts/ci has its own filter below).
+        "scripts/fetch_cord.py",
+        "scripts/parse_soak.py",
         "ruff.toml",
         "compose.yaml",
         ".github/workflows/ci.yml",

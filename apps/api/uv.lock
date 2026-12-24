@@ -414,6 +414,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "intake-evals" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "ruff" },
@@ -437,10 +438,26 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "intake-evals", editable = "../../evals" },
     { name = "mypy", specifier = ">=2.5.0" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = ">=0.17.8" },
     { name = "types-aiobotocore", extras = ["s3"], specifier = ">=3.10.0" },
+]
+
+[[package]]
+name = "intake-evals"
+version = "0.1.0"
+source = { editable = "../../evals" }
+dependencies = [
+    { name = "intake-schemas" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "intake-schemas", editable = "../../packages/schemas" },
+    { name = "pydantic", specifier = ">=2.14" },
 ]
 
 [[package]]

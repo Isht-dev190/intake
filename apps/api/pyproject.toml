@@ -21,6 +21,7 @@ dependencies = [
 intake-api = "intake_api:main"
 intake-db = "intake_api.dbadmin:main"
 intake-dev = "intake_api.devsetup:main"
+intake-import = "intake_api.importer:main"
 intake-worker = "intake_api.worker:main"
 
 [build-system]
@@ -29,9 +30,11 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 intake-schemas = { path = "../../packages/schemas", editable = true }
+intake-evals = { path = "../../evals", editable = true }
 
 [dependency-groups]
 dev = [
+    "intake-evals",
     "mypy>=2.5.0",
     "pytest>=9.2.0",
     "ruff>=0.17.8",
@@ -45,6 +48,6 @@ addopts = "-ra --strict-markers"
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-packages = ["intake_api", "intake_schemas"]
+packages = ["intake_api", "intake_evals", "intake_schemas"]
 exclude = ["migrations/"]
 mypy_path = "src"

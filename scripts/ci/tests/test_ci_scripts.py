@@ -46,6 +46,16 @@ def test_rename_out_of_an_app_counts_for_that_app(repo: Path) -> None:
     assert changes.decide("pull_request")["backend"] is True
 
 
+def test_linted_repo_script_counts_for_backend(repo: Path) -> None:
+    # The backend job runs ruff over scripts/ (ci.yml), so a change there must trigger it.
+    (repo / "scripts").mkdir()
+    (repo / "scripts/fetch_cord.py").write_text("x = 1\n", encoding="utf-8")
+    _commit(repo, "script")
+    result = changes.decide("pull_request")
+    assert result["backend"] is True
+    assert result["ci"] is False
+
+
 def test_non_ascii_path_still_matches(repo: Path) -> None:
     (repo / "apps/api/reçu.json").write_text("{}\n", encoding="utf-8")
     _commit(repo, "non-ascii")

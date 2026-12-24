@@ -11,6 +11,7 @@ own password, and the Compose Postgres superuser one in `postgres.env`.
 import argparse
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -28,6 +29,9 @@ S3_ACTIONS: dict[str, list[str]] = {
     # Maintainer decision 2026-12-24 (amends ADR 0013): validate reads the parsed text the
     # extraction cites, to check each value is grounded in it (D36).
     "validate": ["Read:artefacts"],
+    # The dataset importer (ADR 0017) stores each public-samples file it imports, as the API
+    # stores uploads: write only, no read, no artefacts.
+    "importer": ["Write:uploads"],
 }
 KEY_FILES = ("intake_s3_access_key_id", "intake_s3_secret_access_key")
 
@@ -103,16 +107,10 @@ DATABASE_ROLES = (
 )
 DATABASE_PASSWORD_FILE = "intake_database_password"  # noqa: S105 (a file name)
 
-# Run by psql over the db container's unix socket (the only trusted path): it takes the password
-# from the container's own environment, so it never appears in an argument list or on screen.
-SUPERUSER_BOOTSTRAP_SQL = """\\getenv pw POSTGRES_PASSWORD
-\\if :{?pw}
-ALTER ROLE CURRENT_USER PASSWORD :'pw';
-\\echo superuser password set from POSTGRES_PASSWORD in the db container
-\\else
-DO $$ BEGIN RAISE EXCEPTION 'POSTGRES_PASSWORD is not set in the db container'; END $$;
-\\endif
-"""
+# Run by psql over the db container's unix socket (the only trusted path), read from stdin. Like the
+# role passwords (`dbadmin.set_role_passwords`), only a client-side SCRAM verifier is sent, so the
+# password itself never reaches the server, an argument list, a log line or the screen.
+_VERIFIER = re.compile(r"SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+")
 
 
 def postgres_env_file(root: Path = LOCAL_DIR) -> Path:
@@ -146,14 +144,44 @@ def generate_database_passwords(root: Path = LOCAL_DIR, *, rotate: bool = False)
     return changed
 
 
-def set_superuser_password() -> int:
-    """Set the Compose db superuser's password from its POSTGRES_PASSWORD, over the socket."""
+def superuser_password(root: Path = LOCAL_DIR) -> str | None:
+    """POSTGRES_PASSWORD from `postgres.env`, the file Compose passes to the db container."""
+    env_file = postgres_env_file(root)
+    if not env_file.is_file():
+        return None
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        name, _, value = line.partition("=")
+        if name.strip() == "POSTGRES_PASSWORD":
+            return value.strip() or None
+    return None
+
+
+def superuser_password_sql(verifier: str) -> str:
+    """The psql script that stores `verifier` as the connected superuser's password."""
+    if not _VERIFIER.fullmatch(verifier):
+        raise ValueError("not a SCRAM-SHA-256 verifier")
+    return (
+        f"\\set verifier '{verifier}'\n"
+        "ALTER ROLE CURRENT_USER PASSWORD :'verifier';\n"
+        "\\echo superuser password set from POSTGRES_PASSWORD in postgres.env, as a verifier\n"
+    )
+
+
+def set_superuser_password(root: Path = LOCAL_DIR) -> int:
+    """Set the Compose db superuser's password from `postgres.env`, over the socket."""
+    # Imported here: dbadmin imports this module.
+    from intake_api.dbadmin import scram_sha256
+
+    password = superuser_password(root)
+    if password is None:
+        print(f"no POSTGRES_PASSWORD in {postgres_env_file(root)}: run `intake-dev credentials`")
+        return 1
     result = subprocess.run(  # noqa: S603 (fixed arguments)
         [
             *("docker", "compose", "exec", "-T", "db"),
             *("psql", "-U", "intake", "-d", "intake", "-q", "-v", "ON_ERROR_STOP=1"),
         ],
-        input=SUPERUSER_BOOTSTRAP_SQL,
+        input=superuser_password_sql(scram_sha256(password)),
         text=True,
         cwd=REPO_ROOT,
         check=False,

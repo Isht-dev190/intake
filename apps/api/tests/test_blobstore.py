@@ -42,9 +42,11 @@ def _blob() -> tuple[bytes, str]:
 async def test_each_service_reaches_only_its_buckets(store_for: StoreFor) -> None:
     data, key = _blob()
     await store_for("api").put(UPLOADS, key, data, "application/pdf")
+    await store_for("importer").put(UPLOADS, key, data, "application/pdf")
     await store_for("parse_driver").put(ARTEFACTS, key, data, "image/png")
     assert await store_for("parse_driver").get(UPLOADS, key) == data
     assert await store_for("extract").get(ARTEFACTS, key) == data
+    assert await store_for("validate").get(ARTEFACTS, key) == data
 
     denied = [
         store_for("api").get(UPLOADS, key),
@@ -52,6 +54,12 @@ async def test_each_service_reaches_only_its_buckets(store_for: StoreFor) -> Non
         store_for("parse_driver").put(UPLOADS, key, data, "application/pdf"),
         store_for("extract").get(UPLOADS, key),
         store_for("extract").put(ARTEFACTS, key, data, "image/png"),
+        store_for("validate").get(UPLOADS, key),
+        store_for("validate").put(ARTEFACTS, key, data, "image/png"),
+        # The importer stores what it imports and reads nothing (ADR 0017, devsetup).
+        store_for("importer").get(UPLOADS, key),
+        store_for("importer").get(ARTEFACTS, key),
+        store_for("importer").put(ARTEFACTS, key, data, "image/png"),
     ]
     for call in denied:
         with pytest.raises(BlobAccessDeniedError):
@@ -61,7 +69,7 @@ async def test_each_service_reaches_only_its_buckets(store_for: StoreFor) -> Non
 async def test_listing_creating_buckets_and_anonymous_calls_are_refused(
     store_for: StoreFor,
 ) -> None:
-    for service in ("api", "parse_driver", "extract"):
+    for service in ("api", "parse_driver", "extract", "validate", "importer"):
         client = store_for(service)._client
         for bucket in (UPLOADS, ARTEFACTS):
             with pytest.raises(ClientError, match="AccessDenied"):

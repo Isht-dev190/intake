@@ -48,7 +48,9 @@ RUN groupadd --gid 10010 parse-child \
 USER 0:0
 WORKDIR /tmp
 EXPOSE 8080
-ENTRYPOINT ["python", "-m", "intake_parser.supervisor"]
+# -I: the supervisor is root, and /tmp (its working directory, writable by children) must never be
+# on its import path; -B: nothing writes bytecode.
+ENTRYPOINT ["python", "-I", "-B", "-m", "intake_parser.supervisor"]
 
 # Test image: the runtime plus pytest and the tests, run with the same restrictions in CI.
 FROM runtime AS test

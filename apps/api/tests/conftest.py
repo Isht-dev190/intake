@@ -140,7 +140,7 @@ async def store_for() -> AsyncIterator[Callable[[str], S3BlobStore]]:
     """Object-store clients holding a given service's keys."""
     async with AsyncExitStack() as stack:
         stores: dict[str, S3BlobStore] = {}
-        for service in ("api", "parse_driver", "extract", "validate"):
+        for service in ("api", "parse_driver", "extract", "validate", "importer"):
             stores[service] = await stack.enter_async_context(open_s3(service_settings(service)))
         yield stores.__getitem__
 

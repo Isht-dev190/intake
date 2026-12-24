@@ -109,6 +109,43 @@ def test_child_environment_is_the_committed_allowlist() -> None:
     assert set(env) <= {*sup.CHILD_ENV_NAMES, "HOME", "LC_CTYPE"}
 
 
+def test_the_real_child_runs_isolated() -> None:
+    """Follow-up 56: the child's interpreter flags put nothing from /tmp (its cwd) on sys.path."""
+    probe = "import json, sys; print(json.dumps([sys.flags.isolated, sys.path]))"
+    python = list(sup.CHILD_CMD[: sup.CHILD_CMD.index("-m")])
+    status, payload = sup.Supervisor([*python, "-c", probe]).parse("application/pdf", b"x")
+    assert status == 200, payload
+    isolated, path = json.loads(payload)
+    assert isolated == 1
+    assert not [p for p in path if p in ("", ".") or p.startswith(str(sup.TMP))]
+
+
+def test_a_module_planted_in_tmp_does_not_shadow_the_parser() -> None:
+    """Follow-up 56: without -I, `python -m intake_parser.child` with cwd=/tmp would import a
+    planted /tmp/intake_parser package instead of the installed one."""
+    import subprocess
+
+    planter = (
+        "from pathlib import Path; p = Path('/tmp/intake_parser'); p.mkdir();"
+        " (p / '__init__.py').write_text('');"
+        " (p / 'child.py').write_text('print(\"SHADOWED\")')"
+    )
+    subprocess.run(  # noqa: S603 (fixed command)
+        [sys.executable, "-I", "-c", planter],
+        check=True,
+        cwd="/",
+        user=sup.CHILD_UID,
+        group=sup.CHILD_GID,
+        extra_groups=[],
+    )
+    planted = sup.TMP / "intake_parser"
+    assert (planted / "child.py").is_file()
+    status, payload = sup.Supervisor().parse("application/pdf", b"%PDF-1.7 not a real pdf")
+    assert b"SHADOWED" not in payload
+    assert status == 422, payload  # the installed child ran, and refused the document
+    assert not planted.exists()  # and the plant was cleaned up after it
+
+
 def test_nothing_a_child_writes_survives_into_the_next() -> None:
     writer = """
         import ctypes, os

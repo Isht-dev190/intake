@@ -5,8 +5,10 @@ Needs `docker compose up -d --wait parser parse-driver`; skipped when the parser
 (the in-container tests are in apps/parser/tests).
 """
 
+import hashlib
 import json
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -69,6 +71,50 @@ def _stack_running(parser: dict[str, Any], driver: dict[str, Any]) -> None:
 
 def _exec_python(service: str, code: str) -> str:
     return _run("compose", "exec", "-T", service, "python", "-c", code).stdout
+
+
+# The Python packages baked into the intake-api image, as (import name, source folder).
+_SRC = Path(__file__).resolve().parents[3]
+_IMAGE_PACKAGES = {
+    "intake_api": _SRC / "apps" / "api" / "src" / "intake_api",
+    "intake_schemas": _SRC / "packages" / "schemas" / "src" / "intake_schemas",
+}
+_SOURCE_HASHES = """
+import hashlib, importlib, json, sys
+from pathlib import Path
+out = {}
+for name in sys.argv[1:]:
+    root = Path(importlib.import_module(name).__file__).parent
+    for f in sorted(root.rglob("*.py")):
+        key = name + "/" + f.relative_to(root).as_posix()
+        out[key] = hashlib.sha256(f.read_bytes()).hexdigest()
+print(json.dumps(out))
+"""
+
+
+def _source_hashes() -> dict[str, str]:
+    out = {}
+    for name, root in _IMAGE_PACKAGES.items():
+        for f in sorted(root.rglob("*.py")):
+            data = f.read_bytes().replace(b"\r\n", b"\n")
+            out[f"{name}/{f.relative_to(root).as_posix()}"] = hashlib.sha256(data).hexdigest()
+    return out
+
+
+def test_the_driver_runs_the_current_source() -> None:
+    """The parse driver runs from a built image, which goes stale when the source changes (a soak
+    run on 2026-12-24 failed on an image from before a settings change)."""
+    live: dict[str, str] = json.loads(
+        _run(
+            *("compose", "exec", "-T", "parse-driver", "python", "-c", _SOURCE_HASHES),
+            *_IMAGE_PACKAGES,
+        ).stdout
+    )
+    source = _source_hashes()
+    stale = sorted(k for k in live.keys() | source.keys() if live.get(k) != source.get(k))
+    assert not stale, (
+        f"the parse-driver image is stale, rebuild: docker compose up -d --build ({stale})"
+    )
 
 
 def test_only_the_parser_and_its_driver_are_on_the_parse_network(
@@ -286,3 +332,26 @@ for host in ("127.0.0.1", "{own}"):
 """
     out = _exec_python("parser", code).split()
     assert out == ["127.0.0.1", "403", own, "403"], out
+
+
+_SUPERVISOR_ARGV = r"""
+import json, pathlib
+found = []
+for cmd in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+    try:
+        argv = cmd.read_bytes().split(b"\0")
+    except OSError:
+        continue
+    if b"intake_parser.supervisor" in argv:
+        found.append([a.decode() for a in argv if a])
+print(json.dumps(found))
+"""
+
+
+def test_the_supervisor_runs_isolated_from_its_working_directory(parser: dict[str, Any]) -> None:
+    """The supervisor is root and its working directory, /tmp, is writable by children: with -I,
+    /tmp is never on its import path, so a file a child leaves there can't run as root."""
+    running = json.loads(_exec_python("parser", _SUPERVISOR_ARGV))
+    assert running, "no supervisor process found"
+    for argv in running:
+        assert "-I" in argv, argv

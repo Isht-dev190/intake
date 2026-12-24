@@ -46,7 +46,8 @@ class Settings(BaseSettings):
 
     # The extract stage (ADR 0014): input mode, thinking, an optional preferred provider (the
     # router still applies the data guard), and the version recorded with every model call.
-    extract_mode: Literal["text", "image", "hybrid"] = "text"
+    # `rules` is the rules baseline (ADR 0014, option 1): no model, no provider keys loaded.
+    extract_mode: Literal["text", "image", "hybrid", "rules"] = "text"
     extract_thinking: bool = False
     extract_provider: str | None = None
     pipeline_version: str = Field(default="dev", min_length=1, max_length=64)

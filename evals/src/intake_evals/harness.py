@@ -1,0 +1,436 @@
+"""Run one configuration over samples with N repeats, write the run record, re-score it offline.
+
+The run record (`docs/runs/eval-<id>.json`) holds everything PROJECT.md §6 lists: the
+configuration (model requested, source and digest; input mode; thinking; prompt hash; parser
+version; split, overlay version and sha256, whether its labels are audited, sample seed), the
+served model(s) the provider reported, date, pipeline git SHA and dirty flag, the schema hash,
+the truth for every sample (CORD v2 labels mapped to the receipt schema, CC BY 4.0, with the
+attribution of docs/evals/dataset.md), every prediction of every repeat, and the
+results computed from them. `rescore` recomputes the results from the stored truth and
+predictions alone, with no model call: the basis of the 3.4 CI gate.
+
+Every summary number printed or stored is computed here from the record; nothing is typed in.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import statistics
+import subprocess
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Final
+
+from intake_evals.metrics import (
+    METRIC_VERSION,
+    fraction_from_json,
+    mean_and_spread,
+    score_repeat,
+)
+from intake_evals.normalise import NORMALISATION_VERSION
+from intake_evals.types import Prediction, Sample
+from intake_evals.winner import ModeResult
+from intake_schemas.receipt import SCHEMA_VERSION, Receipt, render_receipt_schema
+
+RECORD_FORMAT: Final = "eval-run-v1"
+REPO_ROOT: Final = Path(__file__).resolve().parents[3]
+RUNS_DIR: Final = REPO_ROOT / "docs" / "runs"
+# The attribution text of docs/evals/dataset.md, as written there, with the run's revision and
+# overlay filled in; the last sentence is the ADR 0016 policy for derived outputs.
+CORD_ATTRIBUTION: Final = (
+    "Receipt images and labels from CORD v2 (`naver-clova-ix/cord-v2`, revision `{revision}`) by "
+    'NAVER Clova AI: S. Park, S. Shin, B. Lee, J. Lee, J. Surh, M. Seo, H. Lee, "CORD: A '
+    'Consolidated Receipt Dataset for Post-OCR Parsing", Document Intelligence Workshop at '
+    "NeurIPS 2019. Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). "
+    "Changes: labels mapped to Intake's receipt schema; label corrections and exclusions in "
+    "overlay `{overlay}`. Recorded model outputs derived from CORD carry the same attribution "
+    "(ADR 0016)."
+)
+
+Extractor = Callable[[Sample], Prediction]
+
+
+@dataclass(frozen=True)
+class RunConfig:
+    """What was run. `name` is the configuration label the winner rule compares."""
+
+    name: str
+    purpose: str  # "selection only (dev)", "published (test)", or a non-result label
+    provider: str  # "rules", "ollama", "gemini"
+    input_mode: str  # "rules", "text-first", "image-first", "hybrid"
+    thinking: bool
+    split: str
+    model_requested: str | None = None
+    model_source: str | None = None  # Ollama library tag or hf.co/... path
+    model_digest_requested: str | None = None  # full digest from Ollama /api/tags
+    prompt_sha256: str | None = None
+    parser_version: str | None = None
+    dataset: str = "cord-v2"
+    dataset_revision: str | None = None
+    overlay_version: str | None = None
+    overlay_sha256: str | None = None  # `Overlay.sha256()`: catches an edit without a version bump
+    labels_audited: bool | None = None  # the overlay's `audited`; anything but True is unaudited
+    sample_seed: int | None = None
+    repeats: int = 3
+    notes: str = ""
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> RunConfig:
+        return cls(**data)
+
+
+def fill_config(config: RunConfig, *found: Mapping[str, Any]) -> RunConfig:
+    """The config with what the run found filled in (the parser version, the dataset revision).
+
+    A field the config leaves null takes the found value; a field it sets must equal it, or the
+    run stops before any call, so a record never states one thing and measure another. `notes`
+    is appended to, not compared. Found values of None are ignored.
+    """
+    values = asdict(config)
+    for fields in found:
+        for key, value in fields.items():
+            if key not in values:
+                raise ValueError(f"{key!r} is not a RunConfig field")
+            if key == "notes":
+                if value:
+                    values["notes"] = f"{values['notes']}; {value}" if values["notes"] else value
+            elif value is None:
+                continue
+            elif values[key] is None:
+                values[key] = value
+            elif values[key] != value:
+                raise ValueError(f"config sets {key}={values[key]!r}, the run found {value!r}")
+    return RunConfig(**values)
+
+
+def attribution(config: RunConfig) -> str:
+    """The CC BY 4.0 attribution the record carries (docs/evals/dataset.md, ADR 0016)."""
+    if config.dataset != "cord-v2":
+        raise ValueError(f"no attribution text for dataset {config.dataset!r}")
+    revision = config.dataset_revision[:7] if config.dataset_revision else "(not recorded)"
+    return CORD_ATTRIBUTION.format(
+        revision=revision, overlay=config.overlay_version or "(not recorded)"
+    )
+
+
+def new_run_id(started: datetime) -> str:
+    """`eval-YYYYmmdd-HHMMSS-mmm-xxxx`: milliseconds plus a random suffix, so two runs started in
+    the same second (or millisecond) do not collide on the record's file name after the calls."""
+    return f"eval-{started:%Y%m%d-%H%M%S}-{started.microsecond // 1000:03d}-{secrets.token_hex(2)}"
+
+
+GitState = Callable[[], tuple[str, bool]]
+
+
+def git_state() -> tuple[str, bool]:
+    """(short SHA, working tree dirty). 'unknown' and dirty if git cannot answer."""
+    try:
+        sha = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],  # noqa: S607
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],  # noqa: S607
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown", True
+    return sha, bool(status.strip())
+
+
+def schema_sha256() -> str:
+    return hashlib.sha256(render_receipt_schema().encode("utf-8")).hexdigest()
+
+
+def _prediction_json(p: Prediction, wall_s: float) -> dict[str, Any]:
+    return {
+        "sample_id": p.sample_id,
+        "receipt": None if p.receipt is None else p.receipt.model_dump(mode="json"),
+        "latency_s": p.latency_s,
+        "harness_wall_s": wall_s,
+        "cost_usd": str(p.cost_usd),
+        "error": p.error,
+        "input_tokens": p.input_tokens,
+        "output_tokens": p.output_tokens,
+        "model_served": p.model_served,
+        "repair_calls": p.repair_calls,
+    }
+
+
+def _prediction_from_json(d: Mapping[str, Any]) -> Prediction:
+    return Prediction(
+        sample_id=d["sample_id"],
+        receipt=None if d["receipt"] is None else Receipt.model_validate(d["receipt"]),
+        latency_s=float(d["latency_s"]),
+        cost_usd=Decimal(d["cost_usd"]),
+        error=d["error"],
+        input_tokens=d["input_tokens"],
+        output_tokens=d["output_tokens"],
+        model_served=d["model_served"],
+        repair_calls=int(d["repair_calls"]),
+    )
+
+
+def _call(extractor: Extractor, sample: Sample, clock: Callable[[], float]) -> dict[str, Any]:
+    start = clock()
+    try:
+        prediction = extractor(sample)
+    except Exception as exc:  # the extractor's failure is a measured outcome, not a crash
+        wall = clock() - start
+        # Type only: an exception message may quote document text (untrusted, CLAUDE.md §8).
+        prediction = Prediction(
+            sample.id, None, wall, Decimal(0), f"extractor raised {type(exc).__name__}"
+        )
+        return _prediction_json(prediction, wall)
+    wall = clock() - start
+    if prediction.sample_id != sample.id:
+        raise ValueError(f"extractor answered {prediction.sample_id!r} for sample {sample.id!r}")
+    return _prediction_json(prediction, wall)
+
+
+def run_eval(
+    config: RunConfig,
+    samples: Sequence[Sample],
+    extractor: Extractor,
+    *,
+    now: datetime | None = None,
+    git: GitState = git_state,
+    clock: Callable[[], float] = time.perf_counter,
+) -> dict[str, Any]:
+    """Run `config.repeats` repeats over `samples` and return the complete run record."""
+    if config.repeats < 1:
+        raise ValueError("repeats must be at least 1")
+    if not samples:
+        raise ValueError("no samples")
+    ids = [s.id for s in samples]
+    if len(set(ids)) != len(ids):
+        raise ValueError("sample ids repeat")
+    wrong_split = sorted({s.split for s in samples} - {config.split})
+    if wrong_split:
+        raise ValueError(f"samples from split(s) {wrong_split}, config says {config.split!r}")
+    started = now or datetime.now(UTC)
+    sha, dirty = git()
+    repeats = [
+        {"repeat": r, "predictions": [_call(extractor, s, clock) for s in samples]}
+        for r in range(1, config.repeats + 1)
+    ]
+    record: dict[str, Any] = {
+        "record_format": RECORD_FORMAT,
+        "run_id": new_run_id(started),
+        "date": started.isoformat(),
+        "purpose": config.purpose,
+        "pipeline_sha": sha,
+        "working_tree_dirty": dirty,
+        "configuration": asdict(config),
+        "schema": {"version": SCHEMA_VERSION, "sha256": schema_sha256()},
+        "metric_version": METRIC_VERSION,
+        "normalisation_version": NORMALISATION_VERSION,
+        "attribution": attribution(config),
+        "samples": [{"id": s.id, "truth": s.truth.model_dump(mode="json")} for s in samples],
+        "repeats": repeats,
+    }
+    record["results"] = compute_results(record)
+    return record
+
+
+def compute_results(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Every result number, from the record's stored truth and predictions only."""
+    truth = {s["id"]: Receipt.model_validate(s["truth"]) for s in record["samples"]}
+    per_repeat: list[dict[str, Any]] = []
+    scores = []
+    all_predictions: list[Prediction] = []
+    for rep in record["repeats"]:
+        preds = [_prediction_from_json(p) for p in rep["predictions"]]
+        if sorted(p.sample_id for p in preds) != sorted(truth):
+            raise ValueError(f"repeat {rep['repeat']} does not cover exactly the run's samples")
+        all_predictions.extend(preds)
+        score = score_repeat([(p.sample_id, truth[p.sample_id], p.receipt) for p in preds])
+        scores.append(score)
+        per_repeat.append(
+            {
+                "repeat": rep["repeat"],
+                **score.to_json(),
+                "median_latency_s": statistics.median(p.latency_s for p in preds),
+                "docs": [d.to_json() for d in score.docs],
+            }
+        )
+    repeat_medians = [r["median_latency_s"] for r in per_repeat]
+    total_cost = sum((p.cost_usd for p in all_predictions), Decimal(0))
+    calls = len(all_predictions)
+
+    def tokens(attr: str) -> dict[str, Any]:
+        reported = [v for p in all_predictions if (v := getattr(p, attr)) is not None]
+        return {
+            "mean_per_doc": statistics.fmean(reported) if reported else None,
+            "reported_for": len(reported),
+        }
+
+    summary = {
+        "docs": len(truth),
+        "repeats": len(per_repeat),
+        "field_accuracy": mean_and_spread([s.accuracy for s in scores]),
+        "fully_correct": mean_and_spread([s.fully_correct_rate for s in scores]),
+        "item_precision": mean_and_spread([s.item_precision for s in scores]),
+        "item_recall": mean_and_spread([s.item_recall for s in scores]),
+        "latency_s": {
+            "median_per_doc": statistics.median(p.latency_s for p in all_predictions),
+            "per_repeat_median_spread": max(repeat_medians) - min(repeat_medians),
+        },
+        "input_tokens": tokens("input_tokens"),
+        "output_tokens": tokens("output_tokens"),
+        "cost_usd": {"total": str(total_cost), "per_doc": str(total_cost / calls)},
+        "failed_calls": sum(p.receipt is None for p in all_predictions),
+        "repair_calls": sum(p.repair_calls for p in all_predictions),
+        "model_served": sorted({p.model_served for p in all_predictions if p.model_served}),
+    }
+    return {"summary": summary, "per_repeat": per_repeat}
+
+
+def write_record(record: Mapping[str, Any], out_dir: Path = RUNS_DIR) -> Path:
+    """Write the record as `<run_id>.json`; never overwrite an existing record."""
+    path = out_dir / f"{record['run_id']}.json"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8", newline="\n") as f:
+        json.dump(record, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    return path
+
+
+def load_record(path: Path) -> dict[str, Any]:
+    with path.open(encoding="utf-8") as f:
+        record: dict[str, Any] = json.load(f)
+    if record.get("record_format") != RECORD_FORMAT:
+        raise ValueError(f"{path}: not an {RECORD_FORMAT} record")
+    return record
+
+
+def rescore(record: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Recompute the results offline; also say whether they equal the stored results."""
+    results = compute_results(record)
+    return results, results == record["results"]
+
+
+# Configuration fields every winner input must state (none may be null) and share.
+_SHARED_CONFIG: Final = (
+    "split",
+    "dataset",
+    "dataset_revision",
+    "overlay_version",
+    "overlay_sha256",
+    "sample_seed",
+)
+
+
+def _comparison(record: Mapping[str, Any]) -> dict[str, Any]:
+    config = record["configuration"]
+    samples = sorted(record["samples"], key=lambda s: s["id"])
+    return {
+        **{key: config.get(key) for key in _SHARED_CONFIG},
+        "metric_version": record["metric_version"],
+        "normalisation_version": record["normalisation_version"],
+        "schema sha256": record["schema"]["sha256"],
+        "sample ids": [s["id"] for s in samples],
+        "truth labels": [s["truth"] for s in samples],
+    }
+
+
+def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse winner inputs that are not one model's screening on one sample (ADR 0014).
+
+    Every record must be a dev-split run that states its dataset revision, overlay version and
+    sha256 and sample seed, and all of them must agree on those, on the metric, normalisation
+    and schema versions, and on the samples and their truth. At most one model (provider,
+    model requested, source, digest) besides the rules baseline, which every model shares.
+    """
+    if not records:
+        raise ValueError("no records")
+    for r in records:
+        config = r["configuration"]
+        if config.get("split") != "dev":
+            raise ValueError(
+                f"{r['run_id']}: split {config.get('split')!r}; the winner rule applies to the "
+                "dev screening (ADR 0014)"
+            )
+        missing = [key for key in _SHARED_CONFIG if config.get(key) is None]
+        if missing:
+            raise ValueError(f"{r['run_id']}: the record does not state {', '.join(missing)}")
+    first, base = records[0], _comparison(records[0])
+    for r in records[1:]:
+        other = _comparison(r)
+        differ = [key for key in base if base[key] != other[key]]
+        if differ:
+            raise ValueError(
+                f"{r['run_id']} and {first['run_id']} differ in {', '.join(differ)}: not comparable"
+            )
+    models = sorted(
+        {
+            tuple(
+                str(r["configuration"].get(key))
+                for key in ("provider", "model_requested", "model_source", "model_digest_requested")
+            )
+            for r in records
+            if r["configuration"].get("provider") != "rules"
+        }
+    )
+    if len(models) > 1:
+        named = "; ".join(" ".join(m) for m in models)
+        raise ValueError(
+            f"records from more than one model ({named}): the winner rule is applied per model "
+            "(ADR 0014); pass one model's records and the rules record"
+        )
+
+
+def mode_result(record: Mapping[str, Any]) -> ModeResult:
+    """A record as input to the winner rule (recomputed, not read from the stored summary)."""
+    results = compute_results(record)
+    accuracies = [fraction_from_json(r["field_accuracy"]) for r in results["per_repeat"]]
+    if any(a is None for a in accuracies):
+        raise ValueError(f"{record['run_id']}: a repeat scored no fields")
+    return ModeResult(
+        name=record["configuration"]["name"],
+        accuracies=tuple(a for a in accuracies if a is not None),
+        median_latency_s=results["summary"]["latency_s"]["median_per_doc"],
+    )
+
+
+def summary_lines(record: Mapping[str, Any]) -> list[str]:
+    """Human-readable summary, every number read from the record's results."""
+    s = record["results"]["summary"]
+
+    def rate(key: str) -> str:
+        v = s[key]
+        if v is None:
+            return f"{key}: undefined in at least one repeat"
+        return (
+            f"{key}: mean {v['mean']['value']:.4f}, spread {v['spread']['value']:.4f} "
+            f"(best {v['best']:.4f}, worst {v['worst']:.4f})"
+        )
+
+    lat = s["latency_s"]
+    config = record["configuration"]
+    # CLAUDE.md §4: numbers from labels the audit has not covered say so wherever they appear.
+    labels = "labels audited" if config.get("labels_audited") is True else "labels unaudited"
+    return [
+        f"{record['run_id']} ({config['name']}; {record['purpose']}; split {config['split']}; "
+        f"{labels}; {s['docs']} docs x {s['repeats']} repeats)",
+        rate("field_accuracy"),
+        rate("fully_correct"),
+        rate("item_precision"),
+        rate("item_recall"),
+        f"median latency per doc {lat['median_per_doc']:.3f} s "
+        f"(per-repeat median spread {lat['per_repeat_median_spread']:.3f} s)",
+        f"failed calls {s['failed_calls']}, repair calls {s['repair_calls']}, "
+        f"cost total ${s['cost_usd']['total']}",
+    ]

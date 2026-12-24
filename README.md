@@ -26,4 +26,4 @@ Until API keys exist (S5.4), the API acts for one local tenant: it refuses that 
 
 Tests: `cd apps/api && uv run pytest` (needs the Compose services; builds a fresh `intake_test` database from the migrations and connects as the service roles, with each service's own object-store keys). Hooks: `uvx pre-commit install`.
 
-Design decisions are in `docs/adr/`. Licence: FSL-1.1-ALv2, source-available (see `LICENSE`); each release becomes Apache-2.0 two years after it is published.
+Design decisions are in `docs/adr/`. Licence: FSL-1.1-ALv2, source-available (see `LICENSE`); each release becomes Apache-2.0 two years after it is published. Eval run records (`docs/runs/eval-*.json`) also contain CORD v2 labels and outputs derived from them, which stay under CC BY 4.0 (`docs/runs/README.md`).

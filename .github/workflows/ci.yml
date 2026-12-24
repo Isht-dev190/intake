@@ -55,9 +55,12 @@ jobs:
           enable-cache: true
           cache-dependency-glob: apps/api/uv.lock
       - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
+      # The API, the eval package and the repo scripts share ruff.toml at the repo root.
+      - run: uv run ruff check . ../../evals ../../scripts ../../packages
+      - run: uv run ruff format --check . ../../evals ../../scripts ../../packages
       - run: uv run mypy
+      # Eval harness, metrics and loader tests: no database, no network, no model calls.
+      - run: uv run pytest ../../evals/tests
       # Fresh random keys and database passwords per run, in the gitignored infra/local folder;
       # nothing is stored as a secret.
       - run: uv run intake-dev credentials
@@ -68,6 +71,9 @@ jobs:
         working-directory: .
         run: docker compose up -d --wait --wait-timeout 120 db s3
       - run: uv run pytest
+        env:
+          # The login tests fail instead of skipping if this Postgres trusts TCP (follow-up 54).
+          INTAKE_REQUIRE_DB_AUTH: "1"
       - name: Service logs on failure
         if: failure()
         working-directory: .

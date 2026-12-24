@@ -24,7 +24,7 @@ def test_identities_match_key_files_and_exclude_the_parser(tmp_path: Path) -> No
     assert (
         {i["name"] for i in identities}
         == set(S3_ACTIONS)
-        == {"api", "parse_driver", "extract", "validate"}
+        == {"api", "parse_driver", "extract", "validate", "importer"}
     )
     for identity in identities:
         cred = identity["credentials"][0]

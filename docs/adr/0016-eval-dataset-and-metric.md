@@ -4,6 +4,9 @@ Status: accepted (2026-12-21). Amended the same day after review: selection on t
 audit, list scoring for line items, and the attribution policy wording.
 Amended 2026-12-21 (batch 3): the first published numbers come before the label audit and are marked "labels
 unaudited". The audit follows later, blind to model output where the auditor has not yet looked at it.
+Amended 2026-12-24: the scalar fields scored (fixed in 3.1, `CORD_V2_FIELDS`) are `subtotal`, `tax`,
+`service_charge`, `discount`, `total`, `cash` and `change`; `cash` and `change` count in the winner metric
+(`docs/evals/metric.md`).
 
 ## Context
 - **CLAUDE.md §4:**

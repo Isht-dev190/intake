@@ -2,6 +2,7 @@
 without using an attempt, against real Postgres and Procrastinate."""
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,6 +10,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from sqlalchemy import false, literal, select
 from sqlalchemy.exc import DBAPIError
 
 from intake_api import maintenance, queue
@@ -384,9 +386,77 @@ async def test_procrastinates_own_retry_ends_a_doing_job_whose_queueing_lock_is_
     )
     app = queue.create_app(libpq_dsn(db.url("maintenance")))
     async with app.open_async():
-        await queue.retry_stalled(app, stalled, _later())
+        assert await queue.retry_stalled(app, stalled, _later()) == "failed"
     assert _job_status(admin_sql, stalled) == "failed"
     assert len(_scheduled(admin_sql, doc_id)) == 1
+
+
+async def test_handle_stalled_logs_a_retry_that_ended_the_job_as_not_retried(
+    new_doc: NewDoc,  # noqa: F811
+    sessions_for: SessionsFor,
+    db: Db,
+    admin_sql: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Follow-up 60: the waiting job appears between `handle_stalled`'s check and its retry
+    (simulated by a check that finds nothing), so Procrastinate fails the job instead; the log
+    says so rather than "stalled job retried"."""
+    doc_id = await new_doc()
+    stalled = await _deferred_then_worker_died(
+        sessions_for("parse_driver"), admin_sql, doc_id, attempts=0
+    )
+    nothing_waiting = select(literal(1)).where(false()).exists()
+    monkeypatch.setattr(maintenance, "_waiting_job", lambda *args: nothing_waiting)
+    caplog.set_level(logging.WARNING, logger="intake_api.maintenance")
+    assert await _handle_stalled(db, sessions_for) >= 1
+    assert _job_status(admin_sql, stalled) == "failed"
+    assert len(_scheduled(admin_sql, doc_id)) == 1
+    mine = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "intake_api.maintenance" and getattr(r, "document_id", None) == str(doc_id)
+    ]
+    assert mine == [
+        "stalled job not retried: its stage job is already waiting again; ended as failed"
+    ]
+
+
+async def test_a_retry_a_worker_takes_before_its_status_is_read_is_logged_as_retried(
+    new_doc: NewDoc,  # noqa: F811
+    sessions_for: SessionsFor,
+    db: Db,
+    admin_sql: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Review L1: with a short jittered wait a worker can take the retried job (and even finish
+    it) before `retry_stalled` reads its status. Only `failed` means "not retried"."""
+    taken_as = {"doing": await new_doc(), "succeeded": await new_doc()}
+    status_of = {_fake_stalled(admin_sql, doc, attempts=0): s for s, doc in taken_as.items()}
+    real_retry = queue.retry_stalled
+
+    async def taken_by_a_worker(app: Any, job_id: int, at: datetime) -> str:
+        assert await real_retry(app, job_id, at) == "todo"
+        status = status_of[job_id]
+        admin_sql.execute(
+            "UPDATE procrastinate_jobs SET status = %s WHERE id = %s", (status, job_id)
+        )
+        return status
+
+    monkeypatch.setattr(queue, "retry_stalled", taken_by_a_worker)
+    caplog.set_level(logging.WARNING, logger="intake_api.maintenance")
+    assert await _handle_stalled(db, sessions_for) >= 2
+    for job_id, status in status_of.items():
+        doc_id = taken_as[status]
+        assert _job_status(admin_sql, job_id) == status
+        assert _doc(admin_sql, doc_id) == ("received", "ok", None, 1)
+        mine = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "intake_api.maintenance" and getattr(r, "document_id", None) == str(doc_id)
+        ]
+        assert mine == ["stalled job retried"], status
 
 
 async def test_a_stalled_job_on_its_last_attempt_never_kills_a_waiting_document(

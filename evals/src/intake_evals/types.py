@@ -1,0 +1,53 @@
+"""The two records every eval module shares (3.2): a labelled sample and one prediction.
+
+The CORD v2 loader (`intake_evals.cord`) produces `Sample`s; an extractor (the rules
+baseline, or a model configuration) turns one `Sample` into one `Prediction`. Both are
+immutable so a run cannot change its inputs after the fact.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+
+from intake_schemas.receipt import Receipt
+
+
+@dataclass(frozen=True)
+class Sample:
+    """One labelled document: the image the extractor sees and the ground truth it is scored on.
+
+    `truth` is the dataset label mapped to the receipt schema (for CORD v2 via
+    `intake_schemas.receipt.CORD_V2_FIELDS`), values as printed.
+    """
+
+    id: str
+    split: str
+    image_path: Path
+    truth: Receipt
+
+
+@dataclass(frozen=True)
+class Prediction:
+    """What one extractor call returned for one sample.
+
+    `receipt` is None when the call failed; `error` then says why (never document text).
+    `latency_s` is wall-clock seconds for the call; `cost_usd` is the recorded spend (0 for
+    local models and the rules baseline).
+
+    The fields after `error` are optional (defaults keep the five-field constructor valid):
+    token counts as the provider reported them (None if not reported or no model call),
+    the model the provider says served the call (Ollama digest, Gemini `modelVersion`), and
+    the number of schema-repair calls made on top of the first call (ADR 0015).
+    """
+
+    sample_id: str
+    receipt: Receipt | None
+    latency_s: float
+    cost_usd: Decimal
+    error: str | None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    model_served: str | None = None
+    repair_calls: int = 0
