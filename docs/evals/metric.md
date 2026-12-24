@@ -1,5 +1,7 @@
 # Eval metric (`metric-v1`, normalisation `norm-v1`)
 
+Status: accepted by the maintainer on 2026-12-24 as the Eval 0 metric (`metric-v1`, normalisation `norm-v1`).
+
 Fixed in 3.2, before the first real run (ADR 0016). The code is the reference:
 `evals/src/intake_evals/normalise.py` and `metrics.py`; the winner rule is
 `winner.py` (ADR 0014). Every run record stores both version strings, so a change to any rule
