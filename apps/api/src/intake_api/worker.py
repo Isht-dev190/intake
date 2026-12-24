@@ -15,7 +15,14 @@ from intake_api import maintenance, queue
 from intake_api.blobstore import open_s3
 from intake_api.db import create_engine
 from intake_api.dbadmin import libpq_dsn
+from intake_api.extract import ExtractStage, spent_today
 from intake_api.parse import ParserClient, ParseStage
+from intake_api.providers import (
+    ProviderRouter,
+    load_provider_settings,
+    load_providers,
+    spend_guard,
+)
 from intake_api.settings import Settings, load_settings
 from intake_api.stages import StageRunner, StageWork
 from intake_api.tenancy import session_factory
@@ -32,13 +39,33 @@ STAGE_ROLES: Mapping[str, str] = {
 
 
 @asynccontextmanager
-async def stage_work(stage: str, settings: Settings) -> AsyncIterator[StageWork]:
+async def stage_work(
+    stage: str, settings: Settings, sessions: async_sessionmaker[AsyncSession]
+) -> AsyncIterator[StageWork]:
     """The work function of each built stage, with the clients it holds open. Stages join as they
     are built."""
     if stage == "parse":
         async with open_s3(settings) as store:
             yield ParseStage(
                 store, ParserClient(settings.parser_url, timeout_s=settings.parser_timeout_s)
+            )
+        return
+    if stage == "extract":
+        # Model keys are loaded here only, from the extract service's own credentials.
+        provider_settings = load_provider_settings("extract")
+        providers = load_providers(provider_settings)
+        if not providers:
+            raise SystemExit("no model provider configured (INTAKE_OLLAMA_URL or a Gemini key)")
+        async with open_s3(settings) as store:
+            yield ExtractStage(
+                store,
+                ProviderRouter(providers),
+                spend_guard(provider_settings, spent_today(sessions)),
+                sessions,
+                mode=settings.extract_mode,
+                thinking=settings.extract_thinking,
+                preferred_provider=settings.extract_provider,
+                pipeline_version=settings.pipeline_version,
             )
         return
     raise SystemExit(f"stage {stage!r} is not built yet")
@@ -68,7 +95,7 @@ async def run(name: str, concurrency: int) -> None:
     async with AsyncExitStack() as stack:
         stack.push_async_callback(engine.dispose)
         if name != "maintenance":
-            work = await stack.enter_async_context(stage_work(name, settings))
+            work = await stack.enter_async_context(stage_work(name, settings, sessions))
             runner = StageRunner(name, work, sessions, policy)
             # One policy for the handler's retrying/dead decision and the queue's retry (L6).
             queue.register_stage(app, name, runner, runner.policy)

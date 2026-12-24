@@ -2,7 +2,7 @@
 
 Updated: 2026-12-24
 
-- Phase: S1 Vertical slice, on branch `s1-vertical-slice` (one draft PR for the section). Done: 1.1 data model and migrations (2026-12-23); 1.2 upload API and storage, 1.3 job queue v1, 1.4 parse in a sandbox (2026-12-24). Next: 1.5 extract and provider layer (in progress: receipt schema, providers, `extraction_runs`).
+- Phase: S1 Vertical slice, on branch `s1-vertical-slice` (one draft PR for the section). Done: 1.1 data model and migrations (2026-12-23); 1.2 upload API and storage, 1.3 job queue v1, 1.4 parse in a sandbox (2026-12-24). 1.5 extract and provider layer is built and tested with a scripted provider (receipt schema `receipt-v1`, Ollama and Gemini providers, data guard, spend caps, one repair, `extraction_runs`); it is not done until a first real model call (needs Ollama over Tailscale or the Gemini key). Next: 1.6 validate and route.
 - Repo: https://github.com/Isht-dev190/intake (public). main is green; changes reach it only through a PR.
 - Progress: 10/46 subsections (22%), 33/179 points (18%; sizes are planning estimates).
 - Build order: S0 → S1 → UI prototype → S3 (Eval 0) → S2 → S4 → S5 → S6 → S7 → S8.
@@ -17,6 +17,7 @@ Updated: 2026-12-24
 
 ## Facts for coding
 - Stack: Python 3.12, FastAPI, uv; SQLAlchemy 2 Core (async) with psycopg 3, Alembic; Procrastinate; Postgres 17; SeaweedFS 4.59 via aiobotocore; Next.js 16 (pnpm), Tailwind v4, shadcn/ui, Geist, Lucide.
+- Extract: `intake_api.extract.ExtractStage`; providers in `intake_api.providers` with their own `ProviderSettings` (loaded only by the extract worker); model calls recorded in `extraction_runs`; receipt schema in `intake_schemas.receipt` (regenerate the JSON with `uv run python -m intake_schemas` from apps/api).
 - Queue: `intake_api.queue` is the only module importing Procrastinate; `enqueue(session, stage, doc, generation)` runs in the caller's transaction. Stages: `intake_api.stages.StageRunner(stage, work, sessions)`, transition table in `stages.TRANSITIONS`; workers `uv run intake-worker <stage|maintenance>`.
 - Object store: `intake_api.blobstore` (`BlobStore`; keys `{tenant}/{sha256}`; buckets `uploads`, `artefacts`). Each service loads its own keys with `load_settings("<service>")`; tests use `service_settings`/`store_for`.
 - Windows: psycopg async needs a SelectorEventLoop (handled in `intake_api.main` and the test fixtures).

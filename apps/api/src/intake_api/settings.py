@@ -9,7 +9,7 @@ import ipaddress
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 from uuid import UUID
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -40,6 +40,13 @@ class Settings(BaseSettings):
     parser_url: str = "http://127.0.0.1:8080"
     # At most 175 s: with the driver's 120 s ready-wait it stays under the stage's 300 s timeout.
     parser_timeout_s: float = Field(default=150.0, gt=0, le=175)
+
+    # The extract stage (ADR 0014): input mode, thinking, an optional preferred provider (the
+    # router still applies the data guard), and the version recorded with every model call.
+    extract_mode: Literal["text", "image", "hybrid"] = "text"
+    extract_thinking: bool = False
+    extract_provider: str | None = None
+    pipeline_version: str = Field(default="dev", min_length=1, max_length=64)
 
     upload_max_bytes: int = Field(default=20 * 1024 * 1024, gt=0, le=100 * 1024 * 1024)
 

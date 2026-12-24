@@ -45,6 +45,6 @@ addopts = "-ra --strict-markers"
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-packages = ["intake_api"]
+packages = ["intake_api", "intake_schemas"]
 exclude = ["migrations/"]
 mypy_path = "src"

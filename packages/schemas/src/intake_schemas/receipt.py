@@ -1,0 +1,156 @@
+"""Receipt extraction schema, the one MVP document type (D35, ADR 0014).
+
+Every scalar is the text exactly as printed on the receipt, or null when the receipt does
+not show it. Normalisation (parsing "24,000" into a number) happens later: the grounding
+check (D36) looks for the raw value in the parsed text, so the model must not reformat or
+compute anything.
+
+`receipt_json_schema()` is what we send to models. It keeps to the JSON Schema subset that
+both Ollama's `format` and Gemini's `responseJsonSchema` accept
+(`docs/research/2026-12-24-structured-output-schema-subset.md`): no `$ref`/`$defs`, no
+`title` or `default`, nullability as `anyOf` with `{"type": "null"}`, every property
+required. The committed `receipt.schema.json` next to this file is checked against it in
+CI; regenerate it with `uv run python -m intake_schemas` (from `apps/api`).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from types import MappingProxyType
+from typing import Annotated, Any, Final
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+
+SCHEMA_VERSION: Final = "receipt-v1"
+
+SCHEMA_FILE: Final = Path(__file__).with_name("receipt.schema.json")
+
+# The only keywords the emitted schema may contain: the subset both providers document.
+SUPPORTED_KEYWORDS: Final = frozenset(
+    {"type", "properties", "required", "items", "anyOf", "description", "additionalProperties"}
+)
+# Keywords Pydantic emits that carry nothing a model needs; dropped during emission.
+_DROPPED_KEYWORDS: Final = frozenset({"title", "default"})
+
+# CORD v2 `gt_parse` label -> path in this schema, for the eval scorer (3.1, ADR 0016).
+# `[]` means "each item". Label names checked against the CORD v2 test split on the
+# Hugging Face hub (naver-clova-ix/cord-v2, 2026-12-24).
+# Gaps for 3.1 to decide on (not mapped here):
+# - `menu` is a single object, not a list, when a receipt has one item;
+# - `menu.sub` holds nested sub-items (modifiers);
+# - no field here for `menu.num`, `menu.discountprice`, `menu.itemsubtotal`, `menu.etc`,
+#   `sub_total.etc`, `total.creditcardprice`, `total.emoneyprice`, `total.menuqty_cnt`,
+#   `total.menutype_cnt`, `total.total_etc`.
+CORD_V2_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "menu.nm": "line_items[].name",
+        "menu.cnt": "line_items[].quantity",
+        "menu.unitprice": "line_items[].unit_price",
+        "menu.price": "line_items[].price",
+        "sub_total.subtotal_price": "subtotal",
+        "sub_total.tax_price": "tax",
+        "sub_total.service_price": "service_charge",
+        "sub_total.discount_price": "discount",
+        "total.total_price": "total",
+        "total.cashprice": "cash",
+        "total.changeprice": "change",
+    }
+)
+
+
+def _blank_to_none(value: object) -> object:
+    """An empty or whitespace-only string is not printed text: treat it as absent."""
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+AsPrinted = Annotated[str | None, BeforeValidator(_blank_to_none)]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class LineItem(_Strict):
+    """One purchased item line."""
+
+    name: AsPrinted = Field(None, description="Item name exactly as printed, or null.")
+    quantity: AsPrinted = Field(
+        None, description="Quantity exactly as printed, or null if not printed."
+    )
+    unit_price: AsPrinted = Field(
+        None, description="Price of one unit exactly as printed, or null if not printed."
+    )
+    price: AsPrinted = Field(
+        None, description="Amount for this line exactly as printed, or null if not printed."
+    )
+
+
+class Receipt(_Strict):
+    """One receipt. Copy each value exactly as printed; null if not shown; never compute one."""
+
+    line_items: list[LineItem] = Field(
+        default_factory=list,
+        description="Purchased items in printed order, one entry per item line. Empty if none.",
+    )
+    subtotal: AsPrinted = Field(None, description="Subtotal exactly as printed, or null.")
+    tax: AsPrinted = Field(None, description="Tax amount exactly as printed, or null.")
+    service_charge: AsPrinted = Field(
+        None, description="Service charge exactly as printed, or null."
+    )
+    discount: AsPrinted = Field(
+        None, description="Receipt-level discount exactly as printed, including any sign, or null."
+    )
+    total: AsPrinted = Field(None, description="Total amount due exactly as printed, or null.")
+    cash: AsPrinted = Field(None, description="Cash paid exactly as printed, or null.")
+    change: AsPrinted = Field(None, description="Change given exactly as printed, or null.")
+
+
+def _portable(
+    node: Mapping[str, Any], defs: Mapping[str, Any], expanding: tuple[str, ...]
+) -> dict[str, Any]:
+    """Inline `$ref`s, drop Pydantic-only keywords, require every property; refuse the rest."""
+    if "$ref" in node:
+        name = str(node["$ref"]).removeprefix("#/$defs/")
+        if name in expanding:
+            raise ValueError(f"recursive schema reference to {name!r} cannot be inlined")
+        siblings = {k: v for k, v in node.items() if k != "$ref"}
+        return _portable({**defs[name], **siblings}, defs, (*expanding, name))
+    out: dict[str, Any] = {}
+    for key, value in node.items():
+        if key in _DROPPED_KEYWORDS:
+            continue
+        if key not in SUPPORTED_KEYWORDS:
+            raise ValueError(f"schema keyword {key!r} is outside the portable subset")
+        if key == "properties":
+            out[key] = {name: _portable(sub, defs, expanding) for name, sub in value.items()}
+        elif key == "items":
+            out[key] = _portable(value, defs, expanding)
+        elif key == "anyOf":
+            out[key] = [_portable(sub, defs, expanding) for sub in value]
+        elif key == "required":
+            continue  # recomputed below
+        else:
+            out[key] = value
+    if "properties" in out:
+        # Constrained decoding then always emits every key; absence is an explicit null.
+        out["required"] = list(out["properties"])
+    return out
+
+
+def receipt_json_schema() -> dict[str, Any]:
+    """The receipt schema as sent to models (Ollama `format`, Gemini `responseJsonSchema`).
+
+    Property order follows the model definition; Gemini 2.5+ emits keys in schema order.
+    """
+    raw = Receipt.model_json_schema(mode="validation")
+    defs = raw.pop("$defs", {})
+    return _portable(raw, defs, ())
+
+
+def render_receipt_schema() -> str:
+    """The committed file's exact text: sorted keys, 2-space indent, trailing newline."""
+    return json.dumps(receipt_json_schema(), indent=2, sort_keys=True, ensure_ascii=False) + "\n"

@@ -1,0 +1,155 @@
+{
+  "additionalProperties": false,
+  "description": "One receipt. Copy each value exactly as printed; null if not shown; never compute one.",
+  "properties": {
+    "cash": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Cash paid exactly as printed, or null."
+    },
+    "change": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Change given exactly as printed, or null."
+    },
+    "discount": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Receipt-level discount exactly as printed, including any sign, or null."
+    },
+    "line_items": {
+      "description": "Purchased items in printed order, one entry per item line. Empty if none.",
+      "items": {
+        "additionalProperties": false,
+        "description": "One purchased item line.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Item name exactly as printed, or null."
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Amount for this line exactly as printed, or null if not printed."
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Quantity exactly as printed, or null if not printed."
+          },
+          "unit_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Price of one unit exactly as printed, or null if not printed."
+          }
+        },
+        "required": [
+          "name",
+          "quantity",
+          "unit_price",
+          "price"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "service_charge": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Service charge exactly as printed, or null."
+    },
+    "subtotal": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Subtotal exactly as printed, or null."
+    },
+    "tax": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Tax amount exactly as printed, or null."
+    },
+    "total": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Total amount due exactly as printed, or null."
+    }
+  },
+  "required": [
+    "line_items",
+    "subtotal",
+    "tax",
+    "service_charge",
+    "discount",
+    "total",
+    "cash",
+    "change"
+  ],
+  "type": "object"
+}

@@ -49,6 +49,13 @@ EXPECTED_TABLE |= {
         for p in ("SELECT", "INSERT", "UPDATE", "DELETE")
     ),
 }
+# Migration 0003: extraction runs (1.5). Written only by `extract`; read by the API and validate.
+EXPECTED_TABLE |= {
+    ("extract", "extraction_runs", "SELECT"),
+    ("extract", "extraction_runs", "INSERT"),
+    ("api", "extraction_runs", "SELECT"),
+    ("validate", "extraction_runs", "SELECT"),
+}
 EXPECTED_UPDATE_COLUMNS = {
     ("api", "documents"): TRANSITION | {"generation", "rejected_reason"},
     **{
@@ -73,7 +80,7 @@ def test_every_tenant_table_has_forced_rls(admin: psycopg.Connection) -> None:
         WHERE a.attname = 'tenant_id' AND c.relkind = 'r'
           AND c.relnamespace = 'public'::regnamespace
     """).fetchall()
-    assert {r[0] for r in rows} >= {"documents", "artefacts", "stage_runs"}
+    assert {r[0] for r in rows} >= {"documents", "artefacts", "stage_runs", "extraction_runs"}
     assert [r[0] for r in rows if not (r[1] and r[2])] == []
 
 
@@ -127,6 +134,8 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
 
     enqueue = "intake_enqueue_stage(text, uuid, integer)"
     assert all(can_execute(r, enqueue) for r in SERVICE_ROLES)
+    spend = "intake_model_spend_today()"
+    assert [r for r in SERVICE_ROLES if can_execute(r, spend)] == ["extract"]
     procrastinate = [
         f[0]
         for f in admin.execute(
@@ -166,7 +175,10 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "SELECT p.oid::regprocedure::text, p.proconfig FROM pg_proc p"
         " WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef"
     ).fetchall()
-    assert [d[0] for d in definers] == ["intake_enqueue_stage(text,uuid,integer)"]
+    assert sorted(d[0] for d in definers) == [
+        "intake_enqueue_stage(text,uuid,integer)",
+        "intake_model_spend_today()",
+    ]
     for signature, config in definers:
         assert config == ["search_path=pg_catalog, public, pg_temp"], signature
     for role in SERVICE_ROLES:

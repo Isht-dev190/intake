@@ -114,6 +114,7 @@ class StageJob:
     document: Document
     job: JobInfo
     run_attempt: int  # this stage's attempt for this generation, across jobs (stage_runs)
+    run_id: UUID | None = None  # this attempt's `stage_runs` row, for records that cite it
 
 
 StageWork = Callable[[StageJob], Awaitable[StageResult]]
@@ -227,7 +228,7 @@ class StageRunner:
                     .returning(stage_runs.c.id)
                 )
             ).scalar_one()
-        return StageJob(self.stage, doc, job, attempt), run_id
+        return StageJob(self.stage, doc, job, attempt, run_id), run_id
 
     def _classify(self, doc: Document, generation: int) -> Outcome | None:
         """None if the job applies to the document as it is; otherwise why it doesn't."""

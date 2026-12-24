@@ -1,3 +1,6 @@
-"""Field schemas for Intake. The receipt schema lands in 1.5 (D35)."""
+"""Field schemas for Intake: Pydantic models, the source of truth for extraction (ADR 0014)."""
 
+from intake_schemas.receipt import SCHEMA_VERSION, LineItem, Receipt, receipt_json_schema
+
+__all__ = ["SCHEMA_VERSION", "LineItem", "Receipt", "receipt_json_schema"]
 __version__ = "0.1.0"
