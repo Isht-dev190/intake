@@ -10,7 +10,8 @@ Needs Docker, [uv](https://docs.astral.sh/uv/) and pnpm.
 
 ```sh
 (cd apps/api && uv run intake-dev credentials)   # random object-store keys in the gitignored infra/local/
-docker compose up -d                      # Postgres 17 on 127.0.0.1:5432, SeaweedFS S3 on 127.0.0.1:8333
+docker compose up -d                      # Postgres 17 on 127.0.0.1:5432, SeaweedFS S3 on 127.0.0.1:8333, and the
+                                          # parse sandbox (the first build downloads the layout model, ~330 MB)
 cd apps/api && uv run intake-db setup     # roles, tables, RLS and the local-dev tenant
 uv run intake-api                         # API on http://127.0.0.1:8000 (docs at /docs)
 curl -F file=@receipt.jpg http://127.0.0.1:8000/documents   # upload one document

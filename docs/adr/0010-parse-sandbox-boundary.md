@@ -128,9 +128,15 @@ Built as decided: `apps/parser` (supervisor, child, image) and `intake_api.parse
 - **Cleanup fails closed:** any cleanup error recycles the container. Recycling also happens after
   `INTAKE_PARSER_RECYCLE_AFTER` documents (200, a first value); that `restart: unless-stopped` brings the container back
   is untested (follow-up 7). Cleanup refuses to run outside the image (a marker variable and `/.dockerenv`).
-- **Orphans:** `init: true` (tini as PID 1) reaps them; the supervisor kills every other process after each child. The
+- **Orphans:** `init: true` (tini as PID 1) reaps them; the supervisor kills every other process after each child,
+  zombies included, and counts a process as gone only when none of its threads is alive. The re-review found a process
+  whose main thread had exited (a zombie leader) with another thread still running: the first kill loop skipped
+  zombies, so it survived and could read the next document's input and forge its output. Fixed and tested. The
   child's input and output go through files in `/tmp`, read with a cap, so a process that keeps a pipe open can't stall
   the supervisor.
+- **PID 1 is never killed** and runs as the children's user, so only the kernel's Yama ptrace restriction stops a child
+  attaching to it. The supervisor refuses to start unless `kernel.yama.ptrace_scope` is 1 or more (it is 1 on Docker
+  Desktop); a host where it is 0 can't run the parser.
 - **The parse network's gateway was reachable.** An internal network's bridge still holds the IPAM gateway address on
   the Docker host, and the host answered there on every port probed. The bridge now takes no IPv4 address
   (`com.docker.network.bridge.inhibit_ipv4`), so the parser has no gateway and no route off its subnet (tested).
@@ -142,26 +148,27 @@ Acceptance tests (`apps/parser/tests` in the image with `--network none` and the
 
 | Test | Status |
 |---|---|
-| Can't reach the internet, Postgres, the host, the LAN, the tailnet or the object store | Passed on Docker Desktop after the gateway fix: Postgres, the object store, public, LAN and tailnet addresses by IP, `host.docker.internal` on 22, 5432, 8333, 2375 and 8000, the former gateway address; outside names don't resolve. "Connection refused" counts as reached. One probe per target, not a port scan |
+| Can't reach the internet, Postgres, the host, the LAN, the tailnet or the object store | Passed on Docker Desktop after the gateway fix: Postgres, the object store, public, LAN and tailnet addresses by IP, `host.docker.internal` on 22, 5432, 8333, 2375 and 8000; outside names don't resolve; the network has no gateway, the parser no route off its subnet and no IPv6. The former gateway address (.1) now belongs to a member of the network, so it is not probed. "Connection refused" counts as reached. One probe per target, not a port scan |
 | Environment only on a committed allowlist | Passed: container and child |
 | A fixture parses with all networking off | Passed: drawn PNG and PDF receipts, `--network none` |
 | Each document gets a new child and an empty `/tmp` | Passed |
-| Nothing child N writes survives into N+1 | Passed for `/tmp` (including read-only and 1500-level trees), `/dev/mqueue`, SysV IPC; there is no `/dev/shm` |
+| Nothing child N writes survives into N+1 | Passed for `/tmp` (including read-only and 1500-level trees), `/dev/mqueue`, SysV IPC, and a process behind a zombie leader; there is no `/dev/shm`. A tree deeper than PATH_MAX makes cleanup fail and recycles the container (fails closed) |
 | A double-forked background process doesn't outlive its document | Passed |
-| A child can't trace the supervisor | Passed (EPERM) |
+| A child can't trace the supervisor | Passed (EPERM, from Yama); the supervisor is also not dumpable, so its `/proc` environment and open files are denied to children (tested) |
 | A child can't signal the supervisor | **Failed**: children share its user ID, so one can kill or stop it (strict xfail, follow-up 24). Not accepted: needs the maintainer's decision |
 | The parser can't open a connection to the driver | Passed: refused; the driver listens on nothing but Docker's embedded DNS resolver (127.0.0.11) |
-| 20+ consecutive documents end to end, measured | Passed: run `parse-soak-20261224-051116` (PROJECT.md §12) |
+| 20+ consecutive documents end to end, measured | Passed: run `parse-soak-20261224-054907` (PROJECT.md §12) |
 | Non-root, read-only root | Passed |
 | No other container on its network | Passed |
 
 The Compose-level tests run only on the dev machine, not in CI (follow-up 25).
 
-**Per-document cost** (run `parse-soak-20261224-051116` at 5421bcf, 25 synthetic receipts, one at a time, upload to
-`parsed`, no retries): median 8.27 s, range 7.41 to 11.30 s, with the parser limited to 2 CPUs. The earlier run
-`parse-soak-20261224-043244`, before the review fixes (dd03110), had a median of 6.92 s: the fixed supervisor is slower,
-and why (model load, the extra cleanup, or machine load) is not measured (follow-up 31). Accepting this cost for the MVP
-is the maintainer's call.
+**Per-document cost** (run `parse-soak-20261224-054907` at fee151f, 25 synthetic receipts, one at a time, upload to
+`parsed`, no retries): median 8.22 s, range 7.78 to 9.42 s, with the parser limited to 2 CPUs. Earlier runs: 6.92 s
+median before the review fixes (`parse-soak-20261224-043244`, dd03110, with a test load running at the same time) and
+8.27 s after the first fixes (`parse-soak-20261224-051116`, 5421bcf). One pass each under different conditions: the
+later runs were slower, and the cause is not measured (follow-up 31). Accepting this cost for the MVP is the
+maintainer's call.
 
 **Residual risks found in 1.4:**
 - **The Docker Desktop VM mounts the Windows C: drive read-write as root** (`/mnt/host/c`, 9p drvfs; checked
@@ -172,3 +179,4 @@ is the maintainer's call.
   network, `parse-driver` included, can connect as the `intake` superuser; the per-service roles are honoured only by
   convention. The parser itself is not on that network. Fixing it needs a superuser password in the generated
   credentials (follow-up 28; the maintainer's decision).
+- **`inhibit_ipv4`** is verified only on Docker Desktop (engine 29.9.3); on a Linux engine it is untested.

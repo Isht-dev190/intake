@@ -7,7 +7,7 @@ Updated: 2026-12-24
 - Progress: 10/46 subsections (22%), 33/179 points (18%; sizes are planning estimates).
 - Build order: S0 → S1 → UI prototype → S3 (Eval 0) → S2 → S4 → S5 → S6 → S7 → S8.
 - 1.2 decisions taken overnight on the maintainer's go-ahead (both were the recorded proposals; review them in the PR): a fixed `local-dev` tenant from config, allowed only on a loopback host, until API keys (S5.4); SeaweedFS 4.59 with aiobotocore as the S3 client (ADR 0013 outcome section).
-- Maintainer decisions from 1.4 (ADR 0010 outcome): accept or fix the child-can-signal-supervisor gap (follow-up 24); a Postgres superuser password instead of `trust` (28); the C: drive being read-write in the Docker VM (29); the 8.27 s per-document parse cost.
+- Maintainer decisions from 1.4 (ADR 0010 outcome): accept or fix the child-can-signal-supervisor gap (follow-up 24); a Postgres superuser password instead of `trust` (28); the C: drive being read-write in the Docker VM (29); the 8.22 s per-document parse cost (run `parse-soak-20261224-054907`); validate's object-store access (ADR 0013 lists none; needed for D36 grounding); the model's self-reported confidence (40); spend-cap and quota behaviour (35, 38).
 - Maintainer to-dos: the guardrail test in a fresh session (PROJECT.md §17); Dependabot PRs #1–#3 were opened before the typecheck fix and need `@dependabot rebase` before review (#2 and #3 are major bumps); `GEMINI_API_KEY` in `.env.local` before 1.5; Tailscale on both machines before Eval 0 uses Ollama; a Google OAuth client and a test IMAP mailbox before S6; Sentry before S7; Vercel and Cloudflare before S8.
 
 ## Where things are
