@@ -83,6 +83,34 @@ def parse_attempts(document_ids: list[str]) -> dict[str, int]:
     return {doc: int(n) for doc, n in (line.split() for line in out.splitlines() if line)}
 
 
+def parser_info(document_ids: list[str]) -> list[dict[str, str]]:
+    """The parser versions the run's own artefacts name (producer and parser metadata): the
+    registry's parser version is copied from here, never typed (review 1.4, H-B)."""
+    ids = ",".join(f"'{uuid.UUID(i)}'" for i in document_ids)
+    sql = (
+        "select distinct producer, metadata->'parser'->>'version', metadata->'parser'->>'ocr'"  # noqa: S608 (UUIDs only)
+        f" from artefacts where kind = 'parsed_text' and document_id in ({ids})"
+    )
+    out = _docker(
+        "compose",
+        "exec",
+        "-T",
+        "db",
+        "psql",
+        "-U",
+        "intake",
+        "-d",
+        "intake",
+        "-At",
+        "-F",
+        "\t",
+        "-c",
+        sql,
+    )
+    rows = [line.split("\t") for line in out.splitlines() if line]
+    return [{"producer": a, "version": b, "ocr": c} for a, b, c in rows]
+
+
 def images() -> dict[str, str]:
     """The image each sandbox service ran, so a result names the exact parser build."""
     return {
@@ -164,6 +192,7 @@ def main() -> None:
         "parse_attempts_total": sum(attempts.values()),
         "documents_retried": sum(1 for n in attempts.values() if n > 1),
         "images": images(),
+        "parser": parser_info([d["document_id"] for d in docs]),
         "machine": "maintainer's dev machine, Docker Desktop (parser: 2 CPUs, 3 GB limit)",
         "docs": docs,
     }

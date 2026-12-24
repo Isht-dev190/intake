@@ -3,10 +3,10 @@
 For each `POST /parse` it starts a fresh child process (one at a time), hands it the document
 as a file, and returns the child's JSON. When the child exits (or its time is up), the
 supervisor kills every other process in the container, confirms through /proc that none
-remain, and empties every place a child can write: /tmp, /dev/mqueue (POSIX message queues),
-/dev/shm (if mounted) and System V IPC objects. Cleanup fails closed: if anything survives, or
-cleanup itself fails in any way, the supervisor exits and the container is recycled, so the
-next document never sees the previous one's leftovers.
+has a live thread left, and empties every place a child can write: /tmp, /dev/mqueue (POSIX
+message queues), /dev/shm (if mounted) and System V IPC objects. Cleanup fails closed: if
+anything survives, or cleanup itself fails in any way, the supervisor exits and the container
+is recycled, so the next document never sees the previous one's leftovers.
 
 The child gets no pipes: its input, output and error streams are files the supervisor opened,
 so a process it leaves behind can't hold the supervisor up, and its output is read with a cap.
@@ -62,6 +62,9 @@ WORK: Final = TMP / ".supervisor"
 EXIT_UNSUPPORTED: Final = 3  # the child's "this is not a document I can parse"
 EXIT_RECYCLE: Final = 75
 SANDBOX_MARKER: Final = "INTAKE_PARSER_SANDBOX"
+# PID 1 (tini) runs as the children's user and is never killed: only Yama's ptrace restriction
+# (1 = descendants only, or stricter) stops a child from attaching to it (review 1.4, M-A).
+YAMA_PTRACE_SCOPE: Final = Path("/proc/sys/kernel/yama/ptrace_scope")
 
 
 class Recycle(Exception):
@@ -73,6 +76,12 @@ def require_sandbox() -> None:
     container (the image sets the marker), never on a developer's machine (review 1.4, M8)."""
     if os.environ.get(SANDBOX_MARKER) != "1" or not Path("/.dockerenv").exists():
         raise RuntimeError("the parser supervisor runs only inside its container")
+    try:
+        scope = int(YAMA_PTRACE_SCOPE.read_text().strip())
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("cannot confirm Yama ptrace restriction; refusing to start") from exc
+    if scope < 1:
+        raise RuntimeError(f"kernel.yama.ptrace_scope is {scope}; the parser needs 1 or more")
 
 
 def child_env() -> dict[str, str]:
@@ -88,24 +97,45 @@ def other_pids(keep: Iterable[int]) -> list[int]:
     )
 
 
-def _is_zombie(pid: int) -> bool:
+def has_live_thread(pid: int) -> bool:
+    """True unless every thread of `pid` is dead (Z or X) or the process is gone. A process whose
+    main thread exited shows as a zombie while its other threads run on (review 1.4, H-A), so
+    the state of each thread is read, not the leader's. Unreadable means alive: fail closed."""
+    tasks = Path(f"/proc/{pid}/task")
     try:
-        status = Path(f"/proc/{pid}/status").read_text()
+        names = [t.name for t in tasks.iterdir()]
+    except FileNotFoundError:
+        return False
     except OSError:
-        return True  # already gone
-    return "\nState:\tZ" in status
+        return True
+    for name in names:
+        try:
+            stat = (tasks / name / "stat").read_text()
+        except FileNotFoundError:
+            continue  # that thread just went
+        except OSError:
+            return True
+        # The state follows the command name, which is in parentheses and may contain spaces.
+        if stat[stat.rindex(")") + 2 :][:1] not in ("Z", "X"):
+            return True
+    return False
+
+
+def live_pids(keep: Iterable[int]) -> list[int]:
+    return [pid for pid in other_pids(keep) if has_live_thread(pid)]
 
 
 def kill_everything_else(deadline_s: float = 5.0) -> None:
-    """SIGKILL every process but PID 1 (the init that reaps orphans) and this one. A zombie is
-    dead and holds nothing; it is reaped by its parent or by init."""
+    """SIGKILL every process but PID 1 (the init that reaps orphans) and this one, zombies
+    included: SIGKILL to a zombie leader kills its remaining threads, and to a plain zombie it
+    does nothing. Done when no other process has a live thread."""
     keep = {1, os.getpid()}
     end = time.monotonic() + deadline_s
     while True:
-        alive = [pid for pid in other_pids(keep) if not _is_zombie(pid)]
+        alive = live_pids(keep)
         if not alive:
             break
-        for pid in alive:
+        for pid in other_pids(keep):
             try:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -353,8 +383,11 @@ def make_handler(supervisor: Supervisor) -> type[BaseHTTPRequestHandler]:
             except Exception as exc:
                 # Recycle or anything unexpected: the state is unknown, so the container goes.
                 log.error("recycling the container: %s", type(exc).__name__)
+                # 502, not 503: the driver re-posts on 503 (busy) at once, so one document that
+                # keeps forcing recycles would cost up to 25 restarts; 502 uses an attempt
+                # (review 1.4, L-B).
                 with contextlib.suppress(Exception):
-                    self._reply(*_error(HTTPStatus.SERVICE_UNAVAILABLE, "parser recycling"))
+                    self._reply(*_error(HTTPStatus.BAD_GATEWAY, "parser recycling"))
                 os._exit(EXIT_RECYCLE)
             finally:
                 if supervisor.lock.locked():

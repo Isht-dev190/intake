@@ -105,7 +105,7 @@ def parse(path: Path) -> dict[str, Any]:
     return {
         "parser": {
             "name": "docling",
-            # Docling's version and the models' manifest digest, e.g. "2.159.2+models.6d1430a4608a".
+            # Docling's version and the first 12 hex digits of the models' manifest digest.
             "version": f"{version('docling-slim')}+models.{_models_digest()}",
             "ocr": f"tesseract {_tesseract_version()} ({'+'.join(TESSERACT_LANG)})",
         },

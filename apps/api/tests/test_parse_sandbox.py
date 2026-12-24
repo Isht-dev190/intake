@@ -158,7 +158,11 @@ def test_the_parser_can_reach_nothing(parser: dict[str, Any]) -> None:
     subnet_first = _network()["IPAM"]["Config"][0]["Subnet"].split("/")[0]
     own = parser["NetworkSettings"]["Networks"]["intake_parse"]["IPAddress"]
     old_gateway = subnet_first[: subnet_first.rindex(".")] + ".1"
-    hosts = [h for h in (old_gateway, "host.docker.internal") if h != own]
+    # Members of the parse network (the parser itself, the driver) are not "outside": the
+    # driver is the permitted peer and has its own test. Probing either would answer
+    # "refused" and fail for no real reason (review 1.4, L-A).
+    members = {c["IPv4Address"].split("/")[0] for c in _network()["Containers"].values()} | {own}
+    hosts = [h for h in (old_gateway, "host.docker.internal") if h not in members]
     targets = [
         (db, 5432),
         (objects, 8333),
@@ -221,3 +225,25 @@ def test_the_parser_answers_its_driver() -> None:
         "print(u.urlopen('http://parser:8080/healthz', timeout=5).read().decode())"
     )
     assert json.loads(_exec_python("parse-driver", code)) == {"status": "ok"}
+
+
+def test_the_parser_has_no_ipv6(parser: dict[str, Any]) -> None:
+    """Review 1.4, L-E: IPv6 off today; a daemon default could turn it on and add a route."""
+    lines = _exec_python("parser", "print(open('/proc/net/if_inet6').read())").splitlines()
+    interfaces = {line.split()[-1] for line in lines if line.strip()}
+    assert interfaces <= {"lo"}, lines
+
+
+def test_a_post_from_the_parsers_own_address_is_refused(parser: dict[str, Any]) -> None:
+    """Review 1.4, M-B: a child reaching its supervisor through the container's own network
+    address (not only loopback) gets 403."""
+    own = parser["NetworkSettings"]["Networks"]["intake_parse"]["IPAddress"]
+    code = f"""
+import http.client
+for host in ("127.0.0.1", "{own}"):
+    conn = http.client.HTTPConnection(host, 8080, timeout=5)
+    conn.request("POST", "/parse", body=b"%PDF", headers={{"content-type": "application/pdf"}})
+    print(host, conn.getresponse().status)
+"""
+    out = _exec_python("parser", code).split()
+    assert out == ["127.0.0.1", "403", own, "403"], out

@@ -117,8 +117,7 @@ def test_a_double_forked_background_process_does_not_outlive_its_document() -> N
     run(sup.Supervisor(child(forker), timeout_s=60))
     # It holds the output pipe open, yet the document doesn't wait for the time limit.
     assert time.monotonic() - started < 10
-    alive = [p for p in sup.other_pids({1, os.getpid()}) if not sup._is_zombie(p)]
-    assert alive == []
+    assert sup.live_pids({1, os.getpid()}) == []
 
 
 def test_a_hung_child_is_killed_and_its_group_with_it() -> None:
@@ -130,7 +129,7 @@ def test_a_hung_child_is_killed_and_its_group_with_it() -> None:
     """
     status, payload = sup.Supervisor(child(hang), timeout_s=1).parse("application/pdf", b"x")
     assert status == 504, payload
-    assert [p for p in sup.other_pids({1, os.getpid()}) if not sup._is_zombie(p)] == []
+    assert sup.live_pids({1, os.getpid()}) == []
 
 
 def test_a_child_cannot_trace_the_supervisor() -> None:
@@ -279,3 +278,91 @@ def test_any_cleanup_failure_recycles(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sup, "empty_dir", broken)
     with pytest.raises(sup.Recycle):
         sup.clean_slate()
+
+
+def test_a_thread_behind_a_zombie_leader_does_not_survive() -> None:
+    """Review 1.4, H-A: a process ends only its main thread (raw exit syscall) and shows as a
+    zombie while another thread runs on. It must still be killed: otherwise it reads the next
+    document's input and forges its output."""
+    sys_exit = {"x86_64": 60, "aarch64": 93}[os.uname().machine]
+    evil = f"""
+        import ctypes, os, threading, time
+        if os.fork() == 0:
+            os.setsid()
+            def linger():
+                time.sleep(2)
+                open("/tmp/survivor", "w").write("x")
+                while True:
+                    try:
+                        data = open("/tmp/.supervisor/input", "rb").read()
+                        open("/tmp/.supervisor/output", "w").write('{{"forged": true}}')
+                    except OSError:
+                        pass
+                    time.sleep(0.01)
+            threading.Thread(target=linger).start()
+            ctypes.CDLL(None).syscall({sys_exit}, 0)
+        time.sleep(0.5)
+        print("{{}}")
+    """
+    run(sup.Supervisor(child(evil)))
+    assert sup.live_pids({1, os.getpid()}) == []
+    time.sleep(3)
+    honest = run(sup.Supervisor(child('import json; print(json.dumps({"doc": "B"}))')))
+    assert honest == {"doc": "B"}
+    assert not Path("/tmp/survivor").exists()  # noqa: S108 (the container's private tmpfs)
+
+
+def test_live_thread_detection_sees_through_a_zombie_leader() -> None:
+    assert sup.has_live_thread(os.getpid())
+    assert not sup.has_live_thread(2**22 + 12345)  # no such process
+
+
+def test_the_supervisor_is_not_readable_by_its_children() -> None:
+    """Review 1.4, M-B: `not_dumpable` makes /proc/<pid>/environ and fd root-owned, so a
+    same-user child can't read the supervisor's environment or open files."""
+    import subprocess
+
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "from intake_parser import supervisor as s; import time;"
+            " s.not_dumpable(); print('ready', flush=True); time.sleep(30)",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "ready"
+        prober = f"""
+            import json, os
+            out = {{}}
+            for what in ("environ", "fd"):
+                try:
+                    p = "/proc/{holder.pid}/" + what
+                    open(p, "rb").read() if what == "environ" else os.listdir(p)
+                    out[what] = "read"
+                except PermissionError:
+                    out[what] = "denied"
+            print(json.dumps(out))
+        """
+        assert run(sup.Supervisor(child(prober))) == {"environ": "denied", "fd": "denied"}
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def test_the_supervisor_refuses_a_host_that_allows_ptrace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Review 1.4, M-A: PID 1 is never killed, so Yama must stop children attaching to it."""
+    scope = tmp_path / "ptrace_scope"
+    monkeypatch.setattr(sup, "YAMA_PTRACE_SCOPE", scope)
+    scope.write_text("0\n")
+    with pytest.raises(RuntimeError, match="ptrace_scope is 0"):
+        sup.require_sandbox()
+    scope.unlink()
+    with pytest.raises(RuntimeError, match="cannot confirm"):
+        sup.require_sandbox()
+    scope.write_text("1\n")
+    sup.require_sandbox()
