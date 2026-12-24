@@ -16,7 +16,7 @@ from sqlalchemy import (
     Text,
     Uuid,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, BYTEA, JSONB
 
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID
 
@@ -133,4 +133,98 @@ validation_results = Table(
     Column("decision", Text, nullable=False),
     Column("verdict", JSONB, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+)
+
+review_tasks = Table(
+    "review_tasks",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("document_id", Uuid, nullable=False),
+    Column("generation", Integer, nullable=False),
+    Column("stage_run_id", Uuid, nullable=False),
+    Column("validation_result_id", Uuid, nullable=False),
+    Column("status", Text, nullable=False, server_default=FetchedValue()),
+    Column("claimed_by", Text),
+    Column("claimed_at", DateTime(timezone=True)),
+    Column("corrected_output", JSONB(none_as_null=True)),
+    Column("decided_by", Text),
+    Column("decided_at", DateTime(timezone=True)),
+    Column("reason", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    # Validate inserts tasks but may not read them: no implicit `RETURNING id`.
+    implicit_returning=False,
+)
+
+review_edits = Table(
+    "review_edits",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("seq", BigInteger, nullable=False, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("task_id", Uuid, nullable=False),
+    Column("field_path", Text, nullable=False),
+    Column("old_value", JSONB, nullable=False),
+    Column("new_value", JSONB, nullable=False),
+    Column("editor", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+)
+
+# Migration 0008 (5.4, ADR 0019): the SHA-256 of each key, never the key.
+api_keys = Table(
+    "api_keys",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("prefix", Text, nullable=False),
+    Column("key_hash", BYTEA, nullable=False),
+    Column("scopes", ARRAY(Text), nullable=False),
+    Column("name", Text, nullable=False, server_default=FetchedValue()),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("last_used_at", DateTime(timezone=True)),
+    Column("revoked_at", DateTime(timezone=True)),
+)
+
+# Migration 0007 (6.1, ADR 0018): webhook endpoints, their secrets (only `deliver` reads them)
+# and the per-endpoint outbox and delivery log.
+webhook_endpoints = Table(
+    "webhook_endpoints",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("url", Text, nullable=False),
+    Column("enabled", Boolean, nullable=False, server_default=FetchedValue()),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("disabled_at", DateTime(timezone=True)),
+)
+
+webhook_secrets = Table(
+    "webhook_secrets",
+    metadata,
+    Column("endpoint_id", Uuid, primary_key=True),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("secret", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+)
+
+deliveries = Table(
+    "deliveries",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("document_id", Uuid, nullable=False),
+    Column("generation", Integer, nullable=False),
+    Column("endpoint_id", Uuid, nullable=False),
+    Column("event_id", Text, nullable=False),
+    Column("event_type", Text, nullable=False),
+    Column("body", Text, nullable=False),
+    Column("status", Text, nullable=False, server_default=FetchedValue()),
+    Column("attempts", Integer, nullable=False, server_default=FetchedValue()),
+    Column("last_status_code", Integer),
+    Column("last_error_class", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("last_attempt_at", DateTime(timezone=True)),
+    Column("delivered_at", DateTime(timezone=True)),
 )

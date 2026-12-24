@@ -214,3 +214,14 @@ def test_login_with_the_roles_own_password_works(
     monkeypatch.delenv("PGPASSWORD", raising=False)
     with _connect(db, "api", password) as conn:
         assert conn.execute("SELECT current_user").fetchone() == ("api",)
+
+
+def test_test_database_urls_never_show_their_password_in_a_repr(db: Db) -> None:
+    """Follow-up 82: assertion output and tracebacks print reprs, and CI logs are public."""
+    for role in ("api", "deliver", "migrator"):
+        url = db.url(role)
+        password = make_url(url).password
+        if password:
+            assert str(password) not in repr(url)
+            assert str(password) not in repr(db)
+            assert str(password) in url  # the string itself still connects

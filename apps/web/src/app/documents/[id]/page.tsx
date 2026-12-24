@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
 import { getResult, type DocumentResult, type Extraction, type Validation } from "@/lib/api";
+import { HEADER_FIELDS, ITEM_FIELDS } from "@/lib/receipt";
 import {
   DECISION_MARK,
   FIELD_MARK,
@@ -17,24 +18,6 @@ import {
 } from "@/lib/status";
 
 export const metadata: Metadata = { title: "Document · Intake" };
-
-// Receipt header fields in schema order (packages/schemas/src/intake_schemas/receipt.py).
-const HEADER_FIELDS = [
-  ["subtotal", "Subtotal"],
-  ["tax", "Tax"],
-  ["service_charge", "Service charge"],
-  ["discount", "Discount"],
-  ["total", "Total"],
-  ["cash", "Cash"],
-  ["change", "Change"],
-] as const;
-
-const ITEM_FIELDS = [
-  ["name", "Name"],
-  ["quantity", "Quantity"],
-  ["unit_price", "Unit price"],
-  ["price", "Price"],
-] as const;
 
 /** An extracted value as printed. Untrusted: rendered as text, never as HTML. */
 function printed(value: unknown): string | null {
@@ -111,6 +94,11 @@ function StatusSection({ result }: { result: DocumentResult }) {
         <dd className="tabular-nums">{result.generation}</dd>
       </dl>
       <p>{describeProgress(result.position, result.stage_status, result.failed_stage)}</p>
+      {result.position === "needs_review" ? (
+        <p>
+          <Link href="/review">Open the review queue</Link> to check and decide it.
+        </p>
+      ) : null}
     </section>
   );
 }

@@ -16,6 +16,7 @@ from intake_api import maintenance, queue
 from intake_api.blobstore import open_s3
 from intake_api.db import create_engine
 from intake_api.dbadmin import libpq_dsn
+from intake_api.deliver import DeliverStage, WebhookSender, WebhookSettings, new_client
 from intake_api.extract import ExtractStage, spent_today
 from intake_api.parse import ParserClient, ParseStage
 from intake_api.providers import (
@@ -43,10 +44,13 @@ STAGE_ROLES: Mapping[str, str] = {
 
 @asynccontextmanager
 async def stage_work(
-    stage: str, settings: Settings, sessions: async_sessionmaker[AsyncSession]
+    stage: str,
+    settings: Settings,
+    sessions: async_sessionmaker[AsyncSession],
+    policy: queue.RetryPolicy | None = None,
 ) -> AsyncIterator[StageWork]:
     """The work function of each built stage, with the clients it holds open. Stages join as they
-    are built."""
+    are built. `policy` is the runner's (deliver marks rows dead when the runner won't retry)."""
     if stage == "parse":
         async with open_s3(settings) as store:
             yield ParseStage(
@@ -99,6 +103,13 @@ async def stage_work(
         async with open_s3(settings) as store:
             yield ValidateStage(store, sessions)
         return
+    if stage == "deliver":
+        # Webhook secrets are readable by the `deliver` role only (ADR 0018); no object store.
+        webhooks = WebhookSettings()
+        async with new_client(webhooks) as client:
+            sender = WebhookSender(client, allow_loopback=webhooks.allow_loopback)
+            yield DeliverStage(sessions, sender, policy or queue.RetryPolicy())
+        return
     raise SystemExit(f"stage {stage!r} is not built yet")
 
 
@@ -126,7 +137,7 @@ async def run(name: str, concurrency: int) -> None:
     async with AsyncExitStack() as stack:
         stack.push_async_callback(engine.dispose)
         if name != "maintenance":
-            work = await stack.enter_async_context(stage_work(name, settings, sessions))
+            work = await stack.enter_async_context(stage_work(name, settings, sessions, policy))
             runner = StageRunner(name, work, sessions, policy)
             # One policy for the handler's retrying/dead decision and the queue's retry (L6).
             queue.register_stage(app, name, runner, runner.policy)

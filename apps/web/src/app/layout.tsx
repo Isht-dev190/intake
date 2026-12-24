@@ -40,6 +40,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               Intake
             </Link>
             <Link href="/documents">Documents</Link>
+            <Link href="/review">Review</Link>
           </nav>
         </header>
         <div id="main" className="flex flex-1 flex-col">

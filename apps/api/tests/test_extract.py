@@ -541,19 +541,25 @@ async def test_an_invented_key_is_not_named_in_the_repair_or_logs(
 async def test_a_call_cut_off_by_the_stage_timeout_is_still_recorded(
     parsed: Parsed, extract_for: ExtractRunner, admin_sql: psycopg.Connection
 ) -> None:
-    """Review 1.5, M2: cancellation is not an Exception, but the call was made."""
+    """Review 1.5, M2: cancellation is not an Exception, but the call was made.
+
+    The stage timeout covers the whole stage (reading the parsed text, the spend check), so it
+    must leave time to reach the call under a loaded test run; `called` shows it did."""
     import asyncio
 
     doc_id = await parsed()
     runner, fake = extract_for(GOOD)
+    called = asyncio.Event()
 
     async def hang(request: Any) -> Any:
+        called.set()
         await asyncio.sleep(60)
 
     fake.complete = hang  # type: ignore[method-assign]
-    runner = StageRunner("extract", runner.work, runner.sessions, NO_WAIT, timeout_s=0.5)
+    runner = StageRunner("extract", runner.work, runner.sessions, NO_WAIT, timeout_s=3.0)
     with pytest.raises(TimeoutError):
         await _run(runner, doc_id)
+    assert called.is_set(), "the stage timed out before the model call started"
     [row] = _extractions(admin_sql, doc_id)
     assert (row["outcome"], row["error_class"]) == ("error", "Cancelled")
 

@@ -164,3 +164,19 @@ Option 2.
   `EXECUTE` on new functions. `test_catalog.py` and `test_queue.py` check all of it.
 - This narrows the known exception: only the worker roles and `maintenance` can read or change job rows. Tested in
   `test_catalog.py` (grants and function rights) and `test_queue.py` (refusals as `api` and `importer`).
+
+## Amendment 2026-12-24: `api` never acts for `public-samples` (migration 0009)
+
+The review of 5.3 showed that `api` could set the `public-samples` tenant (the known limit above) and then
+read, change or enqueue work on dataset documents, where enqueueing extract is a model call per document.
+The API never does that; migration 0009 makes the database refuse it too:
+
+- a restrictive policy `api_not_public_samples` for `api` on every tenant table, for all commands
+  (`tenant_id <> '<public-samples id>'`), ANDed with the tenant policy;
+- a check in `intake_enqueue_stage`, which runs as its owner so a policy for `api` doesn't reach inside it: it
+  refuses when the login role is, or is a member of, `api` and the tenant is `public-samples`.
+
+Other roles are unchanged: `importer` still creates and reads public samples, the stage roles still process them.
+A tenant table added later needs the same policy in its own migration; `tests/test_rls_matrix.py` fails without it.
+The general limit (any role can set any ordinary tenant) stays open as follow-up 65.
+

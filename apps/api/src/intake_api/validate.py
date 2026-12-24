@@ -6,6 +6,7 @@ the deterministic rules in `intake_api.rules`, to `accepted` or `needs_review`.
   the text the model was given.
 - One `validation_results` row per run records the verdict: every rule result and each field's
   state. The decision is the rules' alone; the model's confidence is never consulted.
+- A `needs_review` verdict also creates the document generation's review task.
 - Logs carry the decision, counts and rule names only, never document text or values.
 """
 
@@ -21,7 +22,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from intake_api import rules
 from intake_api.blobstore import ARTEFACTS, BlobStore, sha256_hex
 from intake_api.queue import PermanentError
-from intake_api.schema import artefacts, extraction_runs, stage_runs, validation_results
+from intake_api.schema import (
+    artefacts,
+    extraction_runs,
+    review_tasks,
+    stage_runs,
+    validation_results,
+)
 from intake_api.stages import Document, StageJob, StageResult, current_artefact
 from intake_api.tenancy import tenant_session
 from intake_schemas.receipt import Receipt
@@ -55,8 +62,9 @@ class ValidateStage:
         text = await self._text(inputs.artefact)
         verdict = rules.check(receipt, text)
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
-            await session.execute(
-                insert(validation_results).values(
+            result_id = await session.scalar(
+                insert(validation_results)
+                .values(
                     tenant_id=doc.tenant_id,
                     document_id=doc.id,
                     generation=doc.generation,
@@ -67,7 +75,22 @@ class ValidateStage:
                     decision=verdict.decision,
                     verdict=verdict.as_json(),
                 )
+                .returning(validation_results.c.id)
             )
+            if verdict.decision == "needs_review":
+                # The review task, with its verdict (migration 0006). Like the verdict, it counts
+                # only once this stage run has succeeded: readers join on it.
+                if job.run_id is None:
+                    raise PermanentError("validate run has no stage run to cite")
+                await session.execute(
+                    insert(review_tasks).values(
+                        tenant_id=doc.tenant_id,
+                        document_id=doc.id,
+                        generation=doc.generation,
+                        stage_run_id=job.run_id,
+                        validation_result_id=result_id,
+                    )
+                )
         failed = sorted({r.rule for r in verdict.rules if r.status == "fail"})
         states = list(verdict.fields.values())
         log.info(

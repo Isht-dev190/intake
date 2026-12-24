@@ -637,7 +637,14 @@ async def test_a_worker_killed_mid_job_is_retried_and_the_document_finishes_once
     marker = tmp_path / "started"
     # This interpreter and a fixed test module; started once, so blocking Popen is fine.
     worker = subprocess.Popen(  # noqa: S603, ASYNC220
-        [sys.executable, "-m", "tests.crash_worker", db.url("parse_driver"), str(marker)],
+        [
+            sys.executable,
+            "-m",
+            "tests.crash_worker",
+            "in-work",
+            db.url("parse_driver"),
+            str(marker),
+        ],
         cwd=API_DIR,
     )
     try:

@@ -98,8 +98,8 @@ async def test_a_grounded_receipt_that_adds_up_is_accepted(
     assert await _run(validator, doc_id) is Outcome.SUCCEEDED
 
     assert _doc(admin_sql, doc_id) == ("accepted", "ok", None, 1)
-    # Deliver isn't built yet: nothing is queued after validate.
-    assert [j[0] for j in _jobs(admin_sql, doc_id)] == ["parse", "extract", "validate"]
+    # The accepted document's deliver job is queued in the same commit (ADR 0018: the outbox).
+    assert [j[0] for j in _jobs(admin_sql, doc_id)] == ["parse", "extract", "validate", "deliver"]
     [row] = _results(admin_sql, doc_id)
     extraction_id, artefact_id = _valid_extraction(admin_sql, doc_id)
     assert (row["decision"], row["rules_version"], row["generation"]) == (

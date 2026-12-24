@@ -22,6 +22,7 @@ intake-api = "intake_api:main"
 intake-db = "intake_api.dbadmin:main"
 intake-dev = "intake_api.devsetup:main"
 intake-import = "intake_api.importer:main"
+intake-keys = "intake_api.apikeys:main"
 intake-worker = "intake_api.worker:main"
 
 [build-system]

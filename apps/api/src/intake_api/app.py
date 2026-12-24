@@ -6,7 +6,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from fastapi import FastAPI
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from intake_api import __version__, documents, health, results
+from intake_api import __version__, documents, health, results, review, webhooks
 from intake_api.blobstore import BlobStore, open_s3
 from intake_api.db import create_engine
 from intake_api.settings import Settings, get_settings
@@ -34,4 +34,6 @@ def create_app(settings: Settings | None = None, *, blobstore: BlobStore | None 
     app.include_router(health.router)
     app.include_router(documents.router)
     app.include_router(results.router)
+    app.include_router(review.router)
+    app.include_router(webhooks.router)
     return app

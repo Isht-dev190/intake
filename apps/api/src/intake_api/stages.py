@@ -52,8 +52,8 @@ TRANSITIONS: Final[Mapping[str, tuple[str, frozenset[str]]]] = {
 }
 STAGE_AT: Final = {start: stage for stage, (start, _) in TRANSITIONS.items()}
 # Stages built so far. A document whose next stage isn't built waits at its position; the sweeper
-# and enqueue-on-success both stop there. Deliver joins in S6.
-ACTIVE_STAGES: Final = frozenset({"parse", "extract", "validate"})
+# and enqueue-on-success both stop there. Deliver joined in 6.1 (ADR 0018).
+ACTIVE_STAGES: Final = frozenset({"parse", "extract", "validate", "deliver"})
 # Order along the pipeline, for "already past the expected position" (a duplicate job).
 RANK: Final = {
     p: i

@@ -45,6 +45,15 @@ export const DECISION_MARK: Record<"accepted" | "needs_review", Mark> = {
   needs_review: { symbol: "!", label: "Needs review", tone: "warn" },
 };
 
+/** A field a reviewer changed: the value shown is the reviewer's, not the model's (D36). */
+export const EDITED_MARK: Mark = { symbol: "✎", label: "Edited in review", tone: "muted" };
+
+export const TASK_STATUS_MARK: Record<"open" | "approved" | "rejected", Mark> = {
+  open: { symbol: "!", label: "Open", tone: "warn" },
+  approved: { symbol: "✓", label: "Approved", tone: "ok" },
+  rejected: { symbol: "✗", label: "Rejected", tone: "danger" },
+};
+
 const STAGE_NAME: Record<Stage, string> = {
   parse: "parse",
   extract: "extraction",

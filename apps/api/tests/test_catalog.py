@@ -73,6 +73,60 @@ EXPECTED_UPDATE_COLUMNS = {
 }
 
 
+# Migration 0008: API keys (5.4, ADR 0019). The API reads keys and stamps their last use; only
+# `migrator` (the `intake-keys` CLI) creates or revokes them.
+EXPECTED_TABLE |= {("api", "api_keys", "SELECT")}
+EXPECTED_UPDATE_COLUMNS[("api", "api_keys")] = {"last_used_at"}
+
+
+# Migration 0006: the review queue (S4.5). Validate creates tasks; the API claims, edits and
+# decides them and writes the edit log; deliver reads the corrected receipt.
+EXPECTED_TABLE |= {
+    ("validate", "review_tasks", "INSERT"),
+    ("api", "review_tasks", "SELECT"),
+    ("deliver", "review_tasks", "SELECT"),
+    ("api", "review_edits", "SELECT"),
+    ("api", "review_edits", "INSERT"),
+}
+EXPECTED_UPDATE_COLUMNS[("api", "review_tasks")] = {
+    "status",
+    "claimed_by",
+    "claimed_at",
+    "corrected_output",
+    "decided_by",
+    "decided_at",
+    "reason",
+    "updated_at",
+}
+
+
+# Migration 0007: delivery (6.1, ADR 0018). The API manages endpoints and inserts each secret
+# without being able to read it; only `deliver` reads secrets and writes the delivery log.
+EXPECTED_TABLE |= {
+    ("api", "webhook_endpoints", "SELECT"),
+    ("api", "webhook_endpoints", "INSERT"),
+    ("api", "webhook_secrets", "INSERT"),
+    ("deliver", "webhook_endpoints", "SELECT"),
+    ("deliver", "webhook_secrets", "SELECT"),
+    ("api", "deliveries", "SELECT"),
+    ("deliver", "deliveries", "SELECT"),
+    ("deliver", "deliveries", "INSERT"),
+    ("deliver", "extraction_runs", "SELECT"),
+    ("deliver", "validation_results", "SELECT"),
+}
+EXPECTED_UPDATE_COLUMNS[("api", "webhook_endpoints")] = {"enabled", "disabled_at"}
+EXPECTED_UPDATE_COLUMNS[("deliver", "deliveries")] = {
+    "status",
+    "attempts",
+    "last_status_code",
+    "last_error_class",
+    "last_attempt_at",
+    "delivered_at",
+    "updated_at",
+}
+FORCED_RLS_TABLES = {"review_tasks", "review_edits"}
+
+
 @pytest.fixture
 def admin(db: Db) -> Iterator[psycopg.Connection]:
     with psycopg.connect(libpq_dsn(db.admin)) as conn:
@@ -92,7 +146,7 @@ def test_every_tenant_table_has_forced_rls(admin: psycopg.Connection) -> None:
         "stage_runs",
         "extraction_runs",
         "validation_results",
-    }
+    } | FORCED_RLS_TABLES
     assert [r[0] for r in rows if not (r[1] and r[2])] == []
 
 

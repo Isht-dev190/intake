@@ -11,6 +11,7 @@ import httpx
 import psycopg
 import pytest
 from pydantic import SecretStr
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -39,17 +40,28 @@ TENANT_A = UUID("0000000a-0000-4000-8000-00000000000a")
 TENANT_B = UUID("0000000b-0000-4000-8000-00000000000b")
 
 
+class SecretUrl(str):
+    """A database URL whose repr hides its password: pytest prints reprs in assertion output and
+    tracebacks, and CI logs are public (follow-up 82). The string itself is unchanged."""
+
+    def __repr__(self) -> str:
+        return repr(make_url(str(self)).render_as_string(hide_password=True))
+
+
 class Db:
     """URLs for the test database: one per role (ADR 0017), with the role's local password if it
     has one (`uv run intake-dev credentials`), plus the admin login."""
 
     def __init__(self, admin_url: str) -> None:
-        self.admin = with_database(admin_url, database=TEST_DATABASE)
+        self.admin = SecretUrl(with_database(admin_url, database=TEST_DATABASE))
 
     def url(self, role: str) -> str:
         password = database_password(role)
         url = with_database(self.admin, user=role)
-        return with_password(url, SecretStr(password) if password else None)
+        return SecretUrl(with_password(url, SecretStr(password) if password else None))
+
+    def __repr__(self) -> str:
+        return f"Db(admin={self.admin!r})"
 
 
 @pytest.fixture(scope="session", autouse=True)

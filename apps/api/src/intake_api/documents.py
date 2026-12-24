@@ -15,6 +15,7 @@ from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
+from intake_api.apikeys import authenticate
 from intake_api.blobstore import (
     UPLOADS,
     BlobStore,
@@ -25,7 +26,7 @@ from intake_api.blobstore import (
 )
 from intake_api.queue import enqueue, next_utc_midnight
 from intake_api.schema import documents, stage_runs
-from intake_api.settings import Settings, is_loopback
+from intake_api.settings import Settings
 from intake_api.stages import ACTIVE_STAGES, RANK, STAGE_AT
 from intake_api.tenancy import tenant_session
 from intake_api.uploads import ACCEPTED_TYPES, clean_filename, sniff_content_type
@@ -154,20 +155,10 @@ def _read_documents() -> Select[Any]:
     ).select_from(documents.outerjoin(_LATEST_DEFERRAL, true()))
 
 
-def current_tenant(request: Request) -> UUID:
-    """The caller's tenant. Until API keys (S5.4) it is the configured local dev tenant, served
-    only to loopback clients and never to another web page's cross-origin request: a form on
-    any site can POST to 127.0.0.1 without a CORS preflight, but the browser names its Origin."""
-    settings: Settings = request.app.state.settings
-    if settings.dev_tenant_id is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "authentication required")
-    client = request.client.host if request.client else ""
-    if not is_loopback(client):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "authentication required")
-    origin = request.headers.get("origin")
-    if origin is not None and origin not in settings.allowed_origins:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "origin not allowed")
-    return settings.dev_tenant_id
+async def current_tenant(request: Request) -> UUID:
+    """The caller's tenant: from its API key, or with no key the loopback dev tenant when it is
+    configured (ADR 0019). Every router takes it through `Tenant`."""
+    return await authenticate(request)
 
 
 Tenant = Annotated[UUID, Depends(current_tenant)]
