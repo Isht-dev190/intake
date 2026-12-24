@@ -1,6 +1,6 @@
 # 0018 Webhook delivery: a signed outbox to the Standard Webhooks spec
 
-Status: proposed (2026-12-24, built in 6.1). The maintainer decides at the S6 gate.
+Status: accepted (maintainer decision 2026-12-25; built in 6.1 on 2026-12-24).
 
 ## Context
 - **D21** (PROJECT.md §4) is decided: build webhooks to the Standard Webhooks spec rather than use Svix. This ADR

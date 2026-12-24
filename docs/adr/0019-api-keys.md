@@ -1,6 +1,6 @@
 # 0019 API keys for machine clients
 
-Status: proposed (2026-12-24, built in 5.4). The maintainer decides at the S5 gate (D19).
+Status: accepted (maintainer decision 2026-12-25; built in 5.4 on 2026-12-24).
 
 ## Context
 - **D19:** API keys for machines, Better Auth for people (D37: people's sessions are checked by FastAPI later, not
