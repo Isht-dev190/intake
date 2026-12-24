@@ -61,6 +61,12 @@ def driver() -> dict[str, Any]:
     return _container("parse-driver")
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _stack_running(parser: dict[str, Any], driver: dict[str, Any]) -> None:
+    """Every test here needs both services: skip the whole module, not test by test, when they
+    aren't running (CI; follow-up 25). Three tests once missed the skip and failed in CI."""
+
+
 def _exec_python(service: str, code: str) -> str:
     return _run("compose", "exec", "-T", service, "python", "-c", code).stdout
 
