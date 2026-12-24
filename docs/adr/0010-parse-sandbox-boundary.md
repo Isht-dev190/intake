@@ -113,3 +113,62 @@ $0 at 1x and 10x (local containers). 100x needs a deployed backend, which is not
   finding, not an opportunity: the parse network design is re-checked before 1.4, and the parser must also be shown
   unable to reach the host.
 - The oldest parse job stays older than 5 minutes under normal load (a planning threshold).
+
+## Outcome of 1.4 (2026-12-24)
+Built as decided: `apps/parser` (supervisor, child, image) and `intake_api.parse` (the driver); Compose services
+`parser` and `parse-driver` on the internal network `parse`. Choices and findings from 1.4 and its review:
+- **Our own wrapper**, not docling-serve: a standard-library supervisor and a Docling child. Docling 2.159.2
+  (`docling-slim` with only the PDF, image and local-model extras), CPU-only torch, OCR through the Tesseract CLI
+  (5.5.0, English) from Debian. Only the layout model is baked in. The build fails unless the models match the
+  committed SHA-256 manifest `apps/parser/models.sha256`, and every parse records the manifest digest and the Tesseract
+  version.
+- **`/dev/shm` and IPC:** `ipc: none` gives the container no `/dev/shm` and a private IPC namespace; Docling runs
+  without it. After each child the supervisor empties `/tmp`, `/dev/mqueue` and `/dev/shm` (if present) and removes
+  every SysV IPC object. A test checks that these are the only mounts a child can write to.
+- **Cleanup fails closed:** any cleanup error recycles the container. Recycling also happens after
+  `INTAKE_PARSER_RECYCLE_AFTER` documents (200, a first value); that `restart: unless-stopped` brings the container back
+  is untested (follow-up 7). Cleanup refuses to run outside the image (a marker variable and `/.dockerenv`).
+- **Orphans:** `init: true` (tini as PID 1) reaps them; the supervisor kills every other process after each child. The
+  child's input and output go through files in `/tmp`, read with a cap, so a process that keeps a pipe open can't stall
+  the supervisor.
+- **The parse network's gateway was reachable.** An internal network's bridge still holds the IPAM gateway address on
+  the Docker host, and the host answered there on every port probed. The bridge now takes no IPv4 address
+  (`com.docker.network.bridge.inhibit_ipv4`), so the parser has no gateway and no route off its subnet (tested).
+- **The driver bounds what it reads:** identity encoding only, raw bytes counted against a cap, content-length checked
+  first; `parse-driver` has a 512 MB memory and 128-process limit.
+
+Acceptance tests (`apps/parser/tests` in the image with `--network none` and the Compose restrictions;
+`apps/api/tests/test_parse_sandbox.py` against the running stack; `apps/api/tests/test_parse.py` for the driver):
+
+| Test | Status |
+|---|---|
+| Can't reach the internet, Postgres, the host, the LAN, the tailnet or the object store | Passed on Docker Desktop after the gateway fix: Postgres, the object store, public, LAN and tailnet addresses by IP, `host.docker.internal` on 22, 5432, 8333, 2375 and 8000, the former gateway address; outside names don't resolve. "Connection refused" counts as reached. One probe per target, not a port scan |
+| Environment only on a committed allowlist | Passed: container and child |
+| A fixture parses with all networking off | Passed: drawn PNG and PDF receipts, `--network none` |
+| Each document gets a new child and an empty `/tmp` | Passed |
+| Nothing child N writes survives into N+1 | Passed for `/tmp` (including read-only and 1500-level trees), `/dev/mqueue`, SysV IPC; there is no `/dev/shm` |
+| A double-forked background process doesn't outlive its document | Passed |
+| A child can't trace the supervisor | Passed (EPERM) |
+| A child can't signal the supervisor | **Failed**: children share its user ID, so one can kill or stop it (strict xfail, follow-up 24). Not accepted: needs the maintainer's decision |
+| The parser can't open a connection to the driver | Passed: refused; the driver listens on nothing but Docker's embedded DNS resolver (127.0.0.11) |
+| 20+ consecutive documents end to end, measured | Passed: run `parse-soak-20261224-051116` (PROJECT.md §12) |
+| Non-root, read-only root | Passed |
+| No other container on its network | Passed |
+
+The Compose-level tests run only on the dev machine, not in CI (follow-up 25).
+
+**Per-document cost** (run `parse-soak-20261224-051116` at 5421bcf, 25 synthetic receipts, one at a time, upload to
+`parsed`, no retries): median 8.27 s, range 7.41 to 11.30 s, with the parser limited to 2 CPUs. The earlier run
+`parse-soak-20261224-043244`, before the review fixes (dd03110), had a median of 6.92 s: the fixed supervisor is slower,
+and why (model load, the extra cleanup, or machine load) is not measured (follow-up 31). Accepting this cost for the MVP
+is the maintainer's call.
+
+**Residual risks found in 1.4:**
+- **The Docker Desktop VM mounts the Windows C: drive read-write as root** (`/mnt/host/c`, 9p drvfs; checked
+  2026-12-24 with a privileged throwaway container). A container escape from the parser would reach the whole drive.
+  This is why hostile fixtures stay off this machine until S5 decides (above); whether Docker Desktop can drop the
+  mount is not verified.
+- **The dev Postgres trusts every connection** (`POSTGRES_HOST_AUTH_METHOD: trust`), so any container on the default
+  network, `parse-driver` included, can connect as the `intake` superuser; the per-service roles are honoured only by
+  convention. The parser itself is not on that network. Fixing it needs a superuser password in the generated
+  credentials (follow-up 28; the maintainer's decision).

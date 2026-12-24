@@ -166,7 +166,7 @@ Build order (decided 2026-12-21): S0 → S1 → S3 (Eval 0) → S2 → S4 → S5
 | Section | Subsections (size) | Done (count · points) |
 |---|---|---|
 | S0 Foundation | 0.1 Research (M) ✅ · 0.2 Going-public decisions (S) ✅ · 0.3 Docs rewrite (M) ✅ · 0.4 ADRs (M) ✅ · 0.5 Repo skeleton and local dev environment (M) ✅ · 0.6 First CI, branch protection, first public push (M) ✅ | 6/6 · 16/16 |
-| S1 Vertical slice | 1.1 Data model and migrations (M) ✅ · 1.2 Upload API and storage (M) ✅ · 1.3 Job queue v1 (L) ✅ · 1.4 Parse (M) · 1.5 Extract and provider layer (L) · 1.6 Validate and route (M) · 1.7 Bare result page (S) | 3/7 · 14/29 |
+| S1 Vertical slice | 1.1 Data model and migrations (M) ✅ · 1.2 Upload API and storage (M) ✅ · 1.3 Job queue v1 (L) ✅ · 1.4 Parse (M) ✅ · 1.5 Extract and provider layer (L) · 1.6 Validate and route (M) · 1.7 Bare result page (S) | 4/7 · 17/29 |
 | S3 Evals | 3.1 Dataset and licence (M) · 3.2 Harness and metrics (L) · 3.3 First real run → registry (M) · 3.4 CI eval gate (M) | 0/4 · 0/17 |
 | S2 Reliability | 2.1 Retries, backoff, dead letter (M) · 2.2 Idempotency (M) · 2.3 Failure containment (L) · 2.4 Crash tests (M) | 0/4 · 0/17 |
 | S4 UX/UI | 4.1 Flows (M) · 4.2 Design tokens (M) · 4.3 Mockups from real data (M) · 4.4 Inbox (L) · 4.5 Review screen (L) · 4.6 Runs, logs and accuracy dashboard (L) | 0/6 · 0/33 |
@@ -174,7 +174,7 @@ Build order (decided 2026-12-21): S0 → S1 → S3 (Eval 0) → S2 → S4 → S5
 | S6 Delivery and integrations | 6.1 Outbox, signed webhooks, delivery log (L) · 6.2 Google Drive (L) · 6.3 Email intake (M) · 6.4 n8n example workflow (M) · 6.5 Sheets export (S) | 0/5 · 0/23 |
 | S7 Operate | 7.1 Sentry (S) · 7.2 Structured logs and Sentry tracing (S) · 7.3 Failure drills and postmortems (M) · 7.4 Runbooks and reliability log (M) | 0/4 · 0/8 |
 | S8 Showcase | 8.0 Hello-world static site on Vercel, plus a Cloudflare dry run (S, was 0.7) · 8.1 Recorded-mode export (M) · 8.2 Landing page (M) · 8.3 README and architecture diagram (S) · 8.4 Write-up and video (M) · 8.5 Ecosystem contribution (L) | 0/6 · 0/19 |
-| **Total** | 46 subsections | **9/46 · 30/179** |
+| **Total** | 46 subsections | **10/46 · 33/179** |
 
 The roadmap covers the MVP up to the showcase. Work after S8 (a live backend, real users) needs new sections and ADRs.
 
@@ -222,7 +222,8 @@ The roadmap covers the MVP up to the showcase. Work after S8 (a live backend, re
 ## 12. Results registry (every published number must appear here)
 | Run ID | Date | Purpose (split) | Model requested | Model served (source, digest) | Configuration (input mode, thinking) | Prompt/schema hash | Pipeline SHA | Parser version | Dataset, overlay version, seed | Docs | Repeats | Field accuracy (mean, spread) | Doc fully correct (mean, spread) | Line items (precision, recall; mean, spread) | Median latency per doc (spread) | Tokens per doc | Cost per doc | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| (none yet) | | | | | | | | | | | | | | | | | | |
+| parse-soak-20261224-043244 | 2026-12-24 | measurement: parse soak (ADR 0010 acceptance), not an extraction eval; superseded | n/a | n/a | n/a | n/a | dd03110 | Docling 2.159.2, Tesseract CLI (eng) | 25 synthetic receipts drawn by `scripts/parse_soak.py`, seed 20261224 | 25 | 1 | n/a | n/a | n/a | 6.92 s upload to parsed (range 6.28 to 7.14) | n/a | $0 | Before the 1.4 review fixes; a review agent ran tests on the same machine during the run; attempts and image IDs not recorded. Record: `docs/runs/parse-soak-20261224-043244.json` |
+| parse-soak-20261224-051116 | 2026-12-24 | measurement: parse soak (ADR 0010 acceptance), not an extraction eval | n/a | n/a | n/a | n/a | 5421bcf (clean tree) | Docling 2.159.2 + models manifest 6d1430a4608a, Tesseract 5.5.0 (eng) | 25 synthetic receipts drawn by `scripts/parse_soak.py`, seed 20261224 | 25 | 1 | n/a | n/a | n/a | 8.27 s upload to parsed (range 7.41 to 11.30) | n/a | $0 | After the 1.4 review fixes; one at a time on the dev machine, parser limited to 2 CPUs; 25 parse attempts, no retries; image IDs in the record. Record: `docs/runs/parse-soak-20261224-051116.json` |
 
 Purpose is "published (test)" or "selection only (dev)". Only published rows may be quoted as results.
 
