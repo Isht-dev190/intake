@@ -34,6 +34,14 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: none
+          # Test code is out of scope: the log-redaction tests log secret-shaped fake values on
+          # purpose (apps/api/tests/test_logs.py), which the clear-text-logging query reports as
+          # leaks. Shipped code (src/, scripts/, apps/web/src) stays fully scanned.
+          config: |
+            paths-ignore:
+              - apps/api/tests
+              - apps/parser/tests
+              - evals/tests
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}

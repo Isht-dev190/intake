@@ -20,9 +20,13 @@ const listeners = new Set<() => void>();
  * Runs in <head> before the first paint, so a saved theme never flashes (Next.js guide
  * "Preventing flash before hydration"). Keep it in step with `readTheme`.
  */
-export const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem(${JSON.stringify(
-  STORAGE_KEY,
-)});if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})()`;
+// A constant: nothing is interpolated into code that runs in the page. The key literal must
+// equal STORAGE_KEY (checked below at module load).
+export const THEME_SCRIPT =
+  '(function(){try{var t=localStorage.getItem("intake-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})()';
+if (!THEME_SCRIPT.includes(`localStorage.getItem("${STORAGE_KEY}")`)) {
+  throw new Error("THEME_SCRIPT reads a different localStorage key than STORAGE_KEY");
+}
 
 export function readTheme(): Theme {
   try {

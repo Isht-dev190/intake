@@ -132,15 +132,24 @@ _PAGES = [
 
 @pytest.mark.parametrize(("filters", "index"), _PAGES)
 async def test_each_list_order_is_read_from_its_index_under_rls(
-    sessions_for: SessionsFor, new_tenant: NewTenant, filters: dict[str, str], index: str
+    sessions_for: SessionsFor,
+    new_tenant: NewTenant,
+    admin_sql: psycopg.Connection,
+    filters: dict[str, str],
+    index: str,
 ) -> None:
-    """As `api`, with sequential scans and sorts priced out (a test table is tiny), the page is
-    read in order from its migration 0017 index with no Sort; that the planner prefers it at
-    realistic volume is not measured."""
+    """As `api`, with sequential scans and sorts priced out, the page is read in order from its
+    migration 0017 index with no Sort; that the planner prefers it at realistic volume is not
+    measured. On an empty tenant the general inbox index with a filter costs the same as the
+    filtered index, so the choice was arbitrary (it failed on CI): the tenant gets rows that
+    match neither filter and the table fresh statistics, which makes the filtered index cheaper."""
+    tenant = new_tenant()
+    _insert(admin_sql, tenant, 200, position="parsed")
+    admin_sql.execute("ANALYZE documents")
     query = _sql(
         list_query(51, position=filters.get("position"), stage_status=filters.get("stage_status"))
     )
-    async with tenant_session(sessions_for("api"), new_tenant()) as session, session.begin():
+    async with tenant_session(sessions_for("api"), tenant) as session, session.begin():
         for setting in ("enable_seqscan", "enable_sort", "enable_incremental_sort"):
             await session.execute(text(f"SET LOCAL {setting} = off"))
         plan = "\n".join((await session.execute(text("EXPLAIN " + query))).scalars())
