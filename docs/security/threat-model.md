@@ -269,3 +269,27 @@ denial of service beyond the caps above, and a malicious operator.
 ## 6. Revisit when
 A new intake channel or integration lands (each threat-modelled in its PR, CLAUDE.md §8), the first deployment, user
 accounts (S5.2), Eval 0 (to fill in the injection measurement), or any follow-up named here is closed.
+
+## Addendum: email intake (S6.3, ADR 0022)
+Boundary: client → API, `POST /emails` with a raw `.eml` (`apps/api/src/intake_api/email_intake.py`). The message is
+untrusted data from an outside sender, relayed by a tenant's own client. IMAP is not built (no test mailbox).
+- **S**: a spoofed or reused Message-ID. Keys are per tenant and include the attachment's hash, so it can neither
+  hide a different attachment nor reach another tenant; client upload keys may not use the `email:` prefix
+  (`api/test_email_intake.py::test_same_message_id_with_other_attachment_bytes_is_a_new_document`,
+  `::test_each_tenant_gets_its_own_documents`, `::test_uploads_may_not_use_the_email_key_prefix`).
+- **T**: an attachment lying about its type, or a filename carrying CRLF, a bidi override or a path. The type comes
+  from the bytes; the filename is cleaned and is a display string only, never a path or storage key
+  (`::test_disallowed_attachments_are_skipped_and_reported`, `::test_hostile_filenames_are_neutralised`).
+- **I**: the body, sender and subject are personal data. None is stored, logged or echoed; only a hash of the
+  Message-ID is kept (`::test_receipt_email_with_a_jpeg_and_a_pdf_gives_two_documents`).
+- **E (injection)**: instructions in the body have no reader: the body is never stored, rendered, executed or sent
+  to a model. Instructions inside an attachment are the existing case of §4.
+- **D**: huge messages, many tiny parts, deep nesting, oversized headers or base64. A size cap before reading,
+  structural pre-checks before parsing, exact limits before decoding, the per-file cap before each attachment is
+  decoded; no archive is opened (`::test_an_oversize_email_is_refused_before_it_is_read`,
+  `::test_structural_limits_refuse_the_whole_message`, `::test_an_attachment_over_the_upload_cap_is_skipped`).
+- **D (retries)**: a resent or re-delivered message creating duplicate documents and model calls
+  (`::test_a_resubmission_creates_no_new_documents`, `::test_concurrent_submissions_create_each_document_once`).
+- **Not handled:** S/MIME and PGP parts are skipped, never decrypted or verified (signatures are not checked, so a
+  "signed" email proves nothing here). No rate limit per tenant (follow-ups 17, 66). The stdlib parser is trusted to be
+  linear on input within these limits; no fuzzing has been run against it.

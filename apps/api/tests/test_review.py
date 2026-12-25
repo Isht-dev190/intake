@@ -2,9 +2,10 @@
 extract and validate stages to `needs_review`, then a reviewer claims, edits and decides its
 task through the API."""
 
+import secrets
 from collections.abc import Awaitable, Callable
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -16,6 +17,7 @@ from intake_api.apikeys import create_key
 from intake_api.dbadmin import libpq_dsn
 from intake_api.review import claim_next, reviewed_receipt
 from intake_api.schema import review_tasks
+from intake_api.sessions import create_user
 from intake_api.stages import StageRunner
 from intake_api.tenancy import tenant_session
 from tests.conftest import TENANT_A, TENANT_B, ClientFor, Db, SessionsFor, api_settings
@@ -635,6 +637,98 @@ async def test_without_a_key_the_name_is_required_and_key_names_are_reserved(
     assert _tasks(admin_sql, doc_id)[0]["claimed_by"] is None
     task_id = await _claimed(client_for, doc_id, "rev-a")
     assert _claim(admin_sql, task_id) == ("rev-a", True)
+    response = await _post(client_for, "/review/next", {"reviewer": "user:someone"})
+    assert response.status_code == 403, response.text  # user: names belong to accounts
+
+
+@pytest.fixture
+def people_in_a(db: Db) -> Callable[[], tuple[str, str]]:
+    """Accounts in tenant A: (email, password) each."""
+    migrator = libpq_dsn(db.url("migrator"))
+
+    def make() -> tuple[str, str]:
+        email, password = f"r-{uuid4().hex[:10]}@example.test", secrets.token_urlsafe(18)
+        create_user(migrator, TENANT_A, email, password)
+        return email, password
+
+    return make
+
+
+async def _session_of(client_for: ClientFor, person: tuple[str, str]) -> tuple[dict[str, str], str]:
+    """A bearer session for the person, and the reviewer identity it acts as."""
+    email, password = person
+    async with client_for(api_settings()) as client:
+        body = {"workspace": str(TENANT_A), "email": email, "password": password}
+        response = await client.post("/auth/sessions", json={**body, "transport": "token"})
+    assert response.status_code == 201, response.text
+    out = response.json()
+    return {"authorization": f"Bearer {out['token']}"}, f"user:{out['user_id']}"
+
+
+async def test_with_a_session_the_reviewer_is_the_account(
+    needs_review: NeedsReview,
+    client_for: ClientFor,
+    admin_sql: psycopg.Connection,
+    people_in_a: Callable[[], tuple[str, str]],
+) -> None:
+    """A signed-in person acts as `user:<id>`, recorded on the claim, the edits and the decision,
+    without naming themselves (or naming exactly that)."""
+    alice, identity = await _session_of(client_for, people_in_a())
+    doc_id = await needs_review()
+    fetched = await _post(client_for, "/review/next", {}, alice)
+    assert fetched.status_code == 200, fetched.text
+    task_id = fetched.json()["task"]["task"]["id"]
+    assert fetched.json()["task"]["task"]["claimed_by"] == identity
+    edit = {"generation": 1, "reviewer": identity, "edits": [{"path": "total", "value": "5.00"}]}
+    response = await _post(client_for, f"/review/tasks/{task_id}/edit", edit, alice)
+    assert response.status_code == 200, response.text
+    response = await _post(client_for, f"/review/tasks/{task_id}/approve", {"generation": 1}, alice)
+    assert response.status_code == 200, response.text
+    [task] = _tasks(admin_sql, doc_id)
+    assert (task["claimed_by"], task["decided_by"]) == (identity, identity)
+    assert [e[3] for e in _edits(admin_sql, UUID(task_id))] == [identity]
+
+
+async def test_a_session_cannot_name_another_reviewer_or_act_on_their_task(
+    needs_review: NeedsReview,
+    client_for: ClientFor,
+    admin_sql: psycopg.Connection,
+    people_in_a: Callable[[], tuple[str, str]],
+) -> None:
+    """Negative: Alice, signed in, names Bob (his self-reported name, his account identity or a
+    key) and is refused with 403; a task Bob's session holds stays his (409), and nothing she
+    sent is recorded under his name."""
+    alice, alice_id = await _session_of(client_for, people_in_a())
+    bob, bob_id = await _session_of(client_for, people_in_a())
+    doc_id = await needs_review()
+    held = await _post(client_for, "/review/next", {}, bob)
+    assert held.status_code == 200, held.text
+    task_id = held.json()["task"]["task"]["id"]
+    assert _claim(admin_sql, task_id) == (bob_id, True)
+    for name in ("bob", bob_id, "key:abcdefgh"):
+        response = await _post(client_for, "/review/next", {"reviewer": name}, alice)
+        assert response.status_code == 403, (name, response.text)
+        decide = {"generation": 1, "reviewer": name}
+        for action, body in (
+            ("approve", decide),
+            ("reject", {**decide, "reason": "x"}),
+            ("edit", {**decide, "edits": [{"path": "total", "value": "5.00"}]}),
+        ):
+            response = await _post(client_for, f"/review/tasks/{task_id}/{action}", body, alice)
+            assert response.status_code == 403, (name, action, response.text)
+    # As herself, Alice still can't take the task Bob holds.
+    decide = {"generation": 1}
+    for action, body in (
+        ("approve", decide),
+        ("reject", {**decide, "reason": "x"}),
+        ("edit", {**decide, "edits": [{"path": "total", "value": "5.00"}]}),
+    ):
+        response = await _post(client_for, f"/review/tasks/{task_id}/{action}", body, alice)
+        assert response.status_code == 409, (action, response.text)
+    [task] = _tasks(admin_sql, doc_id)
+    assert (task["status"], task["claimed_by"], task["decided_by"]) == ("open", bob_id, None)
+    assert _edits(admin_sql, task["id"]) == []
+    assert alice_id != bob_id
 
 
 # -- other statuses ------------------------------------------------------------------------

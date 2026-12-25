@@ -98,7 +98,17 @@ const BUTTON = "rounded-control border border-border bg-surface px-3 py-1 font-m
 const PRIMARY =
   "rounded-control border border-foreground bg-foreground px-3 py-1 font-medium text-background disabled:opacity-50";
 
-export function ReviewWorkbench({ initialReviewer }: { initialReviewer: string }) {
+// Signed in, the API records the account, so the browser sends no name: `claimedAs` is then ""
+// (never a valid name, so a lapsed session can't turn it into a self-reported one).
+const ACCOUNT = "";
+
+export function ReviewWorkbench({
+  initialReviewer,
+  signedIn,
+}: {
+  initialReviewer: string;
+  signedIn: boolean;
+}) {
   const [name, setName] = useState(initialReviewer);
   const [nameError, setNameError] = useState<string | null>(null);
   const [claimedAs, setClaimedAs] = useState<string | null>(null);
@@ -167,13 +177,13 @@ export function ReviewWorkbench({ initialReviewer }: { initialReviewer: string }
   }
 
   function next() {
-    if (!isReviewerName(name)) {
+    if (!signedIn && !isReviewerName(name)) {
       setNameError(REVIEWER_RULE);
       nameInput.current?.focus();
       return;
     }
     setNameError(null);
-    const reviewer = name;
+    const reviewer = signedIn ? ACCOUNT : name;
     run("next", async () => {
       const out = await nextTaskAction(reviewer);
       if (!out.ok) {
@@ -212,7 +222,7 @@ export function ReviewWorkbench({ initialReviewer }: { initialReviewer: string }
   }
 
   function save() {
-    if (!task || !receipt || !draft || !claimedAs) return;
+    if (!task || !receipt || !draft || claimedAs === null) return;
     const edits = diff(receipt, draft);
     if (edits.length === 0) {
       setDraft(null);
@@ -235,7 +245,7 @@ export function ReviewWorkbench({ initialReviewer }: { initialReviewer: string }
   }
 
   function approve() {
-    if (!actionable || editing || !task || !claimedAs) return;
+    if (!actionable || editing || !task || claimedAs === null) return;
     const { id, generation } = task;
     const reviewer = claimedAs;
     run("approve", async () => {
@@ -250,7 +260,7 @@ export function ReviewWorkbench({ initialReviewer }: { initialReviewer: string }
   }
 
   function reject() {
-    if (!actionable || editing || !task || !claimedAs) return;
+    if (!actionable || editing || !task || claimedAs === null) return;
     const text = reason.trim();
     if (text === "") {
       setReasonError("Give a reason for the rejection.");
@@ -336,31 +346,35 @@ export function ReviewWorkbench({ initialReviewer }: { initialReviewer: string }
             if (canNext) next();
           }}
         >
-          <span className="flex flex-col gap-1">
-            <label htmlFor="reviewer" className="font-medium">
-              Your name
-            </label>
-            <input
-              id="reviewer"
-              ref={nameInput}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              disabled={actionable || isPending}
-              required
-              maxLength={REVIEWER_MAX_LENGTH}
-              pattern={REVIEWER_PATTERN}
-              autoComplete="username"
-              aria-invalid={nameError !== null || undefined}
-              aria-describedby={nameError ? "reviewer-hint reviewer-error" : "reviewer-hint"}
-              className="rounded-control border border-border bg-background px-2 py-1 font-mono"
-            />
-          </span>
+          {signedIn ? null : (
+            <span className="flex flex-col gap-1">
+              <label htmlFor="reviewer" className="font-medium">
+                Your name
+              </label>
+              <input
+                id="reviewer"
+                ref={nameInput}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                disabled={actionable || isPending}
+                required
+                maxLength={REVIEWER_MAX_LENGTH}
+                pattern={REVIEWER_PATTERN}
+                autoComplete="username"
+                aria-invalid={nameError !== null || undefined}
+                aria-describedby={nameError ? "reviewer-hint reviewer-error" : "reviewer-hint"}
+                className="rounded-control border border-border bg-background px-2 py-1 font-mono"
+              />
+            </span>
+          )}
           <button type="submit" disabled={!canNext} className={PRIMARY}>
             Next task <Kbd>n</Kbd>
           </button>
           <p id="reviewer-hint" className="basis-full text-small text-muted">
-            Until accounts exist, this name is recorded with each edit and decision; this browser
-            remembers it. {actionable ? "Decide the current task to take another." : null}
+            {signedIn
+              ? "You are signed in: your account is recorded with each edit and decision. "
+              : "Without an account (local development only), this name is recorded with each edit and decision; this browser remembers it. "}
+            {actionable ? "Decide the current task to take another." : null}
           </p>
           {nameError ? (
             <p id="reviewer-error" className="basis-full text-small text-danger">

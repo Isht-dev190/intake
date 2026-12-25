@@ -2,17 +2,20 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { Suspense } from "react";
 
+import { sessionToken } from "@/lib/auth";
 import { REVIEWER_COOKIE, isReviewerName } from "@/lib/reviewer";
 
 import { ReviewWorkbench } from "./review-workbench";
 
 export const metadata: Metadata = { title: "Review · Intake" };
 
-/** The reviewer name this browser used last; the page itself calls no API, so it loads even
- * when the API is down and says so on the first action. */
+/** Signed in (a session token is present), the account is the reviewer; otherwise the name
+ * this browser used last. The page itself calls no API, so it loads even when the API is down
+ * and says so on the first action. */
 async function Workbench() {
+  if ((await sessionToken()) !== null) return <ReviewWorkbench signedIn initialReviewer="" />;
   const saved = (await cookies()).get(REVIEWER_COOKIE)?.value;
-  return <ReviewWorkbench initialReviewer={isReviewerName(saved) ? saved : ""} />;
+  return <ReviewWorkbench signedIn={false} initialReviewer={isReviewerName(saved) ? saved : ""} />;
 }
 
 export default function ReviewPage() {

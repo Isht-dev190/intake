@@ -70,3 +70,9 @@ PROJECT.md registry.
    uv run python -m intake_evals score ../../docs/runs/eval-<id>.json
    ```
 5. Add the run ID to the PROJECT.md results registry, marked "dev, selection only" (ADR 0014).
+6. Gate the new record against its baseline (`docs/evals/gate.md`): exit 0 pass, 1 regression, 2 not comparable.
+   ```sh
+   uv run python -m intake_evals gate --baseline ../../docs/runs/<baseline>.json --candidate ../../docs/runs/eval-<id>.json
+   ```
+   To make a recorded run the CI baseline for its configuration and split, add its run ID to `baselines` in
+   `evals/configs/gate.json`; CI's `gate-ci` then gates every later run of that configuration against it.

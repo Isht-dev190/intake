@@ -1,4 +1,4 @@
-"""CLI: `python -m intake_evals run|score|winner` (run from apps/api with `uv run`).
+"""CLI: `python -m intake_evals run|score|winner|gate|gate-ci` (run from apps/api with `uv run`).
 
 - `run --config CONFIG.json --samples MOD:ATTR --extractor MOD:ATTR [--out-dir DIR]`:
   CONFIG.json holds the `RunConfig` fields; `--samples` names a zero-argument callable that
@@ -12,6 +12,12 @@
 - `winner RECORD.json ...`: apply the ADR 0014 winner rule to one model's screening records
   (plus the rules baseline's); exit 2 without a decision if the records are not comparable
   (`harness.check_comparable`: same dev sample, overlay, versions and schema; one model).
+- `gate --baseline RECORD.json --candidate RECORD.json [--tolerance T]`: the 3.4 eval gate
+  (`intake_evals.gate`, docs/evals/gate.md): exit 0 pass, 1 a regression or a record whose stored
+  results differ from the re-scored ones, 2 refused (not comparable, same run, too few repeats).
+- `gate-ci [--config gate.json] [--runs-dir DIR] [--require-dataset]`: the gate as CI runs it
+  over docs/runs/: re-scores every eval record, then gates the newest later run of each pinned
+  baseline's configuration; prints "skipped: no recorded baseline" when none is pinned.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from intake_evals.gate import GATE_CONFIG, GateRefused, compare, parse_tolerance, run_ci
 from intake_evals.harness import (
     RUNS_DIR,
     RunConfig,
@@ -110,6 +117,23 @@ def _winner(args: argparse.Namespace) -> int:
     return 0
 
 
+def _gate(args: argparse.Namespace) -> int:
+    try:
+        tolerance = parse_tolerance(args.tolerance)
+        baseline = load_record(Path(args.baseline))
+        candidate = load_record(Path(args.candidate))
+        result = compare(baseline, candidate, tolerance)
+    except (GateRefused, OSError, ValueError, KeyError) as exc:
+        print(f"eval gate: refused: {exc}", file=sys.stderr)
+        return 2
+    print("\n".join(result.lines))
+    return 0 if result.passed else 1
+
+
+def _gate_ci(args: argparse.Namespace) -> int:
+    return run_ci(Path(args.config), Path(args.runs_dir), require_dataset=args.require_dataset)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m intake_evals")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -125,6 +149,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     win = sub.add_parser("winner", help="apply the ADR 0014 winner rule to records")
     win.add_argument("records", nargs="+")
     win.set_defaults(func=_winner)
+    gate = sub.add_parser("gate", help="fail if a candidate record regresses against a baseline")
+    gate.add_argument("--baseline", required=True)
+    gate.add_argument("--candidate", required=True)
+    gate.add_argument("--tolerance", default="0", help='exact, e.g. "0", "0.01", "1/100"')
+    gate.set_defaults(func=_gate)
+    gate_ci = sub.add_parser("gate-ci", help="the gate over docs/runs/ (docs/evals/gate.md)")
+    gate_ci.add_argument("--config", default=str(GATE_CONFIG))
+    gate_ci.add_argument("--runs-dir", default=str(RUNS_DIR))
+    gate_ci.add_argument(
+        "--require-dataset",
+        action="store_true",
+        help="skip (printed) instead of gating on stored truth when no CORD snapshot is here",
+    )
+    gate_ci.set_defaults(func=_gate_ci)
     args = parser.parse_args(argv)
     result: int = args.func(args)
     return result

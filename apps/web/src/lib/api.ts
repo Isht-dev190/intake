@@ -9,6 +9,7 @@
 
 import { connection } from "next/server";
 
+import { sessionHeaders } from "@/lib/auth";
 import { config } from "@/lib/config";
 
 export type Position =
@@ -110,11 +111,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function get<T>(path: string): Promise<T | null> {
   await connection();
+  const session = await sessionHeaders(); // outside the try: it may redirect to /sign-in
   let res: Response;
   try {
     res = await fetch(`${config.apiUrl}${path}`, {
       cache: "no-store",
-      headers: { accept: "application/json" },
+      headers: { accept: "application/json", ...session },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (cause) {

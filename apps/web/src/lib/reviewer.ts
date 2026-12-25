@@ -1,5 +1,6 @@
 /**
- * The self-reported reviewer name, until user accounts exist (review.py `Reviewer`). Shared by
+ * The self-reported reviewer name, used without a session (the loopback dev tenant; review.py
+ * `Reviewer`). Signed in, the account is the reviewer and no name is sent. Shared by
  * the review page (server), its actions and the browser form, so all three check the same rule.
  */
 

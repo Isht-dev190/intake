@@ -127,6 +127,34 @@ EXPECTED_UPDATE_COLUMNS[("deliver", "deliveries")] = {
 FORCED_RLS_TABLES = {"review_tasks", "review_edits"}
 
 
+# Migration 0014: the provider pause (S2.3, ADR 0015). Global, not tenant-owned (no RLS; listed
+# in test_rls_matrix.NON_TENANT_TABLES). Only `extract`, the one service that calls a model.
+EXPECTED_TABLE |= {("extract", "provider_pauses", p) for p in ("SELECT", "INSERT")}
+EXPECTED_UPDATE_COLUMNS[("extract", "provider_pauses")] = {
+    "consecutive_failures",
+    "pauses",
+    "paused_until",
+    "reason",
+    "last_status",
+    "probe_token",
+    "probe_until",
+    "pause_epoch",
+    "updated_at",
+}
+
+
+# Migration 0013: sign-in accounts and web sessions (S5.2, ADR 0021). The API reads accounts
+# (it verifies passwords), creates sessions and stamps or revokes them; only `migrator` (the
+# `intake-users` CLI) creates, disables or re-passwords accounts.
+EXPECTED_TABLE |= {
+    ("api", "users", "SELECT"),
+    ("api", "web_sessions", "SELECT"),
+    ("api", "web_sessions", "INSERT"),
+}
+EXPECTED_UPDATE_COLUMNS[("api", "web_sessions")] = {"last_seen_at", "revoked_at"}
+FORCED_RLS_TABLES |= {"users", "web_sessions"}
+
+
 @pytest.fixture
 def admin(db: Db) -> Iterator[psycopg.Connection]:
     with psycopg.connect(libpq_dsn(db.admin)) as conn:

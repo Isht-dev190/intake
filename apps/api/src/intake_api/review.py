@@ -20,9 +20,10 @@
   Approve moves `needs_review` to `accepted` and enqueues the next stage, if it is built, in the
   same transaction; reject moves it to `rejected` with the reason.
 - The reviewer (follow-up 68): a request authenticated with an API key acts as `key:<prefix>`,
-  the key's identifier (ADR 0019); a body `reviewer` that names anyone else is refused with 403.
-  On the loopback dev tenant only, the name is self-reported in the body, and `key:` names are
-  reserved. User accounts (S5.2) replace this. Logs carry IDs and actions only, never values.
+  the key's identifier (ADR 0019); one with a web session acts as `user:<user id>`, the account
+  (ADR 0021). A body `reviewer` that names anyone else is refused with 403. On the loopback dev
+  tenant only, the name is self-reported in the body, and `key:` and `user:` names are reserved.
+  Logs carry IDs and actions only, never values.
 """
 
 import logging
@@ -47,6 +48,7 @@ from intake_api.schema import (
     stage_runs,
     validation_results,
 )
+from intake_api.sessions import WebSession
 from intake_api.stages import next_stage
 from intake_api.tenancy import tenant_session
 from intake_schemas.receipt import Receipt
@@ -58,9 +60,13 @@ router = APIRouter(prefix="/review", tags=["review"])
 CLAIM_TTL: Final = timedelta(minutes=15)
 MAX_EDITS: Final = 50
 
-Reviewer = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^(key:)?[A-Za-z0-9._@-]+$")]
-# The reviewer identity of a request made with an API key (follow-up 68).
+Reviewer = Annotated[
+    str, Field(min_length=1, max_length=64, pattern=r"^(key:|user:)?[A-Za-z0-9._@-]+$")
+]
+# The reviewer identity of a request made with an API key (follow-up 68), and of one made with a
+# signed-in person's web session (ADR 0021).
 KEY_REVIEWER: Final = "key:"
+USER_REVIEWER: Final = "user:"
 
 # Only a task whose validate run finished counts (validate writes it before the runner's finish).
 _LIVE = (
@@ -292,20 +298,27 @@ async def claim_next(session: AsyncSession, reviewer: str) -> UUID | None:
 
 
 def reviewer_for(request: Request, named: str | None) -> str:
-    """Who acts on the queue (follow-up 68). With an API key, the key: `key:<prefix>`, and a
-    body `reviewer` naming anyone else is refused (403). On the dev tenant (no key), the
-    self-reported name, which is required; `key:` names are reserved for keys."""
+    """Who acts on the queue (follow-up 68). With an API key, the key: `key:<prefix>`; with a
+    web session, the account: `user:<user id>`. Either way a body `reviewer` naming anyone else
+    is refused (403). On the dev tenant (no credential), the self-reported name, which is
+    required; `key:` and `user:` names are reserved for credentials."""
     prefix: str | None = getattr(request.state, "api_key_prefix", None)
+    web: WebSession | None = getattr(request.state, "web_session", None)
     if prefix is not None:
-        identity = KEY_REVIEWER + prefix
-        if named is not None and named != identity:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "reviewer does not match the API key")
-        return identity
-    if named is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "reviewer is required")
-    if named.startswith(KEY_REVIEWER):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "key: reviewer names belong to API keys")
-    return named
+        identity, credential = KEY_REVIEWER + prefix, "the API key"
+    elif web is not None:
+        identity, credential = USER_REVIEWER + str(web.user_id), "the signed-in account"
+    else:
+        if named is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "reviewer is required")
+        if named.startswith((KEY_REVIEWER, USER_REVIEWER)):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "key: and user: reviewer names belong to credentials"
+            )
+        return named
+    if named is not None and named != identity:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"reviewer does not match {credential}")
+    return identity
 
 
 @router.post("/next", responses={403: {}, 422: {}, 503: {"description": "Database unavailable"}})

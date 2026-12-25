@@ -27,7 +27,7 @@ from pydantic import BaseModel, computed_field
 from sqlalchemy import Select, func, select, true, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.datastructures import UploadFile
 
 from intake_api.apikeys import authenticate
@@ -212,6 +212,9 @@ _UPLOAD_BODY: dict[str, Any] = {
 
 IDEMPOTENCY_KEY = "Idempotency-Key"
 REPLAYED = "Idempotent-Replayed"
+# Keys the API derives itself (email intake, `intake_api.email_intake`). A client key with this
+# prefix is refused, so a client can't occupy the slot of an email attachment.
+RESERVED_KEY_PREFIX = "email:"
 
 IdempotencyKey = Annotated[
     str | None,
@@ -273,6 +276,11 @@ async def upload(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, f"send one {IDEMPOTENCY_KEY} header"
         )
+    if idempotency_key is not None and idempotency_key.startswith(RESERVED_KEY_PREFIX):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"{IDEMPOTENCY_KEY} may not start with {RESERVED_KEY_PREFIX!r}",
+        )
     settings: Settings = request.app.state.settings
     data, filename = await _read_single_file(request, settings.upload_max_bytes)
 
@@ -282,6 +290,39 @@ async def upload(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             f"unsupported file type; accepted: {', '.join(sorted(ACCEPTED_TYPES))}",
         )
+    document, created = await store_document(
+        request.app.state.sessions,
+        request.app.state.blobstore,
+        tenant_id,
+        data,
+        content_type,
+        filename=filename,
+        source="upload",
+        idempotency_key=idempotency_key,
+    )
+    if not created:
+        return _replay(document, sha256_hex(data), response)
+    response.headers["Location"] = f"/documents/{document.id}"
+    log.info("document received", extra={"document_id": str(document.id)})
+    return document
+
+
+async def store_document(
+    sessions: async_sessionmaker[AsyncSession],
+    store: BlobStore,
+    tenant_id: UUID,
+    data: bytes,
+    content_type: str,
+    *,
+    filename: str | None,
+    source: str,
+    idempotency_key: str | None,
+) -> tuple[DocumentOut, bool]:
+    """Store a file whose type was already sniffed and create its document at `received` with
+    its parse job (shared by uploads and email intake). Returns the document and whether this
+    call created it: with an idempotency key that a document already holds, that document is
+    returned instead (created False, the file not stored again) and the caller checks its bytes.
+    Raises HTTPException 503 (store or database unavailable) or 500 (refused)."""
     sha256 = sha256_hex(data)
     key = blob_key(tenant_id, sha256)
 
@@ -289,31 +330,30 @@ async def upload(
         # A retry of a finished upload: answered without storing the file again. Two requests
         # racing past this read are settled by the unique index below.
         try:
-            async with tenant_session(request.app.state.sessions, tenant_id) as session:
+            async with tenant_session(sessions, tenant_id) as session:
                 earlier = await _keyed(session, idempotency_key)
         except DBAPIError as exc:
-            raise _db_error(exc, "upload") from exc
+            raise _db_error(exc, source) from exc
         if earlier is not None:
-            return _replay(earlier, sha256, response)
+            return earlier, False
 
     # The file is stored before the row exists, so a document never points at a missing file.
     # If the insert then fails, the object is an orphan that a later upload of the same file
     # reuses (same key); it is never visible without a row.
-    store: BlobStore = request.app.state.blobstore
     try:
         await store.put(UPLOADS, key, data, content_type)
     except BlobUnavailableError as exc:
-        log.warning("upload: object store unavailable: %s", exc)
+        log.warning("%s: object store unavailable: %s", source, exc)
         raise _unavailable("object store") from exc
     except BlobStoreError as exc:
-        log.error("upload: object store refused the put: %s", exc)
+        log.error("%s: object store refused the put: %s", source, exc)
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR, "server configuration error"
         ) from exc
 
     statement = insert(documents).values(
         tenant_id=tenant_id,
-        source="upload",
+        source=source,
         filename=clean_filename(filename),
         content_type=content_type,
         size_bytes=len(data),
@@ -331,10 +371,7 @@ async def upload(
         )
     earlier = None
     try:
-        async with (
-            tenant_session(request.app.state.sessions, tenant_id) as session,
-            session.begin(),
-        ):
+        async with tenant_session(sessions, tenant_id) as session, session.begin():
             row = (await session.execute(statement.returning(*_COLUMNS))).one_or_none()
             if row is not None:
                 # Same transaction: the document and its parse job exist together or not at all.
@@ -342,16 +379,12 @@ async def upload(
             elif idempotency_key is not None:
                 earlier = await _keyed(session, idempotency_key)
     except DBAPIError as exc:
-        raise _db_error(exc, "upload") from exc
+        raise _db_error(exc, source) from exc
     if earlier is not None:
-        return _replay(earlier, sha256, response)
+        return earlier, False
     if row is None:  # an insert without ON CONFLICT returns its row or raises
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "upload created nothing")
-
-    document = DocumentOut.model_validate(row._asdict())
-    response.headers["Location"] = f"/documents/{document.id}"
-    log.info("document received", extra={"document_id": str(document.id)})
-    return document
+    return DocumentOut.model_validate(row._asdict()), True
 
 
 async def _read_single_file(request: Request, max_bytes: int) -> tuple[bytes, str | None]:

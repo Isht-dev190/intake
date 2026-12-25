@@ -4,6 +4,7 @@ import os
 import sys
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -196,3 +197,32 @@ def admin_sql(db: Db) -> Iterator[psycopg.Connection]:
     """An autocommit admin connection, for inspecting and arranging state outside RLS."""
     with psycopg.connect(libpq_dsn(db.admin), autocommit=True) as conn:
         yield conn
+
+
+@pytest.fixture(scope="session")
+def _spend_probe(db: Db) -> Iterator[psycopg.Connection]:
+    with psycopg.connect(libpq_dsn(db.admin), autocommit=True) as conn:
+        yield conn
+
+
+def _spent_today(conn: psycopg.Connection) -> Decimal | None:
+    try:
+        row = conn.execute("SELECT intake_model_spend_today()").fetchone()
+    except psycopg.errors.UndefinedFunction:  # a migration test has the schema downgraded
+        return None
+    return None if row is None else Decimal(row[0])
+
+
+@pytest.fixture(autouse=True)
+def _no_spend_left_behind(_spend_probe: psycopg.Connection) -> Iterator[None]:
+    """Today's recorded model spend is global (migration 0003) and the test configs cap it at
+    $0, so a test that leaves a costed `extraction_runs` row behind makes every later extract
+    test in the run defer with `SpendCapReached`. Fail the test that left it, not the others."""
+    before = _spent_today(_spend_probe)
+    yield
+    after = _spent_today(_spend_probe)
+    if before is not None and after is not None and after > before:
+        pytest.fail(
+            f"this test left ${after - before} of recorded model spend for today: delete its"
+            " costed extraction_runs rows when it ends (see test_extract's spend test)"
+        )

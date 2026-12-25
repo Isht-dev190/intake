@@ -269,3 +269,39 @@ deliveries = Table(
     Column("last_attempt_at", DateTime(timezone=True)),
     Column("delivered_at", DateTime(timezone=True)),
 )
+
+# Migration 0013 (S5.2, ADR 0021): sign-in accounts, one per tenant, and their web sessions.
+# The `api` role reads accounts, creates sessions and stamps or revokes them; `intake-users`
+# (as `migrator`) manages accounts.
+users = Table(
+    "users",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("email", Text, nullable=False),
+    Column("password_hash", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column(
+        "password_changed_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=FetchedValue(),
+    ),
+    Column("disabled_at", DateTime(timezone=True)),
+)
+
+web_sessions = Table(
+    "web_sessions",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("user_id", Uuid, nullable=False),
+    Column("token_hash", BYTEA, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("revoked_at", DateTime(timezone=True)),
+    # The account's password_changed_at when the session was made (migration 0013).
+    Column("password_changed_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(["tenant_id", "user_id"], ["users.tenant_id", "users.id"]),
+)

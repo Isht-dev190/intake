@@ -1,0 +1,442 @@
+"""The CI eval gate (3.4, docs/evals/gate.md). Every record here is a synthetic test fixture:
+hand-written truth and scripted predictions, in a temporary folder or evals/tests/fixtures/gate/.
+None is a result."""
+
+import copy
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import asdict
+from datetime import timedelta
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
+
+import pytest
+from gate_fixtures import (
+    BASELINE,
+    CONFIG,
+    FIXTURES,
+    NOW,
+    SAMPLES,
+    Schedule,
+    rules_synthetic_record,
+    scripted,
+    scripted_record,
+    ticking,
+)
+
+from intake_evals.__main__ import main
+from intake_evals.cord import REVISION, load_split, split_dir, write_split
+from intake_evals.gate import (
+    GATE_CONFIG,
+    SKIP_NO_BASELINE,
+    SKIP_NO_DATASET,
+    Comparison,
+    GateConfig,
+    GateRefused,
+    compare,
+    parse_tolerance,
+    run_ci,
+)
+from intake_evals.harness import RUNS_DIR, RunConfig, rescore, run_eval, write_record
+
+CORD_FIXTURE = Path(__file__).with_name("fixtures") / "cord_synthetic.json"
+PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic"
+
+
+def _errors(per_repeat: tuple[int, int, int], field: str = "total") -> Schedule:
+    """Wrong `field` on the first n samples of each repeat (n per repeat as given)."""
+    return {
+        r: {s.id: {field: "0"} for s in SAMPLES[:n]}
+        for r, n in zip((1, 2, 3), per_repeat, strict=True)
+    }
+
+
+def _gate(*args: str) -> int:
+    return main(["gate", *args])
+
+
+# --- committed fixtures through the CLI (what the CI job runs) ---------------------------------
+
+
+def test_committed_fixtures_rescore_to_their_stored_results() -> None:
+    for path in sorted(FIXTURES.glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("record_format") is None:
+            continue  # the config and the synthetic samples
+        assert rescore(data)[1], f"{path.name} is stale: regenerate with gate_fixtures.py"
+
+
+def test_cli_passes_within_the_spread(capsys: pytest.CaptureFixture[str]) -> None:
+    code = _gate(
+        "--baseline",
+        str(FIXTURES / "baseline.json"),
+        "--candidate",
+        str(FIXTURES / "candidate-pass.json"),
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out.splitlines()[-1] == "eval gate: PASS (labels unaudited)"
+    assert "field_accuracy: " in out and ": ok" in out
+
+
+def test_cli_fails_on_a_drop(capsys: pytest.CaptureFixture[str]) -> None:
+    code = _gate(
+        "--baseline",
+        str(FIXTURES / "baseline.json"),
+        "--candidate",
+        str(FIXTURES / "candidate-drop.json"),
+    )
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "eval gate: FAIL (regression in field_accuracy, total) (labels unaudited)" in out
+    assert re.search(r"^total: .*: REGRESSION$", out, re.MULTILINE)
+
+
+def test_cli_refuses_incomparable_records(capsys: pytest.CaptureFixture[str]) -> None:
+    code = _gate(
+        "--baseline",
+        str(FIXTURES / "baseline.json"),
+        "--candidate",
+        str(FIXTURES / "candidate-incomparable.json"),
+    )
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "refused" in captured.err and "differ in dataset_revision" in captured.err
+    assert "PASS" not in captured.out and "FAIL" not in captured.out
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--candidate", "missing.json"),
+        ("--candidate", "candidate-pass.json", "--tolerance", "-0.1"),
+        ("--candidate", "candidate-pass.json", "--tolerance", "1"),
+        ("--candidate", "candidate-pass.json", "--tolerance", "lots"),
+        ("--candidate", "baseline.json"),
+    ],
+)
+def test_cli_refuses_bad_input(args: tuple[str, ...], capsys: pytest.CaptureFixture[str]) -> None:
+    flag, name, *rest = args
+    code = _gate("--baseline", str(FIXTURES / "baseline.json"), flag, str(FIXTURES / name), *rest)
+    assert code == 2
+    assert "eval gate: refused" in capsys.readouterr().err
+
+
+def test_rules_baseline_on_synthetic_text_matches_the_committed_baseline(tmp_path: Path) -> None:
+    """The CI rules step: a fresh run of the rules on the synthetic texts does not regress."""
+    out = tmp_path / "rules"
+    code = main(
+        [
+            "run",
+            "--config",
+            str(FIXTURES / "rules-synthetic.json"),
+            "--samples",
+            "intake_evals.synthetic:samples",
+            "--extractor",
+            "intake_evals.synthetic:rules_extractor",
+            "--out-dir",
+            str(out),
+        ]
+    )
+    assert code == 0
+    (fresh,) = out.glob("eval-*.json")
+    record = json.loads(fresh.read_text(encoding="utf-8"))
+    assert record["configuration"]["dataset"] == "synthetic"
+    assert record["attribution"].startswith("Synthetic test fixture")
+    assert (
+        _gate(
+            "--baseline", str(FIXTURES / "rules-synthetic-baseline.json"), "--candidate", str(fresh)
+        )
+        == 0
+    )
+
+
+def test_fixtures_never_go_in_docs_runs() -> None:
+    with pytest.raises(ValueError, match="test fixture"):
+        write_record(rules_synthetic_record("fixture-x"), RUNS_DIR)
+    assert not list(RUNS_DIR.glob("fixture-*"))
+
+
+# --- the rule ------------------------------------------------------------------------------
+
+
+F = Fraction
+
+
+def test_a_drop_equal_to_the_allowance_passes_and_one_more_error_fails() -> None:
+    base = (F(9, 9), F(8, 9), F(9, 9))  # mean 26/27, spread 3/27
+    equal = Comparison("m", base, (F(8, 9), F(8, 9), F(7, 9)), F(0))  # drop 3/27
+    assert equal.drop == equal.allowed == F(3, 27) and not equal.regression
+    beyond = Comparison("m", base, (F(8, 9), F(7, 9), F(7, 9)), F(0))  # drop 4/27
+    assert beyond.regression and beyond.line().endswith(": REGRESSION")
+    improved = Comparison("m", base, (F(1), F(1), F(1)), F(0))
+    assert improved.drop < 0 and not improved.regression
+
+
+def test_tolerance_widens_the_allowance() -> None:
+    base = (F(9, 9), F(8, 9), F(9, 9))
+    cand = (F(8, 9), F(7, 9), F(7, 9))  # one twenty-seventh beyond the spread
+    assert Comparison("m", base, cand, F(1, 28)).regression
+    assert not Comparison("m", base, cand, F(1, 27)).regression
+    assert not Comparison("m", base, cand, parse_tolerance("0.04")).regression
+    assert parse_tolerance("1/100") == F(1, 100)
+
+
+def test_a_drop_beyond_the_spread_fails_on_records() -> None:
+    base = scripted_record("b", BASELINE)  # one wrong tax in repeat 2
+    result = compare(base, scripted_record("c", _errors((1, 2, 2))))
+    assert not result.passed
+    assert "regression in field_accuracy, total" in result.lines[-1]
+
+
+def test_one_field_regressing_fails_even_when_the_micro_accuracy_holds() -> None:
+    base = scripted_record("b", BASELINE)
+    cash = scripted_record("c", {r: {"fx-0002": {"cash": "0"}} for r in (1, 2, 3)})
+    result = compare(base, cash)
+    assert not result.passed
+    assert any(
+        line.startswith("field_accuracy: ") and line.endswith(": ok") for line in result.lines
+    )
+    assert result.lines[-1] == "eval gate: FAIL (regression in cash) (labels unaudited)"
+
+
+def test_a_field_without_scored_pairs_is_reported_not_compared() -> None:
+    result = compare(scripted_record("b", BASELINE), scripted_record("c", {}))
+    assert result.passed
+    assert any(line.startswith("discount: not compared") for line in result.lines)
+
+
+def test_stored_results_that_differ_from_the_rescore_fail() -> None:
+    base = scripted_record("b", BASELINE)
+    edited = scripted_record("c", {})
+    edited["results"]["summary"]["field_accuracy"]["mean"]["value"] = 1.0
+    edited["results"]["per_repeat"][0]["field_accuracy"]["num"] = 0  # a stored number edited
+    result = compare(base, edited)
+    assert not result.passed
+    assert "stored results differ for c" in result.lines[-1]
+
+
+def test_labels_audited_only_when_both_records_say_so() -> None:
+    base = scripted_record("b", BASELINE, labels_audited=True)
+    cand = scripted_record("c", {}, labels_audited=True)
+    assert compare(base, cand).lines[-1] == "eval gate: PASS (labels audited)"
+    cand["configuration"]["labels_audited"] = None
+    assert compare(base, cand).lines[-1] == "eval gate: PASS (labels unaudited)"
+
+
+def _change(path: tuple[str, ...], value: object) -> Any:
+    def apply(rec: dict[str, Any]) -> None:
+        holder = rec
+        for key in path[:-1]:
+            holder = holder[key]
+        holder[path[-1]] = value
+
+    return apply
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_change(("configuration", "split"), "test"), "differ in split"),
+        (_change(("configuration", "overlay_sha256"), "b" * 64), "differ in overlay_sha256"),
+        (_change(("configuration", "overlay_version"), None), "does not state overlay_version"),
+        (_change(("metric_version",), "metric-v0"), "differ in metric_version"),
+        (_change(("schema", "sha256"), "c" * 64), "differ in schema sha256"),
+        (_change(("run_id",), "b"), "same run"),
+    ],
+)
+def test_incomparable_or_identical_runs_are_refused(change: Any, message: str) -> None:
+    base = scripted_record("b", BASELINE)
+    cand = scripted_record("c", {})
+    change(cand)
+    with pytest.raises(GateRefused, match=re.escape(message)):
+        compare(base, cand)
+
+
+def test_changed_truth_is_refused() -> None:
+    base = scripted_record("b", BASELINE)
+    cand = copy.deepcopy(scripted_record("c", {}))
+    cand["samples"][0]["truth"]["total"] = "12.000"
+    with pytest.raises(GateRefused, match="differ in truth labels"):
+        compare(base, cand)
+
+
+def test_fewer_than_three_repeats_is_refused() -> None:
+    one = RunConfig(**{**asdict(CONFIG), "repeats": 1})
+    a = run_eval(one, SAMPLES, scripted({}), now=NOW, git=lambda: ("x", False), clock=ticking())
+    b = {**copy.deepcopy(a), "run_id": "other"}
+    with pytest.raises(GateRefused, match="at least 3"):
+        compare(a, b)
+
+
+# --- gate-ci over a runs folder --------------------------------------------------------------
+
+
+def _real(run_id: str, schedule: Schedule, hours: int = 0, **config: Any) -> dict[str, Any]:
+    """A stand-in for a recorded run: not a fixture by its fields, so only ever in tmp_path."""
+    record = scripted_record(
+        run_id,
+        schedule,
+        purpose="selection only (dev)",
+        dataset="cord-v2",
+        dataset_revision=REVISION,
+        **config,
+    )
+    record["date"] = (NOW + timedelta(hours=hours)).isoformat()
+    return record
+
+
+def _write(runs: Path, *records: Mapping[str, Any]) -> None:
+    runs.mkdir(exist_ok=True)
+    for r in records:
+        (runs / f"{r['run_id']}.json").write_text(json.dumps(r), encoding="utf-8", newline="\n")
+
+
+def _config(tmp_path: Path, *baselines: str, tolerance: str = "0") -> Path:
+    path = tmp_path / "gate.json"
+    path.write_text(json.dumps({"tolerance": tolerance, "baselines": list(baselines)}), "utf-8")
+    return path
+
+
+def _no_dataset() -> None:
+    return None
+
+
+def test_ci_skip_is_printed_not_silent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    assert run_ci(_config(tmp_path), runs, dataset_root=_no_dataset) == 0
+    out = capsys.readouterr().out
+    assert SKIP_NO_BASELINE in out
+    assert "::notice title=eval gate::" + SKIP_NO_BASELINE in out
+
+
+def test_the_repository_passes_its_own_gate(capsys: pytest.CaptureFixture[str]) -> None:
+    """The committed gate config and docs/runs/ pass; with no baseline pinned, the skip line."""
+    assert main(["gate-ci"]) == 0
+    if not GateConfig.load(GATE_CONFIG).baselines:
+        assert SKIP_NO_BASELINE in capsys.readouterr().out
+
+
+def test_ci_gates_the_newest_later_run_of_each_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = tmp_path / "runs"
+    base = _real("eval-base", BASELINE)
+    older_bad = _real("eval-old", _errors((3, 3, 3)), hours=-1)
+    newer_ok = _real("eval-new", {}, hours=2)
+    _write(runs, base, older_bad, newer_ok)
+    assert run_ci(_config(tmp_path, "eval-base"), runs, dataset_root=_no_dataset) == 0
+    out = capsys.readouterr().out
+    assert "candidate: eval-new" in out and "eval gate: PASS" in out
+    assert "re-scored 3 eval record(s)" in out
+    _write(runs, _real("eval-newest", _errors((3, 3, 3)), hours=3))
+    assert run_ci(_config(tmp_path, "eval-base"), runs, dataset_root=_no_dataset) == 1
+    assert "candidate: eval-newest" in capsys.readouterr().out
+
+
+def test_ci_baseline_without_a_later_run_is_rescored_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = tmp_path / "runs"
+    _write(runs, _real("eval-base", BASELINE), _real("eval-other", {}, hours=1, name="other"))
+    assert run_ci(_config(tmp_path, "eval-base"), runs, dataset_root=_no_dataset) == 0
+    assert "no later run of this configuration; re-scored only" in capsys.readouterr().out
+
+
+def test_ci_fails_when_any_record_no_longer_rescores(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    edited = _real("eval-edited", {})
+    edited["results"]["summary"]["failed_calls"] = 7
+    _write(runs, edited)
+    assert run_ci(_config(tmp_path), runs, dataset_root=_no_dataset) == 1
+
+
+@pytest.mark.parametrize(
+    ("setup", "message"),
+    [
+        ("missing-baseline", "baseline(s) not in"),
+        ("fixture-in-runs", "test fixtures in"),
+        ("bad-config", "not a gate config"),
+        ("incomparable", "differ in overlay_sha256"),
+    ],
+)
+def test_ci_refusals_exit_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], setup: str, message: str
+) -> None:
+    runs = tmp_path / "runs"
+    base = _real("eval-base", BASELINE)
+    config = _config(tmp_path, "eval-base")
+    if setup == "missing-baseline":
+        _write(runs, _real("eval-new", {}, hours=1))
+    elif setup == "fixture-in-runs":
+        _write(runs, base, scripted_record("eval-fixture", {}))
+    elif setup == "bad-config":
+        _write(runs, base)
+        config.write_text('{"baselines": "eval-base"}', encoding="utf-8")
+    else:
+        _write(runs, base, _real("eval-new", {}, hours=1, overlay_sha256="b" * 64))
+    assert run_ci(config, runs, dataset_root=_no_dataset) == 2
+    assert message in capsys.readouterr().out
+
+
+def test_ci_require_dataset_skips_with_a_printed_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = tmp_path / "runs"
+    _write(runs, _real("eval-base", BASELINE), _real("eval-new", _errors((3, 3, 3)), hours=1))
+    config = _config(tmp_path, "eval-base")
+    assert run_ci(config, runs, require_dataset=True, dataset_root=_no_dataset) == 0
+    assert SKIP_NO_DATASET in capsys.readouterr().out
+    # Without --require-dataset the same records are gated on their stored truth, and fail.
+    assert run_ci(config, runs, dataset_root=_no_dataset) == 1
+
+
+def test_ci_checks_stored_truth_against_the_snapshot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = json.loads(CORD_FIXTURE.read_text(encoding="utf-8"))["rows"]
+    snapshot = tmp_path / "raw"
+    write_split(((PNG, json.dumps(r)) for r in rows), "dev", split_dir("dev", snapshot))
+    cord = load_split("dev", root=snapshot)
+    config = RunConfig(
+        **{
+            **asdict(CONFIG),
+            "purpose": "selection only (dev)",
+            "dataset": "cord-v2",
+            "dataset_revision": cord.revision,
+            "overlay_version": cord.overlay_version,
+            "overlay_sha256": cord.overlay_sha256,
+        }
+    )
+
+    def record(run_id: str, hours: int) -> dict[str, Any]:
+        r = run_eval(
+            config, cord.samples, scripted({}), now=NOW + timedelta(hours=hours), clock=ticking()
+        )
+        r["run_id"] = run_id
+        return r
+
+    runs = tmp_path / "runs"
+    base, cand = record("eval-base", 0), record("eval-new", 1)
+    _write(runs, base, cand)
+    gate_config = _config(tmp_path, "eval-base")
+    root = snapshot / REVISION
+    assert run_ci(gate_config, runs, dataset_root=lambda: root) == 0
+    assert "eval-new: stored truth equals the snapshot's" in capsys.readouterr().out
+    for r in (base, cand):  # both edited alike, so they still agree with each other
+        r["samples"][0]["truth"]["total"] = "1"
+        r["results"] = run_eval_results(r)
+    _write(runs, base, cand)
+    assert run_ci(gate_config, runs, dataset_root=lambda: root) == 1
+    assert "stored truth differs from the snapshot" in capsys.readouterr().out
+
+
+def run_eval_results(record: Mapping[str, Any]) -> dict[str, Any]:
+    results, _ = rescore(record)
+    return results

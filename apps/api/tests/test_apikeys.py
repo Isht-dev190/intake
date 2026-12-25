@@ -21,7 +21,7 @@ from intake_api.apikeys import (
 )
 from intake_api.dbadmin import libpq_dsn
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID
-from tests.conftest import TENANT_A, ClientFor, Db, api_settings
+from tests.conftest import TENANT_A, ClientFor, Db, SecretUrl, api_settings
 
 # Clients that can only authenticate with a key: no dev tenant, and not a loopback address.
 REMOTE = ("192.168.1.20", 40000)
@@ -29,7 +29,7 @@ REMOTE = ("192.168.1.20", 40000)
 
 @pytest.fixture
 def migrator(db: Db) -> str:
-    return libpq_dsn(db.url("migrator"))
+    return SecretUrl(libpq_dsn(db.url("migrator")))  # its repr hides the password
 
 
 def _document(admin_sql: psycopg.Connection, tenant_id: UUID) -> str:

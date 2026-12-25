@@ -32,6 +32,7 @@ from sqlalchemy.sql import func
 
 from intake_api.dbadmin import AdminSettings, libpq_dsn
 from intake_api.schema import api_keys
+from intake_api.sessions import COOKIE, TOKEN_PREFIX, authenticate_session
 from intake_api.settings import Settings, is_loopback
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, tenant_session
 
@@ -148,16 +149,28 @@ def _unauthenticated() -> HTTPException:
 
 
 async def authenticate(request: Request) -> UUID:
-    """The caller's tenant. A sent `Authorization` header decides, always: a bad key is a 401
-    and never falls back. With no header, the loopback dev tenant, when it is configured."""
+    """The caller's tenant, from the first credential sent, in this order (ADR 0021):
+    1. an `Authorization` header: a bearer API key, or a bearer web session token (`ises_`,
+       what the Next.js server forwards). It decides, always: a bad one is a 401 and never falls
+       back to the cookie or the dev tenant;
+    2. the web session cookie (with the Origin check for requests that change state); a bad one
+       is a 401 and never falls back to the dev tenant;
+    3. with neither, the loopback dev tenant, when it is configured."""
     header = request.headers.get("authorization")
     if header is None:
+        cookie = request.cookies.get(COOKIE)
+        if cookie is not None:
+            web = await authenticate_session(request, cookie, from_cookie=True)
+            return web.tenant_id
         return dev_tenant(request)
     scheme, _, token = header.strip().partition(" ")
     if scheme.lower() != "bearer":
         log.info("api key refused: not a bearer credential")
         raise _invalid_key()
     key = token.strip()
+    if key.startswith(TOKEN_PREFIX):
+        web = await authenticate_session(request, key, from_cookie=False)
+        return web.tenant_id
     try:
         tenant_id = await verify_key(request.app.state.sessions, key)
     except InvalidKeyError as exc:

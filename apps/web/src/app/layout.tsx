@@ -51,6 +51,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             </Link>
             <Link href="/documents">Documents</Link>
             <Link href="/review">Review</Link>
+            <Link href="/runs">Runs</Link>
             <Link href="/design">Design</Link>
             <span className="ml-auto flex items-baseline gap-2">
               <CommandPalette />

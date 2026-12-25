@@ -1,0 +1,110 @@
+# The CI eval gate (3.4)
+
+Status: built 2026-12-25; the rule is proposed in [ADR 0020](../adr/0020-ci-eval-gate.md). No number in this file is
+a result.
+
+The gate re-scores recorded run records offline and fails a change whose recorded accuracy is worse than its
+baseline's. It makes no model call and holds no secret (PROJECT.md 3.4). The code is
+`evals/src/intake_evals/gate.py`.
+
+## Commands (from `apps/api`)
+```sh
+uv run --no-sync python -m intake_evals gate --baseline B.json --candidate C.json [--tolerance 0]
+uv run --no-sync python -m intake_evals gate-ci [--config ../../evals/configs/gate.json] [--require-dataset]
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | `eval gate: PASS`, or a printed skip (`gate-ci` only) |
+| 1 | `eval gate: FAIL`: a regression, or a record whose stored results differ from the re-scored ones, or (`gate-ci`, snapshot present) stored truth that differs from the dataset |
+| 2 | `eval gate: refused`: no decision. The records are not comparable, are the same run, have fewer than 3 repeats, score no field, or a file or the config is unreadable |
+
+Every gate output ends with `labels audited` only when both records' overlays are audited, else `labels unaudited`
+(CLAUDE.md §4).
+
+## The rule
+Both records are re-scored from their stored truth and predictions (`harness.compute_results`); the stored summary is
+never trusted. For each gated metric, with per-repeat values:
+
+- `drop = mean(baseline) − mean(candidate)`
+- `allowed = max(spread(baseline), spread(candidate)) + tolerance`, where spread is best repeat − worst repeat
+- **regression if `drop > allowed`**, strictly. A drop equal to the allowance passes.
+
+With tolerance 0 this is ADR 0014's "the baseline beats the candidate". Arithmetic is exact (fractions).
+
+Gated metrics:
+- the micro-averaged scalar field accuracy (the winner metric, `metric-v1`);
+- each scalar field's own accuracy (`subtotal`, `tax`, `service_charge`, `discount`, `total`, `cash`, `change`):
+  correct / scored for that field in that repeat. A field with no scored pair in some repeat of either record (no
+  truth and no prediction for it anywhere) is printed as "not compared". Spurious values still count against the
+  micro accuracy, which is always compared.
+
+Printed but not gated (ADR 0014: they do not decide): the fully-correct rate, item precision and recall, failed calls.
+
+The tolerance is `"0"` in `evals/configs/gate.json` and the CLI default. It is exact (`"0.01"` or `"1/100"`), at least
+0 and below 1. Raising it is a decision recorded in that file's history.
+
+## Comparability (exit 2 otherwise)
+`harness.check_same_sample`, shared with the winner rule: both records state their split, dataset revision, overlay
+version and sha256 (and, on dev, the sample seed), and agree on those, on the metric, normalisation and schema
+versions, and on the sample ids and their truth. Unlike the winner rule, any split is accepted (both must match) and
+the two records may come from different models or modes. The gate also needs at least 3 repeats in each record.
+
+## What CI runs (job `eval-gate`, behind the `backend` path filter, which includes `docs/runs`)
+1. **Mechanics on fixture records**: `gate` on the committed fixtures in `evals/tests/fixtures/gate/` must exit 0
+   (`candidate-pass.json`), 1 (`candidate-drop.json`) and 2 (`candidate-incomparable.json`).
+2. **Rules baseline on synthetic text**: `run` with `rules-synthetic.json` (`intake_evals.synthetic`) runs the real
+   rules (`intake_api.baseline.extract_receipt`, the `extract_mode=rules` code) on hand-written receipt texts, then
+   `gate` compares the fresh record with `rules-synthetic-baseline.json`. A rules change that scores worse on those
+   texts fails here. It costs seconds: no parse, no stack, no model.
+3. **The real gate**, `gate-ci`, over `docs/runs/`:
+   - refuses (exit 2) if any `eval-*` record there is a test fixture;
+   - re-scores **every** `eval-*` record and fails if any differs from its stored results;
+   - if `evals/configs/gate.json` pins no baseline, prints **`eval gate: skipped: no recorded baseline`** and a
+     workflow notice. This is what CI prints today: no eval run is recorded yet (the CORD download is not approved);
+   - otherwise, for each pinned baseline, gates the newest later record with the same configuration name and split.
+     A baseline with no later run is re-scored only, and says so.
+
+### The dataset
+CI has no CORD snapshot (it is gitignored and never downloaded in CI). The records are self-contained: they store
+the truth for every sample they scored, so `gate-ci` gates on that stored truth by default and prints that the truth
+was not checked against the dataset. Where the snapshot is present (`$INTAKE_EVALS_CORD_DIR`, a local machine),
+`gate-ci` also checks each gated record's stored truth against the snapshot and the current overlay, when the record
+names that revision and overlay sha256, and fails on a difference. `--require-dataset` turns a missing snapshot into a
+printed skip (`eval gate: skipped: dataset not available`) instead; CI does not pass it, so the real gate is not
+skipped once a baseline is pinned.
+
+### The rules baseline on real CORD text
+Not run in CI: it needs the snapshot and the parse stack (Docling text of each image through our parse stage,
+`docs/evals/running.md`), which CI does not have. Locally, a fresh rules run is gated like any candidate:
+```sh
+uv run --no-sync python -m intake_evals run --config ../../evals/configs/eval0-dev-rules.json \
+  --samples intake_evals.adapters:dev_sample --extractor intake_evals.adapters:rules_extractor
+uv run --no-sync python -m intake_evals gate --baseline ../../docs/runs/<baseline>.json \
+  --candidate ../../docs/runs/<new>.json
+```
+
+## Pinning and moving a baseline
+- Pin: add the run id of a recorded `eval-*` run (in the PROJECT.md registry) to `baselines` in
+  `evals/configs/gate.json`. One baseline per configuration name and split.
+- A PR that changes extraction records a new run of the configuration it affects; the gate compares it with the
+  baseline.
+- Accepting a regression: keep the worse run recorded (negative results stay, CLAUDE.md §4), and move the baseline to
+  it in the same PR, with the reason in the PR and the registry. The move is visible in the file's history.
+- A new overlay version or metric version makes old baselines incomparable (exit 2): record a new baseline.
+
+## Limits
+- The gate only sees recorded runs. A change to a model mode (a prompt, say) that comes without a new recorded run is
+  not gated: CI cannot call a model. The rules baseline is the exception, on synthetic text only.
+- With 3 repeats and a 30-document sample the spread is a coarse noise estimate; ADR 0020 says when to revisit.
+
+## Fixtures
+Everything in `evals/tests/fixtures/gate/` is synthetic (`dataset` "synthetic", purpose "test fixture (not a
+result)"): hand-written truth, scripted predictions, a fixed date and clock. `write_record` refuses to write such a
+record into `docs/runs/`, and `gate-ci` refuses to run if one is there. Regenerate them after a schema, metric or
+rules change makes them stale (step 1 or 2 then fails or refuses):
+```sh
+uv run --no-sync python ../../evals/tests/gate_fixtures.py
+```
+Regenerating `rules-synthetic-baseline.json` accepts the current rules' score on the synthetic texts as the new
+fixture baseline; do it only when the change is intended.

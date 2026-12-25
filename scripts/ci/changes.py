@@ -18,9 +18,13 @@ FILTERS: dict[str, list[str]] = {
         "scripts/fetch_cord.py",
         "scripts/parse_soak.py",
         "scripts/fault_drill.py",
+        # Read by apps/api/tests/test_n8n_example.py.
+        "examples/n8n",
         "ruff.toml",
         "compose.yaml",
         ".github/workflows/ci.yml",
+        # Recorded runs: the eval-gate job (which follows this output) re-scores and gates them.
+        "docs/runs",
     ],
     "frontend": ["apps/web", ".github/workflows/ci.yml"],
     "parser": ["apps/parser", ".dockerignore", ".github/workflows/ci.yml"],

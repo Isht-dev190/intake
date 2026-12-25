@@ -21,6 +21,11 @@ image-first and hybrid modes) to a validated receipt, through the provider route
   amendment 2026-12-24). A call whose estimate alone is above a cap can never run: that one
   goes dead (`SpendEstimateOverCap`). The stage runner ends any wait after
   `queue.MAX_DEFERRED_WAIT`.
+- Containment (ADR 0015 §2.3; `intake_api.containment`): with `pauses` set (the worker sets
+  it), each stage attempt is admitted by the provider pause before it reads its inputs, and
+  every call's outcome is reported back; a paused provider defers the document
+  (`ProviderPaused`). The bulkhead caps calls in flight per provider (`ProviderBusy` defers).
+  Neither applies to the rules mode.
 """
 
 import asyncio
@@ -44,6 +49,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import baseline
 from intake_api.blobstore import ARTEFACTS, BlobStore, sha256_hex
+from intake_api.containment import QUOTA_WAIT_DEFAULT_S as QUOTA_WAIT_DEFAULT_S
+from intake_api.containment import QUOTA_WAIT_MAX_S as QUOTA_WAIT_MAX_S
+from intake_api.containment import QUOTA_WAIT_MIN_S as QUOTA_WAIT_MIN_S
+from intake_api.containment import (
+    ProviderBulkhead,
+    ProviderPauses,
+    Ticket,
+    quota_wait_s,
+)
 from intake_api.providers import (
     MAX_REPAIR_ERROR_CHARS,
     MAX_REPAIR_QUOTE_CHARS,
@@ -77,11 +91,9 @@ SpentToday = Callable[[], Awaitable[Decimal]]
 MAX_TEXT_CHARS: Final = 30_000
 MAX_PAGE_IMAGES: Final = 4
 
-# How long a quota or rate limit (HTTP 429) defers a document: the provider's Retry-After, kept
-# within these bounds, or the default when it sends none. First values, not measured.
-QUOTA_WAIT_MIN_S: Final = 30.0
-QUOTA_WAIT_MAX_S: Final = 24 * 3600.0
-QUOTA_WAIT_DEFAULT_S: Final = 15 * 60.0
+# How long a quota or rate limit (HTTP 429) defers a document: `containment.quota_wait_s`, the
+# provider's Retry-After kept within QUOTA_WAIT_MIN_S..QUOTA_WAIT_MAX_S, or QUOTA_WAIT_DEFAULT_S
+# when it sends none (first values, not measured; re-exported above for callers and tests).
 # A spend-capped document resumes at a random time this long after UTC midnight at most, so the
 # waiting documents don't all call the provider at 00:00:00 (review L7). A first value.
 MIDNIGHT_JITTER_MAX_S: Final = 15 * 60.0
@@ -181,6 +193,9 @@ class ExtractStage:
     preferred_provider: str | None = None
     pipeline_version: str = "dev"
     rng: random.Random = field(default_factory=random.Random, compare=False, repr=False)
+    # The provider pause (shared state in Postgres); None turns it off (tests that don't test it).
+    pauses: ProviderPauses | None = None
+    bulkhead: ProviderBulkhead = field(default_factory=ProviderBulkhead, compare=False, repr=False)
 
     async def __call__(self, job: StageJob) -> StageResult:
         try:
@@ -199,27 +214,41 @@ class ExtractStage:
         provider = self.router.choose(
             is_public_sample=doc.is_public_sample, preferred=self.preferred_provider
         )
-        inputs = await self._inputs(job)
-        prompt = build_prompt(mode, inputs.text)
-        request = ModelRequest(
-            prompt=prompt,
-            schema=receipt_json_schema(),
-            images=inputs.images,
-            thinking=self.thinking,
-        )
-        receipt, bad_output, problem = await self._call(job, provider, request, inputs, repair=0)
-        if receipt is not None:
-            return StageResult("extracted", [])
-        retry = ModelRequest(
-            prompt=repair_prompt(request.prompt, bad_output, problem),
-            schema=request.schema,
-            images=request.images,
-            thinking=request.thinking,
-        )
-        receipt, _, _ = await self._call(job, provider, retry, inputs, repair=1)
-        if receipt is not None:
-            return StageResult("extracted", [])
-        raise PermanentError("model output failed the schema twice")
+        # Before the inputs are read: a paused provider defers the document at no cost.
+        ticket = await self.pauses.admit(provider.config.name) if self.pauses is not None else None
+        try:
+            inputs = await self._inputs(job)
+            prompt = build_prompt(mode, inputs.text)
+            request = ModelRequest(
+                prompt=prompt,
+                schema=receipt_json_schema(),
+                images=inputs.images,
+                thinking=self.thinking,
+            )
+            # One slot for the first call and its repair: a repair never queues behind others.
+            async with self.bulkhead.slot(provider.config):
+                receipt, bad_output, problem = await self._call(
+                    job, provider, request, inputs, repair=0, ticket=ticket
+                )
+                if receipt is not None:
+                    return StageResult("extracted", [])
+                retry = ModelRequest(
+                    prompt=repair_prompt(request.prompt, bad_output, problem),
+                    schema=request.schema,
+                    images=request.images,
+                    thinking=request.thinking,
+                )
+                receipt, _, _ = await self._call(
+                    job, provider, retry, inputs, repair=1, ticket=ticket
+                )
+            if receipt is not None:
+                return StageResult("extracted", [])
+            raise PermanentError("model output failed the schema twice")
+        finally:
+            if ticket is not None and ticket.probe is not None:
+                # A probe that ended with no outcome (cancelled, a spend cap, the bulkhead, a
+                # bug): the next caller probes. Shielded, and never replaces the real error.
+                await self._contain(ticket, lambda p: p.release(ticket))
 
     async def _rules(self, job: StageJob) -> StageResult:
         """The rules baseline: no router, no spend guard, no provider. Recorded like a call."""
@@ -262,10 +291,12 @@ class ExtractStage:
         inputs: _Inputs,
         *,
         repair: int,
+        ticket: Ticket | None = None,
     ) -> tuple[Receipt | None, str, str]:
         """One model call, recorded. Returns the receipt, or None with the raw output and a
         summary of what was wrong. Provider errors are recorded and re-raised (the queue
-        classifies them)."""
+        classifies them). The outcome is reported to the provider pause: a transient error as a
+        failure, any answer (a refusal too) as health."""
         cfg = provider.config
         await self.spend.check(_estimate_usd(cfg, request))
         record: dict[str, Any] = {
@@ -294,7 +325,14 @@ class ExtractStage:
             await self._record(
                 job, record | {"outcome": outcome, "error_class": type(exc).__name__}
             )
+            if ticket is not None and isinstance(exc, ProviderUnavailableError):
+                unavailable = exc
+                await self._contain(ticket, lambda p: p.failed(ticket, unavailable))
+            elif ticket is not None and isinstance(exc, ProviderRefusedError):
+                await self._contain(ticket, lambda p: p.answered(ticket))
             raise
+        if ticket is not None:
+            await self._contain(ticket, lambda p: p.answered(ticket))
         await self.spend.record(completion.cost_usd)
         record |= _provenance(completion)
         receipt, problem = _validate(completion)
@@ -311,6 +349,24 @@ class ExtractStage:
             return None, completion.text, problem
         await self._record(job, record | {"outcome": "valid", "output": receipt.model_dump()})
         return receipt, "", ""
+
+    async def _contain(
+        self, ticket: Ticket, report: Callable[[ProviderPauses], Awaitable[None]]
+    ) -> None:
+        """Pause bookkeeping, best effort: shielded from a cancel, and a failure is logged,
+        never raised, so it can't change the document's outcome or hide the call's error."""
+        if self.pauses is None:
+            return
+        try:
+            await asyncio.shield(report(self.pauses))
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            log.warning(
+                "provider pause bookkeeping failed (%s)",
+                type(error).__name__,
+                extra={"provider": ticket.provider},
+            )
 
     async def _inputs(self, job: StageJob) -> _Inputs:
         doc = job.document
@@ -439,8 +495,7 @@ def deferral_for(exc: Exception, now: datetime, rng: random.Random) -> Deferred 
         until = next_utc_midnight(now) + timedelta(seconds=jitter)
         return Deferred(until, type(exc).__name__)
     if isinstance(exc, ProviderUnavailableError) and exc.status == 429:
-        wait = QUOTA_WAIT_DEFAULT_S if exc.retry_after_s is None else exc.retry_after_s
-        wait = min(max(wait, QUOTA_WAIT_MIN_S), QUOTA_WAIT_MAX_S)
+        wait = quota_wait_s(exc.retry_after_s)
         return Deferred(now + timedelta(seconds=wait), type(exc).__name__)
     return None
 

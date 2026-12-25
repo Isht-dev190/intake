@@ -3,12 +3,14 @@
 /**
  * Server Actions for the review screen. Each is a public POST endpoint, so every argument is
  * checked here before it reaches the API (which checks it again); the API URL stays server-side.
- * There is no authentication until user accounts exist (S5): the reviewer name is self-reported,
- * as the API documents.
+ * Signed in, the session is forwarded and the API records the account (`user:<id>`): any name
+ * the browser sends is ignored and none is passed on. Without a session (the loopback dev
+ * tenant only), the reviewer name is self-reported, as the API documents.
  */
 
 import { cookies } from "next/headers";
 
+import { sessionToken } from "@/lib/auth";
 import { ITEM_FIELDS, type LineItem } from "@/lib/receipt";
 import {
   approveTask,
@@ -36,6 +38,15 @@ function refused<T>(path: string | null, message: string): ReviewOutcome<T> {
 }
 
 const REVIEWER_RULE = "Use 1–64 letters, digits, or . _ @ -";
+
+/**
+ * The name to send: none when signed in (the API takes the account), else the self-reported
+ * name, which must have the API's shape (`null`: refuse).
+ */
+async function reviewerToSend(reviewer: unknown): Promise<{ name: string | undefined } | null> {
+  if ((await sessionToken()) !== null) return { name: undefined };
+  return isReviewerName(reviewer) ? { name: reviewer } : null;
+}
 
 function badTask(taskId: unknown, generation: unknown): boolean {
   return typeof taskId !== "string" || !UUID.test(taskId) || !Number.isSafeInteger(generation);
@@ -78,17 +89,18 @@ function isEdits(value: unknown): value is FieldEdit[] {
 export async function nextTaskAction(
   reviewer: unknown,
 ): Promise<ReviewOutcome<{ task: TaskDetail | null }>> {
-  if (!isReviewerName(reviewer)) return refused("reviewer", REVIEWER_RULE);
+  const who = await reviewerToSend(reviewer);
+  if (who === null) return refused("reviewer", REVIEWER_RULE);
   const store = await cookies();
-  if (store.get(REVIEWER_COOKIE)?.value !== reviewer) {
-    store.set(REVIEWER_COOKIE, reviewer, {
+  if (who.name !== undefined && store.get(REVIEWER_COOKIE)?.value !== who.name) {
+    store.set(REVIEWER_COOKIE, who.name, {
       httpOnly: true,
       sameSite: "lax",
       path: "/review",
       maxAge: YEAR_SECONDS,
     });
   }
-  return claimNext(reviewer);
+  return claimNext(who.name);
 }
 
 /** Read the task again (after a timeout, to see whether the last change landed). */
@@ -104,9 +116,10 @@ export async function saveEditsAction(
   edits: unknown,
 ): Promise<ReviewOutcome<TaskDetail>> {
   if (badTask(taskId, generation)) return refused(null, "Not a task ID and generation");
-  if (!isReviewerName(reviewer)) return refused("reviewer", REVIEWER_RULE);
+  const who = await reviewerToSend(reviewer);
+  if (who === null) return refused("reviewer", REVIEWER_RULE);
   if (!isEdits(edits)) return refused(null, `Send 1–${MAX_EDITS} field changes`);
-  return editTask(taskId as string, generation as number, reviewer, edits);
+  return editTask(taskId as string, generation as number, who.name, edits);
 }
 
 export async function approveAction(
@@ -115,8 +128,9 @@ export async function approveAction(
   reviewer: unknown,
 ): Promise<ReviewOutcome<TaskDetail>> {
   if (badTask(taskId, generation)) return refused(null, "Not a task ID and generation");
-  if (!isReviewerName(reviewer)) return refused("reviewer", REVIEWER_RULE);
-  return approveTask(taskId as string, generation as number, reviewer);
+  const who = await reviewerToSend(reviewer);
+  if (who === null) return refused("reviewer", REVIEWER_RULE);
+  return approveTask(taskId as string, generation as number, who.name);
 }
 
 export async function rejectAction(
@@ -126,11 +140,12 @@ export async function rejectAction(
   reason: unknown,
 ): Promise<ReviewOutcome<TaskDetail>> {
   if (badTask(taskId, generation)) return refused(null, "Not a task ID and generation");
-  if (!isReviewerName(reviewer)) return refused("reviewer", REVIEWER_RULE);
+  const who = await reviewerToSend(reviewer);
+  if (who === null) return refused("reviewer", REVIEWER_RULE);
   const text = typeof reason === "string" ? reason.trim() : "";
   if (text === "") return refused("reason", "Give a reason for the rejection");
   if (text.length > MAX_REASON) {
     return refused("reason", `Keep the reason to ${MAX_REASON} characters or fewer`);
   }
-  return rejectTask(taskId as string, generation as number, reviewer, text);
+  return rejectTask(taskId as string, generation as number, who.name, text);
 }

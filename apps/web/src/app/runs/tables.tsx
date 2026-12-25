@@ -1,0 +1,160 @@
+import Link from "next/link";
+
+import { StatusMark } from "@/components/status-mark";
+import { Timestamp } from "@/components/timestamp";
+import {
+  MODEL_OUTCOME_MARK,
+  STAGE_OUTCOME_MARK,
+  formatCount,
+  formatMs,
+  formatUsd,
+  outcomeMark,
+  shortHash,
+  type ModelCall,
+  type StageRun,
+} from "@/lib/runs";
+
+const th = "px-3 py-1.5 font-medium";
+const td = "px-3 py-1.5";
+
+/** Stage runs, newest first. Filenames are untrusted document data, rendered as text. */
+export function StageRunsTable({ runs, caption }: { runs: StageRun[]; caption: string }) {
+  return (
+    <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+      <table className="w-full border-collapse text-left">
+        <caption className="sr-only">{caption}</caption>
+        <thead className="text-muted">
+          <tr className="border-b border-border">
+            <th scope="col" className={th}>Started</th>
+            <th scope="col" className={th}>Stage</th>
+            <th scope="col" className={th}>Outcome</th>
+            <th scope="col" className={`${th} text-right`}>Attempt</th>
+            <th scope="col" className={`${th} text-right`}>Duration</th>
+            <th scope="col" className={th}>Document</th>
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((run) => (
+            <tr key={run.id} className="border-b border-border align-top last:border-b-0">
+              <th scope="row" className={`${td} whitespace-nowrap font-normal text-muted`}>
+                <Timestamp iso={run.started_at} />
+              </th>
+              <td className={td}>{run.stage}</td>
+              <td className={td}>
+                <span className="flex flex-col">
+                  <StatusMark mark={outcomeMark(STAGE_OUTCOME_MARK, run.outcome)} />
+                  {run.error_class ? (
+                    <span className="font-mono text-small text-muted">{run.error_class}</span>
+                  ) : null}
+                </span>
+              </td>
+              <td className={`${td} text-right font-mono`}>
+                {run.attempt}
+                {run.generation > 1 ? (
+                  <span className="block font-sans text-small text-muted">gen {run.generation}</span>
+                ) : null}
+              </td>
+              <td className={`${td} text-right font-mono`}>
+                {run.duration_ms === null ? (
+                  <span className="font-sans text-muted">not finished</span>
+                ) : (
+                  formatMs(run.duration_ms)
+                )}
+              </td>
+              <td className={td}>
+                <Link href={`/documents/${run.document_id}`} className="break-all">
+                  {run.filename}
+                </Link>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Extraction calls as extraction_runs records them; the model's output is not listed. */
+export function ModelCallsTable({ calls, caption }: { calls: ModelCall[]; caption: string }) {
+  return (
+    <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+      <table className="w-full border-collapse text-left">
+        <caption className="sr-only">{caption}</caption>
+        <thead className="text-muted">
+          <tr className="border-b border-border">
+            <th scope="col" className={th}>Recorded</th>
+            <th scope="col" className={th}>Model requested → served</th>
+            <th scope="col" className={th}>Input</th>
+            <th scope="col" className={th}>Outcome</th>
+            <th scope="col" className={`${th} text-right`}>Tokens in / out</th>
+            <th scope="col" className={`${th} text-right`}>Latency</th>
+            <th scope="col" className={`${th} text-right`}>Cost</th>
+            <th scope="col" className={th}>Prompt hash</th>
+            <th scope="col" className={th}>Document</th>
+          </tr>
+        </thead>
+        <tbody>
+          {calls.map((call) => (
+            <tr key={call.id} className="border-b border-border align-top last:border-b-0">
+              <th scope="row" className={`${td} whitespace-nowrap font-normal text-muted`}>
+                <Timestamp iso={call.created_at} />
+              </th>
+              <td className={td}>
+                <span className="flex flex-col">
+                  <span className="font-mono text-small text-muted">{call.provider}</span>
+                  <span className="break-all">
+                    {call.model_requested} → {call.model_served ?? <span className="text-muted">not reported</span>}
+                  </span>
+                  {call.model_digest ? (
+                    <span className="font-mono text-small text-muted" title={call.model_digest}>
+                      {shortHash(call.model_digest)}
+                    </span>
+                  ) : null}
+                </span>
+              </td>
+              <td className={td}>
+                {call.input_mode}
+                {call.thinking ? <span className="block text-small text-muted">thinking on</span> : null}
+                {call.input_truncated ? (
+                  <span className="block text-small text-warn">input truncated</span>
+                ) : null}
+              </td>
+              <td className={td}>
+                <span className="flex flex-col">
+                  <StatusMark mark={outcomeMark(MODEL_OUTCOME_MARK, call.outcome)} />
+                  {call.error_class ? (
+                    <span className="font-mono text-small text-muted">{call.error_class}</span>
+                  ) : null}
+                  {call.finish_reason ? (
+                    <span className="text-small text-muted">stop: {call.finish_reason}</span>
+                  ) : null}
+                  {call.repair_attempts > 0 ? (
+                    <span className="text-small text-muted">
+                      {call.repair_attempts} repair {call.repair_attempts === 1 ? "attempt" : "attempts"}
+                    </span>
+                  ) : null}
+                </span>
+              </td>
+              <td className={`${td} text-right font-mono`}>
+                {formatCount(call.input_tokens)} / {formatCount(call.output_tokens)}
+              </td>
+              <td className={`${td} text-right font-mono`}>{formatMs(call.latency_ms)}</td>
+              <td className={`${td} text-right font-mono`}>{formatUsd(call.cost_usd)}</td>
+              <td className={`${td} font-mono text-small text-muted`}>
+                <span title={`${call.prompt_hash} · schema ${call.schema_version} · pipeline ${call.pipeline_version}`}>
+                  {shortHash(call.prompt_hash)}
+                </span>
+                <span className="block font-sans">schema {call.schema_version}</span>
+              </td>
+              <td className={td}>
+                <Link href={`/documents/${call.document_id}`} className="font-mono text-small">
+                  {shortHash(call.document_id)}
+                </Link>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

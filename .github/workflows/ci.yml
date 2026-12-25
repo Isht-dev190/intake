@@ -82,6 +82,69 @@ jobs:
       - name: Dependency audit
         run: uv audit --locked --preview-features audit-command
 
+  # The eval gate (3.4, docs/evals/gate.md): re-scores recorded outputs offline, so it makes no
+  # model call and holds no secret. Fixture steps prove the gate mechanics on synthetic records
+  # (never results); the last step is the real gate over docs/runs/.
+  eval-gate:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+      - run: uv sync --locked
+      # Each case checks the exit code and the reason printed: exit 2 also covers a missing or
+      # unreadable record, and exit 1 also covers stale stored results.
+      - name: Gate mechanics on fixture records (pass 0, drop 1, incomparable 2)
+        run: |
+          set -uo pipefail
+          fixtures=../../evals/tests/fixtures/gate
+          expect() {
+            local want=$1 candidate=$2 reason=$3 rc=0 out
+            out=$(uv run --no-sync python -m intake_evals gate \
+              --baseline "$fixtures/baseline.json" --candidate "$fixtures/$candidate" 2>&1) || rc=$?
+            printf '%s\n' "$out"
+            if [ "$rc" -ne "$want" ]; then
+              echo "::error::gate on $candidate exited $rc, expected $want"
+              exit 1
+            fi
+            if ! grep -qF -- "$reason" <<<"$out"; then
+              echo "::error::gate on $candidate did not print \"$reason\""
+              exit 1
+            fi
+          }
+          expect 0 candidate-pass.json "eval gate: PASS"
+          expect 1 candidate-drop.json "eval gate: FAIL (regression in"
+          expect 2 candidate-incomparable.json "not comparable"
+      - name: Rules baseline on synthetic text, gated against its fixture baseline
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/rules-synthetic"
+          uv run --no-sync python -m intake_evals run \
+            --config ../../evals/tests/fixtures/gate/rules-synthetic.json \
+            --samples intake_evals.synthetic:samples \
+            --extractor intake_evals.synthetic:rules_extractor \
+            --out-dir "$out"
+          uv run --no-sync python -m intake_evals gate \
+            --baseline ../../evals/tests/fixtures/gate/rules-synthetic-baseline.json \
+            --candidate "$(ls "$out"/eval-*.json)"
+      # Prints "eval gate: skipped: no recorded baseline" (and a notice) until a baseline is
+      # pinned in evals/configs/gate.json; CI has no CORD snapshot, so truth is the records' own.
+      - name: Real gate over docs/runs
+        run: uv run --no-sync python -m intake_evals gate-ci
+
   frontend:
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
@@ -247,7 +310,17 @@ jobs:
   # The only required check; the rules are in scripts/ci/gate.py.
   all-checks:
     if: always()
-    needs: [changes, backend, frontend, parser, pre-commit, gitleaks, zizmor, ci-scripts, dependency-review]
+    needs:
+      - changes
+      - backend
+      - eval-gate
+      - frontend
+      - parser
+      - pre-commit
+      - gitleaks
+      - zizmor
+      - ci-scripts
+      - dependency-review
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:

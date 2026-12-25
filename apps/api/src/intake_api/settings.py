@@ -62,6 +62,24 @@ class Settings(BaseSettings):
     allowed_hosts: list[str] = ["127.0.0.1", "localhost"]
     allowed_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
+    # Email intake (S6.3, `intake_api.email_intake`): the cap on a whole .eml, checked before the
+    # body is read. Base64 makes an attachment a third larger, so the default leaves room for one
+    # attachment at the upload cap; each decoded attachment is still held to `upload_max_bytes`.
+    email_max_bytes: int = Field(default=30 * 1024 * 1024, gt=0, le=150 * 1024 * 1024)
+
+    # People sign-in (S5.2, `intake_api.sessions`, ADR 0021): a web session's absolute lifetime
+    # and its idle timeout (both chosen defaults, not measurements), and whether the session
+    # cookie the API sets is `Secure` (off only for plain-http local development).
+    session_ttl_s: int = Field(default=12 * 3600, ge=300, le=30 * 24 * 3600)
+    session_idle_s: int = Field(default=2 * 3600, ge=60, le=30 * 24 * 3600)
+    session_cookie_secure: bool = True
+
+    # Failure containment (S2.3, `intake_api.containment`): whether a single HTTP 429 pauses its
+    # provider at once for the quota's Retry-After. Off by default, so the provider pauses only
+    # after N consecutive failures, as ADR 0015 decides; the single-429 trigger is a proposed
+    # deviation awaiting the maintainer (ADR 0015 outcome 2026-12-25).
+    extract_pause_on_quota: bool = False
+
     @field_validator("database_url")
     @classmethod
     def _async_psycopg_only(cls, value: str) -> str:

@@ -1,0 +1,5 @@
+{
+  "_note": "The CI eval gate (docs/evals/gate.md, ADR 0020). baselines: run ids of recorded eval runs in docs/runs/ (one per configuration name and split). Empty until a real baseline is recorded: CI then prints 'skipped: no recorded baseline'. tolerance: exact slack added to the larger spread.",
+  "tolerance": "0",
+  "baselines": []
+}

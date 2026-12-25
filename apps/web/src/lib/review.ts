@@ -7,6 +7,7 @@
  * Receipt values in a task are untrusted document data; the browser renders them as text.
  */
 
+import { sessionHeaders } from "@/lib/auth";
 import { config } from "@/lib/config";
 import type { DocumentResult } from "@/lib/api";
 import type { LineItem } from "@/lib/receipt";
@@ -112,12 +113,17 @@ async function call<T>(
   body?: unknown,
   edits: readonly FieldEdit[] = [],
 ): Promise<ReviewOutcome<T>> {
+  const session = await sessionHeaders(); // outside the try: it may redirect to /sign-in
   let res: Response;
   try {
     res = await fetch(`${config.apiUrl}${path}`, {
       method,
       cache: "no-store",
-      headers: { accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) },
+      headers: {
+        accept: "application/json",
+        ...(body ? { "content-type": "application/json" } : {}),
+        ...session,
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
@@ -179,7 +185,9 @@ async function call<T>(
   }
 }
 
-export async function claimNext(reviewer: string) {
+// `reviewer`: the self-reported name on the dev tenant; `undefined` when signed in, so the API
+// records the account (`user:<id>`) and the field is left out of the request.
+export async function claimNext(reviewer: string | undefined) {
   return call<{ task: TaskDetail | null }>("POST", "/review/next", { reviewer });
 }
 
@@ -190,7 +198,7 @@ export async function getTask(taskId: string) {
 export async function editTask(
   taskId: string,
   generation: number,
-  reviewer: string,
+  reviewer: string | undefined,
   edits: FieldEdit[],
 ) {
   return call<TaskDetail>(
@@ -201,14 +209,18 @@ export async function editTask(
   );
 }
 
-export async function approveTask(taskId: string, generation: number, reviewer: string) {
+export async function approveTask(
+  taskId: string,
+  generation: number,
+  reviewer: string | undefined,
+) {
   return call<TaskDetail>("POST", `/review/tasks/${taskId}/approve`, { generation, reviewer });
 }
 
 export async function rejectTask(
   taskId: string,
   generation: number,
-  reviewer: string,
+  reviewer: string | undefined,
   reason: string,
 ) {
   return call<TaskDetail>("POST", `/review/tasks/${taskId}/reject`, {

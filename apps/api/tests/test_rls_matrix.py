@@ -47,6 +47,8 @@ NON_TENANT_TABLES = {
     "procrastinate_events": "job status events (same exception)",
     "procrastinate_workers": "worker heartbeats (same exception)",
     "procrastinate_periodic_defers": "maintenance's periodic task bookkeeping",
+    # Migration 0014 (S2.3): one row per model provider, global by nature; no tenant data.
+    "provider_pauses": "the provider pause: provider health is one fact for every tenant",
 }
 # Follow-up 42, closed by migration 0011: these keys named only the parent's `id`, which
 # Postgres checks with RLS off, so a row could link to another tenant's row. Now composite.

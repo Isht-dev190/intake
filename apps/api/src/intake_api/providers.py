@@ -11,7 +11,10 @@
   `ProviderUnavailableError` (transient; the queue retries). Other 4xx, and a reply a provider
   blocked for safety, raise `ProviderRefusedError` (permanent). A reply that breaks the
   protocol raises `ProviderBadResponseError` (permanent).
-- No client retries: the queue is the one retry layer (ADR 0015).
+- No client retries: the queue is the one retry layer (ADR 0015). httpx's transport makes one
+  attempt (`retries=0`, its default) and nothing here loops on a failure; Ollama's tags call
+  after a chat reads the digest, it doesn't repeat the chat. The provider pause and the
+  per-provider bulkhead are in `intake_api.containment`.
 - `ProviderRouter` is the data guard in code (ADR 0004): a provider flagged
   `allows_human_review` is refused for any document that is not a public sample.
 - `SpendGuard` enforces the per-run and per-day model-spend caps (CLAUDE.md §5).
@@ -132,6 +135,9 @@ class ProviderConfig:
     # Configuration, never guessed. $0 for Ollama and the Gemini free tier.
     cost_per_1k_input_usd: Decimal = Decimal("0")
     cost_per_1k_output_usd: Decimal = Decimal("0")
+    # Calls in flight to this provider within one worker process (`containment.ProviderBulkhead`);
+    # None: no cap beyond the worker's concurrency.
+    max_concurrency: int | None = None
 
 
 @dataclass(frozen=True)
@@ -818,6 +824,10 @@ class ProviderSettings(BaseSettings):
     # for the database work around them. A first value.
     ollama_timeout_s: float = Field(default=120.0, gt=0, le=140)
     ollama_max_output_tokens: int = Field(default=2048, gt=0, le=65_536)
+    # Per-provider bulkhead (ADR 0015 §2.3): calls in flight per extract worker process. One for
+    # a single local GPU; two for Gemini. First values, not measured.
+    ollama_max_concurrency: int = Field(default=1, ge=1, le=64)
+    gemini_max_concurrency: int = Field(default=2, ge=1, le=64)
 
     # Gemini: enabled when a key is configured. Free tier: allows human review (ADR 0004).
     gemini_api_key: SecretStr | None = None
@@ -890,6 +900,7 @@ def load_providers(
             allows_human_review=False,
             timeout_s=settings.ollama_timeout_s,
             max_output_tokens=settings.ollama_max_output_tokens,
+            max_concurrency=settings.ollama_max_concurrency,
         )
         providers.append(OllamaProvider(config, transport=transport))
     if settings.gemini_api_key is not None:
@@ -906,6 +917,7 @@ def load_providers(
             max_output_tokens=settings.gemini_max_output_tokens,
             cost_per_1k_input_usd=settings.gemini_cost_per_1k_input_usd,
             cost_per_1k_output_usd=settings.gemini_cost_per_1k_output_usd,
+            max_concurrency=settings.gemini_max_concurrency,
         )
         providers.append(GeminiProvider(config, settings.gemini_api_key, transport=transport))
     return providers

@@ -53,6 +53,13 @@ CORD_ATTRIBUTION: Final = (
     "(ADR 0016)."
 )
 
+# Test fixtures (docs/evals/gate.md): hand-written data, never results, never in docs/runs/.
+SYNTHETIC_DATASET: Final = "synthetic"
+FIXTURE_PURPOSE: Final = "test fixture (not a result)"
+SYNTHETIC_ATTRIBUTION: Final = (
+    "Synthetic test fixture written for Intake's tests; no third-party content. Not a result."
+)
+
 Extractor = Callable[[Sample], Prediction]
 
 
@@ -110,7 +117,13 @@ def fill_config(config: RunConfig, *found: Mapping[str, Any]) -> RunConfig:
 
 
 def attribution(config: RunConfig) -> str:
-    """The CC BY 4.0 attribution the record carries (docs/evals/dataset.md, ADR 0016)."""
+    """The CC BY 4.0 attribution the record carries (docs/evals/dataset.md, ADR 0016).
+
+    Synthetic test fixtures (`dataset` "synthetic", `intake_evals.synthetic`) carry no third-party
+    content and say so instead.
+    """
+    if config.dataset == SYNTHETIC_DATASET:
+        return SYNTHETIC_ATTRIBUTION
     if config.dataset != "cord-v2":
         raise ValueError(f"no attribution text for dataset {config.dataset!r}")
     revision = config.dataset_revision[:7] if config.dataset_revision else "(not recorded)"
@@ -298,8 +311,19 @@ def compute_results(record: Mapping[str, Any]) -> dict[str, Any]:
     return {"summary": summary, "per_repeat": per_repeat}
 
 
+def is_fixture(record: Mapping[str, Any]) -> bool:
+    """A test fixture: synthetic data or a fixture purpose. Never a result (CLAUDE.md section 4)."""
+    config = record["configuration"]
+    return config.get("dataset") == SYNTHETIC_DATASET or str(record.get("purpose", "")).startswith(
+        "test fixture"
+    )
+
+
 def write_record(record: Mapping[str, Any], out_dir: Path = RUNS_DIR) -> Path:
-    """Write the record as `<run_id>.json`; never overwrite an existing record."""
+    """Write the record as `<run_id>.json`; never overwrite an existing record, and never write a
+    test fixture into docs/runs/ (where every file is a recorded run)."""
+    if is_fixture(record) and out_dir.resolve() == RUNS_DIR.resolve():
+        raise ValueError(f"{record['run_id']} is a test fixture: it never goes in {RUNS_DIR}")
     path = out_dir / f"{record['run_id']}.json"
     out_dir.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8", newline="\n") as f:
@@ -363,17 +387,7 @@ def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
                 f"{r['run_id']}: split {config.get('split')!r}; the winner rule applies to the "
                 "dev screening (ADR 0014)"
             )
-        missing = [key for key in _SHARED_CONFIG if config.get(key) is None]
-        if missing:
-            raise ValueError(f"{r['run_id']}: the record does not state {', '.join(missing)}")
-    first, base = records[0], _comparison(records[0])
-    for r in records[1:]:
-        other = _comparison(r)
-        differ = [key for key in base if base[key] != other[key]]
-        if differ:
-            raise ValueError(
-                f"{r['run_id']} and {first['run_id']} differ in {', '.join(differ)}: not comparable"
-            )
+    check_same_sample(records)
     models = sorted(
         {
             tuple(
@@ -390,6 +404,35 @@ def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
             f"records from more than one model ({named}): the winner rule is applied per model "
             "(ADR 0014); pass one model's records and the rules record"
         )
+
+
+def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse records that were not scored on one sample under one metric (any split).
+
+    Every record states its split, dataset revision and overlay version and sha256, and a dev
+    record its sample seed (a test-split run takes every document and records no seed); all
+    agree on those, on the seed, on the metric, normalisation and schema versions, and on the
+    sample ids and their truth. The winner rule (`check_comparable`) and the CI gate
+    (`intake_evals.gate`) both use it.
+    """
+    if not records:
+        raise ValueError("no records")
+    for r in records:
+        config = r["configuration"]
+        required = [
+            k for k in _SHARED_CONFIG if k != "sample_seed" or config.get("split") != "test"
+        ]
+        missing = [key for key in required if config.get(key) is None]
+        if missing:
+            raise ValueError(f"{r['run_id']}: the record does not state {', '.join(missing)}")
+    first, base = records[0], _comparison(records[0])
+    for r in records[1:]:
+        other = _comparison(r)
+        differ = [key for key in base if base[key] != other[key]]
+        if differ:
+            raise ValueError(
+                f"{r['run_id']} and {first['run_id']} differ in {', '.join(differ)}: not comparable"
+            )
 
 
 def mode_result(record: Mapping[str, Any]) -> ModeResult:

@@ -12,7 +12,7 @@ from decimal import Decimal
 import procrastinate
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from intake_api import logs, maintenance, queue
+from intake_api import containment, logs, maintenance, queue
 from intake_api.blobstore import open_s3
 from intake_api.db import create_engine
 from intake_api.dbadmin import libpq_dsn
@@ -96,6 +96,10 @@ async def stage_work(
                 thinking=settings.extract_thinking,
                 preferred_provider=settings.extract_provider,
                 pipeline_version=settings.pipeline_version,
+                # ADR 0015 §2.3: the provider pause, shared by every extract worker.
+                pauses=containment.ProviderPauses(
+                    sessions, pause_on_quota=settings.extract_pause_on_quota
+                ),
             )
         return
     if stage == "validate":
@@ -127,6 +131,10 @@ def register_maintenance(
         app, "stalled", "* * * * *", lambda: maintenance.handle_stalled(app, sessions, policy)
     )
     queue.register_periodic(app, "cleanup", "17 * * * *", lambda: maintenance.cleanup(app))
+    # ADR 0015 §2.3: alert on the age of each stage's oldest due job, not only on queue length.
+    queue.register_periodic(
+        app, "queue_age", "* * * * *", lambda: containment.alert_queue_age(sessions)
+    )
 
 
 async def run(name: str, concurrency: int) -> None:

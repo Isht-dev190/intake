@@ -12,6 +12,7 @@ from typing import Any
 # Job -> the `changes` output that makes it run. Unlisted jobs run on every event, or on every PR.
 FILTERED_JOBS = {
     "backend": "backend",
+    "eval-gate": "backend",
     "frontend": "frontend",
     "parser": "parser",
     "zizmor": "ci",

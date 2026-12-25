@@ -122,3 +122,69 @@ resumes on its own; it does not go dead (follow-ups 35 and 38 recorded that it d
   "Waiting".
 - **Still open:** the provider pause (2.3) is not built; each waiting document re-calls the provider once when it
   comes due.
+
+## Outcome 2026-12-25: containment (2.3) built
+Built to the decision above, with two deviations that are **proposed and await the maintainer's
+decision** (CLAUDE.md §3.3); neither is accepted by this outcome:
+1. **A single 429 pauses the provider at once**, for its Retry-After (up to 24 h), where the
+   decision says a pause follows N consecutive failures. It is behind
+   `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, off by default, so the code follows the N-failures rule until
+   the maintainer decides. With it on, one 429 carrying a daily quota's Retry-After stops every
+   tenant's extraction on that provider for up to 24 h.
+2. **The pause is built without per-provider queues**, which ADR 0011 and the decision log
+   (2026-12-24, "provider pause needs per-provider queues") said it needs: one shared `extract`
+   queue, and a paused provider's documents defer instead (follow-up 35).
+
+Code: `intake_api.containment`, hooked into `ExtractStage`; state in `provider_pauses`
+(migration 0014); tests in `tests/test_containment.py` (scripted providers only). Every number
+is a first value, not measured, to be tuned from the 2.4 drills.
+- **Provider pause:**
+  - `PAUSE_AFTER_FAILURES` = 3 transient failures in a row (timeouts, connection errors, 5xx,
+    408, and 429 by default) pause the provider for 60 s, doubling with each pause in a row,
+    capped at 1 h. The count starts again after 10 min without a failure.
+  - Only a call admitted under the current pause epoch counts: a failure from a call admitted
+    before the latest pause began starts no new pause and leaves the probe lease alone.
+  - Proposed (deviation 1, off by default): a 429 pauses it at once, for its Retry-After within
+    30 s to 24 h (15 min without one), the same wait the document's own deferral uses.
+  - While paused, a document defers (`ProviderPaused`, not an attempt) until the pause's end plus
+    0 to 60 s of jitter, and makes no call.
+  - When the pause ends, one caller takes a probe lease (300 s, the stage timeout) and calls.
+    The others defer for 30 to 45 s and check again. Success ends the pause. A transient failure
+    pauses again with the next backoff step. A probe with no outcome releases its lease.
+  - Any answer counts as health, a refusal included. A reply that breaks the protocol is
+    neutral.
+  - The document whose call trips the pause keeps its own handling: 429 defers, 5xx and
+    timeouts use an attempt. A document that brings the provider down every time still goes
+    dead.
+  - Per provider, with no failover: a paused Gemini doesn't stop Ollama or the rules baseline,
+    and documents never move to another model (ADR 0014; the ADR 0004 guard is untouched).
+  - Global, not tenant-owned. Provider health is one fact for every tenant, and the row holds no
+    tenant data. So it has no RLS; it is a named exception in `test_rls_matrix.py`, and only
+    `extract` can read or write it.
+  - Every pause and resume is logged, as Consequences asks.
+- **Bulkheads:**
+  - Per stage: one queue and worker process per stage with its own `--concurrency`, as before.
+    Procrastinate 3.12 limits concurrency per worker only; it has no cap per queue across
+    workers.
+  - Per provider (new): a cap on calls in flight within one extract worker
+    (`INTAKE_OLLAMA_MAX_CONCURRENCY` = 1, `INTAKE_GEMINI_MAX_CONCURRENCY` = 2).
+  - A job waits up to 10 s for a slot, then defers (`ProviderBusy`) for 30 to 60 s. The 10 s
+    plus two 140 s calls stays under the 300 s stage timeout.
+- **One retry layer, audited:** no client retries anywhere.
+  - Providers, the parser and webhooks use httpx with `retries=0` (its default) and no retry
+    loop. The object store runs with `max_attempts` = 1.
+  - `test_providers_make_one_request_per_call_and_never_retry` checks Ollama and Gemini on a
+    503, a 429 and a refused connection.
+  - The parse driver re-posts on 503 busy only while waiting for an idle parser. ADR 0010 treats
+    that as waiting, not retrying.
+- **Queue-age alert:** the maintenance worker logs a warning every minute for each stage whose
+  oldest due job has waited over 15 min. Jobs scheduled ahead, such as deferrals, are not due.
+  Sentry picks the warning up in S7.
+- **Already in place before 2.3:** no transaction across a network call; poison documents going
+  `dead` with a manual retry; `/healthz/live` and `/healthz/ready`, which checks Postgres only.
+- **Still open** (follow-ups 104 to 107):
+  - the per-provider cap is per process;
+  - the pause isn't shown in the UI or the health checks, so no "Ollama degraded";
+  - no retry budget;
+  - the probe re-check writes a deferred stage run per waiting document every 30 s while a probe
+    runs. Measure it in the 2.4 drill.

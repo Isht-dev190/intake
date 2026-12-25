@@ -1,0 +1,21 @@
+{
+  "name": "rules-synthetic",
+  "purpose": "test fixture (not a result)",
+  "provider": "rules",
+  "input_mode": "rules",
+  "thinking": false,
+  "split": "dev",
+  "model_requested": "rules-baseline-v1",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": null,
+  "parser_version": "none (synthetic text, no parse)",
+  "dataset": "synthetic",
+  "dataset_revision": null,
+  "overlay_version": "none",
+  "overlay_sha256": "none",
+  "labels_audited": null,
+  "sample_seed": 0,
+  "repeats": 3,
+  "notes": "CI gate fixture: the rules baseline on hand-written synthetic receipt texts (evals/tests/fixtures/gate/rules_synthetic_samples.json); not a result"
+}
