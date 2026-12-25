@@ -948,6 +948,21 @@ def test_provider_timeouts_leave_room_for_a_repair_call(field: str) -> None:
         ProviderSettings.model_validate({field: 141})
 
 
+@pytest.mark.parametrize("field", ["ollama_timeout_s", "gemini_timeout_s"])
+def test_the_largest_allowed_timeouts_fit_the_stage_timeout(field: str) -> None:
+    """Follow-up 39: the settings' own bound, not a copy of it, keeps a stage's worst case (the
+    bulkhead's wait for a slot, then a first call and a repair call, each at the largest
+    timeout the settings allow) inside `StageRunner`'s timeout, with room for the database
+    work around them. Raising the bound or the bulkhead wait past the stage timeout fails here."""
+    from intake_api.containment import BUSY_WAIT_S
+    from intake_api.stages import StageRunner
+
+    stage_timeout = StageRunner.__dataclass_fields__["timeout_s"].default
+    assert isinstance(stage_timeout, float)
+    largest = min(m.le for m in ProviderSettings.model_fields[field].metadata if hasattr(m, "le"))
+    assert BUSY_WAIT_S + 2 * largest < stage_timeout
+
+
 @pytest.mark.usefixtures("clean_env")
 def test_pinned_hf_path_is_accepted() -> None:
     settings = ProviderSettings(ollama_model="hf.co/someone/model-GGUF:Q4_K_M")

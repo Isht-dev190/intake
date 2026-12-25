@@ -9,6 +9,11 @@ attribution of docs/evals/dataset.md), every prediction of every repeat, and the
 results computed from them. `rescore` recomputes the results from the stored truth and
 predictions alone, with no model call: the basis of the 3.4 CI gate.
 
+Latency, tokens and cost carry a spread across repeats, as accuracy does (follow-up 10). A run
+that is not a test fixture needs a git SHA, and a prediction whose extraction stage recorded a
+`pipeline_version` other than that SHA (the settings default "dev" included) stops the run
+(follow-up 41).
+
 Every summary number printed or stored is computed here from the record; nothing is typed in.
 """
 
@@ -179,6 +184,7 @@ def _prediction_json(p: Prediction, wall_s: float) -> dict[str, Any]:
         "output_tokens": p.output_tokens,
         "model_served": p.model_served,
         "repair_calls": p.repair_calls,
+        "pipeline_version": p.pipeline_version,
     }
 
 
@@ -193,10 +199,44 @@ def _prediction_from_json(d: Mapping[str, Any]) -> Prediction:
         output_tokens=d["output_tokens"],
         model_served=d["model_served"],
         repair_calls=int(d["repair_calls"]),
+        pipeline_version=d.get("pipeline_version"),  # absent in records written before it
     )
 
 
-def _call(extractor: Extractor, sample: Sample, clock: Callable[[], float]) -> dict[str, Any]:
+# Follow-up 41: the extract stage records `Settings.pipeline_version` on every extraction_runs
+# row, and its default is this placeholder. A record must never cite a call made with it.
+UNPINNED_PIPELINE: Final = "dev"
+_UNKNOWN_SHA: Final = "unknown"  # what `git_state` returns when git cannot answer
+_MIN_SHA_LENGTH: Final = 7  # git's default abbreviation; a shorter "SHA" matches too much
+
+
+def check_pipeline_version(reported: str | None, sha: str) -> None:
+    """Refuse a prediction whose extraction ran with another pipeline than the run's commit.
+
+    None (no extraction stage ran, as for the in-process rules baseline) passes. `"dev"` and any
+    version that is not the run's git SHA (either may be the longer abbreviation) stop the run:
+    run the extract worker with `INTAKE_PIPELINE_VERSION=$(git rev-parse --short HEAD)`.
+    """
+    if reported is None:
+        return
+    if reported == UNPINNED_PIPELINE:
+        raise ValueError(
+            "the extraction ran with pipeline_version 'dev': set INTAKE_PIPELINE_VERSION to the "
+            "commit SHA in the extract worker (follow-up 41)"
+        )
+    if (
+        sha == _UNKNOWN_SHA
+        or min(len(reported), len(sha)) < _MIN_SHA_LENGTH
+        or not (sha.startswith(reported) or reported.startswith(sha))
+    ):
+        raise ValueError(
+            f"the extraction ran with pipeline_version {reported!r}, the run is at commit {sha!r}"
+        )
+
+
+def _call(
+    extractor: Extractor, sample: Sample, clock: Callable[[], float], sha: str
+) -> dict[str, Any]:
     start = clock()
     try:
         prediction = extractor(sample)
@@ -210,6 +250,7 @@ def _call(extractor: Extractor, sample: Sample, clock: Callable[[], float]) -> d
     wall = clock() - start
     if prediction.sample_id != sample.id:
         raise ValueError(f"extractor answered {prediction.sample_id!r} for sample {sample.id!r}")
+    check_pipeline_version(prediction.pipeline_version, sha)
     return _prediction_json(prediction, wall)
 
 
@@ -235,8 +276,11 @@ def run_eval(
         raise ValueError(f"samples from split(s) {wrong_split}, config says {config.split!r}")
     started = now or datetime.now(UTC)
     sha, dirty = git()
+    if sha == _UNKNOWN_SHA and not _is_fixture_config(asdict(config)):
+        # Before any call: a record that names no commit can't be traced (follow-up 41).
+        raise ValueError("git could not name the commit: a run record must carry its pipeline SHA")
     repeats = [
-        {"repeat": r, "predictions": [_call(extractor, s, clock) for s in samples]}
+        {"repeat": r, "predictions": [_call(extractor, s, clock, sha) for s in samples]}
         for r in range(1, config.repeats + 1)
     ]
     record: dict[str, Any] = {
@@ -258,6 +302,12 @@ def run_eval(
     return record
 
 
+def _mean_reported(preds: Sequence[Prediction], attr: str) -> float | None:
+    """Mean of a token count over the predictions that reported it; None if none did."""
+    reported = [v for p in preds if (v := getattr(p, attr)) is not None]
+    return statistics.fmean(reported) if reported else None
+
+
 def compute_results(record: Mapping[str, Any]) -> dict[str, Any]:
     """Every result number, from the record's stored truth and predictions only."""
     truth = {s["id"]: Receipt.model_validate(s["truth"]) for s in record["samples"]}
@@ -271,23 +321,35 @@ def compute_results(record: Mapping[str, Any]) -> dict[str, Any]:
         all_predictions.extend(preds)
         score = score_repeat([(p.sample_id, truth[p.sample_id], p.receipt) for p in preds])
         scores.append(score)
+        repeat_cost = sum((p.cost_usd for p in preds), Decimal(0))
         per_repeat.append(
             {
                 "repeat": rep["repeat"],
                 **score.to_json(),
                 "median_latency_s": statistics.median(p.latency_s for p in preds),
+                "input_tokens_mean_per_doc": _mean_reported(preds, "input_tokens"),
+                "output_tokens_mean_per_doc": _mean_reported(preds, "output_tokens"),
+                "cost_usd_per_doc": str(repeat_cost / len(preds)),
                 "docs": [d.to_json() for d in score.docs],
             }
         )
     repeat_medians = [r["median_latency_s"] for r in per_repeat]
     total_cost = sum((p.cost_usd for p in all_predictions), Decimal(0))
     calls = len(all_predictions)
+    repeat_costs = [Decimal(r["cost_usd_per_doc"]) for r in per_repeat]
 
     def tokens(attr: str) -> dict[str, Any]:
+        # Spread across repeats, as for accuracy (follow-up 10): token counts vary between
+        # repeats, most with thinking on. None when some repeat reported no count at all.
         reported = [v for p in all_predictions if (v := getattr(p, attr)) is not None]
+        means = [r[f"{attr}_mean_per_doc"] for r in per_repeat]
+        defined = [m for m in means if m is not None]
         return {
             "mean_per_doc": statistics.fmean(reported) if reported else None,
             "reported_for": len(reported),
+            "per_repeat_mean_spread": (
+                max(defined) - min(defined) if defined and len(defined) == len(means) else None
+            ),
         }
 
     summary = {
@@ -303,7 +365,11 @@ def compute_results(record: Mapping[str, Any]) -> dict[str, Any]:
         },
         "input_tokens": tokens("input_tokens"),
         "output_tokens": tokens("output_tokens"),
-        "cost_usd": {"total": str(total_cost), "per_doc": str(total_cost / calls)},
+        "cost_usd": {
+            "total": str(total_cost),
+            "per_doc": str(total_cost / calls),
+            "per_repeat_per_doc_spread": str(max(repeat_costs) - min(repeat_costs)),
+        },
         "failed_calls": sum(p.receipt is None for p in all_predictions),
         "repair_calls": sum(p.repair_calls for p in all_predictions),
         "model_served": sorted({p.model_served for p in all_predictions if p.model_served}),
@@ -313,8 +379,13 @@ def compute_results(record: Mapping[str, Any]) -> dict[str, Any]:
 
 def is_fixture(record: Mapping[str, Any]) -> bool:
     """A test fixture: synthetic data or a fixture purpose. Never a result (CLAUDE.md section 4)."""
-    config = record["configuration"]
-    return config.get("dataset") == SYNTHETIC_DATASET or str(record.get("purpose", "")).startswith(
+    return _is_fixture_config(record["configuration"]) or str(record.get("purpose", "")).startswith(
+        "test fixture"
+    )
+
+
+def _is_fixture_config(config: Mapping[str, Any]) -> bool:
+    return config.get("dataset") == SYNTHETIC_DATASET or str(config.get("purpose", "")).startswith(
         "test fixture"
     )
 
@@ -475,5 +546,23 @@ def summary_lines(record: Mapping[str, Any]) -> list[str]:
         f"median latency per doc {lat['median_per_doc']:.3f} s "
         f"(per-repeat median spread {lat['per_repeat_median_spread']:.3f} s)",
         f"failed calls {s['failed_calls']}, repair calls {s['repair_calls']}, "
-        f"cost total ${s['cost_usd']['total']}",
+        f"cost total ${s['cost_usd']['total']}, per doc ${s['cost_usd']['per_doc']} "
+        f"(per-repeat spread ${s['cost_usd'].get('per_repeat_per_doc_spread', 'not recorded')})",
+        _tokens_line(s),
     ]
+
+
+def _tokens_line(s: Mapping[str, Any]) -> str:
+    parts = []
+    for key in ("input_tokens", "output_tokens"):
+        t = s[key]
+        if t["mean_per_doc"] is None:
+            parts.append(f"{key}: not reported")
+            continue
+        spread = t.get("per_repeat_mean_spread")
+        spread_text = "undefined in a repeat" if spread is None else f"{spread:.1f}"
+        parts.append(
+            f"{key}: mean {t['mean_per_doc']:.1f} per doc over {t['reported_for']} calls "
+            f"(per-repeat spread {spread_text})"
+        )
+    return "; ".join(parts)

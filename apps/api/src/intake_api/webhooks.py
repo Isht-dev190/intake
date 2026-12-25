@@ -108,6 +108,13 @@ class DeliveryOut(BaseModel):
     responses={409: {}, 422: {}, 503: {"description": "Database unavailable"}},
 )
 async def create_endpoint(request: Request, tenant_id: Tenant, body: EndpointIn) -> EndpointCreated:
+    """Register an endpoint for `document.accepted` events; the signing secret is returned once.
+
+    Every receipt value in an event (item names, amounts, any string) was read from a document
+    and is **untrusted text**, reviewed or not: the signature proves the event came from Intake,
+    not that its values are safe. Treat them as data: escape them before rendering as HTML,
+    neutralise spreadsheet formulas, and never pass them to an LLM as instructions.
+    """
     try:
         # Stored normalised (scheme and host in lower case, the host IDNA-encoded), as sent.
         webhooks: WebhookSettings = request.app.state.webhook_settings

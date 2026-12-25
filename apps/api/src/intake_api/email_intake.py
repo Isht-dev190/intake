@@ -25,12 +25,14 @@ Threat model (also docs/security/threat-model.md, addendum "email intake"):
 - **Resource exhaustion.** Before the body is read: `Content-Length` against
   `email_max_bytes` (413). Before parsing: the top-level header block, and a count of boundary
   lines and of `multipart/` or `message/` Content-Type lines, so a message of thousands of tiny
-  parts or deeply nested messages is refused without building its tree. After parsing, before
-  any decoding: the exact part count, nesting depth, attachment count and each part's header
-  size. A part whose encoded size already implies more than `upload_max_bytes` is skipped
-  without decoding. Base64 only shrinks when decoded; archives are not an accepted type and are
-  never opened, so there is no decompression to bomb. Parsing runs in a worker thread so one
-  large message doesn't stall the event loop.
+  parts or deeply nested messages is refused without building its tree; and the line count
+  against the size (`MIN_BYTES_PER_LINE`), since the parser's memory grows with the lines: a
+  message of short or empty lines is refused before it is parsed (follow-up 101). After
+  parsing, before any decoding: the exact part count, nesting depth, attachment count and each
+  part's header size. A part whose encoded size already implies more than `upload_max_bytes` is
+  skipped without decoding. Base64 only shrinks when decoded; archives are not an accepted type
+  and are never opened, so there is no decompression to bomb. Parsing runs in a worker thread so
+  one large message doesn't stall the event loop.
 - **Encrypted and signed content.** S/MIME and PGP parts are skipped and reported, never
   decrypted (the API holds no keys and should not).
 - **Spoofed Message-ID.** A sender can reuse another message's Message-ID; keys are scoped to
@@ -59,8 +61,16 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from intake_api import logs
 from intake_api.blobstore import sha256_hex
-from intake_api.documents import RESERVED_KEY_PREFIX, DocumentOut, WriteTenant, store_document
+from intake_api.documents import (
+    RESERVED_KEY_PREFIX,
+    DocumentOut,
+    IntakeError,
+    WriteTenant,
+    intake_http_error,
+    store_document,
+)
 from intake_api.settings import Settings
 from intake_api.uploads import clean_filename, sniff_content_type
 
@@ -77,6 +87,13 @@ MAX_PARTS: Final = 64  # every MIME node, containers included
 MAX_DEPTH: Final = 8  # containers between the message and its deepest part
 MAX_ATTACHMENTS: Final = 10
 _MAX_BOUNDARY_LINES: Final = 2 * MAX_PARTS  # an opening line per part, a closing per multipart
+# Lines (follow-up 101): the stdlib parser keeps every line as its own string, so its memory and
+# time grow with the line count, not the byte count, and a message of empty lines needs many
+# times its own size while it is parsed. Base64 attachments have 77 or 78 bytes per line; a
+# message may average no fewer than `MIN_BYTES_PER_LINE`, beyond `LINE_ALLOWANCE` lines that
+# any message may have. First values, not measured on real mail.
+MIN_BYTES_PER_LINE: Final = 32
+LINE_ALLOWANCE: Final = 10_000
 _MAX_MESSAGE_ID_CHARS: Final = 998  # RFC 5322 line limit
 
 _CONTAINER_LINE = re.compile(rb"(?im)^content-type:[ \t]*(?:\r?\n[ \t]+)?(?:multipart|message)/")
@@ -146,11 +163,22 @@ def _clean_text(value: str, limit: int = 100) -> str:
     return "".join(ch for ch in value if unicodedata.category(ch)[0] != "C")[:limit]
 
 
+def line_count(raw: bytes) -> int:
+    """Lines as the parser splits them: on LF, CR and CRLF."""
+    return raw.count(b"\n") + raw.count(b"\r") - raw.count(b"\r\n")
+
+
+def max_lines(size: int) -> int:
+    return LINE_ALLOWANCE + size // MIN_BYTES_PER_LINE
+
+
 def _precheck(raw: bytes) -> None:
     """Refuse shapes that would make the parser build a huge tree, before it runs."""
     end = _HEADER_END.search(raw, 0, MAX_HEADER_BYTES + 4)
     if end is None and len(raw) > MAX_HEADER_BYTES:
         raise _Refused(422, f"header block larger than {MAX_HEADER_BYTES} bytes")
+    if line_count(raw) > max_lines(len(raw)):
+        raise _Refused(422, f"lines shorter than {MIN_BYTES_PER_LINE} bytes on average")
     if raw.count(b"\n--") > _MAX_BOUNDARY_LINES:
         raise _Refused(422, f"more than {MAX_PARTS} MIME parts")
     for containers, _ in enumerate(_CONTAINER_LINE.finditer(raw), 1):
@@ -377,21 +405,28 @@ async def submit_email(
 
     results: list[EmailDocument] = []
     for attachment in plan.attachments:
-        document, created = await store_document(
-            request.app.state.sessions,
-            request.app.state.blobstore,
-            tenant_id,
-            attachment.data,
-            attachment.content_type,
-            filename=attachment.filename or f"email-part-{attachment.part}",
-            source=SOURCE,
-            idempotency_key=idempotency_key(plan, attachment),
-        )
-        if document.sha256 != sha256_hex(attachment.data):  # the key holds the hash: a bug
-            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "idempotency key clash")
-        results.append(EmailDocument(part=attachment.part, created=created, document=document))
-        if created:
-            log.info("document received", extra={"document_id": str(document.id)})
+        # One document per attachment: each one's lines carry its id, and the next
+        # attachment's don't (follow-up 116).
+        with logs.bound():
+            try:
+                document, created = await store_document(
+                    request.app.state.sessions,
+                    request.app.state.blobstore,
+                    tenant_id,
+                    attachment.data,
+                    attachment.content_type,
+                    filename=attachment.filename or f"email-part-{attachment.part}",
+                    source=SOURCE,
+                    idempotency_key=idempotency_key(plan, attachment),
+                )
+            except IntakeError as exc:
+                raise intake_http_error(exc) from exc
+            logs.bind(document_id=document.id)
+            if document.sha256 != sha256_hex(attachment.data):  # the key holds the hash: a bug
+                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "idempotency key clash")
+            results.append(EmailDocument(part=attachment.part, created=created, document=document))
+            if created:
+                log.info("document received")
     created_count = sum(r.created for r in results)
     if created_count == 0:
         response.status_code = status.HTTP_200_OK

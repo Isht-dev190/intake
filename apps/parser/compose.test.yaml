@@ -1,0 +1,23 @@
+# The parser's in-image tests with the production sandbox (follow-up 32): the `parser` service of
+# the repo's compose.yaml, extended, so its flags (read-only root, tmpfs /tmp, no IPC sharing,
+# root holding only SETUID, SETGID and KILL, no-new-privileges, pid, memory and CPU limits, init)
+# come from one place. Only these differ: the test image, no network at all (which also proves
+# the models are in the image), and no healthcheck or restart. Loading only this file, Compose
+# reads no other service of compose.yaml, so it needs none of the gitignored infra/local files.
+#
+#   docker compose -f apps/parser/compose.test.yaml build parser-test
+#   docker compose -f apps/parser/compose.test.yaml run --rm parser-test -q -rA
+name: intake-parser-test
+
+services:
+  parser-test:
+    extends:
+      file: ../../compose.yaml
+      service: parser
+    build:
+      target: test
+    image: intake-parser:test
+    network_mode: none
+    networks: !reset []
+    healthcheck: !reset {}
+    restart: "no"

@@ -36,6 +36,10 @@ yarn-error.log*
 # vercel
 .vercel
 
+# showcase snapshots exported from a local database (docs/showcase.md): never committed by
+# accident; the committed test fixture lives in fixtures/
+/snapshots/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

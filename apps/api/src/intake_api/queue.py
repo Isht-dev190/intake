@@ -32,6 +32,8 @@ from intake_api.blobstore import BlobAccessDeniedError, BlobCorruptError, BlobNo
 log = logging.getLogger(__name__)
 
 STAGES: Final = ("parse", "extract", "validate", "deliver")
+MAINTENANCE_QUEUE: Final = "maintenance"
+MAINTENANCE_TASK_PREFIX: Final = "intake.maintenance."
 # A worker that sends no heartbeat (every 10 s, Procrastinate's default) for this long counts as
 # gone: its jobs are run again. Used both for Procrastinate's own worker pruning and for our
 # stalled-job check, so the two agree. A first value: long enough that a busy event loop or a
@@ -252,6 +254,21 @@ async def stalled_jobs(app: procrastinate.App, seconds_since_heartbeat: float) -
     return found
 
 
+async def stalled_maintenance_jobs(
+    app: procrastinate.App, seconds_since_heartbeat: float
+) -> list[int]:
+    """Maintenance's own periodic jobs still `doing` whose worker stopped sending heartbeats
+    (follow-up 21). They carry no document: ending them is all the recovery they need, since
+    the next cron tick defers a fresh one."""
+    return [
+        job.id
+        for job in await app.job_manager.get_stalled_jobs(
+            queue=MAINTENANCE_QUEUE, seconds_since_heartbeat=seconds_since_heartbeat
+        )
+        if job.id is not None and job.task_name.startswith(MAINTENANCE_TASK_PREFIX)
+    ]
+
+
 async def retry_stalled(app: procrastinate.App, job_id: int, at: datetime) -> str:
     """Put a stalled job back in the queue; this uses up an attempt. Returns the job's status
     afterwards: `todo` if it was retried, `failed` if Procrastinate ended it instead because
@@ -289,5 +306,5 @@ def register_periodic(
     async def task(timestamp: int) -> None:
         await run()
 
-    registered = app.task(name=f"intake.maintenance.{name}", queue="maintenance")(task)
+    registered = app.task(name=f"{MAINTENANCE_TASK_PREFIX}{name}", queue=MAINTENANCE_QUEUE)(task)
     app.periodic(cron=cron, periodic_id=name)(registered)

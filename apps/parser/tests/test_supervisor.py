@@ -190,6 +190,122 @@ def test_a_double_forked_background_process_does_not_outlive_its_document() -> N
     assert sup.live_pids({1, os.getpid()}) == []
 
 
+def test_cleanup_spares_the_healthcheck_and_nothing_that_imitates_it() -> None:
+    """Follow-up 33: Docker's healthcheck (root, HEALTHCHECK_ARGV) runs on through a cleanup.
+    The same command line as the children's user, and any other root process (a `docker exec`
+    session), are killed."""
+    import socket
+    import subprocess
+
+    def start(args: list[str], uid: int | None = None) -> subprocess.Popen[bytes]:
+        return subprocess.Popen(  # noqa: S603 (fixed commands)
+            args,
+            user=uid,
+            group=None if uid is None else sup.CHILD_GID,
+            extra_groups=None if uid is None else [],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    with socket.socket() as listener:
+        # Accepts nothing: the healthcheck connects, then waits up to its 2 s timeout.
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 8080))
+        listener.listen(8)
+        check = start(list(sup.HEALTHCHECK_ARGV))
+        shell = start([sys.executable, "-c", "import time; time.sleep(60)"])
+        imitation = start(list(sup.HEALTHCHECK_ARGV), uid=sup.CHILD_UID)
+        try:
+            time.sleep(0.3)
+            assert sup.is_healthcheck(check.pid)
+            assert not sup.is_healthcheck(shell.pid)
+            assert not sup.is_healthcheck(imitation.pid)
+            sup.kill_everything_else()
+            assert sup.has_live_thread(check.pid)
+            assert not sup.has_live_thread(shell.pid)
+            assert not sup.has_live_thread(imitation.pid)
+        finally:
+            check.kill()
+            check.wait()
+    assert sup.live_pids(sup.spared()) == []
+
+
+def test_a_module_planted_in_tmp_does_not_run_in_the_root_healthcheck() -> None:
+    """Review of 2026-12-25 (High): Docker runs the healthcheck as root in the working directory
+    /tmp, which children write. `python -c` without -I puts that directory first on sys.path, so
+    a planted /tmp/urllib would run as root; HEALTHCHECK_ARGV is isolated. The same command
+    without -I is run too, to show the plant would have worked."""
+    import subprocess
+
+    marker = sup.TMP / "planted-ran"
+    planted = f"open({str(marker)!r}, 'w').close()\nprint('PLANTED')\n"
+    planter = (
+        "import sys; from pathlib import Path; p = Path('/tmp/urllib'); p.mkdir();"
+        " (p / '__init__.py').write_text(sys.argv[1])"
+    )
+    subprocess.run(  # noqa: S603 (fixed command)
+        [sys.executable, "-I", "-c", planter, planted],
+        check=True,
+        cwd="/",
+        user=sup.CHILD_UID,
+        group=sup.CHILD_GID,
+        extra_groups=[],
+    )
+
+    def healthcheck(argv: list[str]) -> bytes:
+        done = subprocess.run(  # noqa: S603 (fixed commands)
+            argv, cwd=sup.TMP, capture_output=True, timeout=30, check=False
+        )
+        return done.stdout + done.stderr
+
+    try:
+        output = healthcheck(list(sup.HEALTHCHECK_ARGV))
+        assert b"PLANTED" not in output
+        assert not marker.exists()
+        unisolated = [arg for arg in sup.HEALTHCHECK_ARGV if arg != "-I"]
+        assert b"PLANTED" in healthcheck(unisolated)  # the control: without -I, the plant runs
+        assert marker.exists()
+    finally:
+        # Root's file: the scrub (the children's user) can't remove it from sticky /tmp.
+        marker.unlink(missing_ok=True)
+
+
+def test_a_healthcheck_older_than_its_timeout_is_not_spared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A healthcheck still running after Docker's timeout is no longer spared: a process that
+    keeps HEALTHCHECK_ARGV as its command line can't stay across documents."""
+    import socket
+    import subprocess
+
+    monkeypatch.setattr(sup, "HEALTHCHECK_TIMEOUT_S", 0.5)
+    with socket.socket() as listener:
+        # Accepts nothing: the healthcheck connects, then waits up to its 2 s timeout.
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 8080))
+        listener.listen(8)
+        check = subprocess.Popen(  # noqa: S603 (fixed command)
+            list(sup.HEALTHCHECK_ARGV),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            time.sleep(0.1)
+            assert sup.is_healthcheck(check.pid)  # young: spared
+            age = sup.process_age_s(check.pid)
+            assert age is not None and 0 <= age < 0.5
+            time.sleep(0.8)
+            assert sup.has_live_thread(check.pid)  # still waiting on its own 2 s timeout
+            assert not sup.is_healthcheck(check.pid)
+            sup.kill_everything_else()
+            assert not sup.has_live_thread(check.pid)
+        finally:
+            check.kill()
+            check.wait()
+
+
 def test_a_hung_child_is_killed_and_its_group_with_it() -> None:
     hang = """
         import os, time

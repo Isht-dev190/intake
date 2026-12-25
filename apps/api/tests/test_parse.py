@@ -5,9 +5,11 @@ artefacts. The parser is an `httpx.MockTransport`; Postgres and the object store
 import asyncio
 import base64
 import json
+import logging
 import tracemalloc
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -288,18 +290,54 @@ async def test_a_parser_error_or_timeout_is_retried(
     assert _artefacts(admin_sql, doc_id) == []
 
 
-async def test_a_parser_that_stays_busy_ends_the_attempt_as_transient() -> None:
+async def test_a_parser_that_stays_busy_is_not_ready() -> None:
     fake = FakeParser(*[httpx.Response(503) for _ in range(5)])
-    with pytest.raises(RuntimeError, match="503"):
+    with pytest.raises(parse.ParserNotReadyError, match="busy"):
         await fake.client().parse(b"x", CONTENT_TYPE)
     assert fake.paths.count("/parse") == 5
 
 
 async def test_a_parser_that_never_gets_ready_times_out() -> None:
     fake = FakeParser(_ok(), ready=[httpx.Response(503) for _ in range(1000)])
-    with pytest.raises(TimeoutError, match="not ready"):
+    with pytest.raises(parse.ParserNotReadyError, match="not ready"):
         await fake.client(ready_timeout_s=0).parse(b"x", CONTENT_TYPE)
     assert "/parse" not in fake.paths
+
+
+@pytest.mark.parametrize("busy", [False, True])
+async def test_a_parser_that_is_not_ready_defers_without_using_an_attempt(
+    busy: bool,
+    new_upload: NewUpload,
+    runner_for: Callable[[FakeParser], StageRunner],
+    admin_sql: psycopg.Connection,
+) -> None:
+    """Follow-up 26: the ready-wait running out (or a parser that stays busy) is not the
+    document's fault. ADR 0010 says the wait is not an attempt: the stage defers, and the
+    same job waits about a minute."""
+    doc_id, _ = await new_upload()
+    if busy:
+        fake = FakeParser(*[httpx.Response(503) for _ in range(5)])
+    else:
+        fake = FakeParser(_ok(), ready=[httpx.Response(503) for _ in range(1000)])
+    runner = runner_for(fake, ready_timeout_s=0 if not busy else 120.0)
+    # Taken by a worker, as when it runs: the deferral's new job can then be queued.
+    admin_sql.execute(
+        "UPDATE procrastinate_jobs SET status = 'doing' WHERE args->>'document_id' = %s",
+        (str(doc_id),),
+    )
+    before = datetime.now(UTC)
+    assert await runner.run(JobInfo(None, 1), TENANT_A, doc_id, 1) is Outcome.DEFERRED
+    assert _doc(admin_sql, doc_id) == ("received", "waiting", "parse", 1)
+    assert _runs(admin_sql, doc_id) == [(1, "parse", 1, "deferred", "ParserNotReadyError")]
+    assert _artefacts(admin_sql, doc_id) == []
+    scheduled = admin_sql.execute(
+        "SELECT scheduled_at FROM procrastinate_jobs WHERE args->>'document_id' = %s"
+        " AND status = 'todo'",
+        (str(doc_id),),
+    ).fetchone()
+    assert scheduled is not None
+    wait = (scheduled[0] - before).total_seconds()
+    assert parse.NOT_READY_RETRY_S <= wait <= parse.NOT_READY_RETRY_S + parse.NOT_READY_JITTER_S + 5
 
 
 async def test_a_slow_drip_reply_is_cut_off_by_the_overall_timeout() -> None:
@@ -556,6 +594,7 @@ async def test_the_driver_never_follows_a_redirect(
     new_upload: NewUpload,
     runner_for: Callable[[FakeParser], StageRunner],
     admin_sql: psycopg.Connection,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     elsewhere = "http://169.254.169.254/latest/meta-data/"
     fake = FakeParser(
@@ -563,10 +602,11 @@ async def test_the_driver_never_follows_a_redirect(
         ready=[httpx.Response(302, headers={"location": elsewhere})],
     )
     doc_id, _ = await new_upload()
-    with pytest.raises(RuntimeError, match="307"):
-        await runner_for(fake).run(JobInfo(None, 1), TENANT_A, doc_id, 1)
-    # A redirect from /ready is just "not ready"; one from /parse is an error. Neither is
-    # followed: every request went to the parser.
+    with caplog.at_level(logging.ERROR, logger="intake_api.parse"):
+        await _expect_dead(runner_for(fake), admin_sql, doc_id, match="redirect \\(307\\)")
+    # A redirect from /ready is just "not ready"; one from /parse is permanent (follow-up 26:
+    # the parser never redirects) and logged as an error. Neither is followed: every request
+    # went to the parser.
     assert fake.paths == ["/ready", "/ready", "/parse"]
     assert {r.url.host for r in fake.requests} == {"parser"}
-    assert _doc(admin_sql, doc_id) == ("received", "retrying", "parse", 1)
+    assert any("redirect" in r.getMessage() for r in caplog.records)

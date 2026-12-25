@@ -26,11 +26,12 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 from intake_evals.harness import (
@@ -426,3 +427,79 @@ def run_ci(
         if not result.passed:
             status = 1
     return 2 if refused else status
+
+
+# --- extraction changes without a recorded run (follow-up 103) ------------------------------
+
+# Files whose change can move a recorded score: the prompt and provider calls, the rules
+# baseline, the receipt schema, and the code that turns Docling's document into parsed text.
+# The metric and normaliser are left out: `gate-ci` re-scores every record with them already.
+EXTRACTION_PATHS: Final = (
+    "apps/api/src/intake_api/extract.py",
+    "apps/api/src/intake_api/providers.py",
+    "apps/api/src/intake_api/baseline.py",
+    "apps/api/src/intake_api/rules.py",  # the baseline uses its amount parsing
+    "apps/api/src/intake_api/parse.py",
+    "apps/parser/src/intake_parser/child.py",
+    "packages/schemas/src/intake_schemas/receipt.py",
+    # Locked dependencies: a Docling bump changes parsed text, a provider SDK bump model calls.
+    "apps/parser/uv.lock",
+    "apps/api/uv.lock",
+)
+NEW_RUN_GLOB: Final = "docs/runs/eval-*.json"
+WARN_UNRECORDED: Final = "eval gate: warning: extraction changed without a new recorded run"
+
+GitDiff = Callable[[str], list[tuple[str, str]]]
+
+
+def git_diff(base: str) -> list[tuple[str, str]]:
+    """(status letter, path) for every file changed from the merge base with `base` to HEAD."""
+    if base.startswith("-"):
+        raise ValueError(f"{base!r} is not a ref")  # never let it be read as a git option
+    out = subprocess.run(  # noqa: S603 (a fixed argv; `base` is one argument, not an option)
+        ["git", "diff", "--name-status", "--no-renames", f"{base}...HEAD"],  # noqa: S607
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    changes = []
+    for line in out.splitlines():
+        status, _, path = line.partition("\t")
+        if path:
+            changes.append((status[:1], path))
+    return changes
+
+
+def unrecorded_extraction_changes(changes: Iterable[tuple[str, str]]) -> list[str]:
+    """The extraction files changed when no eval record was added; empty otherwise.
+
+    Any added `docs/runs/eval-*.json` counts as the new run: which configuration it ran is the
+    PR review's call (docs/evals/gate.md), this only catches the PR that recorded none.
+    """
+    changes = list(changes)
+    if any(status == "A" and PurePosixPath(path).match(NEW_RUN_GLOB) for status, path in changes):
+        return []
+    return sorted({path for _, path in changes if path in EXTRACTION_PATHS})
+
+
+def check_changes(base: str, diff: GitDiff = git_diff) -> int:
+    """A warning, never a failure (ADR 0020 gates recorded runs only): 0, or 2 if git can't
+    say what changed."""
+    try:
+        changes = diff(base)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:  # no git, a bad ref
+        print(f"eval gate: changes not checked: git diff against {base!r} failed ({exc})")
+        return 2
+    changed = unrecorded_extraction_changes(changes)
+    if not changed:
+        print("eval gate: no extraction change without a recorded run")
+        return 0
+    message = (
+        f"{WARN_UNRECORDED} ({', '.join(changed)}): record a run of each configuration it "
+        "affects (docs/evals/running.md), or say in the PR why the score can't move"
+    )
+    print(message)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::warning title=eval gate::{message}")
+    return 0

@@ -11,6 +11,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import logging
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
@@ -24,8 +25,9 @@ from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
+from intake_api import logs
 from intake_api.devsetup import DATABASE_ROLES, database_password, postgres_env_file
-from intake_api.settings import with_password
+from intake_api.settings import is_loopback, with_password
 from intake_api.tenancy import LOCAL_DEV_TENANT_ID
 
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
@@ -138,6 +140,17 @@ def migrate(migrator_url: str, revision: str = "head") -> None:
     command.upgrade(cfg, revision)
 
 
+def wants_dev_tenant(migrator_url: str, choice: str = "auto") -> bool:
+    """Whether `setup` creates the `local-dev` tenant (follow-up 16): `yes` or `no` as given;
+    `auto` only for a database on a loopback host, so a database anywhere else never gets a
+    tenant that any loopback API caller with no credential acts for (ADR 0019)."""
+    if choice in ("yes", "no"):
+        return choice == "yes"
+    if choice != "auto":
+        raise ValueError(f"not a dev-tenant choice: {choice!r}")
+    return is_loopback(make_url(migrator_url).host or "")
+
+
 def ensure_dev_tenant(migrator_url: str) -> None:
     """The tenant the API acts for until API keys land (S5.4). Local development only."""
     with psycopg.connect(libpq_dsn(migrator_url)) as conn:
@@ -151,7 +164,16 @@ def ensure_dev_tenant(migrator_url: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="intake-db")
     parser.add_argument("action", choices=["setup", "migrate"])
+    parser.add_argument(
+        "--dev-tenant",
+        choices=["auto", "yes", "no"],
+        default="auto",
+        help="setup: create the local-dev tenant (auto: only for a database on a loopback host)",
+    )
     args = parser.parse_args()
+    # A command a person runs: its output is printed; log lines (its own and its libraries')
+    # go through the same redaction backstop as every entry point, as plain text (follow-up 120).
+    logs.configure(logging.WARNING, "text")
     settings = AdminSettings()
     if args.action == "setup":
         database = make_url(settings.migrator_database_url).database or "intake"
@@ -168,4 +190,7 @@ def main() -> None:
         print(f"set passwords for roles: {', '.join(set_names) or 'none'}")
         if missing:
             print(f"no password set for: {', '.join(missing)} (run `intake-dev credentials`)")
-        ensure_dev_tenant(settings.migrator_database_url)
+        if wants_dev_tenant(settings.migrator_database_url, args.dev_tenant):
+            ensure_dev_tenant(settings.migrator_database_url)
+        else:
+            print("no local-dev tenant created (not a loopback database; --dev-tenant yes forces)")

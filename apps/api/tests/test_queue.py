@@ -429,15 +429,22 @@ async def test_retry_and_reprocess_are_guarded(
             )
         stale = await client.post(f"/documents/{doc_id}/retry", json={"generation": 2})
         assert stale.status_code == 409
+        # The runner was called directly, so the first job is still waiting: retry's enqueue
+        # hits the queueing lock, returns no job, and the retry is refused (follow-up 22).
+        waiting = await client.post(f"/documents/{doc_id}/retry", json={"generation": 1})
+        assert waiting.status_code == 409
+        assert [j[2] for j in _jobs(admin_sql, doc_id)] == ["todo"]
+        admin_sql.execute(
+            "UPDATE procrastinate_jobs SET status = 'cancelled' WHERE args->>'document_id' = %s",
+            (str(doc_id),),
+        )
         retried = await client.post(f"/documents/{doc_id}/retry", json={"generation": 1})
         assert retried.status_code == 200
         assert (retried.json()["stage_status"], retried.json()["status_label"]) == (
             "ok",
             "Received",
         )
-        # The runner was called directly, so the first job is still waiting: retry's enqueue
-        # hits the queueing lock and that job serves (no duplicate).
-        assert [j[2] for j in _jobs(admin_sql, doc_id)] == ["todo"]
+        assert [j[2] for j in _jobs(admin_sql, doc_id)] == ["cancelled", "todo"]
     async with client_for(api_settings(dev_tenant_id=TENANT_B)) as other:
         response = await other.post(f"/documents/{doc_id}/retry", json={"generation": 1})
         assert response.status_code == 404
@@ -622,6 +629,63 @@ async def test_stalled_jobs_retry_until_their_attempts_run_out(
     assert _doc(admin_sql, retried) == ("received", "ok", None, 1)
     assert _doc(admin_sql, exhausted) == ("received", "dead", "parse", 1)
     assert _runs(admin_sql, exhausted) == [(1, "parse", 1, "dead", "WorkerLost")]
+
+
+def _maintenance_job(admin: psycopg.Connection, task: str, heartbeat_age: str) -> int:
+    """A periodic maintenance job left `doing` by a worker whose last heartbeat is that old."""
+    worker = admin.execute(
+        "INSERT INTO procrastinate_workers (last_heartbeat) VALUES (now() - %s::interval)"
+        " RETURNING id",
+        (heartbeat_age,),
+    ).fetchone()
+    assert worker is not None
+    row = admin.execute(
+        "INSERT INTO procrastinate_jobs (queue_name, task_name, args, status, worker_id)"
+        " VALUES ('maintenance', %s, '{\"timestamp\": 1}', 'doing', %s) RETURNING id",
+        (task, worker[0]),
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def _drop_maintenance_jobs(admin: psycopg.Connection, job_ids: list[int]) -> None:
+    """Deletes the jobs `_maintenance_job` made and their workers."""
+    workers = [
+        row[0]
+        for row in admin.execute(
+            "DELETE FROM procrastinate_jobs WHERE id = ANY(%s) RETURNING worker_id", (job_ids,)
+        ).fetchall()
+    ]
+    admin.execute("DELETE FROM procrastinate_workers WHERE id = ANY(%s)", (workers,))
+
+
+async def test_a_dead_maintenance_workers_periodic_job_is_ended(
+    sessions_for: SessionsFor, db: Db, admin_sql: psycopg.Connection
+) -> None:
+    """Follow-up 21: a periodic job whose maintenance worker died is ended as failed; one whose
+    worker still heartbeats, and a job that isn't ours, are left alone."""
+    dead = _maintenance_job(admin_sql, "intake.maintenance.sweep", "1 hour")
+    alive = _maintenance_job(admin_sql, "intake.maintenance.cleanup", "0 seconds")
+    foreign = _maintenance_job(admin_sql, "someone.else", "1 hour")
+    try:
+        app = queue.create_app(libpq_dsn(db.url("maintenance")))
+        async with app.open_async():
+            assert await queue.stalled_maintenance_jobs(app, 60) == [dead]
+            handled = await maintenance.handle_stalled(
+                app, sessions_for("maintenance"), NO_WAIT, seconds_since_heartbeat=60
+            )
+        assert handled >= 1
+        status = dict(
+            admin_sql.execute(
+                "SELECT id, status::text FROM procrastinate_jobs WHERE id = ANY(%s)",
+                ([dead, alive, foreign],),
+            ).fetchall()
+        )
+        assert status == {dead: "failed", alive: "doing", foreign: "doing"}
+    finally:
+        # The `alive` worker stops heartbeating once this test ends: left behind, its job turns
+        # stalled a few seconds later and the next test's `handle_stalled` counts it.
+        _drop_maintenance_jobs(admin_sql, [dead, alive, foreign])
 
 
 async def test_a_worker_killed_mid_job_is_retried_and_the_document_finishes_once(

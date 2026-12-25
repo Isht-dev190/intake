@@ -10,12 +10,15 @@ own password, and the Compose Postgres superuser one in `postgres.env`.
 
 import argparse
 import json
+import logging
 import os
 import re
 import secrets
 import subprocess
 import sys
 from pathlib import Path
+
+from intake_api import logs
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 LOCAL_DIR = REPO_ROOT / "infra" / "local"
@@ -197,6 +200,9 @@ def main() -> None:
         "--rotate-db", action="store_true", help="replace existing database passwords"
     )
     args = parser.parse_args()
+    # A command a person runs: its output is printed; log lines (its own and its libraries')
+    # go through the same redaction backstop as every entry point, as plain text (follow-up 120).
+    logs.configure(logging.WARNING, "text")
     if args.action == "set-db-superuser-password":
         sys.exit(set_superuser_password())
     if generate(rotate=args.rotate):

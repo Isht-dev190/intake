@@ -4,14 +4,21 @@ It reads the upload from the object store, sends the bytes to the untrusted pars
 internal network, validates the response as untrusted data, and stores the results as
 immutable artefacts: the parsed text, the layout (lines with boxes, per page) and page images.
 The parser itself holds no credentials and reaches nothing but this driver's requests.
+
+Waiting for the parser is not an attempt (ADR 0010; follow-up 26): a parser that doesn't get
+ready within `ready_timeout_s`, or stays busy, defers the document (`ParserNotReady`) for
+`NOT_READY_RETRY_S` plus jitter instead of failing it. A redirect from `/parse` is never
+followed and is permanent: the parser has no reason to send one, so it is logged as an error.
 """
 
 import asyncio
 import base64
 import json
 import logging
+import random
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Final
 
 import httpx
@@ -27,7 +34,7 @@ from intake_api.blobstore import (
     blob_key,
     sha256_hex,
 )
-from intake_api.queue import PermanentError
+from intake_api.queue import Deferred, PermanentError
 from intake_api.stages import NewArtefact, StageJob, StageResult
 
 log = logging.getLogger(__name__)
@@ -38,6 +45,18 @@ MAX_PAGES: Final = 50
 MAX_LINES_PER_PAGE: Final = 5000
 MAX_TEXT_CHARS: Final = 2_000_000
 MAX_IMAGE_B64_CHARS: Final = 16 * 1024 * 1024
+
+# How long a document waits after the parser didn't get ready (or stayed busy), plus a random
+# 0 to `NOT_READY_JITTER_S` so waiting documents don't all come back at once. First values,
+# not measured.
+NOT_READY_RETRY_S: Final = 60.0
+NOT_READY_JITTER_S: Final = 30.0
+
+
+class ParserNotReadyError(TimeoutError):
+    """The parser didn't become free in time: it is down, recycling, or busy with other
+    drivers' documents. Not this document's fault, so the stage defers instead of failing."""
+
 
 Coordinate = Annotated[float, Field(ge=-1e6, le=1e6, allow_inf_nan=False)]
 
@@ -108,7 +127,7 @@ class ParserClient:
             except httpx.TransportError:
                 pass  # starting up, or recycling between documents
             if time.monotonic() > deadline:
-                raise TimeoutError("parser not ready")
+                raise ParserNotReadyError("parser not ready")
             await asyncio.sleep(delay)
             delay = min(delay * 2, 5.0)
 
@@ -121,8 +140,8 @@ class ParserClient:
                 status, body = await self._post(http, data, content_type)
                 # Busy means another driver won the race for the idle parser: wait again.
                 if status != 503:
-                    break
-            return _check(status, body)
+                    return _check(status, body)
+            raise ParserNotReadyError("parser stayed busy")
 
     async def _post(
         self, http: httpx.AsyncClient, data: bytes, content_type: str
@@ -175,6 +194,12 @@ def _check_framing(headers: httpx.Headers) -> None:
 def _check(status: int, body: bytes) -> ParseResponse:
     if status in (413, 415, 422):
         raise PermanentError(f"parser refused the document ({status})")
+    if 300 <= status < 400:
+        # The parser never redirects: one means it isn't the code we built (compromised or
+        # misconfigured). Never followed (`follow_redirects=False`); the document goes dead,
+        # where an operator sees it, and the line below is the security signal.
+        log.error("parser answered a redirect (%d); not followed", status)
+        raise PermanentError(f"parser answered a redirect ({status})")
     if status != 200:
         # 5xx, 504 (parse timed out): transient; the queue retries with backoff, then dead.
         raise RuntimeError(f"parser answered {status}")
@@ -193,6 +218,7 @@ class ParseStage:
 
     store: BlobStore
     parser: ParserClient
+    rng: random.Random = field(default_factory=random.Random, compare=False, repr=False)
 
     async def __call__(self, job: StageJob) -> StageResult:
         doc = job.document
@@ -203,7 +229,11 @@ class ParseStage:
         if sha256_hex(data) != doc.sha256:
             raise PermanentError("upload does not match the document's hash")
 
-        parsed = await self.parser.parse(data, doc.content_type)
+        try:
+            parsed = await self.parser.parse(data, doc.content_type)
+        except ParserNotReadyError as exc:
+            wait = NOT_READY_RETRY_S + self.rng.uniform(0, NOT_READY_JITTER_S)
+            raise Deferred(datetime.now(UTC) + timedelta(seconds=wait), type(exc).__name__) from exc
         producer = f"{parsed.parser.name}-{parsed.parser.version}"[:100]
         metadata = {"parser": parsed.parser.model_dump(), "pages": len(parsed.pages)}
 

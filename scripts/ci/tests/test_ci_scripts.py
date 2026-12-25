@@ -1,3 +1,4 @@
+import re
 import subprocess
 from pathlib import Path
 
@@ -54,6 +55,15 @@ def test_linted_repo_script_counts_for_backend(repo: Path) -> None:
     result = changes.decide("pull_request")
     assert result["backend"] is True
     assert result["ci"] is False
+
+
+def test_a_compose_change_runs_the_parser_job(repo: Path) -> None:
+    # The parser job tests with compose.yaml's sandbox flags (follow-up 32).
+    (repo / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+    _commit(repo, "compose")
+    result = changes.decide("pull_request")
+    assert result["parser"] is True
+    assert result["backend"] is True
 
 
 def test_non_ascii_path_still_matches(repo: Path) -> None:
@@ -126,3 +136,56 @@ def test_gate_fails_when_a_needed_job_was_skipped() -> None:
 
 def test_gate_fails_on_empty_needs() -> None:
     assert gate.problems({})
+
+
+# -- the workflow itself (the real files in this repo) --------------------------------------
+
+REPO = Path(__file__).resolve().parents[3]
+CI = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+
+def test_ci_takes_its_service_images_from_compose_only() -> None:
+    """Follow-up 20: Postgres and the object store start from compose.yaml (the digests
+    Dependabot updates), so the workflow names no image of its own that could drift: no job
+    `services:`, no `container:`, no image digest."""
+    assert "docker compose up" in CI
+    assert not re.search(r"^\s+(services|container):", CI, re.MULTILINE)
+    assert "@sha256:" not in CI
+
+
+def test_ci_runs_the_parser_tests_with_composes_sandbox_flags() -> None:
+    """Follow-up 32: the parser job uses apps/parser/compose.test.yaml, which extends the
+    `parser` service; the sandbox flags are not repeated by hand in the workflow."""
+    assert "docker compose -f apps/parser/compose.test.yaml run" in CI
+    assert "docker run" not in CI
+    for flag in ("--read-only", "--cap-add", "--cap-drop", "--ipc", "--pids-limit", "--tmpfs"):
+        assert flag not in CI, flag
+    test_compose = (REPO / "apps/parser/compose.test.yaml").read_text(encoding="utf-8")
+    assert re.search(r"extends:\s+file: \.\./\.\./compose\.yaml\s+service: parser", test_compose)
+    # Only the image, the network, the healthcheck and the restart policy differ.
+    overridden = set(re.findall(r"^    (\w+):", test_compose, re.MULTILINE))
+    assert overridden == {
+        "extends",
+        "build",
+        "image",
+        "network_mode",
+        "networks",
+        "healthcheck",
+        "restart",
+    }
+
+
+def test_ci_warns_on_extraction_changes_without_a_recorded_run() -> None:
+    """Follow-up 103: the eval-gate job runs `gate-changes` on pull requests, against the merge
+    commit's first parent, which its depth-2 checkout fetches."""
+    job = CI.split("\n  eval-gate:\n", 1)[1].split("\n  frontend:\n", 1)[0]
+    assert "fetch-depth: 2" in job
+    # A parser-only PR changes a watched path (child.py, its lock file): the job runs for it too.
+    assert (
+        "if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.parser == 'true'"
+        in job
+    )
+    step = job.split("- name: Extraction changed without a new recorded run", 1)[1]
+    step = step.split("\n      - ", 1)[0]
+    assert "if: github.event_name == 'pull_request'" in step
+    assert "python -m intake_evals gate-changes --base HEAD^1" in step

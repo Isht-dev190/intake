@@ -33,8 +33,9 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   legitimate tenant uploads. Controls the bytes, so the parsed text, the page images and what the model reads. The
   main attacker in this model.
 - **API key holder**: a tenant's client. Trusted with that tenant's data only.
-- **Reviewer**: a person deciding review tasks in the web UI. No accounts yet (S5.2); identity is self-reported or
-  a key prefix (follow-up 85).
+- **Reviewer**: a person deciding review tasks in the web UI. Signed in, they act as `user:<id>` (ADR 0021); a
+  script with an API key acts as `key:<prefix>`, the key's public identifier (ADR 0019); on the loopback dev
+  tenant the name is self-reported.
 - **Webhook receiver**: an endpoint a tenant registers. Can be hostile, or can be an internal address (SSRF).
 - **Compromised component**: the parser after an exploit, a malicious dependency, or a stolen service credential.
 - **Model provider**: Gemini (free tier allows human review of content; ADR 0004) and Ollama on our own GPU machine.
@@ -105,6 +106,12 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   checked before parsing (`::test_an_upload_that_does_not_match_its_hash_goes_dead_without_parsing`).
 - **D**: a document that hangs or floods. Per-request time limit, killed child groups, output cap
   (`apps/parser/tests/test_supervisor.py::test_a_hung_child_is_killed_and_its_group_with_it`, `::test_huge_child_output_is_refused_without_holding_it`).
+- **E (the root healthcheck)**: Docker runs the Compose healthcheck as root in `/tmp`, which children write, and the
+  cleanup spares it (follow-up 33). It runs `python -I -B`, so a module a child plants in `/tmp` is never imported as
+  root, and it is spared only while younger than its 5 s timeout, so a process keeping its command line can't stay
+  across documents (`apps/parser/tests/test_supervisor.py::test_a_module_planted_in_tmp_does_not_run_in_the_root_healthcheck`,
+  `::test_a_healthcheck_older_than_its_timeout_is_not_spared`; compose and code kept equal by
+  `api/test_compose_config.py::test_the_parser_healthcheck_runs_isolated_and_is_spared_only_for_its_timeout`).
 - **Residual**: a container escape reaches the Docker Desktop VM, which mounts C: read-write (follow-up 29; the VMM
   switch, runbook `docs/runbooks/docker-vmm.md`) and possibly other WSL distros (follow-up 50). The Compose-level
   sandbox tests don't run in CI (follow-up 25); recycling is untested (follow-up 7); the parser needs Yama on the host
@@ -171,8 +178,12 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   (`api/test_reprocess_review.py::test_a_reprocess_closes_the_open_task_as_superseded`); a decision racing the
   reprocess waits on the document row, never deadlocks (`::test_every_path_locks_the_document_before_the_task`,
   `::test_a_decision_racing_a_reprocess_never_deadlocks`).
-- **Residual**: grounding finds a value anywhere in the text, not next to its label (follow-up 47); reviewer identity
-  is self-reported without an API key and the key's prefix with one (follow-up 85).
+- **Residual**: grounding finds a value anywhere in the text, not next to its label (follow-up 47); on the loopback dev
+  tenant the reviewer name is self-reported (no credential to tie it to); with a credential it is the account
+  or the key (`api/test_review.py::test_with_a_session_the_reviewer_is_the_account`,
+  `::test_a_session_cannot_name_another_reviewer_or_act_on_their_task`). Every reviewer in a tenant sees the
+  others' `claimed_by`, which for a key is its prefix: 40 of the key's 256 bits, already shown by `intake-keys list`
+  and accepted as an identifier by ADR 0019.
 
 ### 3.8 Webhooks (deliver worker → receivers)
 - **S**: receivers trusting forged events. Standard Webhooks signatures with a per-endpoint secret
@@ -201,7 +212,9 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   the only `dangerouslySetInnerHTML` in `apps/web/src` is the theme script in `src/app/layout.tsx`, a constant
   that carries no document data. ESLint's `react/no-danger` fails CI's `pnpm lint` on any other use
   (`apps/web/eslint.config.mjs`).
-- **Residual**: no sign-in until S5.2 (D37): anyone who can reach the loopback UI acts as the dev tenant. Cross-site
+- **Residual**: people sign in with ADR 0021's sessions (`api/test_sessions.py`), but unless
+  `INTAKE_WEB_REQUIRE_SIGN_IN=1` anyone who can reach the loopback UI still acts as the dev tenant; sign-in is checked
+  in a browser only after follow-ups 112 and 114, and attempts are not rate-limited (follow-up 110). Cross-site
   request protection for the review server actions relies on Next.js's own Origin check (not verified here). No web
   unit tests (follow-up 49).
 
@@ -210,6 +223,60 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   pinned image digests (`.github/workflows/ci.yml`, `.github/workflows/codeql.yml`; ADR 0008).
 - **Residual**: audit thresholds differ (follow-up 13); CI's Postgres digest can drift from Compose's (follow-up 20);
   images carry no git SHA (follow-up 44).
+
+### 3.11 Email intake (client → API, S6.3, ADR 0022)
+Boundary: client → API, `POST /emails` with a raw `.eml` (`apps/api/src/intake_api/email_intake.py`). The message is
+untrusted data from an outside sender, relayed by a tenant's own client. IMAP is not built (no test mailbox).
+- **S**: a spoofed or reused Message-ID. Keys are per tenant and include the attachment's hash, so it can neither
+  hide a different attachment nor reach another tenant; client upload keys may not use the `email:` prefix
+  (`api/test_email_intake.py::test_same_message_id_with_other_attachment_bytes_is_a_new_document`,
+  `::test_each_tenant_gets_its_own_documents`, `::test_uploads_may_not_use_the_email_key_prefix`).
+- **T**: an attachment lying about its type, or a filename carrying CRLF, a bidi override or a path. The type comes
+  from the bytes; the filename is cleaned and is a display string only, never a path or storage key
+  (`::test_disallowed_attachments_are_skipped_and_reported`, `::test_hostile_filenames_are_neutralised`).
+- **I**: the body, sender and subject are personal data. None is stored, logged or echoed; only a hash of the
+  Message-ID is kept (`::test_receipt_email_with_a_jpeg_and_a_pdf_gives_two_documents`).
+- **E (injection)**: instructions in the body have no reader: the body is never stored, rendered, executed or sent
+  to a model. Instructions inside an attachment are the existing case of §4.
+- **D**: huge messages, many tiny parts, deep nesting, oversized headers or base64. A size cap before reading,
+  structural pre-checks before parsing, exact limits before decoding, the per-file cap before each attachment is
+  decoded; no archive is opened (`::test_an_oversize_email_is_refused_before_it_is_read`,
+  `::test_structural_limits_refuse_the_whole_message`, `::test_an_attachment_over_the_upload_cap_is_skipped`).
+- **D (retries)**: a resent or re-delivered message creating duplicate documents and model calls
+  (`::test_a_resubmission_creates_no_new_documents`, `::test_concurrent_submissions_create_each_document_once`).
+- **Not handled:** S/MIME and PGP parts are skipped, never decrypted or verified (signatures are not checked, so a
+  "signed" email proves nothing here). One message counts as one write against the rate limits, however many
+  attachments it has. The stdlib parser is checked on worst-case shapes inside these limits
+  (`api/test_email_parse_bounds.py::test_worst_shapes_inside_the_limits_cost_about_an_ordinary_message`,
+  `::test_a_message_of_short_lines_is_refused_before_parsing`); no fuzzing has been run against it.
+
+### 3.12 Showcase export (local database → API → snapshot → public static site, S8.1, ADR 0023 proposed)
+Boundary: `scripts/export_recorded.py` reads one tenant through the API and writes a JSON snapshot;
+`apps/web` (`pnpm build:showcase`) turns it into a static site meant for a public host. Everything in the snapshot is
+published.
+- **I (private document content)**: a non-dataset document's extraction (merchant, items, totals), verdict, filename
+  and sha256 published. Every document must be a file of the fetched dataset by sha256 and filename, or the whole
+  export is refused, naming document IDs only; with no dataset files fetched every export is refused
+  (`api/test_export_recorded.py::test_one_document_that_is_not_a_dataset_file_refuses_the_whole_export`,
+  `::test_no_dataset_manifest_refuses_every_export`).
+- **I (operational data)**: reviewer notes and identities, webhook URLs and bodies, endpoint and event IDs, tenant IDs,
+  credentials. Records are copied through an allowlist and the schema check refuses any of these keys outside a
+  receipt or verdict, or a credential-shaped string (`::test_the_export_strips_urls_and_reasons_and_matches_the_schema`,
+  `::test_the_schema_check_refuses_a_bad_snapshot`). The API key is read from the environment only and sent only over
+  https or to loopback; the key's tenant must be the one named (`::test_the_public_data_guard_refuses_before_any_request`).
+- **T (a hand-edited snapshot)**: the build re-checks the envelope, refuses the synthetic fixture without `--fixture`,
+  and refuses a snapshot whose ID or registry runs are not rows of the results registry
+  (`api/test_showcase_registry.py::test_the_showcase_build_refuses_the_fixture_and_unregistered_snapshots`). It does
+  not re-check the dataset hashes: a snapshot edited after export is trusted as written.
+- **R/I (untraceable numbers)**: durations, latencies and costs on the pages trace to the snapshot's registry row
+  (`::test_an_exported_snapshot_needs_its_registry_runs_and_checked_dataset_files`); the landing page quotes no
+  figure from a measurement row (`api/test_showcase_registry.py::test_the_landing_page_quotes_no_figure_from_a_measurement_row`).
+- **I (the fixture deployed by mistake)**: `build:showcase` refuses `test_fixture: true` unless `--fixture`, which only
+  `build:showcase:fixture` passes; every fixture page says "Test fixture". Exported snapshots go to the gitignored
+  `apps/web/snapshots/`.
+- **Residual**: `public-samples` itself can't be exported (follow-up 123); without a key the exporter assumes the API
+  serves `LOCAL_DEV_TENANT_ID` (follow-up 128); no deploy workflow exists yet, so nothing in CI refuses a fixture
+  deploy (8.0); no page has been opened in a browser (follow-up 126); CORD's CC-BY credit is missing (follow-up 124).
 
 ## 4. Prompt injection in documents
 
@@ -269,33 +336,9 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   document dead (`api/test_providers.py::test_gemini_blocked_prompt_is_refused`). It costs one document, not the queue.
 
 ## 5. Out of scope for this version
-Deployed hosting (S8), email and Drive intake (S6), OAuth tokens and their encryption (D34), Sentry (S7, D24),
-denial of service beyond the caps above, and a malicious operator.
+Deployed hosting (S8; the export into a static site is section 3.12), IMAP polling and Drive intake (S6; email by `POST /emails` is section 3.11), OAuth tokens
+and their encryption (D34), Sentry (S7, D24), denial of service beyond the caps above, and a malicious operator.
 
 ## 6. Revisit when
-A new intake channel or integration lands (each threat-modelled in its PR, CLAUDE.md §8), the first deployment, user
-accounts (S5.2), Eval 0 (to fill in the injection measurement), or any follow-up named here is closed.
-
-## Addendum: email intake (S6.3, ADR 0022)
-Boundary: client → API, `POST /emails` with a raw `.eml` (`apps/api/src/intake_api/email_intake.py`). The message is
-untrusted data from an outside sender, relayed by a tenant's own client. IMAP is not built (no test mailbox).
-- **S**: a spoofed or reused Message-ID. Keys are per tenant and include the attachment's hash, so it can neither
-  hide a different attachment nor reach another tenant; client upload keys may not use the `email:` prefix
-  (`api/test_email_intake.py::test_same_message_id_with_other_attachment_bytes_is_a_new_document`,
-  `::test_each_tenant_gets_its_own_documents`, `::test_uploads_may_not_use_the_email_key_prefix`).
-- **T**: an attachment lying about its type, or a filename carrying CRLF, a bidi override or a path. The type comes
-  from the bytes; the filename is cleaned and is a display string only, never a path or storage key
-  (`::test_disallowed_attachments_are_skipped_and_reported`, `::test_hostile_filenames_are_neutralised`).
-- **I**: the body, sender and subject are personal data. None is stored, logged or echoed; only a hash of the
-  Message-ID is kept (`::test_receipt_email_with_a_jpeg_and_a_pdf_gives_two_documents`).
-- **E (injection)**: instructions in the body have no reader: the body is never stored, rendered, executed or sent
-  to a model. Instructions inside an attachment are the existing case of §4.
-- **D**: huge messages, many tiny parts, deep nesting, oversized headers or base64. A size cap before reading,
-  structural pre-checks before parsing, exact limits before decoding, the per-file cap before each attachment is
-  decoded; no archive is opened (`::test_an_oversize_email_is_refused_before_it_is_read`,
-  `::test_structural_limits_refuse_the_whole_message`, `::test_an_attachment_over_the_upload_cap_is_skipped`).
-- **D (retries)**: a resent or re-delivered message creating duplicate documents and model calls
-  (`::test_a_resubmission_creates_no_new_documents`, `::test_concurrent_submissions_create_each_document_once`).
-- **Not handled:** S/MIME and PGP parts are skipped, never decrypted or verified (signatures are not checked, so a
-  "signed" email proves nothing here). One message counts as one write against the rate limits, however many attachments it has. The stdlib parser is trusted to be
-  linear on input within these limits; no fuzzing has been run against it.
+A new intake channel or integration lands (each threat-modelled in its PR, CLAUDE.md §8), the first deployment, Eval 0
+(to fill in the injection measurement), or any follow-up named here is closed.

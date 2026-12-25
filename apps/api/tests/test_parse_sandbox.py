@@ -8,6 +8,7 @@ Needs `docker compose up -d --wait parser parse-driver`; skipped when the parser
 import hashlib
 import json
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -355,3 +356,74 @@ def test_the_supervisor_runs_isolated_from_its_working_directory(parser: dict[st
     assert running, "no supervisor process found"
     for argv in running:
         assert "-I" in argv, argv
+
+
+_KILL_SUPERVISOR = r"""
+import os, pathlib, signal
+for cmd in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+    try:
+        argv = cmd.read_bytes().split(b"\0")
+    except OSError:
+        continue
+    if b"intake_parser.supervisor" in argv and b"--scrub" not in argv:
+        os.kill(int(cmd.parent.name), signal.SIGKILL)
+"""
+
+
+def _parser_state(container_id: str) -> tuple[int, bool, str]:
+    """RestartCount, whether it runs, and when it last started."""
+    out = _run(
+        "inspect",
+        "--format",
+        "{{.RestartCount}} {{.State.Running}} {{.State.StartedAt}}",
+        container_id,
+    ).stdout.split()
+    return int(out[0]), out[1] == "true", out[2]
+
+
+def _wait_until_answering(container_id: str, restarts: int, timeout_s: float = 90.0) -> str:
+    """Wait for the parser's `restarts`-th restart and its /healthz answering the driver;
+    returns when it started."""
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        count, running, started = _parser_state(container_id)
+        if count >= restarts and running:
+            probe = _run(
+                "compose",
+                "exec",
+                "-T",
+                "parse-driver",
+                "python",
+                "-c",
+                "import urllib.request as u; u.urlopen('http://parser:8080/healthz', timeout=2)",
+                check=False,
+            )
+            if probe.returncode == 0:
+                return started
+        time.sleep(0.5)
+    raise AssertionError(f"the parser did not come back: {_parser_state(container_id)}")
+
+
+def test_a_recycled_parser_comes_back_even_after_an_exit_in_its_first_10_s(
+    parser: dict[str, Any],
+) -> None:
+    """Follow-up 7: recycling is the supervisor exiting (after INTAKE_PARSER_RECYCLE_AFTER
+    documents, or when cleanup fails), and Compose's `restart: unless-stopped` must bring the
+    container back, also when it exits again within 10 s of starting (Docker's restart backoff
+    then grows, from 100 ms). The supervisor is killed from inside, as its own exit would end
+    it: a `docker kill` would count as a manual stop, which the policy never restarts. Runs last
+    in this module; a parse in flight on the dev stack at that moment gets a 5xx and retries."""
+    container = parser["Id"]
+    before, running, _ = _parser_state(container)
+    assert running
+    killed = time.monotonic()
+    _run("compose", "exec", "-T", "parser", "python", "-c", _KILL_SUPERVISOR, check=False)
+    first = _wait_until_answering(container, before + 1)
+    # Again at once. The restarted container started after the first kill, so it has run for
+    # less than this, inside its first 10 s.
+    assert time.monotonic() - killed < 10
+    _run("compose", "exec", "-T", "parser", "python", "-c", _KILL_SUPERVISOR, check=False)
+    second = _wait_until_answering(container, before + 2)
+    assert second != first
+    count, running, _ = _parser_state(container)
+    assert (count, running) == (before + 2, True)

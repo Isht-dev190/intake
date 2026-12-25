@@ -11,7 +11,9 @@
   can't loop forever. A stalled job whose stage job is already waiting again (the worker died
   after a deferral committed) is only ended: the waiting job does the work, and the document is
   never marked dead for it. Each job is handled on its own: one that fails is logged and left
-  for the next pass, and never stops the others (review H1).
+  for the next pass, and never stops the others (review H1). Maintenance's own periodic jobs
+  left `doing` by a dead maintenance worker are ended as failed (follow-up 21): they hold no
+  document, and the next cron tick runs them again.
 - `cleanup`: deletes finished jobs after a retention period.
 - `sweep_orphans` (follow-up 18): objects in `uploads` with no document row, and in `artefacts`
   with no artefact row, once older than a grace period: an upload whose insert failed, the
@@ -187,9 +189,18 @@ async def handle_stalled(
     *,
     seconds_since_heartbeat: float = queue.STALLED_AFTER_S,
 ) -> int:
-    """Returns the number of stalled jobs handled. A job whose handling fails is logged and left
-    `doing` for the next pass; the jobs after it are still handled."""
+    """Returns the number of stalled jobs handled, maintenance's own included. A job whose
+    handling fails is logged and left `doing` for the next pass; the jobs after it are still
+    handled."""
     handled = 0
+    for job_id in await queue.stalled_maintenance_jobs(app, seconds_since_heartbeat):
+        try:
+            await queue.fail_stalled(app, job_id)
+        except Exception:
+            log.exception("stalled maintenance job not ended; left for the next pass")
+        else:
+            log.warning("stalled maintenance job ended: its worker is gone")
+            handled += 1
     for job in await queue.stalled_jobs(app, seconds_since_heartbeat):
         try:
             await _handle_stalled_job(app, sessions, policy, job)

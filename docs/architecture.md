@@ -138,7 +138,9 @@ Approve and reject are guarded transitions that name the generation the reviewer
 enqueued with the acceptance, is the outbox entry. Its first run fixes one `deliveries` row per enabled endpoint, and
 each attempt sends a `document.accepted` event signed to the Standard Webhooks spec with a stable `webhook-id`. Every
 attempt re-checks the URL against SSRF and connects only to the addresses it checked. Signing secrets are readable by
-the `deliver` role only; the API can insert a secret but not read one back.
+the `deliver` role only; the API can insert a secret but not read one back. The signature proves where an event came
+from, not that its values are safe: every receipt value in it was read from a document and is untrusted text for the
+receiver (the `POST /webhooks` description says so).
 
 **Email intake** (`email_intake.py`; D22, ADR 0022 proposed). `POST /emails` takes one raw `.eml` message. Each
 attachment of an accepted type goes through `documents.store_document` exactly like an upload, with an idempotency key

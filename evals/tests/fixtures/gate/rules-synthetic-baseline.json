@@ -181,7 +181,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         },
         {
           "sample_id": "synthetic-dev-0002",
@@ -215,7 +216,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         },
         {
           "sample_id": "synthetic-dev-0003",
@@ -243,7 +245,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         },
         {
           "sample_id": "synthetic-dev-0004",
@@ -271,7 +274,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         }
       ]
     },
@@ -316,7 +320,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         },
         {
           "sample_id": "synthetic-dev-0002",
@@ -350,7 +355,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         },
         {
           "sample_id": "synthetic-dev-0003",
@@ -378,7 +384,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         },
         {
           "sample_id": "synthetic-dev-0004",
@@ -406,7 +413,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         }
       ]
     },
@@ -451,7 +459,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         },
         {
           "sample_id": "synthetic-dev-0002",
@@ -485,7 +494,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         },
         {
           "sample_id": "synthetic-dev-0003",
@@ -513,7 +523,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         },
         {
           "sample_id": "synthetic-dev-0004",
@@ -541,7 +552,8 @@
           "input_tokens": null,
           "output_tokens": null,
           "model_served": "rules-baseline-v1",
-          "repair_calls": 0
+          "repair_calls": 0,
+          "pipeline_version": null
         }
       ]
     }
@@ -612,15 +624,18 @@
       },
       "input_tokens": {
         "mean_per_doc": null,
-        "reported_for": 0
+        "reported_for": 0,
+        "per_repeat_mean_spread": null
       },
       "output_tokens": {
         "mean_per_doc": null,
-        "reported_for": 0
+        "reported_for": 0,
+        "per_repeat_mean_spread": null
       },
       "cost_usd": {
         "total": "0",
-        "per_doc": "0"
+        "per_doc": "0",
+        "per_repeat_per_doc_spread": "0"
       },
       "failed_calls": 0,
       "repair_calls": 0,
@@ -714,6 +729,9 @@
           }
         },
         "median_latency_s": 1.0,
+        "input_tokens_mean_per_doc": null,
+        "output_tokens_mean_per_doc": null,
+        "cost_usd_per_doc": "0",
         "docs": [
           {
             "sample_id": "synthetic-dev-0001",
@@ -882,6 +900,9 @@
           }
         },
         "median_latency_s": 1.0,
+        "input_tokens_mean_per_doc": null,
+        "output_tokens_mean_per_doc": null,
+        "cost_usd_per_doc": "0",
         "docs": [
           {
             "sample_id": "synthetic-dev-0001",
@@ -1050,6 +1071,9 @@
           }
         },
         "median_latency_s": 1.0,
+        "input_tokens_mean_per_doc": null,
+        "output_tokens_mean_per_doc": null,
+        "cost_usd_per_doc": "0",
         "docs": [
           {
             "sample_id": "synthetic-dev-0001",

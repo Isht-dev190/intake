@@ -104,6 +104,79 @@ def test_record_has_provenance_and_computed_results() -> None:
     assert s["input_tokens"]["reported_for"] == 5
 
 
+def test_tokens_and_cost_carry_a_spread_across_repeats() -> None:
+    """Follow-up 10: tokens and cost per doc vary across repeats, so the record keeps each
+    repeat's value and the spread (best minus worst), as it does for accuracy."""
+    rec = record()
+    per_repeat = rec["results"]["per_repeat"]  # type: ignore[index]
+    # dev-0001 reports 100/20 every repeat; dev-0002 120/30 in repeats 1 and 2, nothing in 3.
+    assert [r["input_tokens_mean_per_doc"] for r in per_repeat] == [110, 110, 100]
+    assert [r["output_tokens_mean_per_doc"] for r in per_repeat] == [25, 25, 20]
+    assert [r["cost_usd_per_doc"] for r in per_repeat] == ["0.0005", "0.0005", "0"]
+    s = rec["results"]["summary"]  # type: ignore[index]
+    assert s["input_tokens"]["per_repeat_mean_spread"] == 10
+    assert s["output_tokens"]["per_repeat_mean_spread"] == 5
+    assert s["cost_usd"]["per_repeat_per_doc_spread"] == "0.0005"
+    lines = summary_lines(rec)
+    assert "per-repeat spread $0.0005" in lines[-2]
+    assert "input_tokens: mean 108.0 per doc over 5 calls (per-repeat spread 10.0)" in lines[-1]
+
+
+def test_a_repeat_with_no_token_counts_leaves_the_token_spread_undefined() -> None:
+    """Negative: averaging only the repeats that reported tokens would hide a repeat with none."""
+    calls: dict[str, int] = {}
+
+    def extract(sample: Sample) -> Prediction:
+        n = calls[sample.id] = calls.get(sample.id, 0) + 1
+        tokens = (None, None) if n == 2 else (50, 5)
+        return Prediction(sample.id, sample.truth, 0.1, Decimal(0), None, *tokens)
+
+    rec = run_eval(CONFIG, SAMPLES, extract, now=NOW, git=lambda: ("abc1234", False))
+    s = rec["results"]["summary"]
+    assert s["input_tokens"]["per_repeat_mean_spread"] is None
+    assert [r["input_tokens_mean_per_doc"] for r in rec["results"]["per_repeat"]] == [50, None, 50]
+    assert "per-repeat spread undefined in a repeat" in summary_lines(rec)[-1]
+
+
+def _versioned(version: str | None) -> Callable[[Sample], Prediction]:
+    def extract(sample: Sample) -> Prediction:
+        return Prediction(sample.id, sample.truth, 0.1, Decimal(0), None, pipeline_version=version)
+
+    return extract
+
+
+@pytest.mark.parametrize("version", [None, "abc1234", "abc1234def0"])
+def test_a_prediction_from_the_runs_commit_is_recorded(version: str | None) -> None:
+    rec = run_eval(CONFIG, SAMPLES, _versioned(version), now=NOW, git=lambda: ("abc1234", False))
+    versions = {p["pipeline_version"] for r in rec["repeats"] for p in r["predictions"]}
+    assert versions == {version}
+    assert rescore(json.loads(json.dumps(rec)))[1]
+
+
+@pytest.mark.parametrize("version", ["dev", "fff0000", "abc"])
+def test_an_extraction_from_an_unpinned_or_other_pipeline_stops_the_run(version: str) -> None:
+    """Follow-up 41: an extraction recorded with pipeline_version "dev" (the settings default)
+    or another commit's SHA stops the run at its first call; no record comes out."""
+    with pytest.raises(ValueError, match="pipeline_version"):
+        run_eval(CONFIG, SAMPLES, _versioned(version), now=NOW, git=lambda: ("abc1234", False))
+
+
+def test_a_result_run_without_a_git_sha_is_refused_before_any_call() -> None:
+    """Negative: a non-fixture run that can't name its commit makes no call (follow-up 41)."""
+    config = RunConfig(**{**CONFIG.__dict__, **SCREENING, "purpose": "selection only (dev)"})
+    called: list[str] = []
+
+    def extract(sample: Sample) -> Prediction:
+        called.append(sample.id)
+        return Prediction(sample.id, sample.truth, 0.1, Decimal(0), None)
+
+    with pytest.raises(ValueError, match="pipeline SHA"):
+        run_eval(config, SAMPLES, extract, now=NOW, git=lambda: ("unknown", True))
+    assert called == []
+    # A test fixture still runs without git (CI checkouts, the gate fixtures).
+    assert run_eval(CONFIG, SAMPLES, extract, now=NOW, git=lambda: ("unknown", True))
+
+
 def test_extractor_exception_is_recorded_without_its_message() -> None:
     text = json.dumps(record())
     assert "extractor raised RuntimeError" in text

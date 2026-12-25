@@ -1,5 +1,8 @@
 # Local development (ADR 0006). `docker compose up -d` starts the always-on services.
 # Images are pinned by digest; Dependabot's docker-compose ecosystem proposes updates.
+# The parser image carries the commit it was built from as `org.opencontainers.image.revision`
+# (follow-up 44): build with `INTAKE_GIT_REVISION=$(git rev-parse HEAD) docker compose up -d
+# --build`; without it the label reads "unknown", and scripts/parse_soak.py records that.
 name: intake
 
 services:
@@ -126,6 +129,8 @@ services:
       context: .
       dockerfile: apps/parser/Dockerfile
       target: runtime
+      args:
+        GIT_REVISION: ${INTAKE_GIT_REVISION:-unknown}
     image: intake-parser:dev
     networks: [parse]
     init: true
@@ -144,7 +149,9 @@ services:
     mem_limit: 3g
     cpus: 2
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+      # Isolated (-I): it runs as root in /tmp, which children write; the supervisor's cleanup
+      # spares exactly this command, for at most the timeout (HEALTHCHECK_ARGV, follow-up 33).
+      test: ["CMD", "python", "-I", "-B", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
       interval: 10s
       timeout: 5s
       retries: 30

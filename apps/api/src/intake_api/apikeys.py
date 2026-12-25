@@ -30,6 +30,7 @@ from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql import func
 
+from intake_api import logs
 from intake_api.dbadmin import AdminSettings, libpq_dsn
 from intake_api.schema import api_keys
 from intake_api.sessions import COOKIE, TOKEN_PREFIX, authenticate_session
@@ -149,6 +150,14 @@ def _unauthenticated() -> HTTPException:
 
 
 async def authenticate(request: Request) -> UUID:
+    """The caller's tenant (`_authenticate`), bound as the request's `tenant_id` log field
+    (follow-up 116): every later line of the request carries it."""
+    tenant_id = await _authenticate(request)
+    logs.bind(tenant_id=tenant_id)
+    return tenant_id
+
+
+async def _authenticate(request: Request) -> UUID:
     """The caller's tenant, from the first credential sent, in this order (ADR 0021):
     1. an `Authorization` header: a bearer API key, or a bearer web session token (`ises_`,
        what the Next.js server forwards). It decides, always: a bad one is a 401 and never falls
@@ -287,6 +296,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     revoke.add_argument("--tenant", type=UUID, required=True)
     revoke.add_argument("prefix")
     args = parser.parse_args(argv)
+    # A command a person runs: its output is printed; log lines (its own and its libraries')
+    # go through the same redaction backstop as every entry point, as plain text (follow-up 120).
+    logs.configure(logging.WARNING, "text")
     dsn = libpq_dsn(AdminSettings().migrator_database_url)
 
     if args.action == "create":

@@ -26,6 +26,7 @@ Accounts are created and managed by `intake-users`, run by an operator as `migra
 import argparse
 import asyncio
 import base64
+import contextvars
 import getpass
 import hashlib
 import hmac
@@ -51,6 +52,7 @@ from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql import func
 
+from intake_api import logs
 from intake_api.dbadmin import AdminSettings, libpq_dsn
 from intake_api.schema import users, web_sessions
 from intake_api.settings import Settings
@@ -166,14 +168,17 @@ def _verify(password: str, encoded: str | None) -> bool:
 
 async def _verify_on_pool(password: str, encoded: str | None) -> bool:
     """`verify_password` on the hashing pool. A waiting caller holds no thread; past
-    `HASH_QUEUE_MAX` callers in flight it is refused (SignInBusyError) without hashing."""
+    `HASH_QUEUE_MAX` callers in flight it is refused (SignInBusyError) without hashing. The
+    hash runs in a copy of the caller's context, so anything it logs carries the request's log
+    fields (`run_in_executor` alone would drop them; follow-up 116)."""
     global _hash_waiting
     if _hash_waiting >= HASH_QUEUE_MAX:
         raise SignInBusyError
     _hash_waiting += 1
     try:
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(_HASH_POOL, _verify, password, encoded)
+        context = contextvars.copy_context()
+        return await loop.run_in_executor(_HASH_POOL, context.run, _verify, password, encoded)
     finally:
         _hash_waiting -= 1
 
@@ -409,6 +414,7 @@ async def authenticate_session(request: Request, token: str, *, from_cookie: boo
         log.info("session refused: %s", exc)  # the reason only, never the token
         raise _invalid_session() from None
     request.state.web_session = web
+    logs.bind(tenant_id=web.tenant_id)
     return web
 
 
@@ -505,6 +511,7 @@ async def create_session(body: SignIn, request: Request, response: Response) -> 
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED, "invalid workspace, email or password"
         ) from None
+    logs.bind(tenant_id=web.tenant_id)
     log.info("signed in: user %s, tenant %s, session %s", web.user_id, web.tenant_id, web.id)
     if body.transport == "token":
         return _out(web, token)
@@ -666,6 +673,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     listing = actions.add_parser("list", help="list a tenant's accounts")
     listing.add_argument("--tenant", type=UUID, required=True)
     args = parser.parse_args(argv)
+    # A command a person runs: its output is printed; log lines (its own and its libraries')
+    # go through the same redaction backstop as every entry point, as plain text (follow-up 120).
+    logs.configure(logging.WARNING, "text")
     dsn = libpq_dsn(AdminSettings().migrator_database_url)
 
     def fail(message: str) -> int:

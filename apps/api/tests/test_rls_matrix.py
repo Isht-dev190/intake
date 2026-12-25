@@ -890,10 +890,96 @@ def _check_retry_public_sample(world: World, function: str) -> list[str]:
     return problems
 
 
+# -- migration 0017 (follow-up sweep, API intake) ------------------------------------------
+
+
+def _refused_without_a_real_tenant(
+    world: World, role: str, call: str, args: tuple[Any, ...]
+) -> list[str]:
+    """No tenant set, or the public-samples tenant: refused before any work."""
+    problems = []
+    for tenant in (NO_TENANT, PUBLIC_SAMPLES_TENANT_ID):
+        with as_tenant(world.conns[role], tenant) as conn:
+            try:
+                conn.execute(call, args)
+                problems.append(f"{role}: {call} ran under {tenant}")
+            except errors.InsufficientPrivilege:
+                pass
+    return problems
+
+
+def _check_cancel_superseded(world: World, function: str) -> list[str]:
+    """Follow-up 22: only `api` may call it; it refuses another tenant's document, and touches
+    only jobs of the document it was given."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["api"]:
+        problems.append(f"callers: {callers}")
+    a_doc = world.rows.row("documents", world.a)
+    b_doc = world.rows.row("documents", world.b)
+    call = "SELECT intake_cancel_superseded_jobs(%s, %s)"
+    for role in callers:
+        with as_tenant(world.conns[role], world.a) as conn:
+            try:
+                conn.execute(call, (b_doc["id"], b_doc["generation"]))
+                problems.append(f"{role}: cancelled B's jobs under A")
+            except errors.NoDataFound:
+                pass
+        problems += _refused_without_a_real_tenant(
+            world, role, call, (a_doc["id"], a_doc["generation"])
+        )
+        with as_tenant(world.conns[role], world.a) as conn:  # the positive control
+            row = conn.execute(call, (a_doc["id"], a_doc["generation"])).fetchone()
+            if row is None or row[0] is None:
+                problems.append(f"{role}: A's own document gave no count")
+    return problems
+
+
+def _check_release_key(world: World, function: str) -> list[str]:
+    """Follow-up 90: only `api` may call it, and it never frees another tenant's key, however
+    old that key is."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["api"]:
+        problems.append(f"callers: {callers}")
+    b_doc = world.rows.row("documents", world.b)
+    before = world.admin.execute(
+        "SELECT idempotency_key, created_at FROM documents WHERE id = %s", (b_doc["id"],)
+    ).fetchone()
+    key = f"matrix-{uuid4()}"
+    world.admin.execute(
+        "UPDATE documents SET idempotency_key = %s, created_at = now() - interval '30 days'"
+        " WHERE id = %s",
+        (key, b_doc["id"]),
+    )
+    call = "SELECT intake_release_idempotency_key(%s)"
+    try:
+        for role in callers:
+            with as_tenant(world.conns[role], world.a) as conn:
+                row = conn.execute(call, (key,)).fetchone()
+                if row is None or row[0] is not False:
+                    problems.append(f"{role}: released B's key under A")
+            problems += _refused_without_a_real_tenant(world, role, call, (key,))
+        still = world.admin.execute(
+            "SELECT idempotency_key FROM documents WHERE id = %s", (b_doc["id"],)
+        ).fetchone()
+        if still is None or still["idempotency_key"] != key:
+            problems.append("B's key was changed")
+    finally:
+        assert before is not None
+        world.admin.execute(
+            "UPDATE documents SET idempotency_key = %s, created_at = %s WHERE id = %s",
+            (before["idempotency_key"], before["created_at"], b_doc["id"]),
+        )
+    return problems
+
+
 DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_enqueue_stage": _check_enqueue,
     "intake_model_spend_today": _check_spend,
     "intake_retry_public_sample": _check_retry_public_sample,  # migration 0016
+    "intake_cancel_superseded_jobs": _check_cancel_superseded,  # migration 0017
+    "intake_release_idempotency_key": _check_release_key,  # migration 0017
 }
 
 

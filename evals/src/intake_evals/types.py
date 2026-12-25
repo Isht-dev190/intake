@@ -39,7 +39,10 @@ class Prediction:
     The fields after `error` are optional (defaults keep the five-field constructor valid):
     token counts as the provider reported them (None if not reported or no model call),
     the model the provider says served the call (Ollama digest, Gemini `modelVersion`), and
-    the number of schema-repair calls made on top of the first call (ADR 0015).
+    the number of schema-repair calls made on top of the first call (ADR 0015), and the
+    `pipeline_version` the extraction stage recorded on its `extraction_runs` row (None when no
+    stage ran, as for the in-process rules baseline). The harness refuses a reported version
+    that is not the run's commit, `"dev"` included (follow-up 41).
     """
 
     sample_id: str
@@ -51,3 +54,4 @@ class Prediction:
     output_tokens: int | None = None
     model_served: str | None = None
     repair_calls: int = 0
+    pipeline_version: str | None = None

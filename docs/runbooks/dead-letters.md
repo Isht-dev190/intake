@@ -41,8 +41,12 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 ```
 
 `generation` is the document's current one, from `GET /documents/{id}`. The API sets the stage back to `ok` and
-enqueues it in the same transaction (`documents.retry_stage`). 409 means the document is not dead at that
-generation (already retried, reprocessed, or `waiting`); 404 means no such document for this tenant. A retried
+enqueues it in the same transaction (`documents.retry_stage`). 409 with "no failed stage at that generation" means
+the document is not dead at that generation (already retried, reprocessed, or `waiting`); 404 means no such document
+for this tenant. 409 with "a job for that stage is already queued" means a queue retry of that stage and generation,
+left from before the stage went dead, is still `todo` in the queue, and nothing was changed (follow-up 22): wait until
+that job has run (it ends skipped, since the stage is dead, or failed; `procrastinate_jobs` for the document ID),
+then retry, or reprocess (3b), which supersedes the old generation's job. A retried
 delivery sends the same `webhook-id` to the same endpoints as before, so receivers can deduplicate (ADR 0018); rows
 already `delivered` are not sent again (`deliver._outbox`).
 

@@ -87,7 +87,8 @@ jobs:
   # (never results); the last step is the real gate over docs/runs/.
   eval-gate:
     needs: changes
-    if: needs.changes.outputs.backend == 'true'
+    # The parser filter too: its child and lock file are watched extraction paths.
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.parser == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -96,8 +97,11 @@ jobs:
       run:
         working-directory: apps/api
     steps:
+      # Depth 2: a PR checkout is the merge commit, and its first parent is the base the
+      # extraction-change warning below diffs against.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -105,6 +109,11 @@ jobs:
           enable-cache: true
           cache-dependency-glob: apps/api/uv.lock
       - run: uv sync --locked
+      # Follow-up 103: a workflow warning (never a failure) when the PR changes extraction code
+      # and adds no docs/runs/eval-*.json; it fails only if git can't give the diff.
+      - name: Extraction changed without a new recorded run
+        if: github.event_name == 'pull_request'
+        run: uv run --no-sync python -m intake_evals gate-changes --base HEAD^1
       # Each case checks the exit code and the reason printed: exit 2 also covers a missing or
       # unreadable record, and exit 1 also covers stale stored results.
       - name: Gate mechanics on fixture records (pass 0, drop 1, incomparable 2)
@@ -239,7 +248,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   # The untrusted parser (ADR 0010): its tests run inside its own image, with the restrictions
-  # compose.yaml gives it, and networking off (which also proves the models are in the image).
+  # compose.yaml gives it (apps/parser/compose.test.yaml extends that service, so the flags are
+  # not repeated here; follow-up 32), and networking off (which also proves the models are in
+  # the image).
   parser:
     needs: changes
     if: needs.changes.outputs.parser == 'true'
@@ -251,17 +262,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build -f apps/parser/Dockerfile --target test -t intake-parser:test .
-      - run: >-
-          docker run --rm --network none --read-only
-          --tmpfs /tmp:size=512m,mode=1777 --ipc none --user 0:0 --cap-drop ALL
-          --cap-add SETUID --cap-add SETGID --cap-add KILL
-          --security-opt no-new-privileges:true --pids-limit 128 --memory 3g --cpus 2 --init
-          intake-parser:test -q -rA
+      - run: docker compose -f apps/parser/compose.test.yaml build parser-test
+      - run: docker compose -f apps/parser/compose.test.yaml run --rm parser-test -q -rA
       - name: Type check (in the image, where Docling and its stubs are installed)
         run: >-
-          docker run --rm --network none --entrypoint python intake-parser:test
-          -m mypy --cache-dir=/dev/null
+          docker compose -f apps/parser/compose.test.yaml run --rm --entrypoint python
+          parser-test -m mypy --cache-dir=/dev/null
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.7"

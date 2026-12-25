@@ -51,6 +51,10 @@ EXPOSE 8080
 # -I: the supervisor is root, and /tmp (its working directory, writable by children) must never be
 # on its import path; -B: nothing writes bytecode.
 ENTRYPOINT ["python", "-I", "-B", "-m", "intake_parser.supervisor"]
+# The commit this image was built from (compose.yaml passes it; follow-up 44). Last, so a new
+# commit rebuilds no layer above.
+ARG GIT_REVISION=unknown
+LABEL org.opencontainers.image.revision=$GIT_REVISION
 
 # Test image: the runtime plus pytest and the tests, run with the same restrictions in CI.
 FROM runtime AS test

@@ -1,4 +1,4 @@
-"""CLI: `python -m intake_evals run|score|winner|gate|gate-ci` (run from apps/api with `uv run`).
+"""CLI: `python -m intake_evals run|score|winner|gate|gate-ci|gate-changes` (from apps/api).
 
 - `run --config CONFIG.json --samples MOD:ATTR --extractor MOD:ATTR [--out-dir DIR]`:
   CONFIG.json holds the `RunConfig` fields; `--samples` names a zero-argument callable that
@@ -18,6 +18,9 @@
 - `gate-ci [--config gate.json] [--runs-dir DIR] [--require-dataset]`: the gate as CI runs it
   over docs/runs/: re-scores every eval record, then gates the newest later run of each pinned
   baseline's configuration; prints "skipped: no recorded baseline" when none is pinned.
+- `gate-changes --base REF`: warns (exit 0, a workflow warning in Actions) when the diff from
+  the merge base with REF changes extraction code (`gate.EXTRACTION_PATHS`) and adds no
+  `docs/runs/eval-*.json`; exit 2 if git cannot give the diff (follow-up 103).
 """
 
 from __future__ import annotations
@@ -30,7 +33,14 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from intake_evals.gate import GATE_CONFIG, GateRefused, compare, parse_tolerance, run_ci
+from intake_evals.gate import (
+    GATE_CONFIG,
+    GateRefused,
+    check_changes,
+    compare,
+    parse_tolerance,
+    run_ci,
+)
 from intake_evals.harness import (
     RUNS_DIR,
     RunConfig,
@@ -134,6 +144,10 @@ def _gate_ci(args: argparse.Namespace) -> int:
     return run_ci(Path(args.config), Path(args.runs_dir), require_dataset=args.require_dataset)
 
 
+def _gate_changes(args: argparse.Namespace) -> int:
+    return check_changes(args.base)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m intake_evals")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -163,6 +177,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="skip (printed) instead of gating on stored truth when no CORD snapshot is here",
     )
     gate_ci.set_defaults(func=_gate_ci)
+    changes = sub.add_parser(
+        "gate-changes", help="warn when extraction changed without a new recorded run"
+    )
+    changes.add_argument("--base", required=True, help="the ref the change is merged into")
+    changes.set_defaults(func=_gate_changes)
     args = parser.parse_args(argv)
     result: int = args.func(args)
     return result

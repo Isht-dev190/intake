@@ -24,6 +24,12 @@ PROJECT.md registry.
   from the loaded overlay (`CordSplit`): `winner` refuses a record without the sha256, and a record without
   `labels_audited: true` prints "labels unaudited". Parse provenance (artefact sha256 per sample, OCR engine,
   client-observed parse wall time, documents dead at parse) goes into the record's `configuration.notes`.
+- The record names its commit (`pipeline_sha`, with the dirty flag): a run that is not a test fixture stops before
+  any call when git cannot give the SHA. A model mode that extracts through the extract worker must start it with
+  `INTAKE_PIPELINE_VERSION=$(git rev-parse --short HEAD)`: a prediction whose `extraction_runs` row carries the
+  default `dev`, or another commit's SHA, stops the run at its first call and writes no record (follow-up 41).
+- Tokens and cost are recorded per repeat with their spread (best minus worst repeat), as accuracy and latency are;
+  the registry's token and cost columns take the mean and that spread.
 - A document dead at parse is a failed prediction (error `DocumentDeadError`), with the measured time the
   extractor took to return it as its latency (no extraction runs). An unreachable database or object store, or a
   document not parsed within 600 s, stops the run and writes no record.

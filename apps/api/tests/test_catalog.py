@@ -282,8 +282,10 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         " WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef"
     ).fetchall()
     assert sorted(d[0] for d in definers) == [
+        "intake_cancel_superseded_jobs(uuid,integer)",  # migration 0017 (follow-up 22)
         "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
         "intake_model_spend_today()",
+        "intake_release_idempotency_key(text)",  # migration 0017 (follow-up 90)
         "intake_retry_public_sample(uuid,integer)",  # migration 0016
     ]
     for signature, config in definers:
@@ -337,3 +339,38 @@ def test_the_public_sample_retry_starts_each_stage_where_the_api_retry_does(
     expected = {p: s for p, s in STAGE_AT.items() if s in ACTIVE_STAGES}
     assert cases == expected
     assert set(re.findall(r"'(\w+)'", accepted)) == set(expected)
+
+
+# -- follow-up sweep, API intake (migration 0017) -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "signature",
+    ["intake_cancel_superseded_jobs(uuid, integer)", "intake_release_idempotency_key(text)"],
+)
+def test_only_api_may_call_the_intake_definer_functions(
+    admin: psycopg.Connection, signature: str
+) -> None:
+    allowed = [
+        role
+        for role in SERVICE_ROLES
+        if admin.execute(
+            "SELECT has_function_privilege(%s, %s::regprocedure, 'EXECUTE')", (role, signature)
+        ).fetchone()
+        == (True,)
+    ]
+    assert allowed == ["api"]
+
+
+def test_the_inbox_indexes_end_with_the_keyset_order(admin: psycopg.Connection) -> None:
+    rows = admin.execute(
+        "SELECT indexname, indexdef FROM pg_indexes"
+        " WHERE tablename = 'documents' AND indexname LIKE 'documents_inbox%%'"
+    ).fetchall()
+    definitions = {name: definition.split(" USING btree ")[1] for name, definition in rows}
+    assert definitions == {
+        "documents_inbox": "(tenant_id, created_at DESC, id DESC)",
+        "documents_inbox_position": '(tenant_id, "position", created_at DESC, id DESC)',
+        "documents_inbox_stage_status": "(tenant_id, stage_status, created_at DESC, id DESC)"
+        " WHERE (stage_status <> 'ok'::text)",
+    }

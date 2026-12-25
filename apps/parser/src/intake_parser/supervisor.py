@@ -91,6 +91,26 @@ SANDBOX_MARKER: Final = "INTAKE_PARSER_SANDBOX"
 # ptrace restriction (1 = descendants only, or stricter) is kept as a second lock (review 1.4,
 # M-A).
 YAMA_PTRACE_SCOPE: Final = Path("/proc/sys/kernel/yama/ptrace_scope")
+# The Compose healthcheck's command (compose.yaml, `parser.healthcheck.test` after "CMD";
+# apps/api/tests/test_compose_config.py checks the two match). Docker starts it as the
+# container's user, root, in the working directory /tmp, so it runs isolated (-I): without it
+# `python -c` puts the current directory first on sys.path, and a module a child planted in /tmp
+# (`/tmp/urllib/__init__.py`) would run as root. -B: it writes no bytecode.
+# Cleanup leaves it alone (follow-up 33) only while it is younger than the healthcheck's timeout:
+# a child can't start a root process (no capabilities, no_new_privs), so root, this exact command
+# line and a young process together can't be a document's leftover; a healthcheck still running
+# after its timeout is killed like anything else. A `docker exec` session is killed at the next
+# cleanup too: an operator's shell in the parser doesn't outlive a document.
+HEALTHCHECK_ARGV: Final = (
+    "python",
+    "-I",
+    "-B",
+    "-c",
+    "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=2)",
+)
+# compose.yaml `parser.healthcheck.timeout` (test_compose_config.py checks the two match).
+HEALTHCHECK_TIMEOUT_S: Final = 5.0
+PROC_UPTIME: Final = Path("/proc/uptime")
 
 
 class Recycle(Exception):
@@ -170,14 +190,54 @@ def live_pids(keep: Iterable[int]) -> list[int]:
     return [pid for pid in other_pids(keep) if has_live_thread(pid)]
 
 
-def kill_everything_else(deadline_s: float = 5.0) -> None:
-    """SIGKILL every process but PID 1 (the init that reaps orphans) and this one, zombies
-    included: SIGKILL to a zombie leader kills its remaining threads, and to a plain zombie it
-    does nothing. Done when no other process has a live thread. The supervisor holds CAP_KILL,
-    so a refusal means something is wrong: recycle."""
+def process_age_s(pid: int) -> float | None:
+    """Seconds since `pid` started (its start time in /proc/<pid>/stat against /proc/uptime), or
+    None if either can't be read."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        uptime = float(PROC_UPTIME.read_text().split()[0])
+        # Field 22, starttime, in clock ticks after boot; the fields after the command name (in
+        # parentheses, may contain spaces) start at field 3.
+        started = int(stat[stat.rindex(")") + 2 :].split()[19]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+    return uptime - started
+
+
+def is_healthcheck(pid: int) -> bool:
+    """True only for a process whose real, effective, saved and filesystem user IDs are all 0,
+    whose command line is exactly HEALTHCHECK_ARGV, and which started less than the healthcheck's
+    timeout ago. Unreadable means no: it gets killed."""
+    try:
+        status = Path(f"/proc/{pid}/status").read_text()
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    uids = next((line.split()[1:] for line in status.splitlines() if line.startswith("Uid:")), [])
+    if uids != ["0", "0", "0", "0"]:
+        return False
+    if cmdline != b"".join(arg.encode() + b"\0" for arg in HEALTHCHECK_ARGV):
+        return False
+    age = process_age_s(pid)
+    return age is not None and age < HEALTHCHECK_TIMEOUT_S
+
+
+def spared() -> set[int]:
+    """PID 1 (the init that reaps orphans), this process and the healthcheck's processes
+    running now: what cleanup never kills."""
     keep = {1, os.getpid()}
+    return keep | {pid for pid in other_pids(keep) if is_healthcheck(pid)}
+
+
+def kill_everything_else(deadline_s: float = 5.0) -> None:
+    """SIGKILL every process but PID 1 (the init that reaps orphans), this one and a running
+    healthcheck (`spared`), zombies included: SIGKILL to a zombie leader kills its remaining
+    threads, and to a plain zombie it does nothing. Done when no other process has a live
+    thread. The supervisor holds CAP_KILL, so a refusal means something is wrong: recycle."""
     end = time.monotonic() + deadline_s
     while True:
+        # Looked at again each round: a spared PID that exits can be reused by anything.
+        keep = spared()
         alive = live_pids(keep)
         if not alive:
             break
@@ -327,7 +387,7 @@ def _scrub_as_child() -> None:
 
 def _verify_clean() -> None:
     """Checked as root, independently of what the scrub helper reported."""
-    alive = live_pids({1, os.getpid()})
+    alive = live_pids(spared())
     if alive:
         raise Recycle(f"processes survived: {alive}")
     left = sorted(set(os.listdir(TMP)) - {WORK.name})

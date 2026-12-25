@@ -94,7 +94,8 @@ curl -H "Content-Type: message/rfc822" --data-binary @message.eml http://127.0.0
   measured).
 - `Idempotency-Key`: make one UUID per file and reuse it on retries. A retry with the same key and the same bytes
   returns the first document (200, `Idempotent-Replayed: true`) and creates nothing; the same key with other bytes is
-  a 422. Keys are unique per tenant, shared by all its API keys.
+  a 422. Keys are unique per tenant, shared by all its API keys. A key replays for 24 hours after its document was
+  created (a first value, not measured); after that, the same key creates a new document.
 - Both write routes are rate-limited per caller and per tenant (`INTAKE_RATE_LIMIT_CALLER_WRITES`,
   `INTAKE_RATE_LIMIT_TENANT_WRITES` per `INTAKE_RATE_LIMIT_WINDOW_S`; first values, not measured; 0 turns a limit
   off): over a limit is a 429 with `Retry-After`. When all of a process's `INTAKE_WRITE_CONCURRENCY` write slots are
@@ -133,6 +134,8 @@ testing, plain `http` to loopback is allowed only with `INTAKE_WEBHOOK_ALLOW_LOO
 in `INTAKE_WEBHOOK_LOOPBACK_PORTS` (for example `9000`). [`examples/n8n/`](examples/n8n/README.md) has two workflows
 that use Intake as an ordinary API client: an upload with an `Idempotency-Key`, and a webhook receiver that checks the
 signature.
+The signature proves where an event came from, not that its values are safe: every receipt value was read from a
+document and is untrusted text for the receiver.
 
 ## Tests and checks
 

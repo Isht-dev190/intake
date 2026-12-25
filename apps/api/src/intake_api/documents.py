@@ -12,25 +12,30 @@ check-then-insert. Without the header nothing changes.
 Keys are scoped to the tenant, not to the API key or client (unlike the draft's per-client
 scope): two integrations of one tenant that both send `upload-1` share it, and the second gets
 the first's document (same bytes) or a 422 (other bytes). Clients should send a UUID per upload.
-Chosen for now so that a client that rotates its API key mid-retry still replays; recorded with
-key expiry in follow-up 90."""
+Chosen for now so that a client that rotates its API key mid-retry still replays (follow-up 90).
+
+A client key expires `IDEMPOTENCY_TTL_S` after its document was created (24 hours, a first
+value; follow-up 90): a later upload with it creates a new document, and the old one loses the
+key (`intake_release_idempotency_key`, migration 0017). Keys the API derives (`email:`) never
+expire, so a re-delivered message still creates nothing new."""
 
 import base64
 import binascii
 import logging
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, computed_field
-from sqlalchemy import Select, func, select, true, tuple_, update
+from sqlalchemy import Select, func, select, text, true, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.datastructures import UploadFile
 
+from intake_api import logs
 from intake_api.apikeys import authenticate
 from intake_api.blobstore import (
     UPLOADS,
@@ -89,6 +94,18 @@ class DocumentOut(BaseModel):
         Retry-After is not stored, so null for it."""
         return resumes_after(self.waiting_reason, self.waiting_since)
 
+
+Position = Literal[
+    "received",
+    "parsed",
+    "extracted",
+    "validated",
+    "needs_review",
+    "accepted",
+    "rejected",
+    "delivered",
+]
+StageStatus = Literal["ok", "retrying", "waiting", "dead"]
 
 _LABELS = {
     "received": "Received",
@@ -198,14 +215,40 @@ def _unavailable(what: str) -> HTTPException:
     return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"{what} unavailable, retry later")
 
 
-def _db_error(exc: DBAPIError, action: str) -> HTTPException:
-    """Connection and timeout problems are transient (503). Anything else, such as a refused
-    insert (RLS policy, missing tenant row), is a server-side bug or misconfiguration: 500, and
-    never "retry later", so a data-handling guard firing doesn't look like an outage."""
+def _db_transient(exc: DBAPIError, action: str) -> bool:
+    """Connection and timeout problems are transient. Anything else, such as a refused insert
+    (RLS policy, missing tenant row), is a server-side bug or misconfiguration, logged as an
+    error, and never "retry later", so a data-handling guard firing doesn't look like an outage."""
     if isinstance(exc, (OperationalError, InterfaceError)):
         log.warning("%s: database unavailable: %s", action, type(exc.orig).__name__)
-        return _unavailable("database")
+        return True
     log.error("%s: database refused the request: %s", action, type(exc.orig).__name__)
+    return False
+
+
+def _db_error(exc: DBAPIError, action: str) -> HTTPException:
+    """A database error as HTTP: 503 when transient, else 500 (`_db_transient`)."""
+    if _db_transient(exc, action):
+        return _unavailable("database")
+    return HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "server configuration error")
+
+
+class IntakeError(Exception):
+    """`store_document` created nothing (follow-up 100): a domain error, so a caller that is not
+    an HTTP route (a drop-folder or IMAP poller) handles it its own way. `transient` (the object
+    store or the database is unavailable) is worth retrying; otherwise the store or the database
+    refused the request, a misconfiguration. `what` names the dependency."""
+
+    def __init__(self, what: str, *, transient: bool) -> None:
+        super().__init__(f"{what} {'unavailable' if transient else 'refused the request'}")
+        self.what = what
+        self.transient = transient
+
+
+def intake_http_error(exc: IntakeError) -> HTTPException:
+    """How the HTTP routes answer an IntakeError: 503 (retry later) or 500."""
+    if exc.transient:
+        return _unavailable(exc.what)
     return HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "server configuration error")
 
 
@@ -227,6 +270,9 @@ _UPLOAD_BODY: dict[str, Any] = {
 
 IDEMPOTENCY_KEY = "Idempotency-Key"
 REPLAYED = "Idempotent-Replayed"
+# How long a client's key replays its document; the same interval is in migration 0017's
+# `intake_release_idempotency_key`, which is what enforces it.
+IDEMPOTENCY_TTL_S = 24 * 3600
 # Keys the API derives itself (email intake, `intake_api.email_intake`). A client key with this
 # prefix is refused, so a client can't occupy the slot of an email attachment.
 RESERVED_KEY_PREFIX = "email:"
@@ -239,8 +285,9 @@ IdempotencyKey = Annotated[
         max_length=255,
         pattern=r"^[\x20-\x7e]+$",
         description="Optional; 1-255 printable ASCII. A retry with the same key and the same"
-        " file returns the original document (200) instead of creating another. Keys are unique"
-        " per tenant, shared by all its API keys and clients: send a UUID per upload.",
+        " file returns the original document (200) instead of creating another, for 24 hours"
+        " after that document was created; after that the key creates a new document. Keys are"
+        " unique per tenant, shared by all its API keys and clients: send a UUID per upload.",
     ),
 ]
 
@@ -259,11 +306,22 @@ def _replay(document: DocumentOut, sha256: str, response: Response) -> DocumentO
     return document
 
 
-async def _keyed(session: AsyncSession, key: str) -> DocumentOut | None:
-    row = (
-        await session.execute(_read_documents().where(documents.c.idempotency_key == key))
-    ).one_or_none()
+def _expires(key: str) -> bool:
+    return not key.startswith(RESERVED_KEY_PREFIX)
+
+
+async def _keyed(session: AsyncSession, key: str, *, live: bool = False) -> DocumentOut | None:
+    """The document holding the key; with `live`, only if the key hasn't expired on it."""
+    query = _read_documents().where(documents.c.idempotency_key == key)
+    if live and _expires(key):
+        ttl = timedelta(seconds=IDEMPOTENCY_TTL_S)
+        query = query.where(documents.c.created_at >= func.now() - ttl)
+    row = (await session.execute(query)).one_or_none()
     return None if row is None else DocumentOut.model_validate(row._asdict())
+
+
+# Clears an expired client key from the document holding it (migration 0017).
+_RELEASE_KEY = text("SELECT intake_release_idempotency_key(:key)")
 
 
 @router.post(
@@ -312,16 +370,22 @@ async def upload(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             f"unsupported file type; accepted: {', '.join(sorted(ACCEPTED_TYPES))}",
         )
-    document, created = await store_document(
-        request.app.state.sessions,
-        request.app.state.blobstore,
-        tenant_id,
-        data,
-        content_type,
-        filename=filename,
-        source="upload",
-        idempotency_key=idempotency_key,
-    )
+    try:
+        document, created = await store_document(
+            request.app.state.sessions,
+            request.app.state.blobstore,
+            tenant_id,
+            data,
+            content_type,
+            filename=filename,
+            source="upload",
+            idempotency_key=idempotency_key,
+        )
+    except IntakeError as exc:
+        raise intake_http_error(exc) from exc
+    # The rest of the request's lines carry the document (follow-up 116): its id is not in the
+    # path, so `logs.RequestContext` can't find it.
+    logs.bind(document_id=document.id)
     if not created:
         return _replay(document, sha256_hex(data), response)
     response.headers["Location"] = f"/documents/{document.id}"
@@ -344,18 +408,20 @@ async def store_document(
     its parse job (shared by uploads and email intake). Returns the document and whether this
     call created it: with an idempotency key that a document already holds, that document is
     returned instead (created False, the file not stored again) and the caller checks its bytes.
-    Raises HTTPException 503 (store or database unavailable) or 500 (refused)."""
+    Raises IntakeError (store or database unavailable, or refused); nothing HTTP-specific, so a
+    non-HTTP caller can use it too (`intake_http_error` maps it for the routes)."""
     sha256 = sha256_hex(data)
     key = blob_key(tenant_id, sha256)
 
     if idempotency_key is not None:
         # A retry of a finished upload: answered without storing the file again. Two requests
-        # racing past this read are settled by the unique index below.
+        # racing past this read are settled by the unique index below. An expired key reads as
+        # unused, and is released from its old document in the insert transaction.
         try:
             async with tenant_session(sessions, tenant_id) as session:
-                earlier = await _keyed(session, idempotency_key)
+                earlier = await _keyed(session, idempotency_key, live=True)
         except DBAPIError as exc:
-            raise _db_error(exc, source) from exc
+            raise IntakeError("database", transient=_db_transient(exc, source)) from exc
         if earlier is not None:
             return earlier, False
 
@@ -368,12 +434,10 @@ async def store_document(
         await store.put(UPLOADS, key, data, content_type)
     except BlobUnavailableError as exc:
         log.warning("%s: object store unavailable: %s", source, exc)
-        raise _unavailable("object store") from exc
+        raise IntakeError("object store", transient=True) from exc
     except BlobStoreError as exc:
         log.error("%s: object store refused the put: %s", source, exc)
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, "server configuration error"
-        ) from exc
+        raise IntakeError("object store", transient=False) from exc
 
     statement = insert(documents).values(
         tenant_id=tenant_id,
@@ -396,6 +460,11 @@ async def store_document(
     earlier = None
     try:
         async with tenant_session(sessions, tenant_id) as session, session.begin():
+            if idempotency_key is not None and _expires(idempotency_key):
+                # Before the insert, so it can take the key. Two uploads racing with one expired
+                # key: the second's release waits on the first's row lock, then finds the key
+                # gone, and its insert meets the first's new document on the unique index.
+                await session.execute(_RELEASE_KEY, {"key": idempotency_key})
             row = (await session.execute(statement.returning(*_COLUMNS))).one_or_none()
             if row is not None:
                 # Same transaction: the document and its parse job exist together or not at all.
@@ -403,11 +472,12 @@ async def store_document(
             elif idempotency_key is not None:
                 earlier = await _keyed(session, idempotency_key)
     except DBAPIError as exc:
-        raise _db_error(exc, source) from exc
+        raise IntakeError("database", transient=_db_transient(exc, source)) from exc
     if earlier is not None:
         return earlier, False
     if row is None:  # an insert without ON CONFLICT returns its row or raises
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "upload created nothing")
+        log.error("%s: the insert returned no row", source)
+        raise IntakeError("database", transient=False)
     return DocumentOut.model_validate(row._asdict()), True
 
 
@@ -441,23 +511,46 @@ async def _read_single_file(request: Request, max_bytes: int) -> tuple[bytes, st
     return data, filename
 
 
+def list_query(
+    limit: int,
+    before: tuple[datetime, UUID] | None = None,
+    position: str | None = None,
+    stage_status: str | None = None,
+) -> Select[Any]:
+    """One inbox page: newest first, older than the cursor, filtered."""
+    query = (
+        _read_documents()
+        .order_by(documents.c.created_at.desc(), documents.c.id.desc())
+        .limit(limit)
+    )
+    if position is not None:
+        query = query.where(documents.c.position == position)
+    if stage_status is not None:
+        query = query.where(documents.c.stage_status == stage_status)
+    if before is not None:
+        query = query.where(tuple_(documents.c.created_at, documents.c.id) < before)
+    return query
+
+
 @router.get("", responses={503: {"description": "Database unavailable"}})
 async def list_documents(
     request: Request,
     tenant_id: Tenant,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     before: Annotated[str | None, Query(description="next_before from the last page")] = None,
+    position: Annotated[Position | None, Query(description="only documents here")] = None,
+    stage_status: Annotated[
+        StageStatus | None, Query(description="only documents whose stage is in this state")
+    ] = None,
 ) -> DocumentPage:
     """Newest first (the inbox index, ADR 0017). Keyset pagination on (created_at, id), so
-    documents created in one transaction (same timestamp) are neither skipped nor repeated."""
-    query = (
-        _read_documents()
-        .order_by(documents.c.created_at.desc(), documents.c.id.desc())
-        .limit(limit + 1)
-    )
-    if before is not None:
-        created_at, doc_id = _parse_cursor(before)
-        query = query.where(tuple_(documents.c.created_at, documents.c.id) < (created_at, doc_id))
+    documents created in one transaction (same timestamp) are neither skipped nor repeated.
+    `position` and `stage_status` filter before the page is cut (follow-up 91), so a page holds
+    `limit` matches while there are more and `next_before` pages through the filtered set; a
+    cursor is only meaningful with the filters it was issued under. Each order is served by an
+    index (migration 0017; EXPLAIN checks in tests/test_document_list.py)."""
+    cursor = None if before is None else _parse_cursor(before)
+    query = list_query(limit + 1, cursor, position, stage_status)
     try:
         async with tenant_session(request.app.state.sessions, tenant_id) as session:
             rows = (await session.execute(query)).all()
@@ -487,6 +580,8 @@ class RetryRequest(BaseModel):
 
 
 SUPERSEDED_REASON = "superseded by reprocess"
+# Cancels the document's waiting jobs of generations before the given one (migration 0017).
+_CANCEL_SUPERSEDED = text("SELECT intake_cancel_superseded_jobs(:d, :g)")
 
 
 class ReprocessRequest(BaseModel):
@@ -512,7 +607,10 @@ async def retry_stage(
     """Run a dead stage again (ADR 0012: only a manual retry moves a dead stage). A `waiting`
     stage is refused (409): it already has a job scheduled and resumes on its own, and running
     it now would hit the same cap or quota. Reprocess still works on it: the new generation
-    supersedes the scheduled job."""
+    supersedes the scheduled job. A job of that stage and generation still waiting in the queue
+    (a queue retry left over from before the stage went dead) is a 409 too, and nothing
+    changes: the enqueue would return no job, and the document would claim a run that isn't
+    queued (follow-up 22)."""
     try:
         async with (
             tenant_session(request.app.state.sessions, tenant_id) as session,
@@ -537,7 +635,12 @@ async def retry_stage(
                 raise await _conflict_or_missing(
                     session, document_id, "no failed stage at that generation"
                 )
-            await enqueue(session, STAGE_AT[row.position], document_id, row.generation)
+            job = await enqueue(session, STAGE_AT[row.position], document_id, row.generation)
+            if job is None:
+                # Raised inside the transaction: the status change rolls back with it.
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT, "a job for that stage is already queued"
+                )
     except DBAPIError as exc:
         raise _db_error(exc, "retry") from exc
     log.info("stage retried by operator", extra={"document_id": str(document_id)})
@@ -550,7 +653,12 @@ async def reprocess(
 ) -> DocumentOut:
     """Send a document back to `received` or `parsed` as a new generation (ADR 0012): jobs of
     the old generation become superseded and store nothing, and an open review task of an older
-    generation is closed as `superseded` in the same transaction (follow-up 67)."""
+    generation is closed as `superseded` in the same transaction (follow-up 67). Older
+    generations' jobs still waiting in the queue are cancelled in that transaction too
+    (`intake_cancel_superseded_jobs`, migration 0017; follow-up 22): a queue retry scheduled
+    minutes ahead would otherwise hold the document's `ordered` lock, and the new generation's
+    job would wait behind it only to see it end superseded. A job already running is left to
+    the stage-run fence."""
     guard = [documents.c.id == document_id, documents.c.generation == body.generation]
     if body.from_position == "parsed":
         # Only a document that was parsed has a parse output to extract from.
@@ -598,8 +706,15 @@ async def reprocess(
                     updated_at=func.now(),
                 )
             )
+            cancelled = (
+                await session.execute(_CANCEL_SUPERSEDED, {"d": document_id, "g": row.generation})
+            ).scalar_one()
             await enqueue(session, STAGE_AT[body.from_position], document_id, row.generation)
     except DBAPIError as exc:
         raise _db_error(exc, "reprocess") from exc
+    if cancelled:
+        log.info(
+            "superseded jobs cancelled: %d", cancelled, extra={"document_id": str(document_id)}
+        )
     log.info("document reprocessed", extra={"document_id": str(document_id)})
     return DocumentOut.model_validate(row._asdict())

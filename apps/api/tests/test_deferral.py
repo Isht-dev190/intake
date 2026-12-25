@@ -546,14 +546,16 @@ async def test_a_waiting_document_is_shown_waiting_and_only_reprocess_moves_it(
         )
         assert response.status_code == 200
         assert (response.json()["stage_status"], response.json()["generation"]) == ("ok", 2)
-    # The new generation's job isn't stuck behind the scheduled one (mutex lock mode); when the
-    # old one runs, it is superseded and changes nothing.
+    # Reprocess cancels the old generation's scheduled job (follow-up 22), so the new one runs
+    # now; if the old one ran anyway (taken just before the cancel), it is superseded and
+    # changes nothing.
     jobs = admin_sql.execute(
-        "SELECT args->>'generation', scheduled_at IS NULL, lock_mode::text FROM procrastinate_jobs"
-        " WHERE args->>'document_id' = %s AND status = 'todo' ORDER BY id",
+        "SELECT args->>'generation', scheduled_at IS NULL, lock_mode::text, status::text"
+        " FROM procrastinate_jobs WHERE args->>'document_id' = %s AND status <> 'succeeded'"
+        " ORDER BY id",
         (str(doc_id),),
     ).fetchall()
-    assert jobs == [("1", False, "mutex"), ("2", True, "ordered")]
+    assert jobs == [("1", False, "mutex", "cancelled"), ("2", True, "ordered", "todo")]
     old = StageRunner("parse", _good, sessions, NO_WAIT)
     assert await old.run(JobInfo(None, 1), TENANT_A, doc_id, 1) is Outcome.SUPERSEDED
     assert _doc(admin_sql, doc_id) == ("received", "ok", None, 2)

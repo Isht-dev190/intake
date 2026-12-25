@@ -119,6 +119,21 @@ def images() -> dict[str, str]:
     }
 
 
+def image_revisions() -> dict[str, str | None]:
+    """The commit each image says it was built from (`org.opencontainers.image.revision`,
+    follow-up 44): "unknown" when built without INTAKE_GIT_REVISION, None with no label."""
+    revisions: dict[str, str | None] = {}
+    for service in ("parser", "parse-driver"):
+        label = _docker(
+            "inspect",
+            "--format",
+            '{{index .Config.Labels "org.opencontainers.image.revision"}}',
+            f"intake-{service}-1",
+        )
+        revisions[service] = label or None
+    return revisions
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--count", type=int, default=20)
@@ -192,6 +207,7 @@ def main() -> None:
         "parse_attempts_total": sum(attempts.values()),
         "documents_retried": sum(1 for n in attempts.values() if n > 1),
         "images": images(),
+        "image_revisions": image_revisions(),
         "parser": parser_info([d["document_id"] for d in docs]),
         "machine": "maintainer's dev machine, Docker Desktop (parser: 2 CPUs, 3 GB limit)",
         "docs": docs,

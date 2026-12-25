@@ -27,7 +27,8 @@ FILTERS: dict[str, list[str]] = {
         "docs/runs",
     ],
     "frontend": ["apps/web", ".github/workflows/ci.yml"],
-    "parser": ["apps/parser", ".dockerignore", ".github/workflows/ci.yml"],
+    # compose.yaml: the parser job runs the tests with its `parser` service's sandbox flags.
+    "parser": ["apps/parser", ".dockerignore", "compose.yaml", ".github/workflows/ci.yml"],
     "ci": [".github", "scripts/ci"],
 }
 

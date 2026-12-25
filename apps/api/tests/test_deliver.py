@@ -344,6 +344,15 @@ async def test_a_failing_endpoint_goes_dead_after_max_attempts_and_a_manual_retr
     assert await _deliver(deliverer, doc_id, 4) is Outcome.SKIPPED
     assert len(receiver.hits("/down")) == 3
 
+    # The runner was called directly, so the deliver job queued at accept is still waiting; a
+    # worker would have ended it as failed. A retry with it waiting is a 409 (follow-up 22).
+    waiting = await client.post(f"/documents/{doc_id}/retry", json={"generation": 1})
+    assert waiting.status_code == 409, waiting.text
+    admin_sql.execute(
+        "UPDATE procrastinate_jobs SET status = 'failed'"
+        " WHERE args->>'document_id' = %s AND status = 'todo'",
+        (str(doc_id),),
+    )
     retried = await client.post(f"/documents/{doc_id}/retry", json={"generation": 1})
     assert retried.status_code == 200, retried.text
     assert await _deliver(deliverer, doc_id, 1) is Outcome.SUCCEEDED

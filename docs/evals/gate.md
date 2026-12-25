@@ -95,7 +95,15 @@ uv run --no-sync python -m intake_evals gate --baseline ../../docs/runs/<baselin
 
 ## Limits
 - The gate only sees recorded runs. A change to a model mode (a prompt, say) that comes without a new recorded run is
-  not gated: CI cannot call a model. The rules baseline is the exception, on synthetic text only.
+  not gated: CI cannot call a model. The rules baseline is the exception, on synthetic text only. To make the gap
+  visible, `gate-changes --base <ref>` prints a warning (a workflow warning in Actions; exit 0) when the diff from the
+  merge base changes a file in `gate.EXTRACTION_PATHS` (prompt and providers, rules baseline, receipt schema, parsed
+  text export, and the API's and parser's `uv.lock`: a Docling or provider SDK bump) and adds no `docs/runs/eval-*.json`; it exits 2 when git cannot give the diff (a shallow clone needs
+  the base fetched). It warns, never fails: whether a change can move a score is the PR review's call. The `eval-gate` job runs on
+  backend and parser changes alike.
+  ```sh
+  uv run --no-sync python -m intake_evals gate-changes --base origin/main
+  ```
 - With 3 repeats and a 30-document sample the spread is a coarse noise estimate; ADR 0020 says when to revisit.
 
 ## Fixtures

@@ -55,6 +55,22 @@ Gemini; `providers.ProviderSettings`). A hard kill is safe but slow: the job
 stays `doing` until the stalled check retries it, which uses one of the stage's 5 attempts (`queue.RetryPolicy`), and
 the lost stage run is closed as `WorkerLost` by the next run (ADR 0011).
 
+## Deliver worker network egress
+
+The deliver worker is the only process that connects to addresses a tenant chooses (ADR 0018). What it needs:
+Postgres as `deliver`, the system DNS resolver, and outbound HTTPS to the receivers' global addresses on whatever port
+their URLs name (any port from 1 to 65535; plain http only to loopback with the dev switch). It needs no object store,
+no parser network, no tailnet and no model provider: it reads only its tables and the webhook secrets.
+
+In code, every attempt resolves the host, refuses any address that is not global unicast (private, loopback unless
+the dev switch allows it, link-local and cloud metadata, CGNAT and Tailscale's 100.64/10, multicast, and IPv4 carried
+in IPv6), connects only to the addresses it checked, and never follows a redirect (`deliver.check_url`,
+`address_allowed`; tests in `apps/api/tests/test_deliver.py`, threat model §3.8). That check is the only egress
+limit today: run natively, the worker shares the host's network, so a bug in it would reach everything the host
+reaches. When workers are containerised (S7/S8), give deliver its own network with internet egress and no route to
+the Compose networks (`parse`, the database's and the object store's), and keep the database connection on a
+network the receivers can't reach (follow-up 78).
+
 ## Not covered
 
 - No worker runs as a Compose service except the parse driver (follow-up 78): on this machine the others run on the

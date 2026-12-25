@@ -12,8 +12,22 @@ import { shortSha } from "@/lib/inbox";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { POSITION_MARK, STAGE_STATUS_MARK, describeWaitingReason } from "@/lib/status";
 
+/** The fields a row shows: the API's document, or a recorded snapshot's (the showcase). */
+export type InboxRow = Pick<
+  DocumentSummary,
+  | "id"
+  | "filename"
+  | "sha256"
+  | "position"
+  | "stage_status"
+  | "failed_stage"
+  | "waiting_reason"
+  | "resumes_after"
+  | "created_at"
+>;
+
 /** Stage status, the failed stage and, while waiting, why. */
-export function StageCell({ doc }: { doc: DocumentSummary }) {
+export function StageCell({ doc }: { doc: InboxRow }) {
   return (
     <span className="flex flex-col">
       <span>
@@ -37,9 +51,18 @@ export function StageCell({ doc }: { doc: DocumentSummary }) {
 /**
  * The inbox table with its keyboard: j and k move between rows, Enter opens the row, "/"
  * finds on this page, Escape leaves the find box. Filenames are untrusted document data,
- * rendered as text only.
+ * rendered as text only. `appShortcuts` lists the app-wide keys (the command palette's), which
+ * the showcase doesn't have.
  */
-export function InboxTable({ docs, caption }: { docs: DocumentSummary[]; caption: string }) {
+export function InboxTable({
+  docs,
+  caption,
+  appShortcuts = true,
+}: {
+  docs: InboxRow[];
+  caption: string;
+  appShortcuts?: boolean;
+}) {
   const router = useRouter();
   const findId = useId();
   const findRef = useRef<HTMLInputElement>(null);
@@ -201,8 +224,13 @@ export function InboxTable({ docs, caption }: { docs: DocumentSummary[]; caption
       )}
 
       <p className="text-small text-muted">
-        <kbd>j</kbd> <kbd>k</kbd> move · <kbd>Enter</kbd> open · <kbd>/</kbd> find ·{" "}
-        <kbd>g</kbd> <kbd>r</kbd> review queue · <kbd>Ctrl K</kbd> commands
+        <kbd>j</kbd> <kbd>k</kbd> move · <kbd>Enter</kbd> open · <kbd>/</kbd> find
+        {appShortcuts ? (
+          <>
+            {" "}
+            · <kbd>g</kbd> <kbd>r</kbd> review queue · <kbd>Ctrl K</kbd> commands
+          </>
+        ) : null}
       </p>
     </div>
   );

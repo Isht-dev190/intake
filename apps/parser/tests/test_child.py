@@ -60,6 +60,44 @@ def test_parses_a_drawn_receipt_offline(fmt: str, content_type: str) -> None:
     print(f"{content_type}: {elapsed:.1f}s, parser {result['parser']}")
 
 
+# Far apart on a tall page, so Docling keeps them as separate text items (it merged the close
+# lines above into one for the PDF; follow-up 34). Keyword, top edge as drawn.
+SPACED = [("CORNER", 80), ("CROISSANT", 630), ("TOTAL", 1180)]
+
+
+def spaced_receipt(fmt: str) -> bytes:
+    image = Image.new("RGB", (800, 1400), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=40)
+    for word, top in SPACED:
+        draw.text((60, top), f"{word} 1.00", fill="black", font=font)
+    out = io.BytesIO()
+    image.save(out, format=fmt)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("fmt", "content_type"), [("PNG", "image/png"), ("PDF", "application/pdf")]
+)
+def test_separate_lines_come_in_drawing_order_where_they_were_drawn(
+    fmt: str, content_type: str
+) -> None:
+    """Follow-up 34: with several text items, each line's box is where it was drawn (top-left
+    origin, page units equal to the drawing's pixels at 72 dpi), and the lines run top to
+    bottom."""
+    status, payload = sup.Supervisor().parse(content_type, spaced_receipt(fmt))
+    assert status == 200, payload[:500]
+    (page,) = json.loads(payload)["pages"]
+    lines = page["lines"]
+    assert len(lines) == len(SPACED), lines
+    for line, (word, top) in zip(lines, SPACED, strict=True):
+        assert word in line["text"].upper(), lines
+        # The box's top sits just below the drawn top (the font's internal leading).
+        assert abs(line["bbox"][1] - top) < 40, (word, line["bbox"])
+    tops = [line["bbox"][1] for line in lines]
+    assert tops == sorted(tops)
+
+
 def test_garbage_is_refused_not_crashed() -> None:
     status, payload = sup.Supervisor().parse("application/pdf", b"%PDF-1.7 not really a pdf")
     assert status == 422, payload
