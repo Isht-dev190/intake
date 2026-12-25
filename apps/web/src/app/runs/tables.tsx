@@ -83,7 +83,10 @@ export function ModelCallsTable({ calls, caption }: { calls: ModelCall[]; captio
         <thead className="text-muted">
           <tr className="border-b border-border">
             <th scope="col" className={th}>Recorded</th>
-            <th scope="col" className={th}>Model requested → served</th>
+            <th scope="col" className={th}>
+              Model requested <span aria-hidden="true">→</span>
+              <span className="sr-only">and</span> served
+            </th>
             <th scope="col" className={th}>Input</th>
             <th scope="col" className={th}>Outcome</th>
             <th scope="col" className={`${th} text-right`}>Tokens in / out</th>
@@ -103,7 +106,9 @@ export function ModelCallsTable({ calls, caption }: { calls: ModelCall[]; captio
                 <span className="flex flex-col">
                   <span className="font-mono text-small text-muted">{call.provider}</span>
                   <span className="break-all">
-                    {call.model_requested} → {call.model_served ?? <span className="text-muted">not reported</span>}
+                    {call.model_requested} <span aria-hidden="true">→</span>
+                    <span className="sr-only">, served:</span>{" "}
+                    {call.model_served ?? <span className="text-muted">not reported</span>}
                   </span>
                   {call.model_digest ? (
                     <span className="font-mono text-small text-muted" title={call.model_digest}>

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState, useTransition, type Ref } from "react";
 
+import { buttonClass, panelInputClass, primaryButtonClass } from "@/components/controls";
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
 import { HEADER_FIELDS, ITEM_FIELDS, editPath, toReceipt, type Receipt } from "@/lib/receipt";
@@ -93,10 +94,6 @@ function Kbd({ children }: { children: string }) {
     </kbd>
   );
 }
-
-const BUTTON = "rounded-control border border-border bg-surface px-3 py-1 font-medium disabled:opacity-50";
-const PRIMARY =
-  "rounded-control border border-foreground bg-foreground px-3 py-1 font-medium text-background disabled:opacity-50";
 
 // Signed in, the API records the account, so the browser sends no name: `claimedAs` is then ""
 // (never a valid name, so a lapsed session can't turn it into a self-reported one).
@@ -363,11 +360,16 @@ export function ReviewWorkbench({
                 autoComplete="username"
                 aria-invalid={nameError !== null || undefined}
                 aria-describedby={nameError ? "reviewer-hint reviewer-error" : "reviewer-hint"}
-                className="rounded-control border border-border bg-background px-2 py-1 font-mono"
+                className={`${panelInputClass} font-mono`}
               />
             </span>
           )}
-          <button type="submit" disabled={!canNext} className={PRIMARY}>
+          <button
+            type="submit"
+            disabled={!canNext}
+            aria-keyshortcuts="n"
+            className={primaryButtonClass}
+          >
             Next task <Kbd>n</Kbd>
           </button>
           <p id="reviewer-hint" className="basis-full text-small text-muted">
@@ -410,11 +412,21 @@ export function ReviewWorkbench({
         </dl>
       </section>
 
-      <p role="status" className="text-muted">
-        {pending ? PENDING_TEXT[pending] : ""}
+      {/* One live region, always present, so every progress and success message is announced. */}
+      <p role="status" className={pending || notice?.tone !== "ok" ? "text-muted" : "text-ok"}>
+        {pending ? (
+          PENDING_TEXT[pending]
+        ) : notice?.tone === "ok" ? (
+          <>
+            <span aria-hidden="true">✓ </span>
+            {notice.text}
+          </>
+        ) : (
+          ""
+        )}
       </p>
 
-      {notice ? (
+      {notice?.tone === "failure" ? (
         <NoticeView
           notice={notice}
           loose={loose}
@@ -462,7 +474,8 @@ export function ReviewWorkbench({
         </section>
       ) : notice === null && !isPending ? (
         <p className="text-muted">
-          Give your name and press Next task to claim the oldest receipt waiting for review.
+          {signedIn ? "Press" : "Give your name and press"} Next task to claim the oldest receipt
+          waiting for review.
         </p>
       ) : null}
     </div>
@@ -478,7 +491,7 @@ function NoticeView({
   onReload,
   busy,
 }: {
-  notice: Notice;
+  notice: Extract<Notice, { tone: "failure" }>;
   loose: FieldProblem[];
   canNext: boolean;
   hasTask: boolean;
@@ -486,14 +499,6 @@ function NoticeView({
   onReload: () => void;
   busy: boolean;
 }) {
-  if (notice.tone === "ok") {
-    return (
-      <p className="text-ok">
-        <span aria-hidden="true">✓ </span>
-        {notice.text}
-      </p>
-    );
-  }
   const { failure, during } = notice;
   let title: string;
   let body: string = failure.message;
@@ -561,12 +566,18 @@ function NoticeView({
       {showReload || showNext ? (
         <div className="flex flex-wrap gap-3">
           {showNext ? (
-            <button type="button" onClick={onNext} disabled={busy} className={BUTTON}>
+            <button
+              type="button"
+              onClick={onNext}
+              disabled={busy}
+              aria-keyshortcuts="n"
+              className={buttonClass}
+            >
               Next task <Kbd>n</Kbd>
             </button>
           ) : null}
           {showReload ? (
-            <button type="button" onClick={onReload} disabled={busy} className={BUTTON}>
+            <button type="button" onClick={onReload} disabled={busy} className={buttonClass}>
               Reload task
             </button>
           ) : null}
@@ -793,7 +804,13 @@ function TaskView({
             {task.corrected ? "Receipt, as corrected in review" : "Receipt, as extracted"}
           </h3>
           {!editing ? (
-            <button type="button" onClick={onEdit} disabled={!actionable || busy} className={BUTTON}>
+            <button
+              type="button"
+              onClick={onEdit}
+              disabled={!actionable || busy}
+              aria-keyshortcuts="e"
+              className={buttonClass}
+            >
               Edit fields <Kbd>e</Kbd>
             </button>
           ) : null}
@@ -822,10 +839,10 @@ function TaskView({
           />
           {editing ? (
             <div className="flex flex-wrap items-center gap-3">
-              <button type="submit" disabled={busy} className={PRIMARY}>
+              <button type="submit" disabled={busy} className={primaryButtonClass}>
                 Save edits <Kbd>Enter</Kbd>
               </button>
-              <button type="button" onClick={onDiscard} disabled={busy} className={BUTTON}>
+              <button type="button" onClick={onDiscard} disabled={busy} className={buttonClass}>
                 Discard edits
               </button>
               <span className="text-small text-muted">
@@ -902,7 +919,8 @@ function TaskView({
               type="button"
               onClick={onApprove}
               disabled={!actionable || editing || busy}
-              className={PRIMARY}
+              aria-keyshortcuts="a"
+              className={primaryButtonClass}
             >
               Approve <Kbd>a</Kbd>
             </button>
@@ -931,9 +949,11 @@ function TaskView({
                 onChange={(e) => onReason(e.target.value)}
                 disabled={!actionable || editing || busy}
                 maxLength={500}
+                aria-required="true"
+                aria-keyshortcuts="r"
                 aria-invalid={reasonError !== null || undefined}
                 aria-describedby={reasonError ? "reject-reason-error" : undefined}
-                className="w-full rounded-control border border-border bg-background px-2 py-1"
+                className={`w-full ${panelInputClass}`}
               />
               {reasonError ? (
                 <span id="reject-reason-error" className="text-small text-danger">
@@ -942,7 +962,11 @@ function TaskView({
                 </span>
               ) : null}
             </span>
-            <button type="submit" disabled={!actionable || editing || busy} className={BUTTON}>
+            <button
+              type="submit"
+              disabled={!actionable || editing || busy}
+              className={buttonClass}
+            >
               Reject
             </button>
           </form>

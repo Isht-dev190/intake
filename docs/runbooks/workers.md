@@ -1,0 +1,62 @@
+# Runbook: run the workers
+
+Each pipeline stage has its own queue and its own worker process, connected as that stage's own database role
+(ADR 0012, ADR 0017). Code: `apps/api/src/intake_api/worker.py`. Run the commands from `apps/api`.
+
+## Before you start
+
+- Compose `db`, `objects`, `s3` and `parser` healthy: `docker compose ps` (from the repo root).
+- Credentials written once: `uv run intake-dev credentials`; roles and tables: `uv run intake-db setup`.
+- A worker reads its credentials folder (`infra/local/credentials/<role>/`) when it starts (`settings.load_settings`),
+  so restart it after a password or key rotation (`docs/runbooks/local-db-auth.md`).
+
+## Start
+
+| Stage | Command | Runs as | Notes |
+|---|---|---|---|
+| parse | runs in Compose: `docker compose up -d parse-driver` (repo root) | `parse_driver` | `compose.yaml` runs `intake-worker parse` in the `intake-api:dev` image. The parser is only on the internal `parse` network and publishes no port, so a parse worker on the host cannot reach it |
+| extract | `uv run intake-worker extract` | `extract` | `INTAKE_EXTRACT_MODE` is `text` (default), `image`, `hybrid` or `rules` (`settings.py`); `rules` needs no provider. The model modes need `INTAKE_OLLAMA_URL`/`INTAKE_OLLAMA_MODEL` or the Gemini key (`providers.ProviderSettings`) |
+| validate | `uv run intake-worker validate` | `validate` | |
+| deliver | `uv run intake-worker deliver` | `deliver` | Webhooks must be `https`; local plain-http receivers need `INTAKE_WEBHOOK_ALLOW_LOOPBACK=true` and `INTAKE_WEBHOOK_LOOPBACK_PORTS` (`deliver.WebhookSettings`) |
+| maintenance | `uv run intake-worker maintenance` | `maintenance` | Every minute: `sweep`, `stalled`, `queue_age`; hourly at :17 `cleanup` (`worker.register_maintenance`) |
+
+`--concurrency N` (default 1) sets how many jobs one process runs at once (`worker.main`). The extract worker also
+caps calls in flight per provider (`INTAKE_OLLAMA_MAX_CONCURRENCY`, default 1; `INTAKE_GEMINI_MAX_CONCURRENCY`,
+default 2; first values, not measured).
+
+Without the maintenance worker, nothing retries a job whose worker died and nothing re-enqueues a document that
+lost its job. Run it whenever any stage worker runs.
+
+Logs go to stderr (`logs.configure`; reading them: `docs/runbooks/logs.md`). A worker logs
+`worker starting` with its queue and role once it has connected.
+
+## Check
+
+From the repo root (the superuser over the container's trusted unix socket; read-only queries):
+
+```sh
+docker compose exec -T db psql -U intake -d intake -c \
+  "SELECT queue_name, status, count(*) FROM procrastinate_jobs GROUP BY 1, 2 ORDER BY 1, 2"
+```
+
+`todo` jobs that do not go down mean no worker is consuming that queue. `doing` jobs with no live worker are picked
+up by the maintenance worker's stalled check once their worker has missed heartbeats for 120 s
+(`queue.STALLED_AFTER_S`), at the next minute's check. In drill `fault-drill-20261224-203321` a killed extract
+worker's document was delivered 182.5 s after the kill.
+
+Per-stage run history is in the API: `GET /runs/stages?stage=extract&outcome=retrying` (`runs.py`).
+
+## Stop
+
+The first Ctrl+C (or SIGTERM) stops taking jobs and waits for the running ones to finish, with no time limit
+(`queue.run_worker` sets no `shutdown_graceful_timeout`); Procrastinate then removes its handler, so a second Ctrl+C
+stops the process at once. A held model call can take up to the provider timeout (120 s for Ollama, 60 s for
+Gemini; `providers.ProviderSettings`). A hard kill is safe but slow: the job
+stays `doing` until the stalled check retries it, which uses one of the stage's 5 attempts (`queue.RetryPolicy`), and
+the lost stage run is closed as `WorkerLost` by the next run (ADR 0011).
+
+## Not covered
+
+- No worker runs as a Compose service except the parse driver (follow-up 78): on this machine the others run on the
+  host and stop with the terminal.
+- No supervisor restarts a crashed host worker.

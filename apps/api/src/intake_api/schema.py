@@ -305,3 +305,19 @@ web_sessions = Table(
     Column("password_changed_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(["tenant_id", "user_id"], ["users.tenant_id", "users.id"]),
 )
+
+# -- migration 0016 (follow-up sweep) ---------------------------------------------------------
+# The dataset and revision an import came from (`cord-v2@<revision>`); null for every other
+# document. Appended here rather than in the table above so concurrent edits stay separate.
+documents.append_column(Column("source_label", Text))
+
+# -- migration 0015 (rate limits) -------------------------------------------------------------
+# One fixed-window write counter per tenant and scope (`intake_api.ratelimit`).
+rate_limits = Table(
+    "rate_limits",
+    metadata,
+    Column("tenant_id", Uuid, primary_key=True),
+    Column("scope", Text, primary_key=True),
+    Column("window_start", DateTime(timezone=True), nullable=False),
+    Column("hits", Integer, nullable=False),
+)

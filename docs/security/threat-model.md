@@ -63,7 +63,12 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   index (migration 0010; `api/test_upload_idempotency.py::test_same_key_and_bytes_replay_the_original_document`,
   `::test_same_key_with_other_bytes_is_refused`, `::test_concurrent_same_key_uploads_create_one_document_and_one_job`,
   `::test_a_racing_upload_is_settled_by_the_unique_index`).
-- **Residual**: no rate limit per tenant or per key (follow-ups 17, 66); `Idempotency-Key`s never expire and are
+- **D (volume)**: one caller or tenant flooding writes. Fixed-window limits per caller and per tenant in Postgres,
+  429 with `Retry-After`, and a per-process cap on concurrent writes (`intake_api/ratelimit.py`;
+  `api/test_ratelimit.py::test_a_caller_over_its_limit_gets_429_with_retry_after_on_every_write_route`,
+  `::test_a_write_over_the_process_cap_is_refused_before_its_body_is_read`). The limits are first values, not measured.
+- **Residual**: the limiter fails open on a database error (`::test_the_limiter_fails_open_with_a_log_line`);
+  sign-in attempts are not rate-limited (follow-up 110); `Idempotency-Key`s never expire and are
   scoped to the tenant, not the client (follow-up 90); an orphan object after a failed insert, the losing upload of an
   idempotency race included (follow-up 18); `intake-db setup` creates the dev tenant in every environment (follow-up 16).
 
@@ -185,8 +190,9 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   listed in `INTAKE_WEBHOOK_LOOPBACK_PORTS` (`::test_an_unlisted_loopback_port_is_refused`,
   `::test_endpoints_api_refuses_an_unlisted_loopback_port`).
 - **Residual**: secrets are plaintext at rest (follow-up 72, D34); no network egress limit on the deliver worker
-  (follow-up 78); the loopback switch without a port list is a 500 per create, not a refusal at start-up
-  (follow-up 94); IDN hosts (follow-up 70).
+  (follow-up 78). The loopback switch without a port list stops the API at start-up
+  (`::test_the_api_refuses_to_start_without_the_loopback_port_list`); an IDN host is sent by its ASCII name
+  (`::test_an_idn_endpoint_is_sent_with_its_ascii_name_and_the_others_still_receive`).
 
 ### 3.9 Web UI (browser → Next.js → API)
 - **I/S**: the UI holds no credentials: it reads the API server-side (`INTAKE_API_URL`) and gets data only through it
@@ -291,5 +297,5 @@ untrusted data from an outside sender, relayed by a tenant's own client. IMAP is
 - **D (retries)**: a resent or re-delivered message creating duplicate documents and model calls
   (`::test_a_resubmission_creates_no_new_documents`, `::test_concurrent_submissions_create_each_document_once`).
 - **Not handled:** S/MIME and PGP parts are skipped, never decrypted or verified (signatures are not checked, so a
-  "signed" email proves nothing here). No rate limit per tenant (follow-ups 17, 66). The stdlib parser is trusted to be
+  "signed" email proves nothing here). One message counts as one write against the rate limits, however many attachments it has. The stdlib parser is trusted to be
   linear on input within these limits; no fuzzing has been run against it.

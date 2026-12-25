@@ -1,17 +1,265 @@
-"""Process logging setup, in one place: each entry point calls `configure` once at start.
+"""Process logging, in one place: each entry point calls `configure` once at start (S7.2).
 
+- Format: one JSON object per line on stderr (`INTAKE_LOG_FORMAT=json`, the default), or one
+  plain line (`text`, for local development). The fields are in `docs/runbooks/logs.md`.
+- Correlation: `bound` and `bind` hold the context fields (`CONTEXT_FIELDS`) in a context
+  variable, so every line logged inside a request or a stage job carries them, across `await`
+  and into `asyncio.to_thread` (which copies the context). The API binds `request_id` and the
+  route's `document_id` per request (`RequestContext`); `StageRunner.run` binds the job's.
+- Redaction: `RedactFilter` and the formatters replace secret-shaped values (`SECRET_PATTERNS`)
+  as a backstop. Code still must not log secrets; this catches the mistake, it is not the rule.
 - `QUIET` holds third-party loggers that would log what must stay out of the logs: httpx logs
   every request's URL at INFO, and a webhook URL can carry a token (ADR 0018); httpcore logs
   hosts and ports at DEBUG. They are held at WARNING.
+- Error reporting (Sentry, D24) is not installed: it will attach in `configure`, next to the
+  handler, and read the same context through `current`.
 """
 
+import copy
+import json
 import logging
-from collections.abc import Mapping
-from typing import Final
+import re
+import sys
+import uuid
+from collections.abc import Iterator, Mapping, MutableMapping
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from types import MappingProxyType
+from typing import Any, Final, Literal
+
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+LogFormat = Literal["json", "text"]
 
 FORMAT: Final = "%(asctime)s %(levelname)s %(name)s %(message)s"
 
 QUIET: Final[Mapping[str, int]] = {"httpx": logging.WARNING, "httpcore": logging.WARNING}
+
+# The correlation fields, in output order. `run_id` is the stage attempt's `stage_runs` row.
+CONTEXT_FIELDS: Final = ("request_id", "tenant_id", "document_id", "stage", "job_id", "run_id")
+
+REDACTED: Final = "[redacted]"
+
+# Secret shapes this codebase hands out or holds, kept to the value: the prefix stays, so a line
+# still says what kind of secret was nearly logged. No pattern matches `"` or `\`, so redacting a
+# serialised JSON line never breaks it, and each replacement leaves nothing a pattern matches.
+SECRET_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (re.compile(r"whsec_[A-Za-z0-9+/=]+"), "whsec_" + REDACTED),  # webhook signing secrets
+    (re.compile(r"intk_[A-Za-z0-9_]+"), "intk_" + REDACTED),  # API keys
+    (re.compile(r"ises_[A-Za-z0-9_-]+"), "ises_" + REDACTED),  # web session tokens
+    (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE), "Bearer " + REDACTED),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}"), REDACTED),  # Google API keys (Gemini)
+    # A URL's password: `scheme://user:password@host`.
+    (
+        re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^\s:/@\"\\]*):[^\s/@\"\\]*@"),
+        r"\1:" + REDACTED + "@",
+    ),
+    # Credential-named query parameters.
+    (
+        re.compile(
+            r"([?&](?:token|access_token|api_key|apikey|key|secret|password|sig)=)[^&\s\"\\]+",
+            re.IGNORECASE,
+        ),
+        r"\1" + REDACTED,
+    ),
+)
+
+# An upstream's X-Request-ID is reused only if it is this shape; anything else is replaced, so a
+# client can't write arbitrary text (or a forged second line) into the logs.
+REQUEST_ID: Final = re.compile(r"[A-Za-z0-9._-]{1,64}")
+REQUEST_ID_HEADER: Final = b"x-request-id"
+
+# What a LogRecord carries on its own; everything else on a record came from `extra=`.
+_RECORD_ATTRS: Final = frozenset(
+    {*logging.LogRecord("", 0, "", 0, "", (), None).__dict__, "message", "asctime", "taskName"}
+)
+
+# The record's own fields an unformattable record keeps (`_unformattable`).
+_SAFE_RECORD_ATTRS: Final = (
+    *("name", "levelno", "levelname", "pathname", "filename", "module", "lineno", "funcName"),
+    *("created", "msecs", "relativeCreated", "thread", "threadName", "process", "processName"),
+    "taskName",
+)
+
+_fields: ContextVar[Mapping[str, str]] = ContextVar(
+    "intake_log_fields", default=MappingProxyType({})
+)
+_scope: ContextVar[MutableMapping[str, Any] | None] = ContextVar("intake_log_scope", default=None)
+
+
+# -- context --------------------------------------------------------------------------------
+
+
+def _checked(fields: Mapping[str, object]) -> dict[str, str]:
+    unknown = set(fields) - set(CONTEXT_FIELDS)
+    if unknown:
+        raise ValueError(f"not a log context field: {sorted(unknown)}")
+    return {name: str(value) for name, value in fields.items() if value is not None}
+
+
+@contextmanager
+def bound(**fields: object) -> Iterator[None]:
+    """Add context fields for the block (`None` values are left out); restored on exit."""
+    token = _fields.set({**_fields.get(), **_checked(fields)})
+    try:
+        yield
+    finally:
+        _fields.reset(token)
+
+
+def bind(**fields: object) -> None:
+    """Add context fields for the rest of the current context. Inside a `bound` block (or a
+    request) they end with it; call it only there, or they outlive the work they describe."""
+    _fields.set({**_fields.get(), **_checked(fields)})
+
+
+def current() -> dict[str, str]:
+    """The context fields in force here, the request route's `document_id` included."""
+    fields = dict(_fields.get())
+    scope = _scope.get()
+    if scope is not None and "document_id" not in fields:
+        # The router fills `path_params` in the request's own scope after this middleware ran;
+        # the value is client input, so only a well-formed UUID is taken.
+        raw = scope.get("path_params", {}).get("document_id")
+        with suppress(ValueError):
+            fields["document_id"] = str(uuid.UUID(str(raw)))
+    return fields
+
+
+# -- redaction ------------------------------------------------------------------------------
+
+
+def redact(text: str) -> str:
+    for pattern, replacement in SECRET_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def _redact_value(value: object) -> object:
+    return redact(value) if isinstance(value, str) else value
+
+
+class RedactFilter(logging.Filter):
+    """Hands the handler a copy of the record with secret-shaped values redacted: the message
+    (arguments merged in), string `extra=` values, the traceback and the stack. The original
+    record, which other handlers may see, is not changed.
+
+    A handler runs its filters outside the `try` that sends emit errors to `handleError`, so an
+    error here would raise at the call site (a format that does not match its arguments, an
+    argument whose `__str__` fails, a traceback that cannot be formatted). It never does: such a
+    record becomes a fixed line naming the error and the call site, so nothing is dropped."""
+
+    def filter(self, record: logging.LogRecord) -> logging.LogRecord:
+        try:
+            return self._redacted(record)
+        except Exception as error:
+            return _unformattable(record, error)
+
+    def _redacted(self, record: logging.LogRecord) -> logging.LogRecord:
+        clean = copy.copy(record)
+        clean.msg = redact(record.getMessage())
+        clean.args = None
+        for name, value in record.__dict__.items():
+            if name not in _RECORD_ATTRS:
+                setattr(clean, name, _redact_value(value))
+        if record.exc_info and not record.exc_text:
+            clean.exc_text = logging.Formatter().formatException(record.exc_info)
+        if clean.exc_text:
+            clean.exc_text = redact(clean.exc_text)
+        if clean.stack_info:
+            clean.stack_info = redact(clean.stack_info)
+        return clean
+
+
+def _unformattable(record: logging.LogRecord, error: Exception) -> logging.LogRecord:
+    """A copy carrying only what is known to be safe to format: the record's own fields and the
+    context fields (strings, set by `ContextFilter`), no arguments, extras or traceback. The
+    message and arguments are left out, since they could not be read."""
+    safe = (*_SAFE_RECORD_ATTRS, *CONTEXT_FIELDS)
+    clean = logging.makeLogRecord(
+        {name: getattr(record, name) for name in safe if hasattr(record, name)}
+    )
+    clean.msg = (
+        f"unformattable log record ({type(error).__name__}) from {record.name}:{record.lineno}"
+    )
+    clean.args = None
+    return clean
+
+
+class ContextFilter(logging.Filter):
+    """Copies the context fields onto each record; a field passed in `extra=` wins."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        for name, value in current().items():
+            if not hasattr(record, name):
+                setattr(record, name, value)
+        return True
+
+
+# -- formatters -----------------------------------------------------------------------------
+
+
+def _timestamp(record: logging.LogRecord) -> str:
+    when = datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds")
+    return when.replace("+00:00", "Z")
+
+
+class JsonFormatter(logging.Formatter):
+    """One JSON object per record: ts, level, logger, message, the context fields present, any
+    other `extra=` fields, then `exc` and `stack` if there are any."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        line: dict[str, object] = {
+            "ts": _timestamp(record),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        for name in CONTEXT_FIELDS:
+            if (value := getattr(record, name, None)) is not None:
+                line[name] = value
+        for name, value in record.__dict__.items():
+            if name not in _RECORD_ATTRS and name not in line:
+                line[name] = value
+        if record.exc_info and not record.exc_text:
+            record.exc_text = self.formatException(record.exc_info)
+        if record.exc_text:
+            line["exc"] = record.exc_text
+        if record.stack_info:
+            line["stack"] = self.formatStack(record.stack_info)
+        return redact(json.dumps(line, default=str))
+
+
+class TextFormatter(logging.Formatter):
+    """`FORMAT`, then the context fields present as `name=value`."""
+
+    def __init__(self) -> None:
+        super().__init__(FORMAT)
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)
+        context = " ".join(
+            f"{name}={value}"
+            for name in CONTEXT_FIELDS
+            if (value := getattr(record, name, None)) is not None
+        )
+        if context:
+            head, sep, tail = text.partition("\n")  # after the message, before any traceback
+            text = f"{head} [{context}]{sep}{tail}"
+        return redact(text)
+
+
+def handler(fmt: LogFormat = "json", stream: Any = None) -> logging.Handler:
+    """A stream handler (stderr by default) with the context and redaction filters."""
+    out = logging.StreamHandler(stream if stream is not None else sys.stderr)
+    out.addFilter(ContextFilter())
+    out.addFilter(RedactFilter())
+    out.setFormatter(JsonFormatter() if fmt == "json" else TextFormatter())
+    return out
+
+
+# -- setup ----------------------------------------------------------------------------------
 
 
 def quiet_third_party() -> None:
@@ -20,7 +268,56 @@ def quiet_third_party() -> None:
         logging.getLogger(name).setLevel(level)
 
 
-def configure(level: int = logging.INFO) -> None:
-    """The root handler and level (a no-op if the root logger has handlers), then `QUIET`."""
-    logging.basicConfig(level=level, format=FORMAT)
+def configure(level: int = logging.INFO, fmt: LogFormat = "json") -> None:
+    """The root handler and level (left alone if the root logger has handlers already, as under
+    pytest), then `QUIET`."""
+    root = logging.getLogger()
+    if not root.handlers:
+        root.addHandler(handler(fmt))
+        root.setLevel(level)
     quiet_third_party()
+
+
+# -- the API's per-request context ----------------------------------------------------------
+
+
+def request_id_from(scope: Scope) -> str:
+    """The request's X-Request-ID if it is well formed, else a new one."""
+    for name, value in scope.get("headers", []):
+        if name == REQUEST_ID_HEADER:
+            candidate: str = value.decode("latin-1")
+            if REQUEST_ID.fullmatch(candidate):
+                return candidate
+            break
+    return uuid.uuid4().hex
+
+
+class RequestContext:
+    """ASGI middleware: binds a fresh context with `request_id` (and, once routed, the path's
+    `document_id`) for each HTTP request, and echoes the id in the X-Request-ID response header."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request_id = request_id_from(scope)
+
+        async def send_with_id(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [
+                    (k, v) for k, v in message.get("headers", []) if k.lower() != REQUEST_ID_HEADER
+                ]
+                headers.append((REQUEST_ID_HEADER, request_id.encode("ascii")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        fields = _fields.set(MappingProxyType({"request_id": request_id}))
+        routed = _scope.set(scope)
+        try:
+            await self.app(scope, receive, send_with_id)
+        finally:
+            _scope.reset(routed)
+            _fields.reset(fields)

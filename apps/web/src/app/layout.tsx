@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import Link from "next/link";
 
 import { CommandPalette } from "@/components/command-palette";
+import { NavLink } from "@/components/nav-link";
 import { ThemeSwitch } from "@/components/theme-switch";
 import { THEME_SCRIPT } from "@/lib/theme";
 
@@ -49,10 +50,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <Link href="/" className="font-semibold no-underline">
               Intake
             </Link>
-            <Link href="/documents">Documents</Link>
-            <Link href="/review">Review</Link>
-            <Link href="/runs">Runs</Link>
-            <Link href="/design">Design</Link>
+            <NavLink href="/documents">Documents</NavLink>
+            <NavLink href="/review">Review</NavLink>
+            <NavLink href="/runs">Runs</NavLink>
+            <NavLink href="/design">Design</NavLink>
             <span className="ml-auto flex items-baseline gap-2">
               <CommandPalette />
               <ThemeSwitch />

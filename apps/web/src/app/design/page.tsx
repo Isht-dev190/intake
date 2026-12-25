@@ -37,7 +37,8 @@ const COLOURS: { token: string; swatch: string; use: string }[] = [
   { token: "selected", swatch: "bg-selected", use: "Active row, highlighted option" },
   { token: "foreground", swatch: "bg-foreground", use: "Body text" },
   { token: "muted", swatch: "bg-muted", use: "Secondary text" },
-  { token: "border", swatch: "bg-border", use: "Rules and outlines" },
+  { token: "border", swatch: "bg-border", use: "Rules between rows, panel outlines (decorative)" },
+  { token: "control-border", swatch: "bg-control-border", use: "Input and select outlines (3:1)" },
   { token: "focus", swatch: "bg-focus", use: "Focus ring" },
   { token: "ok", swatch: "bg-ok", use: "State: done, passing (with a word and symbol)" },
   { token: "warn", swatch: "bg-warn", use: "State: needs attention, waiting" },
@@ -275,6 +276,9 @@ function RowCells({ doc, active }: { doc: DocumentSummary; active: boolean }) {
       className={active ? "bg-selected align-top" : "border-b border-border align-top"}
     >
       <th scope="row" className="px-3 py-1.5 font-normal break-all">
+        <span aria-hidden="true" className="inline-block w-2 font-mono">
+          {active ? "›" : ""}
+        </span>{" "}
         {doc.filename}
         {active ? <span className="text-muted"> (active row)</span> : null}
       </th>

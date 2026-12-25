@@ -8,14 +8,19 @@
 - Endpoints are disabled, never deleted, so the delivery log keeps its endpoint.
 - The cap on enabled endpoints is counted under a transaction-scoped advisory lock per tenant,
   so concurrent creates can't pass it together (an advisory lock needs no table privilege).
+- `WebhookSettings` are loaded once, when the app starts (this router's lifespan, merged into
+  the app's): a bad combination, such as loopback allowed without a port list, stops the API at
+  startup as it stops the deliver worker, rather than failing every create (follow-up 94).
 - Logs carry IDs only: never a URL or a secret.
 """
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, FastAPI, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, insert, literal, select, update
 from sqlalchemy.exc import DBAPIError
@@ -34,7 +39,16 @@ from intake_api.schema import deliveries, documents, webhook_endpoints, webhook_
 from intake_api.tenancy import tenant_session
 
 log = logging.getLogger(__name__)
-router = APIRouter(tags=["webhooks"])
+
+
+@asynccontextmanager
+async def _load_settings(app: FastAPI) -> AsyncIterator[None]:
+    """Read `INTAKE_WEBHOOK_*` once at startup; a `ValidationError` here stops the app."""
+    app.state.webhook_settings = WebhookSettings()
+    yield
+
+
+router = APIRouter(tags=["webhooks"], lifespan=_load_settings)
 
 _ENDPOINT_COLUMNS = [
     webhook_endpoints.c.id,
@@ -96,7 +110,7 @@ class DeliveryOut(BaseModel):
 async def create_endpoint(request: Request, tenant_id: Tenant, body: EndpointIn) -> EndpointCreated:
     try:
         # Stored normalised (scheme and host in lower case, the host IDNA-encoded), as sent.
-        webhooks = WebhookSettings()
+        webhooks: WebhookSettings = request.app.state.webhook_settings
         url = check_url(
             body.url,
             allow_loopback=webhooks.allow_loopback,

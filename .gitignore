@@ -42,3 +42,6 @@ evals/data/cord-v2/raw/
 
 # Docling text of CORD v2 samples parsed by our stack (evals/src/intake_evals/adapters.py)
 evals/data/cord-v2/parsed/
+
+# Database dumps (docs/runbooks/database-restore.md) never go in git.
+*.dump

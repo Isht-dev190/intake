@@ -80,6 +80,21 @@ class Settings(BaseSettings):
     # deviation awaiting the maintainer (ADR 0015 outcome 2026-12-25).
     extract_pause_on_quota: bool = False
 
+    # Structured logs (S7.2, `intake_api.logs`, docs/runbooks/logs.md): one JSON object per line
+    # by default; `text` is plain lines for reading in a local terminal.
+    log_format: Literal["json", "text"] = "json"
+
+    # Write rate limits (follow-ups 17, 66; `intake_api.ratelimit`): uploads and emails counted
+    # per caller (API key, signed-in account or the dev tenant) and per tenant, in fixed windows
+    # of `rate_limit_window_s`; over a limit is a 429 with Retry-After. 0 turns a limit off.
+    # First values, not measured.
+    rate_limit_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_caller_writes: int = Field(default=60, ge=0, le=100_000)
+    rate_limit_tenant_writes: int = Field(default=300, ge=0, le=1_000_000)
+    # Writes in progress at once per API process (each may hold a file of up to the upload or
+    # email cap in memory); one more is a 503 with Retry-After. First value, not measured.
+    write_concurrency: int = Field(default=8, ge=1, le=256)
+
     @field_validator("database_url")
     @classmethod
     def _async_psycopg_only(cls, value: str) -> str:

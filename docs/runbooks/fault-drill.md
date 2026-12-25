@@ -42,9 +42,9 @@ Exit code 0 means every fault passed; 1 means a fault failed or setup stopped (t
 |---|---|---|
 | baseline | nothing | the receipt is delivered once, signature valid |
 | worker-killed | the extract worker hard-killed while its model call is held open | the job is left `doing`, the maintenance worker's stalled check retries it, the lost run closes as `WorkerLost`, the document is delivered once |
-| provider-down | the fake Ollama's listener closed | 5 attempts, all `ProviderUnavailableError`, then `dead` at `parsed`; after the provider is back, an operator retry delivers it |
+| provider-down | the fake Ollama's listener closed until the provider pause has started and the document is waiting, then restored | 3 attempts, all `ProviderUnavailableError`, start the pause; the document defers (`waiting`, `ProviderPaused`) instead of going `dead`; after the restore the probe succeeds, the pause is cleared and the document is delivered with no operator retry, within 5 attempts |
 | webhook-500 | the receiver answering 500 | 5 attempts, then the stage and the delivery row go `dead` with status 500; after the receiver recovers, an operator retry sends the same event ID |
-| held-replies | every model reply held 90 s, 5 extract jobs in flight | 5 calls held at once, no extract session idle in a transaction, every API read answered, all 5 delivered |
+| held-replies | every model reply held 90 s, 5 extract jobs in flight (`INTAKE_OLLAMA_MAX_CONCURRENCY` raised to the worker's 5; the default is 1) | 5 calls held at once, no extract session idle in a transaction, every API read answered, all 5 delivered |
 
 Throughout, a sampler reads `/healthz/ready`, `/documents` and the current document every 0.25 s; a read counts as
 answered if it returns 2xx within 2 s (a first value for the drill, not a service level). The record keeps the
@@ -73,6 +73,10 @@ right is a known gap, not a cleanup path), and nothing reads them once the datab
 ## Not covered
 
 The drill record lists these on every run: a real Ollama (none runs on this machine), Gemini rate limits and 429
-deferral, the provider pause and queue-age alerts (not built), readiness reporting Ollama as `degraded` (the API
-does not check Ollama), and killing the parse driver mid-parse (covered by `tests/test_crash_recovery.py` with a
-test worker, not by the drill).
+deferral, the provider pause only with connections refused (no 429, no `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, no pause
+long enough to use up a document's attempts), the queue-age alert, the per-provider bulkhead at its default of one
+call, readiness reporting Ollama as `degraded` (the API does not check Ollama), and killing the parse driver
+mid-parse (covered by `tests/test_crash_recovery.py` with a test worker, not by the drill).
+
+Run `fault-drill-20261225-060606` ran the earlier provider-down and held-replies checks against the built provider
+pause and bulkhead, and failed both: the record and its postmortem are in `docs/incidents/`.

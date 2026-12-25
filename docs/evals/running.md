@@ -48,11 +48,13 @@ PROJECT.md registry.
    (documents wait at `parsed`) or run it as `INTAKE_EXTRACT_MODE=rules uv run intake-worker extract`.
 
    To import files by hand (prints `imported` or `exists`, the document id and the hash prefix; the label is
-   printed, not stored, as `documents` has no column for it):
+   stored in `documents.source_label` on new documents, and a re-import keeps the first label):
    ```sh
    uv run --no-sync python -m intake_api.importer --label cord-v2@<revision> <files...>
    ```
-   (`uv run intake-import ...` once the venv is re-synced with the new script entry.)
+   (`uv run intake-import ...` once the venv is re-synced with the new script entry.) A document whose stage
+   went dead (a re-import returns it as it is) is run again with
+   `uv run --no-sync python -m intake_api.importer --retry <document-id>`.
 3. Run the rules baseline on the dev sample (from `apps/api`; `intake_evals` is a locked dev dependency of the
    API's environment, installed by `uv sync`). On Windows the running API holds files in the same venv, so if
    `uv run` wants to sync, sync before step 2 or add `--no-sync` here:

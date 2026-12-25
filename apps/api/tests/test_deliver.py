@@ -49,7 +49,14 @@ from intake_api.queue import JobInfo, PermanentError
 from intake_api.schema import webhook_endpoints, webhook_secrets
 from intake_api.stages import Outcome, StageRunner
 from intake_api.tenancy import tenant_session
-from tests.conftest import TENANT_A, TENANT_B, SessionsFor, service_settings
+from tests.conftest import (
+    TENANT_A,
+    TENANT_B,
+    ClientFor,
+    SessionsFor,
+    api_settings,
+    service_settings,
+)
 from tests.test_extract import extract_for, parsed  # noqa: F401 (fixtures)
 from tests.test_parse import new_upload, runner_for  # noqa: F401 (fixtures)
 from tests.test_queue import NO_WAIT, _doc, _jobs
@@ -163,7 +170,8 @@ def _only_this_tests_endpoints(admin_sql: psycopg.Connection) -> None:
 
 @pytest.fixture
 def allow_loopback(monkeypatch: pytest.MonkeyPatch, receiver: Receiver) -> None:
-    """The API allows plain http to loopback on the receiver's port and on port 9 only."""
+    """The API allows plain http to loopback on the receiver's port and on port 9 only. Request
+    it before `client`: the app reads these settings once, at startup (follow-up 94)."""
     monkeypatch.setenv("INTAKE_WEBHOOK_ALLOW_LOOPBACK", "true")
     monkeypatch.setenv("INTAKE_WEBHOOK_LOOPBACK_PORTS", f"9,{receiver.port}")
 
@@ -770,7 +778,7 @@ async def test_a_run_out_of_time_starts_no_attempt_and_the_rows_go_dead_on_the_l
 
 
 async def test_endpoints_api_returns_the_secret_once_and_never_lists_it(
-    client: httpx.AsyncClient, allow_loopback: None, receiver: Receiver
+    allow_loopback: None, client: httpx.AsyncClient, receiver: Receiver
 ) -> None:
     created = await client.post("/webhooks", json={"url": receiver.url("/api")})
     assert created.status_code == 201, created.text
@@ -837,7 +845,7 @@ async def test_endpoints_api_stores_the_url_normalised(
 
 
 async def test_endpoints_api_caps_enabled_endpoints(
-    client: httpx.AsyncClient, allow_loopback: None
+    allow_loopback: None, client: httpx.AsyncClient
 ) -> None:
     for i in range(10):
         made = await client.post("/webhooks", json={"url": f"http://127.0.0.1:9/{i}"})
@@ -958,8 +966,30 @@ async def test_the_deliver_worker_passes_the_port_list_to_its_sender(
             pass
 
 
+async def test_the_api_refuses_to_start_without_the_loopback_port_list(
+    monkeypatch: pytest.MonkeyPatch, client_for: ClientFor
+) -> None:
+    """Follow-up 94: the API reads the webhook settings at startup, as the deliver worker does,
+    so a bad combination stops it there instead of failing every `POST /webhooks` with a 500."""
+    monkeypatch.setenv("INTAKE_WEBHOOK_ALLOW_LOOPBACK", "true")
+    monkeypatch.delenv("INTAKE_WEBHOOK_LOOPBACK_PORTS", raising=False)
+    with pytest.raises(ValidationError, match="INTAKE_WEBHOOK_LOOPBACK_PORTS is required"):
+        async with client_for(api_settings()):
+            pass
+
+
+async def test_the_api_reads_the_webhook_settings_once_at_startup(
+    monkeypatch: pytest.MonkeyPatch, client: httpx.AsyncClient
+) -> None:
+    """Started with loopback off: allowing it in the environment afterwards changes nothing."""
+    monkeypatch.setenv("INTAKE_WEBHOOK_ALLOW_LOOPBACK", "true")
+    monkeypatch.setenv("INTAKE_WEBHOOK_LOOPBACK_PORTS", "9")
+    refused = await client.post("/webhooks", json={"url": "http://127.0.0.1:9/hook"})
+    assert refused.status_code == 422, refused.text
+
+
 async def test_endpoints_api_refuses_an_unlisted_loopback_port(
-    client: httpx.AsyncClient, allow_loopback: None, receiver: Receiver
+    allow_loopback: None, client: httpx.AsyncClient, receiver: Receiver
 ) -> None:
     refused = await client.post("/webhooks", json={"url": "http://127.0.0.1:8000/webhooks"})
     assert refused.status_code == 422, refused.text
@@ -1026,8 +1056,8 @@ async def test_no_secret_or_url_reaches_the_logs(
     accepted: Accepted,
     deliverer: StageRunner,
     receiver: Receiver,
-    client: httpx.AsyncClient,
     allow_loopback: None,
+    client: httpx.AsyncClient,
     worker_logging: None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:

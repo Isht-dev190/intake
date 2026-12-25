@@ -12,15 +12,22 @@ tenant as the `importer` role.
 - Imports deduplicate by content: the same bytes imported again return the existing document
   and enqueue nothing. A transaction-scoped advisory lock on the hash makes the check and the
   insert one step for concurrent imports of the same file.
-- The dataset label (for example `cord-v2@<revision>`) has no column on `documents`, so it is
-  logged with each import and printed by the CLI, not stored.
+- The dataset label (for example `cord-v2@<revision>`) is stored in `documents.source_label`
+  (migration 0016; follow-up 62) and logged. A label that doesn't match `LABEL_PATTERN` refuses
+  the import before anything is stored. A re-import keeps the first import's label.
+- A dead stage gets the operator retry the API gives other tenants (`retry_dead`; follow-up
+  63): the API can't act for `public-samples` and `importer` can't update documents, so it
+  calls `intake_retry_public_sample` (migration 0016), which clears the dead stage and enqueues
+  it in one transaction.
 
-CLI: `uv run intake-import [--label cord-v2@<revision>] <files...>`.
+CLI: `uv run intake-import [--label cord-v2@<revision>] <files...>`, or
+`uv run intake-import --retry <document-id>` to run a dead document's stage again.
 """
 
 import argparse
 import asyncio
 import logging
+import re
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -29,9 +36,10 @@ from pathlib import Path
 from typing import Final
 from uuid import UUID
 
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from intake_api import logs
 from intake_api.blobstore import UPLOADS, BlobStore, blob_key, open_s3, sha256_hex
 from intake_api.db import create_engine
 from intake_api.queue import enqueue
@@ -45,6 +53,8 @@ log = logging.getLogger(__name__)
 SERVICE: Final = "importer"
 SOURCE: Final = "dataset"
 _LOCK_KEY: Final = "intake-import:"
+# The same rule as the column's CHECK (migration 0016): a short, printable name and revision.
+LABEL_PATTERN: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}")
 
 
 class ImportRefusedError(Exception):
@@ -89,6 +99,8 @@ async def import_file(
     label: str | None = None,
 ) -> Imported:
     """Import one file into `public-samples`, or return the document that already holds it."""
+    if label is not None and not LABEL_PATTERN.fullmatch(label):
+        raise ImportRefusedError("dataset label must match " + LABEL_PATTERN.pattern)
     if not data:
         raise ImportRefusedError("file is empty")
     if len(data) > max_bytes:
@@ -128,6 +140,7 @@ async def import_file(
                     size_bytes=len(data),
                     sha256=sha256,
                     object_key=key,
+                    source_label=label,
                 )
                 .returning(documents.c.id, documents.c.generation)
             )
@@ -159,6 +172,32 @@ async def document_state(
     return DocumentState(row.position, row.stage_status, row.generation, row.is_public_sample)
 
 
+_RETRY = text(
+    "SELECT intake_retry_public_sample(CAST(:document_id AS uuid), CAST(:generation AS integer))"
+)
+
+
+async def retry_dead(sessions: async_sessionmaker[AsyncSession], document_id: UUID) -> str | None:
+    """Run a public-samples document's dead stage again, at its current generation: the stage
+    enqueued, or None when the document has no dead stage (a `waiting` one resumes by itself)
+    or is not in public-samples."""
+    async with tenant_session(sessions, PUBLIC_SAMPLES_TENANT_ID) as session, session.begin():
+        generation = await session.scalar(
+            select(documents.c.generation).where(documents.c.id == document_id)
+        )
+        if generation is None:
+            return None
+        stage: str | None = await session.scalar(
+            _RETRY, {"document_id": document_id, "generation": generation}
+        )
+    if stage is not None:
+        log.info(
+            "stage retried by operator",
+            extra={"document_id": str(document_id), "stage": stage, "generation": generation},
+        )
+    return stage
+
+
 @dataclass(frozen=True)
 class Importer:
     """The importer's database sessions and object store, for one process."""
@@ -175,6 +214,9 @@ class Importer:
     async def state(self, document_id: UUID) -> DocumentState | None:
         return await document_state(self.sessions, document_id)
 
+    async def retry(self, document_id: UUID) -> str | None:
+        return await retry_dead(self.sessions, document_id)
+
 
 @asynccontextmanager
 async def open_importer(settings: Settings | None = None) -> AsyncIterator[Importer]:
@@ -188,9 +230,16 @@ async def open_importer(settings: Settings | None = None) -> AsyncIterator[Impor
         await engine.dispose()
 
 
-async def _run(paths: list[Path], label: str | None) -> int:
+async def _run(paths: list[Path], label: str | None, retry: list[UUID]) -> int:
     failures = 0
     async with open_importer() as importer:
+        for document_id in retry:
+            stage = await importer.retry(document_id)
+            if stage is None:
+                print(f"no retry  {document_id}: no dead stage (or not a public sample)")
+                failures += 1
+            else:
+                print(f"retried   {document_id}  {stage}")
         for path in paths:
             try:
                 result = await importer.import_file(path.read_bytes(), path.name, label)
@@ -201,7 +250,7 @@ async def _run(paths: list[Path], label: str | None) -> int:
             verb = "imported" if result.created else "exists  "
             print(f"{verb}  {result.document_id}  {result.sha256[:12]}  {path.name}")
     if label:
-        print(f"dataset label (not stored; no column for it): {label}")
+        print(f"dataset label (stored on new documents): {label}")
     return 1 if failures else 0
 
 
@@ -209,13 +258,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         prog="intake-import", description="Import public dataset files into public-samples."
     )
-    parser.add_argument("files", nargs="+", type=Path)
+    parser.add_argument("files", nargs="*", type=Path)
     parser.add_argument("--label", help="the dataset and revision, e.g. cord-v2@<revision>")
+    parser.add_argument(
+        "--retry",
+        action="append",
+        default=[],
+        type=UUID,
+        metavar="DOCUMENT_ID",
+        help="run this document's dead stage again (repeatable)",
+    )
     args = parser.parse_args()
-    logging.basicConfig(level=logging.WARNING)
+    if not args.files and not args.retry:
+        parser.error("give files to import, or --retry DOCUMENT_ID")
+    # A command a person runs: plain lines, through the same redaction as every entry point.
+    logs.configure(logging.WARNING, "text")
     # psycopg's async driver needs a selector loop on Windows (as in intake_api.worker).
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
-    sys.exit(asyncio.run(_run(args.files, args.label), loop_factory=loop_factory))
+    sys.exit(asyncio.run(_run(args.files, args.label, args.retry), loop_factory=loop_factory))
 
 
 if __name__ == "__main__":

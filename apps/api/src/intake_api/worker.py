@@ -140,6 +140,7 @@ def register_maintenance(
 async def run(name: str, concurrency: int) -> None:
     role = STAGE_ROLES.get(name, "maintenance")
     settings = load_settings(role)
+    logs.configure(logging.INFO, settings.log_format)
     engine = create_engine(settings.database_url)
     sessions = session_factory(engine)
     app = queue.create_app(libpq_dsn(settings.database_url), pool_max=concurrency + 2)
@@ -162,7 +163,6 @@ def main() -> None:
     parser.add_argument("queue", choices=[*STAGE_ROLES, "maintenance"])
     parser.add_argument("--concurrency", type=int, default=1)
     args = parser.parse_args()
-    logs.configure(logging.INFO)
     # psycopg's async mode can't run on Windows' default ProactorEventLoop.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     asyncio.run(run(args.queue, args.concurrency), loop_factory=loop_factory)

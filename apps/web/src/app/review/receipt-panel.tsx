@@ -2,6 +2,7 @@
 
 import type { Ref } from "react";
 
+import { buttonClass, panelInputClass } from "@/components/controls";
 import { StatusMark } from "@/components/status-mark";
 import type { Validation } from "@/lib/api";
 import {
@@ -154,7 +155,7 @@ export function ReceiptPanel({
                           onChange={(e) =>
                             onDraft({ ...draft, header: { ...draft.header, [key]: e.target.value } })
                           }
-                          className="w-full rounded-control border border-border bg-background px-2 py-1 font-mono"
+                          className={`w-full font-mono ${panelInputClass}`}
                         />
                         <Problems id={`${id}-problem`} problems={here} />
                       </span>
@@ -191,7 +192,8 @@ export function ReceiptPanel({
               <thead className="text-muted">
                 <tr className="border-b border-border">
                   <th scope="col" className="px-3 py-2 text-right font-medium">
-                    #
+                    <span aria-hidden="true">#</span>
+                    <span className="sr-only">Line</span>
                   </th>
                   {ITEM_FIELDS.map(([key, label]) => (
                     <th key={key} scope="col" className="px-3 py-2 font-medium">
@@ -243,7 +245,7 @@ export function ReceiptPanel({
                                     ),
                                   })
                                 }
-                                className="w-full min-w-24 rounded-control border border-border bg-background px-2 py-1 font-mono"
+                                className={`w-full min-w-24 font-mono ${panelInputClass}`}
                               />
                               <Problems id={`${id}-problem`} problems={here} />
                             </span>
@@ -264,7 +266,7 @@ export function ReceiptPanel({
                           onClick={() =>
                             onDraft({ ...draft, items: draft.items.filter((_, j) => j !== i) })
                           }
-                          className="rounded-control border border-border px-2 py-1 whitespace-nowrap"
+                          className={`${buttonClass} whitespace-nowrap`}
                         >
                           Remove<span className="sr-only"> line {i + 1}</span>
                         </button>
@@ -290,7 +292,7 @@ export function ReceiptPanel({
                   ],
                 })
               }
-              className="rounded-control border border-border px-3 py-1"
+              className={buttonClass}
             >
               Add line item
             </button>

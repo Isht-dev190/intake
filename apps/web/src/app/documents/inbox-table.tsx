@@ -120,10 +120,13 @@ export function InboxTable({ docs, caption }: { docs: DocumentSummary[]; caption
         </span>
       </div>
 
+      {/* Always present, so each change to the find box is announced (a live region added
+          with its text often isn't). */}
+      <p role="status" className="sr-only">
+        {needle === "" ? "" : `${rows.length} of ${docs.length} documents on this page match.`}
+      </p>
       {rows.length === 0 ? (
-        <p role="status" className="text-muted">
-          No document on this page matches “{find.trim()}”.
-        </p>
+        <p className="text-muted">No document on this page matches “{find.trim()}”.</p>
       ) : (
         <div className="overflow-x-auto rounded-panel border border-border bg-surface">
           <table className="w-full border-collapse text-left">
@@ -155,6 +158,10 @@ export function InboxTable({ docs, caption }: { docs: DocumentSummary[]; caption
                   className="border-b border-border align-top last:border-b-0 data-active:bg-selected"
                 >
                   <th scope="row" className="px-3 py-1.5 font-normal">
+                    {/* The active row is marked by a symbol too, not by its background alone. */}
+                    <span aria-hidden="true" className="inline-block w-2 font-mono">
+                      {i === current ? "›" : ""}
+                    </span>{" "}
                     <Link
                       ref={(el) => {
                         links.current[i] = el;

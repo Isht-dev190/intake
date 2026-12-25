@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint",
+    "lint": "eslint && node scripts/check-contrast.mjs && node scripts/check-contrast.test.mjs",
+    "check:contrast": "node scripts/check-contrast.mjs",
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {

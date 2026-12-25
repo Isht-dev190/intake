@@ -205,7 +205,8 @@ function ReceiptSection({
             <thead className="text-muted">
               <tr className="border-b border-border">
                 <th scope="col" className="px-3 py-2 text-right font-medium">
-                  #
+                  <span aria-hidden="true">#</span>
+                  <span className="sr-only">Line</span>
                 </th>
                 {ITEM_FIELDS.map(([key, label]) => (
                   <th key={key} scope="col" className="px-3 py-2 font-medium">

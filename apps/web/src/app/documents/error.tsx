@@ -2,6 +2,8 @@
 
 import { useEffect } from "react";
 
+import { buttonClass } from "@/components/controls";
+
 /** API down or failing: shown for the list and every document page under it. */
 export default function DocumentsError({ error, retry }: { error: unknown; retry: () => void }) {
   useEffect(() => {
@@ -28,11 +30,7 @@ export default function DocumentsError({ error, retry }: { error: unknown; retry
         ) : null}
       </p>
       <div>
-        <button
-          type="button"
-          onClick={() => retry()}
-          className="rounded-control border border-border bg-surface px-3 py-1 font-medium"
-        >
+        <button type="button" onClick={() => retry()} className={buttonClass}>
           Try again
         </button>
       </div>

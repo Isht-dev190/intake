@@ -2,6 +2,8 @@
 
 import { useEffect } from "react";
 
+import { buttonClass } from "@/components/controls";
+
 /** An unexpected rendering error on the review screen (API failures are shown in the page). */
 export default function ReviewError({ error, retry }: { error: unknown; retry: () => void }) {
   useEffect(() => {
@@ -22,11 +24,7 @@ export default function ReviewError({ error, retry }: { error: unknown; retry: (
         </p>
       ) : null}
       <div>
-        <button
-          type="button"
-          onClick={() => retry()}
-          className="rounded-control border border-border bg-surface px-3 py-1 font-medium"
-        >
+        <button type="button" onClick={() => retry()} className={buttonClass}>
           Try again
         </button>
       </div>

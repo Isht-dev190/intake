@@ -1,0 +1,59 @@
+# Reliability log
+
+One entry per real incident, fault drill or failed reliability run, newest first. An entry is a summary: the
+details live in the record it names (`docs/incidents/`, `docs/runs/`), and every number comes from that record and
+its row in the results registry (`docs/PROJECT.md` §12). Failures and partial runs stay in, written plainly.
+Runbooks: `docs/runbooks/README.md`.
+
+## Format
+
+```markdown
+### YYYY-MM-DD: <short title> (<incident | drill | failed run>)
+- Record: <run ID or incident file>
+- Impact: <who or what was affected; "none: scratch database" for a drill>
+- Detection: <how it was noticed: a drill check, a test, a log line, a person>
+- Fix: <what changed, or "none needed">
+- Follow-ups: <rows in docs/review-followups.md, or "none">
+```
+
+Real incidents so far: none recorded. `docs/incidents/` holds drill records only.
+
+## Entries
+
+### 2026-12-25: fault drill, 5 of 5 passed (drill)
+- Record: `fault-drill-20261225-062043` (`docs/incidents/fault-drill-20261225-062043.md`)
+- Impact: none: scratch database `intake_drill_x2`, 9 synthetic receipts. Code under test: `50856ee` plus
+  uncommitted edits from parallel tracks (listed in the record).
+- Detection: drill checks; all passed. Provider down: the provider pause started after 3 failures, and the
+  document was delivered 91.3 s after the provider came back, with no operator retry. Worker killed: delivered
+  173.1 s after the kill. API reads: 0 not answered in every phase.
+- Fix: none needed.
+- Follow-ups: 84 (still open: real Ollama, a 429 or quota pause, the queue-age alert, the bulkhead at its
+  default), 93, 118.
+
+### 2026-12-25: fault drill failed, 3 of 5 (drill)
+- Record: `fault-drill-20261225-060606` (`docs/incidents/fault-drill-20261225-060606.md`)
+- Impact: none: scratch database `intake_drill_x2`, 9 synthetic receipts.
+- Detection: two drill checks failed. provider-down expected `dead` after 5 attempts and an operator retry, but the
+  provider pause deferred the document (the retry got 409) and it recovered on its own, on its fifth and last
+  attempt. held-replies expected 5 calls held at once, but the per-provider bulkhead's default let 1 through.
+- Fix: the drill script, not the pipeline: its checks predated the ADR 0015 §2.3 mechanisms built in `0ee91d1`.
+  provider-down now checks the pause; held-replies raises the bulkhead to the worker's concurrency. Re-run above.
+- Follow-ups: 118 (a failed probe uses one of the probing document's attempts).
+
+### 2026-12-24: fault drill, 5 of 5 passed (drill)
+- Record: `fault-drill-20261224-203321` (`docs/incidents/fault-drill-20261224-203321.md`)
+- Impact: none: scratch database `intake_drill`, 9 synthetic receipts. Code under test: `c66bf61`, tree dirty.
+- Detection: drill checks; all passed. A provider down for about a minute sent its document `dead` 58.2 s after
+  upload (before the provider pause was built); worker killed: delivered 182.5 s after the kill.
+- Fix: none needed.
+- Follow-ups: 84, 93 (retry windows: about a minute of outage needs an operator retry per document).
+
+### 2026-12-24: parse soak could not parse (failed run)
+- Record: `parse-soak-20261224-090005` (`docs/runs/parse-soak-20261224-090005.json`)
+- Impact: the soak measured nothing: 0 of 1 documents parsed. Local only.
+- Detection: the run itself; the parse-driver worker never connected (`fe_sendauth: no password supplied`).
+- Fix: the parse-driver image predated the Postgres password change; rebuilt it, and the password runbook
+  (`docs/runbooks/local-db-auth.md`) now says `--build`. `tests/test_parse_sandbox.py` now also fails on a stale
+  parse-driver image (`test_the_driver_runs_the_current_source`).
+- Follow-ups: none.

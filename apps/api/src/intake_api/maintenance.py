@@ -13,13 +13,23 @@
   never marked dead for it. Each job is handled on its own: one that fails is logged and left
   for the next pass, and never stops the others (review H1).
 - `cleanup`: deletes finished jobs after a retention period.
+- `sweep_orphans` (follow-up 18): objects in `uploads` with no document row, and in `artefacts`
+  with no artefact row, once older than a grace period: an upload whose insert failed, the
+  losing upload of an Idempotency-Key race, a parse whose finishing transaction never landed.
+  Listed page by page from a cursor the caller keeps, so each run is bounded; reported, or
+  deleted in `delete` mode. Not scheduled yet: ADR 0013 gives no service list rights and the
+  maintenance role no object-store keys at all, so the worker can't run it until the maintainer
+  grants them (the `ObjectInventory` it needs is the interface to build on `BlobStore`).
 """
 
 import json
 import logging
-from dataclasses import dataclass
+import re
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Final, Literal, Protocol
 from uuid import UUID
 
 import procrastinate
@@ -28,7 +38,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.expression import Exists
 
 from intake_api import queue
-from intake_api.schema import documents, stage_runs, tenants
+from intake_api.blobstore import ARTEFACTS, UPLOADS, BlobStoreError
+from intake_api.schema import artefacts, documents, stage_runs, tenants
 from intake_api.stages import ACTIVE_STAGES, STAGE_AT, TRANSITIONS
 from intake_api.tenancy import tenant_session
 
@@ -255,3 +266,166 @@ async def cleanup(app: procrastinate.App) -> None:
     await queue.delete_finished_jobs(
         app, succeeded_after_h=SUCCEEDED_RETENTION_H, failed_after_h=FAILED_RETENTION_H
     )
+
+
+# -- orphan objects (follow-up 18) -------------------------------------------------------------
+
+# First values, not measured. The artefacts grace outlasts a parse that stores its artefacts
+# and then retries before its finishing transaction (attempts with backoff); uploads insert
+# their row right after the put, so an hour is generous.
+ORPHAN_GRACE_S: Final = {UPLOADS: 3600.0, ARTEFACTS: 24 * 3600.0}
+ORPHAN_SCAN_LIMIT: Final = 1000
+ORPHAN_DELETE_LIMIT: Final = 100
+
+_KEY = re.compile(r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[0-9a-f]{64}$")
+_OWNERS = {UPLOADS: documents, ARTEFACTS: artefacts}
+
+
+@dataclass(frozen=True)
+class StoredObject:
+    key: str
+    last_modified: datetime
+
+
+class ObjectInventory(Protocol):
+    """What the orphan sweep needs from the object store: a listing in key order, a fresh look
+    at one object, and a delete (of a missing key: no error, as S3 does)."""
+
+    async def list_objects(
+        self, bucket: str, *, start_after: str | None, limit: int
+    ) -> Sequence[StoredObject]: ...
+
+    async def last_modified(self, bucket: str, key: str) -> datetime | None: ...
+
+    async def delete(self, bucket: str, key: str) -> None: ...
+
+
+@dataclass
+class OrphanReport:
+    bucket: str
+    scanned: int = 0
+    # Old enough and held by no row when listed.
+    orphans: int = 0
+    deleted: int = 0
+    # Younger than the grace period when listed or looked at again.
+    recent: int = 0
+    # A row appeared, or the object was written again, between the listing and the delete.
+    spared: int = 0
+    # Not `{tenant}/{sha256}`: never the sweep's to judge, left alone.
+    unrecognised: int = 0
+    failed: int = 0
+    # Pass as `start_after` next run; None once the listing reached the end (start over).
+    next_start_after: str | None = None
+    orphan_keys: list[str] = field(default_factory=list, repr=False)
+
+
+async def _held(
+    sessions: async_sessionmaker[AsyncSession], bucket: str, tenant_id: UUID, keys: list[str]
+) -> set[str]:
+    owner = _OWNERS[bucket]
+    async with tenant_session(sessions, tenant_id) as session:
+        rows = await session.execute(
+            select(owner.c.object_key).where(owner.c.object_key.in_(keys)).distinct()
+        )
+        return set(rows.scalars())
+
+
+async def sweep_orphans(
+    sessions: async_sessionmaker[AsyncSession],
+    inventory: ObjectInventory,
+    bucket: str,
+    *,
+    mode: Literal["report", "delete"] = "report",
+    start_after: str | None = None,
+    grace_s: float | None = None,
+    scan_limit: int = ORPHAN_SCAN_LIMIT,
+    delete_limit: int = ORPHAN_DELETE_LIMIT,
+    now: datetime | None = None,
+) -> OrphanReport:
+    """One bounded pass over `bucket`: at most `scan_limit` objects listed after `start_after`
+    and at most `delete_limit` deleted. Runs as `maintenance`, tenant by tenant (RLS): the
+    tenant comes from the key's prefix, and a key's row is looked up under that tenant only.
+
+    Idempotent: a second pass finds nothing more to delete. A live object is never deleted on
+    purpose: each candidate is checked again right before its delete (the object's age, then
+    its row). What is left is a window from that age check, through the row query, to the
+    delete (a store round trip, a database round trip and the delete): an upload of the same
+    bytes (same key) whose put lands after the age check and whose row commits after the row
+    query has its object deleted, and its row then points at a missing object. The test
+    `test_a_put_and_row_landing_after_the_last_checks_lose_their_object` (strict xfail) shows
+    it; follow-up 18 in docs/review-followups.md holds the fix, needed before the sweep is
+    scheduled. Logs counts, never keys or contents."""
+    if bucket not in _OWNERS:
+        raise ValueError(f"no orphan sweep for bucket {bucket!r}")
+    grace = timedelta(seconds=ORPHAN_GRACE_S[bucket] if grace_s is None else grace_s)
+    cutoff = (now or datetime.now(UTC)) - grace
+    report = OrphanReport(bucket)
+    listed = await inventory.list_objects(bucket, start_after=start_after, limit=scan_limit)
+    report.scanned = len(listed)
+    report.next_start_after = listed[-1].key if len(listed) >= scan_limit else None
+
+    old: dict[UUID, list[str]] = defaultdict(list)
+    for obj in listed:
+        match = _KEY.fullmatch(obj.key)
+        if match is None:
+            report.unrecognised += 1
+        elif obj.last_modified > cutoff:
+            report.recent += 1
+        else:
+            old[UUID(match.group(1))].append(obj.key)
+
+    for tenant_id, keys in old.items():
+        held = await _held(sessions, bucket, tenant_id, keys)
+        for key in keys:
+            if key in held:
+                continue
+            report.orphans += 1
+            report.orphan_keys.append(key)
+            if mode != "delete" or report.deleted >= delete_limit:
+                continue
+            try:
+                await _delete_if_still_orphan(
+                    sessions, inventory, bucket, tenant_id, key, cutoff, report
+                )
+            except BlobStoreError as exc:
+                report.failed += 1
+                log.warning("orphan sweep: delete failed in %s: %s", bucket, type(exc).__name__)
+
+    if report.orphans or report.unrecognised or report.failed:
+        log.warning(
+            "orphan sweep %s (%s): scanned %d, orphans %d, deleted %d, spared %d,"
+            " unrecognised %d, failed %d",
+            bucket,
+            mode,
+            report.scanned,
+            report.orphans,
+            report.deleted,
+            report.spared,
+            report.unrecognised,
+            report.failed,
+        )
+    return report
+
+
+async def _delete_if_still_orphan(
+    sessions: async_sessionmaker[AsyncSession],
+    inventory: ObjectInventory,
+    bucket: str,
+    tenant_id: UUID,
+    key: str,
+    cutoff: datetime,
+    report: OrphanReport,
+) -> None:
+    # The object first, then its row: a put that refreshed it after the listing is seen here,
+    # and a row its upload committed after that put is seen next.
+    modified = await inventory.last_modified(bucket, key)
+    if modified is None:
+        return  # already gone (another pass, or deleted by hand)
+    if modified > cutoff:
+        report.spared += 1
+        return
+    if await _held(sessions, bucket, tenant_id, [key]):
+        report.spared += 1
+        return
+    await inventory.delete(bucket, key)
+    report.deleted += 1

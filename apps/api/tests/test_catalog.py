@@ -154,6 +154,14 @@ EXPECTED_TABLE |= {
 EXPECTED_UPDATE_COLUMNS[("api", "web_sessions")] = {"last_seen_at", "revoked_at"}
 FORCED_RLS_TABLES |= {"users", "web_sessions"}
 
+# Migration 0015: write rate limits (follow-ups 17, 66). The API counts writes and rolls a
+# window over; no role deletes a counter. `maintenance` reads two columns of artefacts for the
+# orphan sweep (follow-up 18), checked in test_column_select_grants below.
+EXPECTED_TABLE |= {("api", "rate_limits", "SELECT"), ("api", "rate_limits", "INSERT")}
+EXPECTED_UPDATE_COLUMNS[("api", "rate_limits")] = {"window_start", "hits"}
+FORCED_RLS_TABLES |= {"rate_limits"}
+EXPECTED_SELECT_COLUMNS = {("maintenance", "artefacts"): {"tenant_id", "object_key"}}
+
 
 @pytest.fixture
 def admin(db: Db) -> Iterator[psycopg.Connection]:
@@ -231,6 +239,9 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
     assert all(can_execute(r, enqueue) for r in SERVICE_ROLES)
     spend = "intake_model_spend_today()"
     assert [r for r in SERVICE_ROLES if can_execute(r, spend)] == ["extract"]
+    # Migration 0016: the operator retry for public samples (follow-up 63).
+    retry = "intake_retry_public_sample(uuid, integer)"
+    assert [r for r in SERVICE_ROLES if can_execute(r, retry)] == ["importer"]
     procrastinate = [
         f[0]
         for f in admin.execute(
@@ -273,6 +284,7 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
     assert sorted(d[0] for d in definers) == [
         "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
         "intake_model_spend_today()",
+        "intake_retry_public_sample(uuid,integer)",  # migration 0016
     ]
     for signature, config in definers:
         assert config == ["search_path=pg_catalog, public, pg_temp"], signature
@@ -281,3 +293,47 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
             "SELECT has_database_privilege(%s, current_database(), 'TEMPORARY')", (role,)
         ).fetchone()
         assert row == (False,), role
+
+
+def test_column_select_grants(admin: psycopg.Connection) -> None:
+    """SELECT granted on some columns only (migration 0015); table-level SELECT is checked by
+    test_grants_match_the_committed_list, which these don't show up in."""
+    table_level = {
+        (r[0], r[1])
+        for r in admin.execute(
+            "SELECT grantee, table_name FROM information_schema.role_table_grants"
+            " WHERE table_schema = 'public' AND grantee = ANY(%s) AND privilege_type = 'SELECT'",
+            (list(SERVICE_ROLES),),
+        ).fetchall()
+    }
+    columns: dict[tuple[str, str], set[str]] = {}
+    for grantee, table_name, column in admin.execute(
+        "SELECT grantee, table_name, column_name FROM information_schema.column_privileges"
+        " WHERE table_schema = 'public' AND grantee = ANY(%s) AND privilege_type = 'SELECT'",
+        (list(SERVICE_ROLES),),
+    ).fetchall():
+        if (grantee, table_name) not in table_level:
+            columns.setdefault((grantee, table_name), set()).add(column)
+    assert columns == EXPECTED_SELECT_COLUMNS
+
+
+def test_the_public_sample_retry_starts_each_stage_where_the_api_retry_does(
+    admin: psycopg.Connection,
+) -> None:
+    """Migration 0016 copies `stages.STAGE_AT` into plpgsql (follow-up 63): the positions it
+    accepts and the stage it enqueues from each must be the ones `next_stage` gives, or the
+    importer's retry and `POST /documents/{id}/retry` drift apart."""
+    import re
+
+    from intake_api.stages import ACTIVE_STAGES, STAGE_AT
+
+    row = admin.execute(
+        "SELECT pg_get_functiondef('intake_retry_public_sample(uuid, integer)'::regprocedure)"
+    ).fetchone()
+    assert row is not None
+    body: str = row[0]
+    cases = dict(re.findall(r"WHEN '(\w+)' THEN '(\w+)'", body))
+    [accepted] = re.findall(r"position IN \(([^)]*)\)", body)
+    expected = {p: s for p, s in STAGE_AT.items() if s in ACTIVE_STAGES}
+    assert cases == expected
+    assert set(re.findall(r"'(\w+)'", accepted)) == set(expected)

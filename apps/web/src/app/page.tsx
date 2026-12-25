@@ -42,7 +42,13 @@ export default function Home() {
     <main className="mx-auto flex w-full max-w-prose flex-col gap-4 px-6 py-16">
       <h1 className="text-title font-semibold tracking-tight">Intake</h1>
       <p className="text-muted">Local development build. Screens arrive with the S1 prototype.</p>
-      <Suspense fallback={<p className="text-muted">Checking the API…</p>}>
+      <Suspense
+        fallback={
+          <p role="status" className="text-muted">
+            Checking the API…
+          </p>
+        }
+      >
         <ApiStatus />
       </Suspense>
       <p>

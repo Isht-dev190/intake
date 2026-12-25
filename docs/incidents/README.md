@@ -8,6 +8,7 @@ seen, what changes. Negative results stay in, written plainly.
 - Drills: `scripts/fault_drill.py` writes `<run id>.json` (the machine record; never edited by hand) and
   `<run id>.md` (its summary), the run ID being `fault-drill-YYYYMMDD-HHMMSS` in UTC. The postmortem sections are added by hand under the summary, below
   the `---` line. How to run a drill: `docs/runbooks/fault-drill.md`.
+- Each record also gets a short entry in `docs/reliability-log.md`.
 - Every number in a record comes from the run it names. A drill's latencies are measurements of one run on the
   dev machine, not service levels.
 - No secrets, document contents or personal data in any record: IDs, states, error classes and timings only.

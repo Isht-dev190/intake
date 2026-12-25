@@ -28,7 +28,12 @@ export const metadata: Metadata = { title: "Documents · Intake" };
 function ViewList({ query }: { query: InboxQuery }) {
   const current = activeView(query.filter);
   return (
-    <nav aria-labelledby="views-heading" className="flex flex-col gap-2">
+    // Placed in the grid's first column across both rows, after the page heading in the DOM so
+    // the h1 comes first for screen readers; reading and tab order still run sidebar first.
+    <nav
+      aria-labelledby="views-heading"
+      className="flex flex-col gap-2 md:col-start-1 md:row-span-2 md:row-start-1"
+    >
       <h2 id="views-heading" className="text-small font-medium text-muted">
         Views
       </h2>
@@ -175,19 +180,19 @@ export default async function DocumentsPage({ searchParams }: PageProps<"/docume
 
   return (
     <main className="mx-auto grid w-full max-w-content grid-cols-1 gap-6 px-6 py-6 md:grid-cols-[var(--container-sidebar)_1fr]">
+      <div className="flex min-w-0 flex-col gap-1 md:col-start-2">
+        <h1 className="text-title font-semibold tracking-tight">
+          {view && filtered ? view.label : "Documents"}
+        </h1>
+        <p className="text-muted">
+          Newest first{query.before ? ", an older page" : ""}.
+          {filtered && page
+            ? ` Filtered in the web app: ${docs.length} of the ${page.items.length} documents on this page match. The API has no filter yet.`
+            : null}
+        </p>
+      </div>
       <ViewList query={query} />
-      <div className="flex min-w-0 flex-col gap-4">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-title font-semibold tracking-tight">
-            {view && filtered ? view.label : "Documents"}
-          </h1>
-          <p className="text-muted">
-            Newest first{query.before ? ", an older page" : ""}.
-            {filtered && page
-              ? ` Filtered in the web app: ${docs.length} of the ${page.items.length} documents on this page match. The API has no filter yet.`
-              : null}
-          </p>
-        </div>
+      <div className="flex min-w-0 flex-col gap-4 md:col-start-2">
         <FilterForm query={query} />
         {page === null ? (
           <BadCursor query={query} />

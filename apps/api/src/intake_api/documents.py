@@ -18,6 +18,7 @@ key expiry in follow-up 90."""
 import base64
 import binascii
 import logging
+from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -40,6 +41,7 @@ from intake_api.blobstore import (
     sha256_hex,
 )
 from intake_api.queue import enqueue, next_utc_midnight
+from intake_api.ratelimit import enforce_write_limit, write_slot
 from intake_api.schema import documents, review_tasks, stage_runs
 from intake_api.settings import Settings
 from intake_api.stages import ACTIVE_STAGES, RANK, STAGE_AT
@@ -179,6 +181,19 @@ async def current_tenant(request: Request) -> UUID:
 Tenant = Annotated[UUID, Depends(current_tenant)]
 
 
+async def write_tenant(request: Request, tenant_id: Tenant) -> AsyncIterator[UUID]:
+    """The caller's tenant, for a request that creates documents: also counted against the
+    caller's and the tenant's write limits (a 429 once over), and holding one of the process's
+    write slots for the whole request (a 503 if none is free; `intake_api.ratelimit`). Runs
+    before the body is read, so a refused request never buffers its file."""
+    await enforce_write_limit(request, tenant_id)
+    async with write_slot(request):
+        yield tenant_id
+
+
+WriteTenant = Annotated[UUID, Depends(write_tenant)]
+
+
 def _unavailable(what: str) -> HTTPException:
     return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"{what} unavailable, retry later")
 
@@ -265,11 +280,18 @@ async def _keyed(session: AsyncSession, key: str) -> DocumentOut | None:
         413: {"description": "File larger than the upload cap"},
         415: {"description": "Not a PDF, PNG, JPEG, TIFF or WebP file"},
         422: {"description": f"Invalid {IDEMPOTENCY_KEY}, or the key was used for another file"},
-        503: {"description": "Object store or database unavailable; nothing was created"},
+        429: {"description": "Over the caller's or the tenant's write limit; see Retry-After"},
+        503: {
+            "description": "Object store or database unavailable, or every write slot busy"
+            " (Retry-After); nothing was created"
+        },
     },
 )
 async def upload(
-    request: Request, response: Response, tenant_id: Tenant, idempotency_key: IdempotencyKey = None
+    request: Request,
+    response: Response,
+    tenant_id: WriteTenant,
+    idempotency_key: IdempotencyKey = None,
 ) -> DocumentOut:
     """Store one uploaded file and create its document at position `received`."""
     if len(request.headers.getlist(IDEMPOTENCY_KEY)) > 1:
@@ -338,8 +360,10 @@ async def store_document(
             return earlier, False
 
     # The file is stored before the row exists, so a document never points at a missing file.
-    # If the insert then fails, the object is an orphan that a later upload of the same file
-    # reuses (same key); it is never visible without a row.
+    # If the insert then fails, or loses an Idempotency-Key race with other bytes, the object is
+    # an orphan: never visible without a row, reused by a later upload of the same file (same
+    # key), and otherwise for the maintenance orphan sweep after its grace period
+    # (`maintenance.sweep_orphans`; not scheduled until follow-up 18 closes).
     try:
         await store.put(UPLOADS, key, data, content_type)
     except BlobUnavailableError as exc:

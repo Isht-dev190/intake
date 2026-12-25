@@ -2,7 +2,8 @@ target-version = "py312"
 line-length = 100
 
 [lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF", "S"]
+# PLE1205/PLE1206: a logging format that does not match its arguments (logs.RedactFilter).
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF", "S", "PLE1205", "PLE1206"]
 
 [lint.per-file-ignores]
 # Tests: asserts, and seeded `random` for the jitter tests.

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { buttonClass } from "@/components/controls";
+import { Timestamp } from "@/components/timestamp";
 import { currentSession } from "@/lib/auth";
 
 import { signOutAction } from "./actions";
@@ -46,7 +47,7 @@ async function SignInState({ searchParams }: { searchParams: Promise<Search> }) 
           <dd className="font-mono">{session.tenant_id}</dd>
           <dt className="text-muted">Session ends</dt>
           <dd>
-            <time dateTime={session.expires_at}>{session.expires_at}</time>
+            <Timestamp iso={session.expires_at} />
           </dd>
         </dl>
         <form action={signOutAction}>

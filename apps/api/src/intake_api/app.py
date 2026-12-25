@@ -11,6 +11,7 @@ from intake_api import (
     documents,
     email_intake,
     health,
+    logs,
     results,
     review,
     runs,
@@ -37,6 +38,8 @@ def create_app(settings: Settings | None = None, *, blobstore: BlobStore | None 
     app = FastAPI(title="Intake API", version=__version__, lifespan=lifespan)
     # Refuse requests for any other Host name: a DNS-rebinding page can't reach the API.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
+    # Outermost: every response, a refused Host's included, carries the request id (S7.2).
+    app.add_middleware(logs.RequestContext)
     app.state.settings = settings
     app.state.engine = create_engine(settings.database_url)
     app.state.sessions = session_factory(app.state.engine)

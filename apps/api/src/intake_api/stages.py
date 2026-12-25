@@ -29,6 +29,7 @@ from uuid import UUID
 from sqlalchemy import Interval, func, insert, select, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from intake_api import logs
 from intake_api.queue import (
     MAX_DEFERRED_WAIT,
     DeferralLimitReached,
@@ -167,12 +168,22 @@ class StageRunner:
     async def run(
         self, job: JobInfo, tenant_id: UUID, document_id: UUID, generation: int
     ) -> Outcome:
+        # The one place a job starts: every line logged during it carries these (S7.2).
+        with logs.bound(
+            tenant_id=tenant_id, document_id=document_id, stage=self.stage, job_id=job.job_id
+        ):
+            return await self._run(job, tenant_id, document_id, generation)
+
+    async def _run(
+        self, job: JobInfo, tenant_id: UUID, document_id: UUID, generation: int
+    ) -> Outcome:
         ctx = {"document_id": str(document_id), "stage": self.stage, "generation": generation}
         started = await self._start(job, tenant_id, document_id, generation)
         if isinstance(started, Outcome):
             log.info("stage job ends without work: %s", started, extra=ctx)
             return started
         stage_job, run_id = started
+        logs.bind(run_id=run_id)
         try:
             try:
                 async with asyncio.timeout(self.timeout_s):

@@ -1,0 +1,37 @@
+# Runbooks
+
+Short, step-by-step procedures for operating Intake locally. Each step names the command and the file it comes
+from; when the code changes, the runbook changes in the same PR. Incidents and drills are recorded in
+`docs/incidents/` and summarised in `docs/reliability-log.md`.
+
+## Operating
+
+| Runbook | For |
+|---|---|
+| [workers.md](workers.md) | starting, checking and stopping the stage workers and the maintenance worker |
+| [dead-letters.md](dead-letters.md) | finding `dead` documents and recovering them: retry or reprocess |
+| [provider-pause.md](provider-pause.md) | a paused model provider: what started it, how to inspect it, when and how to clear it |
+| [parse-sandbox.md](parse-sandbox.md) | the parser and its driver: health, lockdown checks, fixes |
+| [logs.md](logs.md) | reading the logs |
+
+## Security and access
+
+| Runbook | For |
+|---|---|
+| [key-rotation.md](key-rotation.md) | rotating API keys and webhook signing secrets |
+| [sign-in-accounts.md](sign-in-accounts.md) | signing an account out everywhere, resetting a password, disabling an account |
+| [local-db-auth.md](local-db-auth.md) | Postgres password logins, and rotating the database passwords |
+
+## Data
+
+| Runbook | For |
+|---|---|
+| [database-restore.md](database-restore.md) | a `pg_dump` backup, a restore into a new database, and the destructive replace (maintainer only) |
+
+## Drills and setup
+
+| Runbook | For |
+|---|---|
+| [fault-drill.md](fault-drill.md) | running the fault drill (ADR 0015 2.4) and recording it |
+| [docker-vmm.md](docker-vmm.md) | Docker Desktop on Docker VMM, sharing only `infra/` (follow-up 29) |
+| [github-bootstrap.md](github-bootstrap.md) | creating the repo and applying its settings from `infra/github/` |

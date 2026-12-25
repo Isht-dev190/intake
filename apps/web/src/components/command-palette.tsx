@@ -51,6 +51,18 @@ const NAVIGATION: Command[] = [
     action: { kind: "go", href: "/review" },
   },
   {
+    id: "go-runs",
+    label: "Go to runs",
+    group: "Go to",
+    action: { kind: "go", href: "/runs" },
+  },
+  {
+    id: "go-sign-in",
+    label: "Go to sign in",
+    group: "Go to",
+    action: { kind: "go", href: "/sign-in" },
+  },
+  {
     id: "go-design",
     label: "Go to design tokens",
     group: "Go to",
@@ -91,6 +103,13 @@ export function CommandPalette() {
   const shown =
     needle === "" ? commands : commands.filter((c) => c.label.toLowerCase().includes(needle));
   const index = Math.min(active, shown.length - 1);
+  // Consecutive commands of one group, each a listbox group with the group's name.
+  const groups: { name: string; items: { command: Command; i: number }[] }[] = [];
+  shown.forEach((command, i) => {
+    const last = groups.at(-1);
+    if (last?.name === command.group) last.items.push({ command, i });
+    else groups.push({ name: command.group, items: [{ command, i }] });
+  });
 
   const close = () => dialogRef.current?.close();
   const run = (command: Command) => {
@@ -172,9 +191,10 @@ export function CommandPalette() {
             id={`${listId}-input`}
             type="text"
             role="combobox"
-            aria-expanded="true"
-            aria-controls={listId}
+            aria-expanded={shown.length > 0}
+            aria-controls={shown.length > 0 ? listId : undefined}
             aria-autocomplete="list"
+            aria-describedby={`${listId}-hint`}
             aria-activedescendant={index >= 0 ? `${listId}-${shown[index].id}` : undefined}
             autoComplete="off"
             spellCheck={false}
@@ -185,45 +205,53 @@ export function CommandPalette() {
               setActive(0);
             }}
             onKeyDown={onInputKey}
-            className="border-b border-border bg-transparent px-3 py-2 text-heading"
+            className="border-b border-control-border bg-transparent px-3 py-2 text-heading"
           />
+          {/* Always present, so the match count is announced as the query changes. */}
+          <p role="status" className="sr-only">
+            {needle === "" ? "" : `${shown.length} ${shown.length === 1 ? "command" : "commands"}`}
+          </p>
           {shown.length === 0 ? (
-            <p role="status" className="px-3 py-2 text-muted">
-              No command matches “{query.trim()}”.
-            </p>
+            <p className="px-3 py-2 text-muted">No command matches “{query.trim()}”.</p>
           ) : (
-            <ul id={listId} role="listbox" aria-label="Commands" className="flex flex-col py-1">
-              {shown.map((command, i) => {
-                const selected = i === index;
-                const firstOfGroup = i === 0 || shown[i - 1].group !== command.group;
-                return (
-                  <li
-                    key={command.id}
-                    id={`${listId}-${command.id}`}
-                    role="option"
-                    aria-selected={selected}
-                    onClick={() => run(command)}
-                    onMouseMove={() => setActive(i)}
-                    className={`flex cursor-pointer items-baseline gap-2 px-3 py-1 ${
-                      selected ? "bg-selected" : ""
-                    }`}
-                  >
-                    <span aria-hidden="true" className="w-2 font-mono">
-                      {selected ? "›" : ""}
-                    </span>
-                    <span className="flex-1">{command.label}</span>
-                    {firstOfGroup ? (
-                      <span className="text-small text-muted">{command.group}</span>
-                    ) : null}
-                    {command.shortcut ? (
-                      <kbd className="text-small text-muted">{command.shortcut}</kbd>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
+            <div id={listId} role="listbox" aria-label="Commands" className="flex flex-col py-1">
+              {groups.map((group) => (
+                <div key={group.name} role="group" aria-label={group.name}>
+                  {group.items.map(({ command, i }, n) => {
+                    const selected = i === index;
+                    return (
+                      <div
+                        key={command.id}
+                        id={`${listId}-${command.id}`}
+                        role="option"
+                        aria-selected={selected}
+                        onClick={() => run(command)}
+                        onMouseMove={() => setActive(i)}
+                        className={`flex cursor-pointer items-baseline gap-2 px-3 py-1 ${
+                          selected ? "bg-selected" : ""
+                        }`}
+                      >
+                        <span aria-hidden="true" className="w-2 font-mono">
+                          {selected ? "›" : ""}
+                        </span>
+                        <span className="flex-1">{command.label}</span>
+                        {n === 0 ? (
+                          // The group's name is on the group element; shown once, on its first row.
+                          <span aria-hidden="true" className="text-small text-muted">
+                            {group.name}
+                          </span>
+                        ) : null}
+                        {command.shortcut ? (
+                          <kbd className="text-small text-muted">{command.shortcut}</kbd>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
           )}
-          <p className="border-t border-border px-3 py-1 text-small text-muted">
+          <p id={`${listId}-hint`} className="border-t border-border px-3 py-1 text-small text-muted">
             <kbd>↑</kbd> <kbd>↓</kbd> move · <kbd>Enter</kbd> run · <kbd>Esc</kbd> close
           </p>
         </div>

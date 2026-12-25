@@ -851,9 +851,49 @@ def _check_spend(world: World, function: str) -> list[str]:
     return problems
 
 
+def _check_retry_public_sample(world: World, function: str) -> list[str]:
+    """Migration 0016 (follow-up 63): only `importer` may call it, only with public-samples set,
+    and it never revives another tenant's dead document, whatever tenant is named."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["importer"]:
+        problems.append(f"callers: {callers}")
+    b_doc = world.rows.row("documents", world.b)
+    before = world.admin.execute(
+        "SELECT stage_status, failed_stage FROM documents WHERE id = %s", (b_doc["id"],)
+    ).fetchone()
+    world.admin.execute(
+        "UPDATE documents SET stage_status = 'dead', failed_stage = 'parse' WHERE id = %s",
+        (b_doc["id"],),
+    )
+    call = "SELECT intake_retry_public_sample(%s, %s) AS stage"
+    try:
+        for role in callers:
+            conn = world.conns[role]
+            for tenant in (world.b, world.a, NO_TENANT):
+                with as_tenant(conn, tenant):
+                    try:
+                        conn.execute(call, (b_doc["id"], b_doc["generation"]))
+                        problems.append(f"{role}: called it under {tenant}")
+                    except errors.InsufficientPrivilege:
+                        pass
+            with as_tenant(conn, PUBLIC_SAMPLES_TENANT_ID):
+                row = conn.execute(call, (b_doc["id"], b_doc["generation"])).fetchone()
+                if row is None or row[0] is not None:
+                    problems.append(f"{role}: retried B's document under public-samples")
+    finally:
+        assert before is not None
+        world.admin.execute(
+            "UPDATE documents SET stage_status = %s, failed_stage = %s WHERE id = %s",
+            (before["stage_status"], before["failed_stage"], b_doc["id"]),
+        )
+    return problems
+
+
 DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_enqueue_stage": _check_enqueue,
     "intake_model_spend_today": _check_spend,
+    "intake_retry_public_sample": _check_retry_public_sample,  # migration 0016
 }
 
 

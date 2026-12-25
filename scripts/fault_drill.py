@@ -19,12 +19,14 @@ What it does (runbook: docs/runbooks/fault-drill.md):
      maintenance worker's stalled-job check must retry the job and the document must finish
      once.
   2. `provider-down`: the fake Ollama is stopped (connections refused); extract must retry with
-     backoff, go `dead` after its attempts, keep the API answering, and finish after the
-     provider is back and an operator retries.
+     backoff until the provider pause (ADR 0015 2.3) starts, then defer without calling the
+     provider, keep the API answering, and finish on its own once the provider is back, with no
+     operator retry.
   3. `webhook-500`: the receiver answers 500; deliver must retry, bury the delivery row as
      dead, and send the same event again after the receiver recovers and an operator retries.
-  4. `held-replies`: every model reply is held for 90 s with five extract jobs in flight; the
-     API must keep answering reads and no extract session may sit idle in a transaction.
+  4. `held-replies`: every model reply is held for 90 s with five extract jobs in flight (the
+     per-provider bulkhead raised to five for the drill); the API must keep answering reads and
+     no extract session may sit idle in a transaction.
 - Writes a JSON run record and a markdown summary (default `docs/incidents/<run id>.*`), then
   stops every process it started, removes the container and drops the scratch database.
 
@@ -635,6 +637,9 @@ class Drill:
                 "INTAKE_OLLAMA_URL": self.fake.url,
                 "INTAKE_OLLAMA_MODEL": FAKE_MODEL,
                 "INTAKE_EXTRACT_PROVIDER": "ollama",
+                # The per-provider bulkhead (ADR 0015 2.3; default 1 call per process) raised to
+                # the worker's concurrency, so the held-replies fault can hold that many calls.
+                "INTAKE_OLLAMA_MAX_CONCURRENCY": str(concurrency),
                 # Empty switches Gemini off even if a key file exists: no paid or remote call.
                 "INTAKE_GEMINI_API_KEY": "",
             }
@@ -806,6 +811,23 @@ class Drill:
             for e, s, a, c, x in rows
         ]
 
+    def provider_pause(self, provider: str) -> dict[str, Any] | None:
+        rows = self.sql(
+            "SELECT consecutive_failures, pauses, paused_until IS NOT NULL, reason, probe_token"
+            " IS NOT NULL FROM provider_pauses WHERE provider = %s",
+            (provider,),
+        )
+        if not rows:
+            return None
+        failures, pauses, paused, reason, probing = rows[0]
+        return {
+            "consecutive_failures": failures,
+            "pauses": pauses,
+            "paused": paused,
+            "reason": reason,
+            "probing": probing,
+        }
+
     def extract_sessions(self) -> dict[str, int]:
         rows = self.sql(
             "SELECT coalesce(state, 'unknown'), count(*) FROM pg_stat_activity"
@@ -969,43 +991,93 @@ def worker_killed(drill: Drill, extract: Proc) -> tuple[Fault, Proc]:
 
 
 def provider_down(drill: Drill) -> Fault:
-    from intake_api import queue
+    from intake_api import containment, queue
 
     attempts = queue.RetryPolicy().max_attempts
+    trip = containment.PAUSE_AFTER_FAILURES
     fault = Fault(
         "provider-down",
-        "ADR 0015 2.1/2.3: connection refused is transient; only the queue retries, with "
-        f"exponential backoff and full jitter, up to {attempts} attempts; then the stage goes "
-        "`dead` (position unchanged) and waits for an operator retry. The API keeps answering. "
-        "The provider pause is not built (ADR 0015 amendment, 'still open'), so every attempt "
-        "calls the provider.",
-        injected="the fake Ollama's listener closed (every connection refused), then restored "
-        "on the same port, then `POST /documents/{id}/retry`",
+        "ADR 0015 2.1/2.3: connection refused is transient; the queue retries with exponential "
+        f"backoff and full jitter, and after {trip} failures in a row the provider pause stops "
+        "the calls: the document defers (`waiting`, `ProviderPaused`, not an attempt) instead "
+        "of going `dead`. Once the provider is back, the pause's probe succeeds and the "
+        f"document finishes on its own, within {attempts} attempts and with no operator retry. "
+        "The API keeps answering.",
+        injected="the fake Ollama's listener closed (every connection refused) until the "
+        "provider pause had started and the document was waiting, then restored on the same "
+        "port; no operator action",
     )
     with phase(drill, fault):
         drill.fake.stop()
         doc = drill.upload()
         drill.sampler.document_id = doc
         t0 = time.monotonic()
-        went_dead = wait_for(lambda: drill.at(doc, "parsed", "dead"), 240, 1)
-        fault.observed["upload_to_dead_s"] = round(time.monotonic() - t0, 1) if went_dead else None
-        fault.check("the stage went dead at `parsed`", went_dead, drill.doc(doc))
+
+        def paused() -> bool:
+            state = drill.provider_pause("ollama")
+            return bool(state and state["paused"])
+
+        started = wait_for(paused, 240, 0.5)
+        fault.observed["upload_to_pause_s"] = round(time.monotonic() - t0, 1) if started else None
+        pause = drill.provider_pause("ollama")
+        fault.observed["pause_when_started"] = pause
+        fault.check(
+            f"the provider pause started after {trip} failures in a row",
+            started and pause is not None and pause["consecutive_failures"] == trip,
+            pause,
+        )
+        waiting = wait_for(lambda: drill.at(doc, "parsed", "waiting"), 60, 0.5)
+        fault.check("the document waits at `parsed`, not dead", waiting, drill.doc(doc))
         runs = [r for r in drill.stage_runs(doc) if r["stage"] == "extract"]
         fault.observed["extract_runs_while_down"] = runs
-        fault.check(f"{attempts} extract attempts, no more", len(runs) == attempts, len(runs))
+        calls = [r for r in runs if r["outcome"] not in ("deferred", "running")]
+        deferred = [r for r in runs if r["outcome"] == "deferred"]
         fault.check(
-            "every attempt failed as ProviderUnavailableError (transient)",
-            bool(runs) and all(r["error_class"] == "ProviderUnavailableError" for r in runs),
-            sorted({str(r["error_class"]) for r in runs}),
+            f"{trip} attempts called the provider, all ProviderUnavailableError (transient)",
+            len(calls) == trip
+            and all(r["error_class"] == "ProviderUnavailableError" for r in calls),
+            [(r["outcome"], r["error_class"]) for r in calls],
         )
-        fault.check("failed_stage is extract", drill.doc(doc)["failed_stage"] == "extract")
+        fault.check(
+            "the deferred runs are ProviderPaused",
+            bool(deferred) and all(r["error_class"] == "ProviderPaused" for r in deferred),
+            [r["error_class"] for r in deferred],
+        )
         fault.observed["api_reads_while_down"] = drill.reads(fault, fault.name)
         drill.sampler.phase = f"{fault.name}/recovery"
         drill.fake.start()
-        status = drill.retry(doc)
-        fault.check("operator retry accepted", status == 200, status)
-        wait_for(lambda: drill.at(doc, "delivered"), 120, 1)
-        drill.delivered_once(fault, doc, prefix="after retry: ")
+        t1 = time.monotonic()
+        went_dead: list[bool] = []
+
+        def delivered() -> bool:
+            d = drill.doc(doc)
+            if d["stage_status"] == "dead":
+                went_dead.append(True)
+            return bool(d["position"] == "delivered")
+
+        # The pause's end, then up to the resume jitter, then the probe and the pipeline.
+        limit = containment.PAUSE_BASE_S + containment.RESUME_JITTER_S + 90
+        done = wait_for(delivered, limit, 1)
+        fault.observed["restore_to_delivered_s"] = round(time.monotonic() - t1, 1) if done else None
+        fault.check(
+            f"delivered within {limit:.0f} s of the restore, with no operator retry",
+            done,
+            drill.doc(doc),
+        )
+        fault.check("never `dead` while recovering", not went_dead)
+        runs = [r for r in drill.stage_runs(doc) if r["stage"] == "extract"]
+        used = [r for r in runs if r["outcome"] not in ("deferred", "running")]
+        fault.check(
+            f"at most {attempts} attempts called the provider", len(used) <= attempts, len(used)
+        )
+        pause = drill.provider_pause("ollama")
+        fault.observed["pause_after_recovery"] = pause
+        fault.check(
+            "the probe's success cleared the pause",
+            pause is not None and not pause["paused"] and pause["consecutive_failures"] == 0,
+            pause,
+        )
+        drill.delivered_once(fault, doc)
         fault.observed["document"] = drill.snapshot(doc)
     return fault
 
@@ -1154,8 +1226,12 @@ NOT_COVERED: Final = (
     "injected (held replies end at 90 s; five timed-out attempts would take over 10 minutes).",
     "Gemini (rate limits, 429 deferral): the drill switches Gemini off and makes no remote "
     "model call.",
-    "The provider pause (ADR 0015 2.3) and queue-age alerts are not built, so the drill cannot "
-    "test them; Sentry issues on dead stages are not built (S7).",
+    "The provider pause is drilled with Ollama refusing connections only: not with a 429 or "
+    "`INTAKE_EXTRACT_PAUSE_ON_QUOTA`, and not through a pause long enough to use up a "
+    "document's attempts. The queue-age alert (15 min) is not drilled; Sentry issues on dead "
+    "stages are not built (S7).",
+    "The per-provider bulkhead at its default (1 Ollama call per process): the drill raises it "
+    "to the extract worker's concurrency so the held-replies fault can hold 5 calls at once.",
     "Readiness reporting Ollama as `degraded` (ADR 0015 2.3): the API holds no provider "
     "settings and does not check Ollama, so there is nothing to observe.",
     "Killing the parse driver mid-parse: only the extract worker is killed. The parse stage's "

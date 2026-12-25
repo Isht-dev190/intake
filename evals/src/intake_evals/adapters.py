@@ -439,7 +439,8 @@ class ParseCache:
             raise ParseCacheError(
                 f"{sample.id}: the image was imported before ({submitted.document_id}) and its"
                 " parse isn't in the cache: its text can't be shown to come from the current"
-                " parser and text export; restore the parse cache, or re-parse it (follow-up 63)"
+                " parser and text export; restore the parse cache (public samples have no"
+                " re-parse path yet)"
             )
         self._wait_parsed(submitted.document_id, started)
         wall = self.clock() - started

@@ -8,8 +8,10 @@ from uuid import UUID
 import httpx
 import psycopg
 import pytest
+from sqlalchemy import text
 
-from tests.conftest import ClientFor, api_settings
+from intake_api.tenancy import tenant_session
+from tests.conftest import ClientFor, SessionsFor, api_settings
 
 pytestmark = pytest.mark.anyio
 
@@ -284,3 +286,79 @@ async def test_bad_filters_cursors_and_windows_are_refused(
             await client.get("/runs/summary", params={"hours": 24 * 91}),
         ]
     assert [r.status_code for r in refused] == [422] * len(refused)
+
+
+# -- indexes (follow-up 96) ----------------------------------------------------------------------
+
+# The shapes `GET /runs/stages`, `GET /runs/summary` and `GET /runs/models` send: newest first on
+# the keyset columns, a page past a cursor, and a window. RLS adds the tenant predicate.
+_PLANS = [
+    "SELECT id FROM stage_runs ORDER BY started_at DESC, id DESC LIMIT 51",
+    "SELECT id FROM stage_runs WHERE (started_at, id) < (now(), gen_random_uuid())"
+    " ORDER BY started_at DESC, id DESC LIMIT 51",
+    "SELECT stage, count(*) FROM stage_runs WHERE started_at >= now() - interval '24 hours'"
+    " GROUP BY stage",
+    "SELECT id FROM extraction_runs WHERE (created_at, id) < (now(), gen_random_uuid())"
+    " ORDER BY created_at DESC, id DESC LIMIT 51",
+]
+
+_KEYSET_INDEXES = {
+    "stage_runs_tenant_started": "(tenant_id, started_at DESC, id DESC)",
+    "extraction_runs_tenant_created": "(tenant_id, created_at DESC, id DESC)",
+}
+
+
+def test_the_run_tables_have_keyset_indexes_that_lead_with_the_tenant(
+    admin_sql: psycopg.Connection,
+) -> None:
+    """Each index leads with the tenant (the RLS predicate) and then matches the keyset order, so
+    a page can be one range of one index (that the planner picks it is the next tests)."""
+    rows = admin_sql.execute(
+        "SELECT c.relname, pg_get_indexdef(i.indexrelid) FROM pg_index i"
+        " JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = ANY(%s)",
+        (list(_KEYSET_INDEXES),),
+    ).fetchall()
+    found = {name: definition.partition(" USING btree ")[2] for name, definition in rows}
+    assert found == _KEYSET_INDEXES
+
+
+@pytest.mark.parametrize("query", _PLANS)
+async def test_run_pages_use_a_tenant_index_under_rls(
+    sessions_for: SessionsFor, new_tenant: NewTenant, query: str
+) -> None:
+    """As `api`, with the tenant set, each read is an index scan with the RLS predicate as an
+    index condition. Sequential scans are off because a test table is tiny. Which tenant-led
+    index the planner picks is not asserted: the tenant predicate is not a constant at plan time,
+    so the planner estimates about one row per tenant and the indexes tie on cost; the choice
+    then depends on what earlier tests left in the table's statistics."""
+    async with tenant_session(sessions_for("api"), new_tenant()) as session, session.begin():
+        await session.execute(text("SET LOCAL enable_seqscan = off"))
+        plan = "\n".join((await session.execute(text("EXPLAIN " + query))).scalars())
+    assert "Seq Scan" not in plan, plan
+    conditions = [line for line in plan.splitlines() if "Index Cond:" in line]
+    assert any("tenant_id = " in line for line in conditions), plan  # not just a filter
+
+
+# The keyset pages and the index that serves each in order. Without it the older tenant-led
+# indexes (`(tenant_id, id)`, `(tenant_id, document_id)`) and `extraction_runs`' bare
+# `created_at` index still give an index scan on the tenant, but need a Sort on top.
+_PAGES = [
+    (_PLANS[0], "stage_runs_tenant_started"),
+    (_PLANS[1], "stage_runs_tenant_started"),
+    (_PLANS[3], "extraction_runs_tenant_created"),
+]
+
+
+@pytest.mark.parametrize(("query", "index"), _PAGES)
+async def test_a_run_page_is_read_in_order_from_its_keyset_index(
+    sessions_for: SessionsFor, new_tenant: NewTenant, query: str, index: str
+) -> None:
+    """Sorts are priced out as well as sequential scans, so the planner takes a plan with no
+    Sort if one exists, and only the follow-up 96 index gives one. This shows the index serves
+    the page in order; that the planner prefers it at realistic volume is not measured."""
+    async with tenant_session(sessions_for("api"), new_tenant()) as session, session.begin():
+        for setting in ("enable_seqscan", "enable_sort", "enable_incremental_sort"):
+            await session.execute(text(f"SET LOCAL {setting} = off"))
+        plan = "\n".join((await session.execute(text("EXPLAIN " + query))).scalars())
+    assert "Sort" not in plan, plan
+    assert f" using {index} on " in plan, plan

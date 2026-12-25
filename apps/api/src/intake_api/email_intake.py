@@ -37,7 +37,9 @@ Threat model (also docs/security/threat-model.md, addendum "email intake"):
   the tenant and include the attachment's hash, so a reused ID can neither hide a different
   attachment nor reach another tenant. A client upload may not use the `email:` key prefix
   (`documents.RESERVED_KEY_PREFIX`), so it can't take an attachment's slot either.
-- **Residual:** no rate limit per tenant (follow-ups 17, 66); inline images of an HTML body
+- **Limits:** an email counts as one write against its caller's and tenant's rate limits and
+  holds one write slot, however many attachments it carries (`intake_api.ratelimit`).
+- **Residual:** inline images of an HTML body
   (inside multipart/related without an attachment disposition) are skipped, so a photo some
   clients send that way is reported, not processed (ADR 0022, revisit).
 """
@@ -58,7 +60,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from intake_api.blobstore import sha256_hex
-from intake_api.documents import RESERVED_KEY_PREFIX, DocumentOut, Tenant, store_document
+from intake_api.documents import RESERVED_KEY_PREFIX, DocumentOut, WriteTenant, store_document
 from intake_api.settings import Settings
 from intake_api.uploads import clean_filename, sniff_content_type
 
@@ -354,10 +356,16 @@ _EMAIL_BODY: dict[str, Any] = {
             "description": "No attachments, none of an accepted type, unparseable, or over a"
             " structural limit (parts, depth, attachments, header size); nothing was created"
         },
-        503: {"description": "Object store or database unavailable; resubmit to finish"},
+        429: {"description": "Over the caller's or the tenant's write limit; see Retry-After"},
+        503: {
+            "description": "Object store or database unavailable, or every write slot busy"
+            " (Retry-After); resubmit to finish"
+        },
     },
 )
-async def submit_email(request: Request, response: Response, tenant_id: Tenant) -> EmailIntakeOut:
+async def submit_email(
+    request: Request, response: Response, tenant_id: WriteTenant
+) -> EmailIntakeOut:
     """Turn each accepted attachment of one .eml into a document at position `received`."""
     settings: Settings = request.app.state.settings
     raw = await _read_body(request, settings.email_max_bytes)

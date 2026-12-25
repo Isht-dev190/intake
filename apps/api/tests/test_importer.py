@@ -10,11 +10,11 @@ from uuid import UUID, uuid4
 import httpx
 import psycopg
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, text
 from sqlalchemy.exc import DBAPIError
 
 from intake_api.blobstore import ARTEFACTS, UPLOADS, S3BlobStore, blob_key, sha256_hex
-from intake_api.importer import ImportRefusedError, document_state, import_file
+from intake_api.importer import ImportRefusedError, document_state, import_file, retry_dead
 from intake_api.providers import DataGuardRefusal, FakeProvider, ProviderRouter, fake_config
 from intake_api.schema import artefacts, documents
 from intake_api.settings import Settings
@@ -140,6 +140,163 @@ async def test_refused_files_store_nothing(
             sessions_for("importer"), store_for("importer"), content, "x.bin", max_bytes=MAX
         )
     assert _count(admin_sql, sha256_hex(content)) == 0
+
+
+# -- the dataset label (follow-up 62) ----------------------------------------------------------
+
+
+def _label(admin: psycopg.Connection, document_id: UUID) -> str | None:
+    row = admin.execute(
+        "SELECT source_label FROM documents WHERE id = %s", (document_id,)
+    ).fetchone()
+    assert row is not None
+    return None if row[0] is None else str(row[0])
+
+
+async def test_the_dataset_label_is_stored_and_a_reimport_keeps_the_first(
+    sessions_for: SessionsFor, store_for: StoreFor, admin_sql: psycopg.Connection
+) -> None:
+    sessions, store, data = sessions_for("importer"), store_for("importer"), _png()
+    label = "cord-v2@" + "a1b2c3d4" * 5
+    first = await import_file(sessions, store, data, "a.png", max_bytes=MAX, label=label)
+    assert _label(admin_sql, first.document_id) == label
+    again = await import_file(sessions, store, data, "a.png", max_bytes=MAX, label="other@1")
+    assert (again.created, _label(admin_sql, first.document_id)) == (False, label)
+    unlabelled = await import_file(sessions, store, _png(), "b.png", max_bytes=MAX)
+    assert _label(admin_sql, unlabelled.document_id) is None
+
+
+@pytest.mark.parametrize("label", ["", " cord", "cord v2", "-cord", "cord\n", "x" * 129])
+async def test_a_bad_dataset_label_refuses_the_import_and_stores_nothing(
+    sessions_for: SessionsFor, store_for: StoreFor, admin_sql: psycopg.Connection, label: str
+) -> None:
+    data = _png()
+    with pytest.raises(ImportRefusedError, match="dataset label"):
+        await import_file(
+            sessions_for("importer"),
+            store_for("importer"),
+            data,
+            "x.png",
+            max_bytes=MAX,
+            label=label,
+        )
+    assert _count(admin_sql, sha256_hex(data)) == 0
+
+
+async def test_only_a_public_sample_can_carry_a_dataset_label(sessions_for: SessionsFor) -> None:
+    """The column's CHECK: the API can't label its own tenant's documents."""
+    async with tenant_session(sessions_for("api"), TENANT_A) as session:
+        with pytest.raises(DBAPIError, match="documents_source_label_valid"):
+            async with session.begin():
+                await session.execute(
+                    insert(documents).values(
+                        tenant_id=TENANT_A,
+                        source="dataset",
+                        filename="x.png",
+                        content_type="image/png",
+                        size_bytes=1,
+                        sha256="2" * 64,
+                        object_key="k",
+                        source_label="cord-v2@1",
+                    )
+                )
+
+
+# -- the operator retry for public samples (follow-up 63) --------------------------------------
+
+
+def _kill(admin: psycopg.Connection, document_id: UUID, stage: str = "parse") -> None:
+    """The document's stage dead, as the runner leaves it, and its job finished."""
+    admin.execute(
+        "UPDATE documents SET stage_status = 'dead', failed_stage = %s WHERE id = %s",
+        (stage, document_id),
+    )
+    admin.execute(
+        "UPDATE procrastinate_jobs SET status = 'failed' WHERE args->>'document_id' = %s",
+        (str(document_id),),
+    )
+
+
+def _waiting_jobs(admin: psycopg.Connection, document_id: UUID) -> list[str]:
+    rows = admin.execute(
+        "SELECT queue_name FROM procrastinate_jobs WHERE args->>'document_id' = %s"
+        " AND status = 'todo'",
+        (str(document_id),),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+async def test_a_dead_public_sample_is_retried_by_the_importer(
+    sessions_for: SessionsFor, store_for: StoreFor, admin_sql: psycopg.Connection
+) -> None:
+    sessions = sessions_for("importer")
+    doc = await import_file(sessions, store_for("importer"), _png(), "d.png", max_bytes=MAX)
+    _kill(admin_sql, doc.document_id)
+    assert _waiting_jobs(admin_sql, doc.document_id) == []
+
+    assert await retry_dead(sessions, doc.document_id) == "parse"
+    state = await document_state(sessions, doc.document_id)
+    assert state is not None
+    assert (state.position, state.stage_status, state.generation) == ("received", "ok", 1)
+    assert _waiting_jobs(admin_sql, doc.document_id) == ["parse"]
+    # Nothing is dead any more: a second retry does nothing and queues nothing.
+    assert await retry_dead(sessions, doc.document_id) is None
+    assert _waiting_jobs(admin_sql, doc.document_id) == ["parse"]
+
+
+async def test_the_retry_takes_the_stage_of_the_documents_position(
+    sessions_for: SessionsFor, store_for: StoreFor, admin_sql: psycopg.Connection
+) -> None:
+    sessions = sessions_for("importer")
+    doc = await import_file(sessions, store_for("importer"), _png(), "e.png", max_bytes=MAX)
+    admin_sql.execute("UPDATE documents SET position = 'parsed' WHERE id = %s", (doc.document_id,))
+    _kill(admin_sql, doc.document_id, "extract")
+    assert await retry_dead(sessions, doc.document_id) == "extract"
+    assert _waiting_jobs(admin_sql, doc.document_id) == ["extract"]
+
+
+async def test_the_public_sample_retry_reaches_no_other_tenant_or_role(
+    sessions_for: SessionsFor, store_for: StoreFor, admin_sql: psycopg.Connection
+) -> None:
+    sessions = sessions_for("importer")
+    doc = await import_file(sessions, store_for("importer"), _png(), "f.png", max_bytes=MAX)
+    _kill(admin_sql, doc.document_id)
+    # Tenant A's dead document is invisible to the importer, and the function refuses any
+    # tenant but public-samples.
+    a_doc = _tenant_a_document(admin_sql)
+    admin_sql.execute(
+        "UPDATE documents SET stage_status = 'dead', failed_stage = 'parse' WHERE id = %s",
+        (a_doc,),
+    )
+    try:
+        assert await retry_dead(sessions, a_doc) is None
+        async with tenant_session(sessions, TENANT_A) as session:
+            with pytest.raises(DBAPIError, match="only public-samples"):
+                await session.execute(
+                    text("SELECT intake_retry_public_sample(:d, 1)"), {"d": a_doc}
+                )
+        # A stale generation does nothing.
+        async with tenant_session(sessions, PUBLIC_SAMPLES_TENANT_ID) as session:
+            stale = await session.scalar(
+                text("SELECT intake_retry_public_sample(:d, 2)"), {"d": doc.document_id}
+            )
+        assert stale is None
+        # Only the importer may call it: not the API (nor any worker).
+        for role in ("api", "parse_driver", "extract", "maintenance"):
+            async with tenant_session(sessions_for(role), PUBLIC_SAMPLES_TENANT_ID) as session:
+                with pytest.raises(DBAPIError, match="permission denied"):
+                    await session.execute(
+                        text("SELECT intake_retry_public_sample(:d, 1)"), {"d": doc.document_id}
+                    )
+    finally:
+        admin_sql.execute(
+            "UPDATE documents SET stage_status = 'ok', failed_stage = NULL WHERE id = %s",
+            (a_doc,),
+        )
+    row = admin_sql.execute(
+        "SELECT stage_status FROM documents WHERE id = %s", (doc.document_id,)
+    ).fetchone()
+    assert row == ("dead",)
 
 
 async def test_importer_cannot_create_a_document_in_another_tenant(
