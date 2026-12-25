@@ -434,9 +434,11 @@ async def test_n_waiting_documents_make_exactly_one_call_when_the_pause_ends(
     gated = GatedProvider(fake_config(name))
     runner = stage_for(gated, pauses=pauses())
     tasks = {asyncio.create_task(_run(runner, d)): d for d in docs}
-    # Three defer while the probe's call is held open.
+    # Three defer while the probe's call is held open. The probe takes its lease before it reads
+    # the parsed text, so the three can finish before its call starts: wait for both (a slow CI
+    # runner showed calls == 0 at the moment the third deferral finished).
     for _ in range(200):
-        if sum(t.done() for t in tasks) == 3:
+        if sum(t.done() for t in tasks) == 3 and gated.calls == 1:
             break
         await asyncio.sleep(0.05)
     deferred = [d for t, d in tasks.items() if t.done()]
