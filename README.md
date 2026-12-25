@@ -16,6 +16,7 @@ docker compose up -d --build              # Postgres 17 on 127.0.0.1:5432, Seawe
 cd apps/api && uv run intake-db setup     # roles and their passwords, tables, RLS and the local-dev tenant
 uv run intake-api                         # API on http://127.0.0.1:8000 (docs at /docs)
 curl -F file=@receipt.jpg http://127.0.0.1:8000/documents   # upload one document
+curl -H "Idempotency-Key: $UPLOAD_ID" -F file=@receipt.jpg http://127.0.0.1:8000/documents  # UPLOAD_ID: a UUID made once per file; a retry with the same key and file returns the first document (200), never a second. Keys are unique per tenant, shared by all its API keys
 uv run intake-worker maintenance          # sweeper, stalled jobs, cleanup
 uv run intake-worker validate             # also: extract (needs a provider; INTAKE_EXTRACT_MODE=rules needs none)
 uv run intake-worker deliver              # signed webhooks to the tenant's endpoints (ADR 0018)
@@ -26,7 +27,7 @@ Postgres accepts password logins only (SCRAM; `infra/postgres/pg_hba.conf`): eac
 
 Clients authenticate with an API key (`Authorization: Bearer intk_...`; ADR 0019): `uv run intake-keys create --tenant <id>` prints a new key once, `list` and `revoke` manage them. With no key sent, the API acts for one local tenant: it refuses that setting with a non-loopback `INTAKE_HOST`, and serves it only to loopback clients that send an allowed `Host` and, if any, an allowed `Origin` (so another web page can't post to it). A key that is sent and wrong is a 401, never the local tenant.
 
-Webhook endpoints are managed at `/webhooks`; the secret is shown once, at creation. Endpoints must be `https` and resolve to public addresses; plain `http` to loopback is allowed only with `INTAKE_WEBHOOK_ALLOW_LOOPBACK=true`, for local testing.
+Webhook endpoints are managed at `/webhooks`; the secret is shown once, at creation. Endpoints must be `https` and resolve to public addresses; plain `http` to loopback is allowed only with `INTAKE_WEBHOOK_ALLOW_LOOPBACK=true` plus the receiver's port in `INTAKE_WEBHOOK_LOOPBACK_PORTS` (for example `9000`), for local testing.
 
 Tests: `cd apps/api && uv run pytest` (needs the Compose services; builds a fresh `intake_test` database from the migrations and connects as the service roles, with each service's own object-store keys). Hooks: `uvx pre-commit install`.
 

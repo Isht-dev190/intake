@@ -1,0 +1,78 @@
+# Fault drill (ADR 0015, 2.4)
+
+`scripts/fault_drill.py` runs the real API and `intake-worker` processes against a scratch database and injects the
+faults ADR 0015 names that need no paid service. It makes no model call and spends nothing: extract talks to a fake
+Ollama served by the script on loopback. Run it after a change to retries, timeouts, the stage runner, the
+maintenance worker or delivery, and record each run in `docs/incidents/`.
+
+## Before you start
+
+- Compose `db`, `objects`, `s3` and `parser` running and healthy (`docker compose ps`). The `parse-driver` image must
+  carry the current `intake_api` (`docker compose build parse-driver` after a change to it); the drill starts its
+  own one-off container of that service, so the running one keeps serving the dev database.
+- Local credentials present (`uv run intake-dev credentials`, run once).
+- About 1 GB of free memory: the API, four host workers and one parse-driver container (512 MB cap), plus the
+  parser's own use.
+- Nothing else needed: no Ollama, no Gemini key, no network beyond loopback and the Compose services.
+
+## Run
+
+```sh
+cd apps/api
+uv run --no-sync python ../../scripts/fault_drill.py
+```
+
+It takes about 8 to 10 minutes. Options: `--database intake_drill_x` (the name must start with `intake_drill`; the
+dev database is refused), `--out-dir` (default `docs/incidents`), `--log-dir` (worker logs; default a new temp
+folder, never committed), `--keep-db` (leave the scratch database for inspection; drop it by hand afterwards).
+Exit code 0 means every fault passed; 1 means a fault failed or setup stopped (the record says which).
+
+## What it does
+
+1. Builds the scratch database (default `intake_drill`) with the tests' admin bootstrap and the Alembic
+   migrations, and adds one drill tenant (a random ID, so its objects never mix with the dev tenant's).
+2. Starts, each as its own database role with its own credentials folder: the API on a free loopback port (acting
+   for the drill tenant), the extract worker (`text` mode, `--concurrency 5`, pointed at the fake Ollama, Gemini
+   switched off), validate, deliver (loopback webhooks allowed for the receiver's port only), maintenance, and a
+   `docker compose run` container of `parse-driver` pointed at the scratch database.
+3. Registers a webhook endpoint at the script's receiver and runs the faults in order, each on its own synthetic
+   receipts (hand-built PDFs; 9 documents in all):
+
+| Fault | Injected | Passes when |
+|---|---|---|
+| baseline | nothing | the receipt is delivered once, signature valid |
+| worker-killed | the extract worker hard-killed while its model call is held open | the job is left `doing`, the maintenance worker's stalled check retries it, the lost run closes as `WorkerLost`, the document is delivered once |
+| provider-down | the fake Ollama's listener closed | 5 attempts, all `ProviderUnavailableError`, then `dead` at `parsed`; after the provider is back, an operator retry delivers it |
+| webhook-500 | the receiver answering 500 | 5 attempts, then the stage and the delivery row go `dead` with status 500; after the receiver recovers, an operator retry sends the same event ID |
+| held-replies | every model reply held 90 s, 5 extract jobs in flight | 5 calls held at once, no extract session idle in a transaction, every API read answered, all 5 delivered |
+
+Throughout, a sampler reads `/healthz/ready`, `/documents` and the current document every 0.25 s; a read counts as
+answered if it returns 2xx within 2 s (a first value for the drill, not a service level). The record keeps the
+spread per phase.
+
+4. Writes `<run id>.json` and `<run id>.md` to the output folder, then kills every process it started, removes the
+   container and drops the scratch database.
+
+## After the run
+
+- Add the postmortem sections (`docs/incidents/README.md` template) under the summary in `<run id>.md`.
+- Add the run ID to the results registry in `docs/PROJECT.md` before quoting any timing from it.
+- A failed check is a finding: record it, and open a row in `docs/review-followups.md` for the fix.
+
+## If it is interrupted
+
+Ctrl+C runs the cleanup. If the script itself is killed, clean up by hand:
+- `docker ps --filter name=intake-drill-parse` and `docker rm -f <name>`;
+- stop the leftover `python` processes started from `apps/api` (their PIDs are in the console output);
+- drop the scratch database: `cd apps/api && uv run --no-sync python -c "import psycopg; from intake_api.dbadmin import AdminSettings, libpq_dsn; c = psycopg.connect(libpq_dsn(AdminSettings().admin_database_url), autocommit=True); c.execute('DROP DATABASE IF EXISTS intake_drill WITH (FORCE)')"`.
+
+Objects the drill uploaded stay in the `uploads` and `artefacts` buckets under the drill tenant's ID (a few KB per
+document). The drill does not delete them: no service is meant to delete objects (ADR 0013; the API key's delete
+right is a known gap, not a cleanup path), and nothing reads them once the database is dropped.
+
+## Not covered
+
+The drill record lists these on every run: a real Ollama (none runs on this machine), Gemini rate limits and 429
+deferral, the provider pause and queue-age alerts (not built), readiness reporting Ollama as `degraded` (the API
+does not check Ollama), and killing the parse driver mid-parse (covered by `tests/test_crash_recovery.py` with a
+test worker, not by the drill).

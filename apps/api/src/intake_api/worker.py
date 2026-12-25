@@ -12,7 +12,7 @@ from decimal import Decimal
 import procrastinate
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from intake_api import maintenance, queue
+from intake_api import logs, maintenance, queue
 from intake_api.blobstore import open_s3
 from intake_api.db import create_engine
 from intake_api.dbadmin import libpq_dsn
@@ -107,7 +107,11 @@ async def stage_work(
         # Webhook secrets are readable by the `deliver` role only (ADR 0018); no object store.
         webhooks = WebhookSettings()
         async with new_client(webhooks) as client:
-            sender = WebhookSender(client, allow_loopback=webhooks.allow_loopback)
+            sender = WebhookSender(
+                client,
+                allow_loopback=webhooks.allow_loopback,
+                loopback_ports=webhooks.allowed_loopback_ports,
+            )
             yield DeliverStage(sessions, sender, policy or queue.RetryPolicy())
         return
     raise SystemExit(f"stage {stage!r} is not built yet")
@@ -150,7 +154,7 @@ def main() -> None:
     parser.add_argument("queue", choices=[*STAGE_ROLES, "maintenance"])
     parser.add_argument("--concurrency", type=int, default=1)
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logs.configure(logging.INFO)
     # psycopg's async mode can't run on Windows' default ProactorEventLoop.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     asyncio.run(run(args.queue, args.concurrency), loop_factory=loop_factory)

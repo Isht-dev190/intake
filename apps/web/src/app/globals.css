@@ -3,42 +3,54 @@
 /*
  * Design tokens: the one place for colour, spacing, type and radius (CLAUDE.md §9).
  * Components use only the utilities these generate (bg-surface, text-muted, rounded-panel,
- * text-body, max-w-content, the spacing scale); no raw values in components.
+ * text-body, max-w-content, the spacing scale); no raw values in components. The /design
+ * page shows every token and component live, in light and dark.
  *
  * Colours are placeholders until the maintainer's token set (warm monochrome, D30) arrives
- * with the UI prototype. Every text colour pair meets WCAG AA (4.5:1) on both background and
- * surface, in light and dark. Status colours only reinforce a word and a symbol; they never
- * carry meaning alone.
+ * with the UI prototype. Every text colour pair meets WCAG AA (4.5:1) on background, surface
+ * and selected, in light and dark. Status colours only reinforce a word and a symbol; they
+ * never carry meaning alone.
+ *
+ * Theme: each colour is one `light-dark(light, dark)` pair, resolved by `color-scheme`. By
+ * default that follows the system (prefers-color-scheme); `data-theme="light"` or `"dark"` on
+ * <html> (the theme switch, saved in localStorage) or on any element (the /design previews)
+ * forces one.
  */
 :root {
-  --background: #fafaf9;
-  --surface: #ffffff;
-  --foreground: #1c1917;
-  --muted: #57534e;
-  --border: #d6d3d1;
-  --focus: #1d4ed8;
-  --ok: #166534;
-  --warn: #92400e;
-  --danger: #991b1b;
+  color-scheme: light dark;
+
+  --background: light-dark(#fafaf9, #0c0a09);
+  --surface: light-dark(#ffffff, #1c1917);
+  /* The active row in a table and the highlighted option in a list (D30: selection). */
+  --selected: light-dark(#f5f5f4, #292524);
+  --foreground: light-dark(#1c1917, #f5f5f4);
+  --muted: light-dark(#57534e, #a8a29e);
+  --border: light-dark(#d6d3d1, #44403c);
+  --focus: light-dark(#1d4ed8, #93c5fd);
+  --ok: light-dark(#166534, #86efac);
+  --warn: light-dark(#92400e, #fcd34d);
+  --danger: light-dark(#991b1b, #fca5a5);
+  /* The dimmed page behind a modal dialog (the command palette). */
+  --backdrop: light-dark(rgb(28 25 23 / 0.4), rgb(0 0 0 / 0.6));
+
+  /* Lines that aren't colour: the focus ring and link underlines. */
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --underline-offset: 2px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0c0a09;
-    --surface: #1c1917;
-    --foreground: #f5f5f4;
-    --muted: #a8a29e;
-    --border: #44403c;
-    --focus: #93c5fd;
-    --ok: #86efac;
-    --warn: #fcd34d;
-    --danger: #fca5a5;
-  }
+[data-theme="light"] {
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-surface: var(--surface);
+  --color-selected: var(--selected);
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
   --color-border: var(--border);
@@ -46,6 +58,7 @@
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-danger: var(--danger);
+  --color-backdrop: var(--backdrop);
 
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
@@ -72,6 +85,8 @@
   /* Widths. */
   --container-content: 72rem;
   --container-prose: 40rem;
+  --container-sidebar: 12rem;
+  --container-dialog: 32rem;
 }
 
 @layer base {
@@ -82,12 +97,20 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
+    outline: var(--focus-ring-width) solid var(--focus);
+    outline-offset: var(--focus-ring-offset);
   }
 
   a {
     text-decoration-line: underline;
-    text-underline-offset: 2px;
+    text-underline-offset: var(--underline-offset);
+  }
+
+  kbd {
+    font-family: var(--font-mono), ui-monospace, monospace;
+  }
+
+  dialog::backdrop {
+    background: var(--backdrop);
   }
 }

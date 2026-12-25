@@ -157,8 +157,9 @@ async def authenticate(request: Request) -> UUID:
     if scheme.lower() != "bearer":
         log.info("api key refused: not a bearer credential")
         raise _invalid_key()
+    key = token.strip()
     try:
-        return await verify_key(request.app.state.sessions, token.strip())
+        tenant_id = await verify_key(request.app.state.sessions, key)
     except InvalidKeyError as exc:
         # The reason only; never the key, its prefix or anything derived from it.
         log.info("api key refused: %s", exc)
@@ -175,6 +176,10 @@ async def authenticate(request: Request) -> UUID:
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR, "server configuration error"
         ) from None
+    # The verified key's prefix (its identifier, ADR 0019), to attribute actions to the key:
+    # the review queue's reviewer (follow-up 68). Never set on the dev tenant path.
+    request.state.api_key_prefix = key.rsplit("_", 1)[1][:PREFIX_CHARS]
+    return tenant_id
 
 
 def dev_tenant(request: Request) -> UUID:

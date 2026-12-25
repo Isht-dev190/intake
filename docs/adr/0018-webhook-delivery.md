@@ -85,7 +85,8 @@ The API process sees the secret once, in memory, when it creates it. Nothing els
 
 **SSRF protections** (in `intake_api.deliver`, checked again on every attempt):
 - **Scheme:** `https` only. Plain `http` is allowed only to a loopback host, and only when
-  `INTAKE_WEBHOOK_ALLOW_LOOPBACK` is set (local development; off by default).
+  `INTAKE_WEBHOOK_ALLOW_LOOPBACK` is set (local development; off by default), and then only to a port listed in
+  `INTAKE_WEBHOOK_LOOPBACK_PORTS` (comma-separated; required when loopback is allowed; added 2026-12-24).
 - **URL:** checked as httpx parses it, since httpx sends it: no user-info, at most 2048 characters, no whitespace
   or control characters, a port in 1-65535, and a host that is an IP literal or a DNS name (IDNA-encoded; no `%`,
   `\` or numeric last label such as `2130706433`).

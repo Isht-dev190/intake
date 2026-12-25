@@ -12,7 +12,7 @@ import {
   REVIEWER_PATTERN,
   isReviewerName,
 } from "@/lib/reviewer";
-import { DECISION_MARK, POSITION_LABEL, RULE_MARK, TASK_STATUS_MARK } from "@/lib/status";
+import { DECISION_MARK, POSITION_LABEL, RULE_MARK, taskStatusMark } from "@/lib/status";
 
 import {
   approveAction,
@@ -625,7 +625,7 @@ function TaskView({
         >
           <span className="break-all">{result.filename}</span>
           <span className="text-body font-normal">
-            <StatusMark mark={TASK_STATUS_MARK[task.status]} />
+            <StatusMark mark={taskStatusMark(task.status)} />
           </span>
         </h2>
         <p className="font-mono text-small text-muted">{task.document_id}</p>
@@ -666,10 +666,12 @@ function TaskView({
       {task.status !== "open" ? (
         <section aria-labelledby="outcome-heading" className="flex flex-col gap-1">
           <h3 id="outcome-heading" className="text-heading font-semibold">
-            <StatusMark mark={TASK_STATUS_MARK[task.status]} />
+            <StatusMark mark={taskStatusMark(task.status)} />
           </h3>
           <p>
-            {task.status === "approved" ? "Approved" : "Rejected"}
+            {task.status === "superseded"
+              ? "Closed by a reprocess of the document, not decided by a person"
+              : taskStatusMark(task.status).label}
             {task.decided_by ? (
               <>
                 {" "}

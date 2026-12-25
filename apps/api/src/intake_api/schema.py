@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     FetchedValue,
     ForeignKey,
+    ForeignKeyConstraint,
     Integer,
     MetaData,
     Numeric,
@@ -52,6 +53,8 @@ documents = Table(
     ),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
+    # Migration 0010: the upload's Idempotency-Key header, unique per tenant; null without one.
+    Column("idempotency_key", Text),
 )
 
 artefacts = Table(
@@ -117,6 +120,17 @@ extraction_runs = Table(
     Column("latency_ms", Integer),
     Column("cost_usd", Numeric(12, 6), nullable=False, server_default=FetchedValue()),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    # Composite tenant keys (migration 0011, follow-up 42): no link to another tenant's row.
+    ForeignKeyConstraint(
+        ["tenant_id", "stage_run_id"],
+        ["stage_runs.tenant_id", "stage_runs.id"],
+        name="extraction_runs_tenant_id_stage_run_id_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "parse_artefact_id"],
+        ["artefacts.tenant_id", "artefacts.id"],
+        name="extraction_runs_tenant_id_parse_artefact_id_fkey",
+    ),
 )
 
 validation_results = Table(
@@ -133,6 +147,22 @@ validation_results = Table(
     Column("decision", Text, nullable=False),
     Column("verdict", JSONB, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    # Composite tenant keys (migration 0011, follow-up 42).
+    ForeignKeyConstraint(
+        ["tenant_id", "stage_run_id"],
+        ["stage_runs.tenant_id", "stage_runs.id"],
+        name="validation_results_tenant_id_stage_run_id_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "extraction_run_id"],
+        ["extraction_runs.tenant_id", "extraction_runs.id"],
+        name="validation_results_tenant_id_extraction_run_id_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "parse_artefact_id"],
+        ["artefacts.tenant_id", "artefacts.id"],
+        name="validation_results_tenant_id_parse_artefact_id_fkey",
+    ),
 )
 
 review_tasks = Table(
@@ -153,6 +183,17 @@ review_tasks = Table(
     Column("reason", Text),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    # Composite tenant keys (migration 0011, follow-up 42).
+    ForeignKeyConstraint(
+        ["tenant_id", "stage_run_id"],
+        ["stage_runs.tenant_id", "stage_runs.id"],
+        name="review_tasks_tenant_id_stage_run_id_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "validation_result_id"],
+        ["validation_results.tenant_id", "validation_results.id"],
+        name="review_tasks_tenant_id_validation_result_id_fkey",
+    ),
     # Validate inserts tasks but may not read them: no implicit `RETURNING id`.
     implicit_returning=False,
 )

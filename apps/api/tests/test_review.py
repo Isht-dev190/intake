@@ -11,11 +11,14 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
+from intake_api import review
+from intake_api.apikeys import create_key
+from intake_api.dbadmin import libpq_dsn
 from intake_api.review import claim_next, reviewed_receipt
 from intake_api.schema import review_tasks
 from intake_api.stages import StageRunner
 from intake_api.tenancy import tenant_session
-from tests.conftest import TENANT_A, TENANT_B, ClientFor, SessionsFor, api_settings
+from tests.conftest import TENANT_A, TENANT_B, ClientFor, Db, SessionsFor, api_settings
 from tests.test_extract import (  # noqa: F401 (fixtures)
     RECEIPT,
     ExtractRunner,
@@ -79,9 +82,15 @@ def _edits(admin: psycopg.Connection, task_id: UUID) -> list[tuple[Any, ...]]:
     ).fetchall()
 
 
-async def _post(client_for: ClientFor, path: str, body: dict[str, Any], **settings: Any) -> Any:
+async def _post(
+    client_for: ClientFor,
+    path: str,
+    body: dict[str, Any],
+    headers: dict[str, str] | None = None,
+    **settings: Any,
+) -> Any:
     async with client_for(api_settings(**settings)) as client:
-        return await client.post(path, json=body)
+        return await client.post(path, json=body, headers=headers)
 
 
 async def _next(client_for: ClientFor, reviewer: str) -> Any:
@@ -342,15 +351,17 @@ async def test_approve_after_a_reprocess_is_refused_as_stale(
         decide = {"generation": generation, "reviewer": "rev-a"}
         response = await _post(client_for, f"/review/tasks/{task_id}/approve", decide)
         assert response.status_code == 409, response.text
-        assert "stale" in response.json()["detail"]
+        # Stale while the task stays open; once reprocess closes it (migration 0010), superseded.
+        detail = response.json()["detail"]
+        assert "stale" in detail or detail == "review task already superseded", detail
         edit = {**decide, "edits": [{"path": "total", "value": "5.00"}]}
         assert (await _post(client_for, f"/review/tasks/{task_id}/edit", edit)).status_code == 409
     assert _doc(admin_sql, doc_id) == ("parsed", "ok", None, 2)
     [task] = _tasks(admin_sql, doc_id)
-    assert task["status"] == "open"
+    assert task["status"] in ("open", "superseded")
     async with client_for(api_settings()) as client:
         shown = (await client.get(f"/review/tasks/{task_id}")).json()
-    assert shown["stale"] is True
+    assert shown["stale"] is (task["status"] == "open")
     assert await _next(client_for, "rev-a") is None
 
 
@@ -408,8 +419,265 @@ async def test_a_task_claimed_by_another_reviewer_is_refused(
     doc_id = await needs_review()
     task_id = await _claimed(client_for, doc_id, "rev-a")
     decide = {"generation": 1, "reviewer": "rev-b"}
-    response = await _post(client_for, f"/review/tasks/{task_id}/approve", decide)
-    assert response.status_code == 409 and "another reviewer" in response.json()["detail"]
+    for action, body in (
+        ("approve", decide),
+        ("reject", {**decide, "reason": "x"}),
+        ("edit", {**decide, "edits": [{"path": "total", "value": "5.00"}]}),
+    ):
+        response = await _post(client_for, f"/review/tasks/{task_id}/{action}", body)
+        assert response.status_code == 409, (action, response.text)
+        assert "another reviewer" in response.json()["detail"]
+    assert _doc(admin_sql, doc_id)[0] == "needs_review"
+    assert _tasks(admin_sql, doc_id)[0]["claimed_by"] == "rev-a"
+    assert _edits(admin_sql, UUID(task_id)) == []
+
+
+# -- claims (follow-up 76) -----------------------------------------------------------------
+
+
+def _age_claim(admin: psycopg.Connection, task_id: str, minutes: int) -> None:
+    admin.execute(
+        "UPDATE review_tasks SET claimed_at = now() - make_interval(mins => %s) WHERE id = %s",
+        (minutes, task_id),
+    )
+
+
+def _claim(admin: psycopg.Connection, task_id: str) -> tuple[str | None, bool]:
+    """Who holds the task, and whether the claim was taken or refreshed in the last minute."""
+    row = admin.execute(
+        "SELECT claimed_by, claimed_at > now() - interval '1 minute' FROM review_tasks"
+        " WHERE id = %s",
+        (task_id,),
+    ).fetchone()
+    assert row is not None
+    return row[0], bool(row[1])
+
+
+async def test_fetching_the_held_task_again_refreshes_its_claim(
+    needs_review: NeedsReview, client_for: ClientFor, admin_sql: psycopg.Connection
+) -> None:
+    doc_id = await needs_review()
+    task_id = await _claimed(client_for, doc_id, "rev-a")
+    _age_claim(admin_sql, task_id, 14)
+    assert _claim(admin_sql, task_id) == ("rev-a", False)
+    assert (await _next(client_for, "rev-a"))["task"]["id"] == task_id
+    assert _claim(admin_sql, task_id) == ("rev-a", True)
+    # Past the old 15 minutes, the task is still rev-a's.
+    _age_claim(admin_sql, task_id, 10)
+    assert await _next(client_for, "rev-b") is None
+    assert _claim(admin_sql, task_id) == ("rev-a", False)  # another's fetch refreshes nothing
+
+
+async def test_an_edit_refreshes_the_claim_even_when_nothing_changes(
+    needs_review: NeedsReview, client_for: ClientFor, admin_sql: psycopg.Connection
+) -> None:
+    doc_id = await needs_review()
+    task_id = await _claimed(client_for, doc_id, "rev-a")
+    for value in ("5.00", "5.00"):  # the second changes nothing
+        _age_claim(admin_sql, task_id, 14)
+        edit = {"generation": 1, "reviewer": "rev-a", "edits": [{"path": "total", "value": value}]}
+        response = await _post(client_for, f"/review/tasks/{task_id}/edit", edit)
+        assert response.status_code == 200, response.text
+        assert _claim(admin_sql, task_id) == ("rev-a", True)
+    assert len(_edits(admin_sql, UUID(task_id))) == 1
+
+
+async def test_a_one_step_approve_claims_a_free_task_in_the_same_transaction(
+    needs_review: NeedsReview, client_for: ClientFor, admin_sql: psycopg.Connection
+) -> None:
+    doc_id = await needs_review()
+    [task] = _tasks(admin_sql, doc_id)
+    assert task["claimed_by"] is None
+    response = await _post(
+        client_for, f"/review/tasks/{task['id']}/approve", {"generation": 1, "reviewer": "rev-a"}
+    )
+    assert response.status_code == 200, response.text
+    [task] = _tasks(admin_sql, doc_id)
+    assert (task["status"], task["claimed_by"], task["decided_by"]) == (
+        "approved",
+        "rev-a",
+        "rev-a",
+    )
+
+
+async def test_a_lapsed_claim_is_free_to_decide_but_a_retaken_one_is_refused(
+    needs_review: NeedsReview, client_for: ClientFor, admin_sql: psycopg.Connection
+) -> None:
+    """rev-a stops working; the claim lapses and rev-b takes the task through fetch-next. rev-a
+    can no longer edit or decide it (409); rev-b can."""
+    doc_id = await needs_review()
+    task_id = await _claimed(client_for, doc_id, "rev-a")
+    _age_claim(admin_sql, task_id, 16)
+    assert (await _next(client_for, "rev-b"))["task"]["id"] == task_id
+    late = {"generation": 1, "reviewer": "rev-a"}
+    edit = {**late, "edits": [{"path": "total", "value": "5.00"}]}
+    for action, body in (("edit", edit), ("approve", late)):
+        response = await _post(client_for, f"/review/tasks/{task_id}/{action}", body)
+        assert response.status_code == 409, (action, response.text)
+    assert _claim(admin_sql, task_id) == ("rev-b", True)
+    # rev-b's claim lapses unused: deciding claims the free task again for the decider.
+    _age_claim(admin_sql, task_id, 16)
+    response = await _post(client_for, f"/review/tasks/{task_id}/reject", {**late, "reason": "x"})
+    assert response.status_code == 200, response.text
+    [task] = _tasks(admin_sql, doc_id)
+    assert (task["claimed_by"], task["decided_by"]) == ("rev-a", "rev-a")
+
+
+def _count_claims(monkeypatch: pytest.MonkeyPatch, fail_first: bool) -> list[UUID | None]:
+    """Record every `_claim_free` attempt; with `fail_first`, the first comes back empty as if
+    it lost its row in a race."""
+    original = review._claim_free
+    attempts: list[UUID | None] = []
+
+    async def counted(session: Any, reviewer: str) -> UUID | None:
+        claimed = None if fail_first and not attempts else await original(session, reviewer)
+        attempts.append(claimed)
+        return claimed
+
+    monkeypatch.setattr(review, "_claim_free", counted)
+    return attempts
+
+
+async def test_an_empty_claim_is_retried_once_while_a_free_task_exists(
+    needs_review: NeedsReview, sessions_for: SessionsFor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_id = await needs_review()
+    attempts = _count_claims(monkeypatch, fail_first=True)
+    async with tenant_session(sessions_for("api"), TENANT_A) as session, session.begin():
+        claimed = await claim_next(session, "rev-a")
+        query = select(review_tasks.c.document_id).where(review_tasks.c.id == claimed)
+        assert (await session.execute(query)).scalar_one() == doc_id
+    assert attempts == [None, claimed]
+
+
+async def test_an_empty_queue_is_not_retried(
+    sessions_for: SessionsFor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts = _count_claims(monkeypatch, fail_first=False)
+    async with tenant_session(sessions_for("api"), TENANT_A) as session, session.begin():
+        assert await claim_next(session, "rev-a") is None
+    assert attempts == [None]
+
+
+# -- the reviewer's identity (follow-up 68) ------------------------------------------------
+
+
+@pytest.fixture
+def key_for_a(db: Db) -> tuple[str, str]:
+    """An API key of tenant A, and the reviewer identity it acts as."""
+    key, info = create_key(libpq_dsn(db.url("migrator")), TENANT_A, "review test")
+    return key, f"key:{info.prefix}"
+
+
+async def test_with_an_api_key_the_reviewer_is_the_key(
+    needs_review: NeedsReview,
+    client_for: ClientFor,
+    admin_sql: psycopg.Connection,
+    key_for_a: tuple[str, str],
+) -> None:
+    key, identity = key_for_a
+    bearer = {"authorization": f"Bearer {key}"}
+    doc_id = await needs_review()
+    # No reviewer in the body: it is the key.
+    fetched = await _post(client_for, "/review/next", {}, bearer)
+    assert fetched.status_code == 200, fetched.text
+    task_id = fetched.json()["task"]["task"]["id"]
+    assert fetched.json()["task"]["task"]["claimed_by"] == identity
+    # Naming the key itself is the same reviewer.
+    edit = {"generation": 1, "reviewer": identity, "edits": [{"path": "total", "value": "5.00"}]}
+    response = await _post(client_for, f"/review/tasks/{task_id}/edit", edit, bearer)
+    assert response.status_code == 200, response.text
+    response = await _post(
+        client_for, f"/review/tasks/{task_id}/approve", {"generation": 1}, bearer
+    )
+    assert response.status_code == 200, response.text
+    [task] = _tasks(admin_sql, doc_id)
+    assert (task["claimed_by"], task["decided_by"]) == (identity, identity)
+    assert [e[3] for e in _edits(admin_sql, UUID(task_id))] == [identity]
+
+
+async def test_a_body_reviewer_that_is_not_the_key_is_refused(
+    needs_review: NeedsReview,
+    client_for: ClientFor,
+    admin_sql: psycopg.Connection,
+    key_for_a: tuple[str, str],
+) -> None:
+    key, identity = key_for_a
+    bearer = {"authorization": f"Bearer {key}"}
+    doc_id = await needs_review()
+    other_key = "key:aaaaaaaa" if identity != "key:aaaaaaaa" else "key:bbbbbbbb"
+    for name in ("rev-a", other_key):
+        response = await _post(client_for, "/review/next", {"reviewer": name}, bearer)
+        assert response.status_code == 403, (name, response.text)
+    [task] = _tasks(admin_sql, doc_id)
+    assert task["claimed_by"] is None  # nothing was claimed
+    decide = {"generation": 1, "reviewer": "rev-a"}
+    for action, body in (
+        ("approve", decide),
+        ("reject", {**decide, "reason": "x"}),
+        ("edit", {**decide, "edits": [{"path": "total", "value": "5.00"}]}),
+    ):
+        response = await _post(client_for, f"/review/tasks/{task['id']}/{action}", body, bearer)
+        assert response.status_code == 403, (action, response.text)
+    [task] = _tasks(admin_sql, doc_id)
+    assert (task["status"], task["claimed_by"]) == ("open", None)
+    assert _edits(admin_sql, task["id"]) == []
+
+
+async def test_without_a_key_the_name_is_required_and_key_names_are_reserved(
+    needs_review: NeedsReview, client_for: ClientFor, admin_sql: psycopg.Connection
+) -> None:
+    """The dev tenant path keeps the self-reported name (dev only), but can't pose as a key."""
+    doc_id = await needs_review()
+    assert (await _post(client_for, "/review/next", {})).status_code == 422
+    response = await _post(client_for, "/review/next", {"reviewer": "key:abcdefgh"})
+    assert response.status_code == 403, response.text
+    assert _tasks(admin_sql, doc_id)[0]["claimed_by"] is None
+    task_id = await _claimed(client_for, doc_id, "rev-a")
+    assert _claim(admin_sql, task_id) == ("rev-a", True)
+
+
+# -- other statuses ------------------------------------------------------------------------
+
+
+def _has_superseded(admin: psycopg.Connection) -> bool:
+    row = admin.execute(
+        "SELECT bool_or(pg_get_constraintdef(oid) LIKE '%superseded%') FROM pg_constraint"
+        " WHERE conrelid = 'review_tasks'::regclass AND contype = 'c'"
+    ).fetchone()
+    return bool(row and row[0])
+
+
+async def test_a_superseded_task_is_decided_and_never_offered(
+    needs_review: NeedsReview, client_for: ClientFor, admin_sql: psycopg.Connection
+) -> None:
+    """Reprocess closes an open task as `superseded` (migration 0010): like any status but
+    `open`, it is never offered, and acting on it is a 409."""
+    if not _has_superseded(admin_sql):
+        pytest.skip("migration 0010 does not yet allow review_tasks.status 'superseded'")
+    doc_id = await needs_review()
+    [task] = _tasks(admin_sql, doc_id)
+    # As reprocess closes it (0010's checks): decided_at and a reason, no reviewer.
+    admin_sql.execute(
+        "UPDATE review_tasks SET status = 'superseded', decided_at = now(),"
+        " reason = 'superseded by a reprocess' WHERE id = %s",
+        (task["id"],),
+    )
+    assert await _next(client_for, "rev-a") is None
+    decide = {"generation": 1, "reviewer": "rev-a"}
+    for action, body in (
+        ("approve", decide),
+        ("reject", {**decide, "reason": "x"}),
+        ("edit", {**decide, "edits": [{"path": "total", "value": "5.00"}]}),
+    ):
+        response = await _post(client_for, f"/review/tasks/{task['id']}/{action}", body)
+        assert (response.status_code, response.json()["detail"]) == (
+            409,
+            "review task already superseded",
+        ), action
+    async with client_for(api_settings()) as client:
+        shown = (await client.get(f"/review/tasks/{task['id']}")).json()
+    assert (shown["task"]["status"], shown["stale"]) == ("superseded", False)
     assert _doc(admin_sql, doc_id)[0] == "needs_review"
 
 

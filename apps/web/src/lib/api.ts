@@ -29,11 +29,13 @@ export type DocumentSummary = {
   filename: string;
   content_type: string;
   size_bytes: number;
+  sha256: string;
   position: Position;
   stage_status: StageStatus;
   failed_stage: Stage | null;
   generation: number;
   rejected_reason: string | null;
+  is_public_sample: boolean;
   created_at: string;
   updated_at: string;
   status_label: string;
@@ -125,8 +127,9 @@ async function get<T>(path: string): Promise<T | null> {
   return (await res.json()) as T;
 }
 
-export async function listDocuments(before?: string): Promise<DocumentPage> {
-  const params = new URLSearchParams({ limit: "50" });
+/** One keyset page, newest first; `limit` is 1..200 (documents.py list_documents). */
+export async function listDocuments(before?: string, limit = 50): Promise<DocumentPage> {
+  const params = new URLSearchParams({ limit: String(limit) });
   if (before) params.set("before", before);
   const page = await get<DocumentPage>(`/documents?${params}`);
   if (page === null) throw new ApiError("Intake API has no /documents route", 404);

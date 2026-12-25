@@ -4,8 +4,14 @@
 - A task is created by validate with its `needs_review` verdict (migration 0006) and counts
   only while that validate stage run is `succeeded` (`_LIVE`).
 - Fetch-next claims the oldest open task of a document still at that task's generation and at
-  `needs_review`, skipping tasks other reviewers hold (`FOR UPDATE SKIP LOCKED`). A claim lapses
-  after `CLAIM_TTL`, so an abandoned task returns to the queue.
+  `needs_review`, skipping tasks other reviewers hold (`FOR UPDATE SKIP LOCKED`; retried once
+  when it comes back empty while free tasks exist). A claim lapses after `CLAIM_TTL`, so an
+  abandoned task returns to the queue. Fetching the task you hold, and every edit, refresh the
+  claim, so a reviewer who keeps working keeps the task (follow-up 76).
+- Edit, approve and reject act only under the caller's live claim. A task that is free
+  (unclaimed, or its claim lapsed) is claimed in the same transaction, so a one-step approve
+  still works; a task another reviewer holds is refused with 409. Only `open` tasks are acted
+  on or offered: any other status (`approved`, `rejected`, `superseded`) is decided (409).
 - Edits change `corrected_output`, the whole receipt validated as `Receipt`, and add one
   `review_edits` row per changed field. `extraction_runs.output` stays the model's output:
   reviewer values are never presented as model output (D36).
@@ -13,8 +19,10 @@
   generation the reviewer saw; a document reprocessed since is refused with 409 (follow-up 3).
   Approve moves `needs_review` to `accepted` and enqueues the next stage, if it is built, in the
   same transaction; reject moves it to `rejected` with the reason.
-- Reviewer names are self-reported until user accounts exist. Logs carry IDs and actions only,
-  never field values.
+- The reviewer (follow-up 68): a request authenticated with an API key acts as `key:<prefix>`,
+  the key's identifier (ADR 0019); a body `reviewer` that names anyone else is refused with 403.
+  On the loopback dev tenant only, the name is self-reported in the body, and `key:` names are
+  reserved. User accounts (S5.2) replace this. Logs carry IDs and actions only, never values.
 """
 
 import logging
@@ -24,7 +32,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field, JsonValue, ValidationError, computed_field
-from sqlalchemy import Row, func, insert, literal, select, update
+from sqlalchemy import Row, Select, func, insert, literal, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,7 +58,9 @@ router = APIRouter(prefix="/review", tags=["review"])
 CLAIM_TTL: Final = timedelta(minutes=15)
 MAX_EDITS: Final = 50
 
-Reviewer = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._@-]+$")]
+Reviewer = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^(key:)?[A-Za-z0-9._@-]+$")]
+# The reviewer identity of a request made with an API key (follow-up 68).
+KEY_REVIEWER: Final = "key:"
 
 # Only a task whose validate run finished counts (validate writes it before the runner's finish).
 _LIVE = (
@@ -61,7 +71,8 @@ _LIVE = (
 
 
 class NextRequest(BaseModel):
-    reviewer: Reviewer
+    # Required on the dev tenant; with an API key it may be left out (it is the key).
+    reviewer: Reviewer | None = None
 
 
 class FieldEdit(BaseModel):
@@ -73,14 +84,14 @@ class FieldEdit(BaseModel):
 
 class EditRequest(BaseModel):
     generation: int
-    reviewer: Reviewer
+    reviewer: Reviewer | None = None
     edits: list[FieldEdit] = Field(min_length=1, max_length=MAX_EDITS)
 
 
 class DecideRequest(BaseModel):
     # The generation the reviewer was shown; a document reprocessed since is refused (409).
     generation: int
-    reviewer: Reviewer
+    reviewer: Reviewer | None = None
 
 
 class RejectRequest(DecideRequest):
@@ -197,28 +208,55 @@ async def _found(session: AsyncSession, task_id: UUID) -> TaskDetail:
     return detail
 
 
-async def claim_next(session: AsyncSession, reviewer: str) -> UUID | None:
-    """Claim the oldest open task nobody else holds, in the session's transaction. A task this
-    reviewer already holds comes back first, so fetching again (a page reload) is idempotent."""
-    expired = func.now() - literal(CLAIM_TTL)
-    ready = _LIVE.join(
+def _expired() -> Any:
+    return func.now() - literal(CLAIM_TTL)
+
+
+def _ready() -> Select[Any]:
+    """Open tasks of a document still at the task's generation and at `needs_review`."""
+    return _LIVE.join(
         documents,
         (documents.c.id == review_tasks.c.document_id)
         & (documents.c.generation == review_tasks.c.generation),
     ).where(review_tasks.c.status == "open", documents.c.position == "needs_review")
-    held: UUID | None = (
+
+
+def _free() -> Any:
+    return review_tasks.c.claimed_at.is_(None) | (review_tasks.c.claimed_at <= _expired())
+
+
+async def _refresh_held(session: AsyncSession, reviewer: str) -> UUID | None:
+    """The oldest task this reviewer holds, its claim refreshed (follow-up 76)."""
+    held = (
+        _ready()
+        .with_only_columns(review_tasks.c.id)
+        .where(review_tasks.c.claimed_by == reviewer, review_tasks.c.claimed_at > _expired())
+        .order_by(review_tasks.c.created_at, review_tasks.c.id)
+        .limit(1)
+        .scalar_subquery()
+    )
+    refreshed: UUID | None = (
         await session.execute(
-            ready.with_only_columns(review_tasks.c.id)
-            .where(review_tasks.c.claimed_by == reviewer, review_tasks.c.claimed_at > expired)
-            .order_by(review_tasks.c.created_at, review_tasks.c.id)
-            .limit(1)
+            update(review_tasks)
+            # Rechecked on the row as locked: a task decided meanwhile is not refreshed.
+            .where(
+                review_tasks.c.id == held,
+                review_tasks.c.status == "open",
+                review_tasks.c.claimed_by == reviewer,
+            )
+            .values(claimed_at=func.now(), updated_at=func.now())
+            .returning(review_tasks.c.id)
         )
     ).scalar_one_or_none()
-    if held is not None:
-        return held
+    return refreshed
+
+
+async def _claim_free(session: AsyncSession, reviewer: str) -> UUID | None:
+    """Claim the oldest free task, skipping rows another transaction has locked."""
     candidate = (
-        ready.with_only_columns(review_tasks.c.id)
-        .where((review_tasks.c.claimed_at.is_(None)) | (review_tasks.c.claimed_at <= expired))
+        _ready()
+        .with_only_columns(review_tasks.c.id)
+        .where(_free())
         .order_by(review_tasks.c.created_at, review_tasks.c.id)
         .limit(1)
         .with_for_update(of=review_tasks, skip_locked=True)
@@ -235,15 +273,51 @@ async def claim_next(session: AsyncSession, reviewer: str) -> UUID | None:
     return claimed
 
 
-@router.post("/next", responses={503: {"description": "Database unavailable"}})
+async def claim_next(session: AsyncSession, reviewer: str) -> UUID | None:
+    """Claim the oldest open task nobody else holds, in the session's transaction. A task this
+    reviewer already holds comes back first, its claim refreshed, so fetching again (a page
+    reload) is idempotent and keeps the task.
+
+    The claim retries once when it comes back empty while a free task exists: the locking
+    subquery can lose its row to a concurrent claim or decision and return nothing, and a new
+    statement sees what has committed since. A task locked by an uncommitted claim stays
+    skipped, so the retry costs one more statement at most."""
+    held = await _refresh_held(session, reviewer)
+    if held is not None:
+        return held
+    claimed = await _claim_free(session, reviewer)
+    if claimed is None and await session.scalar(select(_ready().where(_free()).exists())):
+        claimed = await _claim_free(session, reviewer)
+    return claimed
+
+
+def reviewer_for(request: Request, named: str | None) -> str:
+    """Who acts on the queue (follow-up 68). With an API key, the key: `key:<prefix>`, and a
+    body `reviewer` naming anyone else is refused (403). On the dev tenant (no key), the
+    self-reported name, which is required; `key:` names are reserved for keys."""
+    prefix: str | None = getattr(request.state, "api_key_prefix", None)
+    if prefix is not None:
+        identity = KEY_REVIEWER + prefix
+        if named is not None and named != identity:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "reviewer does not match the API key")
+        return identity
+    if named is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "reviewer is required")
+    if named.startswith(KEY_REVIEWER):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "key: reviewer names belong to API keys")
+    return named
+
+
+@router.post("/next", responses={403: {}, 422: {}, 503: {"description": "Database unavailable"}})
 async def fetch_next(request: Request, tenant_id: Tenant, body: NextRequest) -> NextOut:
     """Claim the next task for this reviewer (D15 fetch-next); `task` is null when none is free."""
+    reviewer = reviewer_for(request, body.reviewer)
     try:
         async with (
             tenant_session(request.app.state.sessions, tenant_id) as session,
             session.begin(),
         ):
-            task_id = await claim_next(session, body.reviewer)
+            task_id = await claim_next(session, reviewer)
             detail = None if task_id is None else await _detail(session, task_id)
     except DBAPIError as exc:
         raise _db_error(exc, "review next") from exc
@@ -273,7 +347,25 @@ async def get_task(request: Request, tenant_id: Tenant, task_id: UUID) -> TaskDe
 async def _lock_open_task(
     session: AsyncSession, task_id: UUID, generation: int, reviewer: str
 ) -> Row[Any]:
-    """The task, row-locked, if this reviewer may act on it at `generation`; else 404 or 409."""
+    """The task, row-locked, if this reviewer may act on it at `generation`; else 404 or 409.
+    The reviewer then holds the claim: a free task (unclaimed or lapsed) is claimed and the
+    reviewer's own claim refreshed, in the caller's transaction (follow-up 76).
+
+    Lock order is the document row, then the task row, as in reprocess and validate: a decision
+    racing a reprocess then waits on the document instead of deadlocking on the task."""
+    current = (
+        await session.execute(
+            select(documents.c.generation, documents.c.position)
+            .where(
+                documents.c.id
+                == select(review_tasks.c.document_id)
+                .where(review_tasks.c.id == task_id)
+                .scalar_subquery()
+            )
+            # FOR NO KEY UPDATE, the lock an UPDATE takes: inserts citing the row still pass.
+            .with_for_update(of=documents, key_share=True)
+        )
+    ).one_or_none()
     task = (
         await session.execute(
             _LIVE.add_columns(
@@ -289,18 +381,16 @@ async def _lock_open_task(
         raise HTTPException(status.HTTP_409_CONFLICT, f"review task already {task.status}")
     if task.claim_live and task.claimed_by != reviewer:
         raise HTTPException(status.HTTP_409_CONFLICT, "review task is claimed by another reviewer")
-    current = (
-        await session.execute(
-            select(documents.c.generation, documents.c.position).where(
-                documents.c.id == task.document_id
-            )
-        )
-    ).one()
     if generation != task.generation or current != (task.generation, "needs_review"):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "stale generation: the document changed since this review was shown",
         )
+    await session.execute(
+        update(review_tasks)
+        .where(review_tasks.c.id == task_id)
+        .values(claimed_by=reviewer, claimed_at=func.now(), updated_at=func.now())
+    )
     return task
 
 
@@ -358,12 +448,13 @@ def _overlapping(paths: list[str]) -> bool:
     return False
 
 
-@router.post("/tasks/{task_id}/edit", responses={404: {}, 409: {}, 422: {}, 503: {}})
+@router.post("/tasks/{task_id}/edit", responses={403: {}, 404: {}, 409: {}, 422: {}, 503: {}})
 async def edit_task(
     request: Request, tenant_id: Tenant, task_id: UUID, body: EditRequest
 ) -> TaskDetail:
     """Change fields of the receipt under review. The result must still be a valid `Receipt`
     (422 otherwise, nothing saved); each changed field is logged in `review_edits`."""
+    reviewer = reviewer_for(request, body.reviewer)
     paths = [e.path for e in body.edits]
     if _overlapping(paths):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "edits overlap: one per field")
@@ -372,7 +463,7 @@ async def edit_task(
             tenant_session(request.app.state.sessions, tenant_id) as session,
             session.begin(),
         ):
-            task = await _lock_open_task(session, task_id, body.generation, body.reviewer)
+            task = await _lock_open_task(session, task_id, body.generation, reviewer)
             before = await _receipt(session, task)
             draft = Receipt.model_validate(before).model_dump(mode="json")  # a deep copy
             try:
@@ -400,7 +491,7 @@ async def edit_task(
                             "field_path": path,
                             "old_value": old,
                             "new_value": new,
-                            "editor": body.reviewer,
+                            "editor": reviewer,
                         }
                         for path, old, new in changed
                     ],
@@ -421,7 +512,7 @@ async def edit_task(
     return detail
 
 
-@router.post("/tasks/{task_id}/approve", responses={404: {}, 409: {}, 503: {}})
+@router.post("/tasks/{task_id}/approve", responses={403: {}, 404: {}, 409: {}, 503: {}})
 async def approve_task(
     request: Request, tenant_id: Tenant, task_id: UUID, body: DecideRequest
 ) -> TaskDetail:
@@ -429,7 +520,7 @@ async def approve_task(
     return await _decide(request, tenant_id, task_id, body, "approved", "accepted", None)
 
 
-@router.post("/tasks/{task_id}/reject", responses={404: {}, 409: {}, 503: {}})
+@router.post("/tasks/{task_id}/reject", responses={403: {}, 404: {}, 409: {}, 503: {}})
 async def reject_task(
     request: Request, tenant_id: Tenant, task_id: UUID, body: RejectRequest
 ) -> TaskDetail:
@@ -446,12 +537,13 @@ async def _decide(
     position: str,
     reason: str | None,
 ) -> TaskDetail:
+    reviewer = reviewer_for(request, body.reviewer)
     try:
         async with (
             tenant_session(request.app.state.sessions, tenant_id) as session,
             session.begin(),
         ):
-            task = await _lock_open_task(session, task_id, body.generation, body.reviewer)
+            task = await _lock_open_task(session, task_id, body.generation, reviewer)
             moved = (
                 await session.execute(
                     update(documents)
@@ -471,7 +563,7 @@ async def _decide(
                     .returning(documents.c.id)
                 )
             ).one_or_none()
-            if moved is None:  # the document row is checked under the task lock; a race only
+            if moved is None:  # the document row is checked under its lock; a guard only
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
                     "stale generation: the document changed since this review was shown",
@@ -481,7 +573,7 @@ async def _decide(
                 .where(review_tasks.c.id == task_id)
                 .values(
                     status=task_status,
-                    decided_by=body.reviewer,
+                    decided_by=reviewer,
                     decided_at=func.now(),
                     reason=reason,
                     updated_at=func.now(),

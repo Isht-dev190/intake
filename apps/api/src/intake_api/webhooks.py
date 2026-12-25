@@ -6,6 +6,8 @@
   allowed IP literal), so a bad one fails early, and are stored normalised; delivery checks
   every attempt again, after resolving the host.
 - Endpoints are disabled, never deleted, so the delivery log keeps its endpoint.
+- The cap on enabled endpoints is counted under a transaction-scoped advisory lock per tenant,
+  so concurrent creates can't pass it together (an advisory lock needs no table privilege).
 - Logs carry IDs only: never a URL or a secret.
 """
 
@@ -15,8 +17,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, insert, literal, select, update
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from intake_api.deliver import (
     MAX_ENDPOINTS,
@@ -40,6 +43,17 @@ _ENDPOINT_COLUMNS = [
     webhook_endpoints.c.created_at,
     webhook_endpoints.c.disabled_at,
 ]
+
+
+# The advisory-lock key space of the endpoint cap: one key per tenant, hashed from this prefix
+# and the tenant ID. Two tenants sharing a hash only wait for each other.
+_CAP_LOCK = "intake.webhook_endpoints.cap:"
+
+
+async def _lock_endpoint_cap(session: AsyncSession, tenant_id: UUID) -> None:
+    """Serialise this tenant's endpoint creates until the transaction ends."""
+    key = func.hashtextextended(literal(_CAP_LOCK + str(tenant_id)), 0)
+    await session.execute(select(func.pg_advisory_xact_lock(key)))
 
 
 class EndpointIn(BaseModel):
@@ -82,7 +96,12 @@ class DeliveryOut(BaseModel):
 async def create_endpoint(request: Request, tenant_id: Tenant, body: EndpointIn) -> EndpointCreated:
     try:
         # Stored normalised (scheme and host in lower case, the host IDNA-encoded), as sent.
-        url = check_url(body.url, allow_loopback=WebhookSettings().allow_loopback).url
+        webhooks = WebhookSettings()
+        url = check_url(
+            body.url,
+            allow_loopback=webhooks.allow_loopback,
+            loopback_ports=webhooks.allowed_loopback_ports,
+        ).url
     except UrlRefused as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     secret = new_secret()
@@ -91,6 +110,8 @@ async def create_endpoint(request: Request, tenant_id: Tenant, body: EndpointIn)
             tenant_session(request.app.state.sessions, tenant_id) as session,
             session.begin(),
         ):
+            # Held to the commit: the count and the insert are one step for this tenant.
+            await _lock_endpoint_cap(session, tenant_id)
             enabled = (
                 await session.execute(
                     select(func.count())

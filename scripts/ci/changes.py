@@ -17,6 +17,7 @@ FILTERS: dict[str, list[str]] = {
         # Linted by the backend job (scripts/ci has its own filter below).
         "scripts/fetch_cord.py",
         "scripts/parse_soak.py",
+        "scripts/fault_drill.py",
         "ruff.toml",
         "compose.yaml",
         ".github/workflows/ci.yml",

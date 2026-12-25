@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -22,17 +23,23 @@ from uuid import UUID
 import httpx
 import psycopg
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import insert, text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from intake_api import logs, worker
 from intake_api.deliver import (
+    MAX_ENDPOINTS,
     RUN_DEADLINE_S,
     DeliverStage,
     DeliveryFailed,
     Resolver,
+    UrlRefused,
     WebhookSender,
     WebhookSettings,
     address_allowed,
+    check_url,
     event_id,
     new_client,
     new_secret,
@@ -42,7 +49,7 @@ from intake_api.queue import JobInfo, PermanentError
 from intake_api.schema import webhook_endpoints, webhook_secrets
 from intake_api.stages import Outcome, StageRunner
 from intake_api.tenancy import tenant_session
-from tests.conftest import TENANT_A, TENANT_B, SessionsFor
+from tests.conftest import TENANT_A, TENANT_B, SessionsFor, service_settings
 from tests.test_extract import extract_for, parsed  # noqa: F401 (fixtures)
 from tests.test_parse import new_upload, runner_for  # noqa: F401 (fixtures)
 from tests.test_queue import NO_WAIT, _doc, _jobs
@@ -155,8 +162,10 @@ def _only_this_tests_endpoints(admin_sql: psycopg.Connection) -> None:
 
 
 @pytest.fixture
-def allow_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+def allow_loopback(monkeypatch: pytest.MonkeyPatch, receiver: Receiver) -> None:
+    """The API allows plain http to loopback on the receiver's port and on port 9 only."""
     monkeypatch.setenv("INTAKE_WEBHOOK_ALLOW_LOOPBACK", "true")
+    monkeypatch.setenv("INTAKE_WEBHOOK_LOOPBACK_PORTS", f"9,{receiver.port}")
 
 
 Accepted = Callable[[], Awaitable[UUID]]
@@ -203,10 +212,11 @@ def endpoint(sessions_for: SessionsFor) -> Callable[..., Awaitable[Endpoint]]:
 
 
 @pytest.fixture
-async def deliverer(sessions_for: SessionsFor) -> AsyncIterator[StageRunner]:
+async def deliverer(sessions_for: SessionsFor, receiver: Receiver) -> AsyncIterator[StageRunner]:
     sessions = sessions_for("deliver")
-    async with new_client(WebhookSettings(allow_loopback=True)) as client:
-        sender = WebhookSender(client, allow_loopback=True)
+    ports = frozenset({receiver.port})
+    async with new_client(WebhookSettings(allow_loopback=True, loopback_ports=ports)) as client:
+        sender = WebhookSender(client, allow_loopback=True, loopback_ports=ports)
         yield StageRunner("deliver", DeliverStage(sessions, sender, NO_WAIT), sessions, NO_WAIT)
 
 
@@ -404,41 +414,56 @@ async def test_another_tenants_endpoints_never_receive(
     assert tenants <= {TENANT_A}
 
 
-async def test_a_reviewer_corrected_receipt_is_what_gets_delivered(
+@pytest.mark.parametrize("edit", [True, False], ids=["corrected", "approved-as-is"])
+async def test_a_review_approved_through_the_api_delivers_the_reviewed_receipt(
+    edit: bool,
     extracted: Extracted,  # noqa: F811
     validator: StageRunner,  # noqa: F811
     endpoint: Callable[..., Awaitable[Endpoint]],
     deliverer: StageRunner,
     receiver: Receiver,
     admin_sql: psycopg.Connection,
+    client: httpx.AsyncClient,
 ) -> None:
+    """Follow-up 75: needs_review, the review API's edit and approve, then the deliver stage. The
+    signed body carries the reviewer's receipt (read through `review.reviewed_receipt`) and says
+    so; approved without an edit, it carries the extraction's output."""
     doc_id = await extracted()  # the default parse text never prints the total: needs_review
     assert await validator.run(JobInfo(None, 1), TENANT_A, doc_id, 1) is Outcome.SUCCEEDED
     assert _doc(admin_sql, doc_id)[0] == "needs_review"
-    corrected = {
-        "line_items": [{"name": "FLAT WHITE", "quantity": "1", "unit_price": None, "price": "5"}],
-        "subtotal": None,
-        "tax": None,
-        "service_charge": None,
-        "discount": None,
-        "total": "5",
-    }
-    # What the review API's approve leaves behind (ADR 0012: needs_review → accepted).
-    admin_sql.execute(
-        "UPDATE review_tasks SET status = 'approved', corrected_output = %s::jsonb,"
-        " decided_by = 'tester', decided_at = now() WHERE document_id = %s",
-        (json.dumps(corrected), doc_id),
+    row = admin_sql.execute(
+        "SELECT id FROM review_tasks WHERE document_id = %s", (doc_id,)
+    ).fetchone()
+    assert row is not None
+    task = row[0]
+    if edit:
+        edited = await client.post(
+            f"/review/tasks/{task}/edit",
+            json={
+                "generation": 1,
+                "reviewer": "tester",
+                "edits": [{"path": "total", "value": "5.25"}],
+            },
+        )
+        assert edited.status_code == 200, edited.text
+    approved = await client.post(
+        f"/review/tasks/{task}/approve", json={"generation": 1, "reviewer": "tester"}
     )
-    admin_sql.execute("UPDATE documents SET position = 'accepted' WHERE id = %s", (doc_id,))
-    await endpoint(receiver.url("/reviewed"))
+    assert approved.status_code == 200, approved.text
+    # The approval's commit queued the deliver job.
+    assert [j[0] for j in _jobs(admin_sql, doc_id)][-1] == "deliver"
+    _, secret = await endpoint(receiver.url("/reviewed"))
 
     assert await _deliver(deliverer, doc_id) is Outcome.SUCCEEDED
+    assert _doc(admin_sql, doc_id) == ("delivered", "ok", None, 1)
     [hit] = receiver.hits("/reviewed")
+    assert verify(secret, hit.headers, hit.body)
     data = json.loads(hit.body)["data"]
-    assert data["receipt"]["total"] == "5"
-    assert data["provenance"]["source"] == "review"
-    assert data["provenance"]["review"]["corrected"] is True
-    assert data["provenance"]["rules_decision"] == "needs_review"
+    assert data["receipt"]["total"] == ("5.25" if edit else "4.50")
+    provenance = data["provenance"]
+    assert provenance["source"] == "review"
+    assert provenance["review"] == {"task_id": str(task), "corrected": edit}
+    assert provenance["rules_decision"] == "needs_review"
     assert "tester" not in hit.body.decode()  # reviewer names stay out of the payload
 
 
@@ -820,6 +845,129 @@ async def test_endpoints_api_caps_enabled_endpoints(
     assert (await client.post("/webhooks", json={"url": "http://127.0.0.1:9/x"})).status_code == 409
 
 
+async def test_concurrent_creates_never_pass_the_endpoint_cap(
+    client: httpx.AsyncClient, admin_sql: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Follow-up 69: the count and the insert run under the tenant's advisory lock, so creates
+    racing each other (as the `api` role, through the API) stop at the cap exactly. Every
+    statement yields to the loop after it runs, so without the lock each racer counts before
+    any inserts (checked: all 8 then pass the cap). Fewer racers than the API's 10 pooled
+    connections, or the pool itself would queue them."""
+    execute = AsyncSession.execute
+
+    async def yielding(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        result = await execute(self, *args, **kwargs)
+        await asyncio.sleep(0.02)
+        return result
+
+    free, racers = 3, 8
+    for i in range(MAX_ENDPOINTS - free):
+        first = await client.post("/webhooks", json={"url": f"https://hooks.example/a{i}"})
+        assert first.status_code == 201, first.text
+    monkeypatch.setattr(AsyncSession, "execute", yielding)
+    made = await asyncio.gather(
+        *(
+            client.post("/webhooks", json={"url": f"https://hooks.example/{i}"})
+            for i in range(racers)
+        )
+    )
+    codes = sorted(r.status_code for r in made)
+    assert codes == [201] * free + [409] * (racers - free), [r.text for r in made]
+    row = admin_sql.execute(
+        "SELECT count(*) FROM webhook_endpoints WHERE tenant_id = %s AND enabled", (TENANT_A,)
+    ).fetchone()
+    assert row == (MAX_ENDPOINTS,)
+
+
+# -- loopback ports (follow-up 79) -------------------------------------------------------------
+
+
+def test_loopback_needs_an_explicit_port_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INTAKE_WEBHOOK_ALLOW_LOOPBACK", "true")
+    monkeypatch.delenv("INTAKE_WEBHOOK_LOOPBACK_PORTS", raising=False)
+    with pytest.raises(ValidationError, match="INTAKE_WEBHOOK_LOOPBACK_PORTS is required"):
+        WebhookSettings()
+    monkeypatch.setenv("INTAKE_WEBHOOK_LOOPBACK_PORTS", "")
+    assert WebhookSettings().allowed_loopback_ports == frozenset()  # empty: no port
+    monkeypatch.setenv("INTAKE_WEBHOOK_LOOPBACK_PORTS", "8901, 8902")
+    assert WebhookSettings().allowed_loopback_ports == {8901, 8902}
+    monkeypatch.setenv("INTAKE_WEBHOOK_LOOPBACK_PORTS", "0")
+    with pytest.raises(ValidationError):
+        WebhookSettings()
+    # With loopback off, a listed port allows nothing.
+    monkeypatch.setenv("INTAKE_WEBHOOK_ALLOW_LOOPBACK", "false")
+    monkeypatch.setenv("INTAKE_WEBHOOK_LOOPBACK_PORTS", "8901")
+    assert WebhookSettings().allowed_loopback_ports == frozenset()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8000/webhooks/x/disable",  # the API's own port, unlisted
+        "http://127.0.0.1/hook",  # port 80, unlisted
+        "http://localhost:8000/hook",
+        "https://[::1]:8000/hook",
+        "https://[::ffff:127.0.0.1]:8000/hook",
+    ],
+)
+def test_an_unlisted_loopback_port_is_refused(url: str) -> None:
+    with pytest.raises(UrlRefused, match="loopback port not allowed"):
+        check_url(url, allow_loopback=True, loopback_ports={8901})
+
+
+def test_a_listed_loopback_port_is_allowed() -> None:
+    for url in ("http://127.0.0.1:8901/hook", "http://localhost:8901/hook", "http://[::1]:8901/"):
+        assert check_url(url, allow_loopback=True, loopback_ports={8901}).port == 8901
+    with pytest.raises(UrlRefused):  # an empty list allows no loopback port at all
+        check_url("http://127.0.0.1:8901/hook", allow_loopback=True, loopback_ports=())
+
+
+async def test_a_name_resolving_to_loopback_gets_the_port_list() -> None:
+    seen: list[httpx.Request] = []
+    rebind = _resolver({"rebind.example": ["127.0.0.1"]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_answer_204(seen))) as client:
+        sender = WebhookSender(
+            client, allow_loopback=True, loopback_ports=frozenset({8901}), resolver=rebind
+        )
+        refused = await sender.send("https://rebind.example:8000/", new_secret(), "evt_l", b"{}")
+        sent = await sender.send("https://rebind.example:8901/", new_secret(), "evt_l", b"{}")
+    assert (refused.delivered, refused.permanent, refused.error_class) == (
+        False,
+        True,
+        "UrlRefused",
+    )
+    assert sent.delivered
+    assert [str(r.url) for r in seen] == ["https://127.0.0.1:8901/"]
+
+
+async def test_the_deliver_worker_passes_the_port_list_to_its_sender(
+    monkeypatch: pytest.MonkeyPatch, sessions_for: SessionsFor
+) -> None:
+    monkeypatch.setenv("INTAKE_WEBHOOK_ALLOW_LOOPBACK", "true")
+    monkeypatch.setenv("INTAKE_WEBHOOK_LOOPBACK_PORTS", "8901")
+    async with worker.stage_work(
+        "deliver", service_settings("deliver"), sessions_for("deliver")
+    ) as work:
+        assert isinstance(work, DeliverStage)
+        assert (work.sender.allow_loopback, work.sender.loopback_ports) == (True, {8901})
+    monkeypatch.delenv("INTAKE_WEBHOOK_LOOPBACK_PORTS")
+    with pytest.raises(ValidationError):  # the worker refuses to start without the list
+        async with worker.stage_work(
+            "deliver", service_settings("deliver"), sessions_for("deliver")
+        ):
+            pass
+
+
+async def test_endpoints_api_refuses_an_unlisted_loopback_port(
+    client: httpx.AsyncClient, allow_loopback: None, receiver: Receiver
+) -> None:
+    refused = await client.post("/webhooks", json={"url": "http://127.0.0.1:8000/webhooks"})
+    assert refused.status_code == 422, refused.text
+    assert "loopback port not allowed" in refused.text
+    listed = await client.post("/webhooks", json={"url": receiver.url("/listed")})
+    assert listed.status_code == 201, listed.text
+
+
 async def test_the_api_cannot_read_secrets_and_deliver_can(
     endpoint: Callable[..., Awaitable[Endpoint]], sessions_for: SessionsFor
 ) -> None:
@@ -838,12 +986,49 @@ async def test_the_api_cannot_read_secrets_and_deliver_can(
     assert stored == secret
 
 
+@pytest.fixture
+def worker_logging() -> Iterator[None]:
+    """The workers' logging setup (`logs.configure`) for one test, levels restored after."""
+    before = {name: logging.getLogger(name).level for name in logs.QUIET}
+    logs.configure()
+    yield
+    for name, level in before.items():
+        logging.getLogger(name).setLevel(level)
+
+
+async def test_httpx_request_urls_are_not_logged_at_info(caplog: pytest.LogCaptureFixture) -> None:
+    """Follow-up 74: httpx logs each request's URL at INFO; the central setup quiets it."""
+    url = "https://hooks.example/token-5a4b3c2d"
+
+    async def request() -> None:
+        transport = httpx.MockTransport(lambda r: httpx.Response(204))
+        async with httpx.AsyncClient(transport=transport) as http:
+            await http.post(url)
+
+    before = {name: logging.getLogger(name).level for name in logs.QUIET}
+    try:
+        for name in logs.QUIET:
+            logging.getLogger(name).setLevel(logging.NOTSET)
+        caplog.set_level(logging.INFO)
+        await request()
+        assert "token-5a4b3c2d" in caplog.text  # the control: httpx does log it, unconfigured
+
+        caplog.clear()
+        logs.configure(logging.INFO)
+        await request()
+        assert "token-5a4b3c2d" not in caplog.text
+    finally:
+        for name, level in before.items():
+            logging.getLogger(name).setLevel(level)
+
+
 async def test_no_secret_or_url_reaches_the_logs(
     accepted: Accepted,
     deliverer: StageRunner,
     receiver: Receiver,
     client: httpx.AsyncClient,
     allow_loopback: None,
+    worker_logging: None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     doc_id = await accepted()

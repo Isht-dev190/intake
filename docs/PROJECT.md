@@ -4,7 +4,7 @@
 > Legend: **[DECIDED]** confirmed by the maintainer. **[PROPOSED]** suggestion awaiting confirmation. **[OPEN]** undecided.
 > **No secrets in this file.** Names and locations only.
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 ## 1. Status snapshot
 Current status, progress and next step: `docs/STATUS.md` (loaded every session).
@@ -168,13 +168,13 @@ Build order (decided 2026-12-21): S0 → S1 → S3 (Eval 0) → S2 → S4 → S5
 | S0 Foundation | 0.1 Research (M) ✅ · 0.2 Going-public decisions (S) ✅ · 0.3 Docs rewrite (M) ✅ · 0.4 ADRs (M) ✅ · 0.5 Repo skeleton and local dev environment (M) ✅ · 0.6 First CI, branch protection, first public push (M) ✅ | 6/6 · 16/16 |
 | S1 Vertical slice | 1.1 Data model and migrations (M) ✅ · 1.2 Upload API and storage (M) ✅ · 1.3 Job queue v1 (L) ✅ · 1.4 Parse (M) ✅ · 1.5 Extract and provider layer (L) · 1.6 Validate and route (M) ✅ · 1.7 Bare result page (S) | 5/7 · 21/29 |
 | S3 Evals | 3.1 Dataset and licence (M) · 3.2 Harness and metrics (L) · 3.3 First real run → registry (M) · 3.4 CI eval gate (M) | 0/4 · 0/17 |
-| S2 Reliability | 2.1 Retries, backoff, dead letter (M) · 2.2 Idempotency (M) · 2.3 Failure containment (L) · 2.4 Crash tests (M) | 0/4 · 0/17 |
-| S4 UX/UI | 4.1 Flows (M) · 4.2 Design tokens (M) · 4.3 Mockups from real data (M) · 4.4 Inbox (L) · 4.5 Review screen (L) · 4.6 Runs, logs and accuracy dashboard (L) | 0/6 · 0/33 (4.5 review API built; no screen yet) |
-| S5 Security and tenancy | 5.1 Threat model, including prompt injection in documents (M) · 5.2 Auth (M) · 5.3 RLS with negative tests (L) · 5.4 API keys (M) | 1/4 · 8/17 (5.3 done 2026-12-24; 5.4 built, awaiting ADR 0019) |
-| S6 Delivery and integrations | 6.1 Outbox, signed webhooks, delivery log (L) · 6.2 Google Drive (L) · 6.3 Email intake (M) · 6.4 n8n example workflow (M) · 6.5 Sheets export (S) | 0/5 · 0/23 (6.1 built, awaiting ADR 0018) |
+| S2 Reliability | 2.1 Retries, backoff, dead letter (M) · 2.2 Idempotency (M) ✅ · 2.3 Failure containment (L) · 2.4 Crash tests (M) | 1/4 · 3/17 (2.2 done 2026-12-25; 2.4 fault drill built and run once, real Ollama and the 2.3 mechanisms still to drill, follow-up 84) |
+| S4 UX/UI | 4.1 Flows (M) · 4.2 Design tokens (M) · 4.3 Mockups from real data (M) · 4.4 Inbox (L) · 4.5 Review screen (L) · 4.6 Runs, logs and accuracy dashboard (L) | 0/6 · 0/33 (4.2 `/design` page, dark mode and 4.4 inbox built, not yet checked in a browser, follow-up 92; 4.5 review API built, no screen yet) |
+| S5 Security and tenancy | 5.1 Threat model, including prompt injection in documents (M) · 5.2 Auth (M) · 5.3 RLS with negative tests (L) ✅ · 5.4 API keys (M) ✅ | 2/4 · 11/17 (5.3 done 2026-12-24; 5.4 done 2026-12-25, ADR 0019 accepted; 5.1 threat model written, adversarial fixtures and the Ollama exposure checks still open, follow-ups 86–89) |
+| S6 Delivery and integrations | 6.1 Outbox, signed webhooks, delivery log (L) ✅ · 6.2 Google Drive (L) · 6.3 Email intake (M) · 6.4 n8n example workflow (M) · 6.5 Sheets export (S) | 1/5 · 8/23 (6.1 done 2026-12-25, ADR 0018 accepted) |
 | S7 Operate | 7.1 Sentry (S) · 7.2 Structured logs and Sentry tracing (S) · 7.3 Failure drills and postmortems (M) · 7.4 Runbooks and reliability log (M) | 0/4 · 0/8 |
 | S8 Showcase | 8.0 Hello-world static site on Vercel, plus a Cloudflare dry run (S, was 0.7) · 8.1 Recorded-mode export (M) · 8.2 Landing page (M) · 8.3 README and architecture diagram (S) · 8.4 Write-up and video (M) · 8.5 Ecosystem contribution (L) | 0/6 · 0/19 |
-| **Total** | 46 subsections | **12/46 · 45/179** |
+| **Total** | 46 subsections | **15/46 · 59/179** |
 
 The roadmap covers the MVP up to the showcase. Work after S8 (a live backend, real users) needs new sections and ADRs.
 
@@ -228,6 +228,7 @@ The roadmap covers the MVP up to the showcase. Work after S8 (a live backend, re
 | parse-soak-20261224-054907 | 2026-12-24 | measurement: parse soak (ADR 0010 acceptance), not an extraction eval | n/a | n/a | n/a | n/a | fee151f (clean tree) | `docling-2.159.2+models.f3c78ababc3d`, `tesseract 5.5.0 (eng)` (in the record) | 25 synthetic receipts drawn by `scripts/parse_soak.py`, seed 20261224 | 25 | 1 | n/a | n/a | n/a | 8.22 s upload to parsed (range 7.78 to 9.42) | n/a | $0 | After the 1.4 re-review fixes; one at a time on the dev machine, parser limited to 2 CPUs; 25 parse attempts, no retries; image IDs and parser version in the record. Record: `docs/runs/parse-soak-20261224-054907.json` |
 | parse-soak-20261224-090005 | 2026-12-24 | measurement: parse soak (ADR 0010 acceptance); **failed** | n/a | n/a | n/a | n/a | a30dd09 | not reached | 1 synthetic receipt drawn by `scripts/parse_soak.py`, seed 20261224 | 1 | 1 | n/a | n/a | n/a | none: 0 of 1 parsed, 0 parse attempts | n/a | $0 | Failed: the parse-driver image predated the Postgres password change and sent no password, so its worker never connected (`fe_sendauth: no password supplied`). Fixed by rebuilding the image; the cut-over runbook now says `--build`. Record: `docs/runs/parse-soak-20261224-090005.json` |
 | parse-soak-20261224-103349 | 2026-12-24 | measurement: parse soak (ADR 0010 acceptance), not an extraction eval | n/a | n/a | n/a | n/a | a30dd09 (tree dirty with docs only: this row's runbook and README edits and the failed run's record) | `docling-2.159.2+models.f3c78ababc3d`, `tesseract 5.5.0 (eng)` (in the record) | 25 synthetic receipts drawn by `scripts/parse_soak.py`, seed 20261224 | 25 | 1 | n/a | n/a | n/a | 6.94 s upload to parsed (range 6.52 to 7.58) | n/a | $0 | After the second-UID change (children as uid 10010, cleanup helper per document) and the Postgres password switch; one at a time on the dev machine, parser limited to 2 CPUs; 25 parse attempts, no retries. Faster than run 054907, not explained by a change: likely a quieter machine (no test runs alongside). Record: `docs/runs/parse-soak-20261224-103349.json` |
+| fault-drill-20261224-203321 | 2026-12-24 | measurement: fault drill (ADR 0015, 2.4), not an extraction eval | `drill-fake:0` (a fake Ollama served by the drill script; no real model call) | n/a | text mode; Gemini off | n/a | c66bf61 (tree dirty: uncommitted `apps/api` edits from parallel tracks) | not recorded (parse-driver image `sha256:4f7078601ed9…`, built before those edits) | 1 synthetic PDF receipt drawn by `scripts/fault_drill.py` | 9 | 1 | n/a | n/a | n/a | baseline 23.6 s upload to delivered (one document, no spread) | n/a | $0 | 5 of 5 faults passed (baseline, worker killed, provider down, webhook 500, held replies); API reads 0 not answered in every phase. Real Ollama and the 2.3 mechanisms not drilled (follow-up 84). Record: `docs/incidents/fault-drill-20261224-203321.json`; summary and postmortem beside it |
 
 Purpose is "published (test)" or "selection only (dev)". Only published rows may be quoted as results.
 

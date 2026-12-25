@@ -11,7 +11,8 @@ import { config } from "@/lib/config";
 import type { DocumentResult } from "@/lib/api";
 import type { LineItem } from "@/lib/receipt";
 
-export type TaskStatus = "open" | "approved" | "rejected";
+// `superseded`: closed by a reprocess of the document (migration 0010), not by a reviewer.
+export type TaskStatus = "open" | "approved" | "rejected" | "superseded";
 
 export type ReviewTask = {
   id: string;

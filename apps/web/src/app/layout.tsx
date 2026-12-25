@@ -1,6 +1,11 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import Link from "next/link";
+
+import { CommandPalette } from "@/components/command-palette";
+import { ThemeSwitch } from "@/components/theme-switch";
+import { THEME_SCRIPT } from "@/lib/theme";
+
 import "./globals.css";
 
 const geistSans = Geist({
@@ -23,7 +28,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      // The theme script sets data-theme before React hydrates (lib/theme.ts).
+      suppressHydrationWarning
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body className="min-h-full flex flex-col text-body">
         <a
           href="#main"
@@ -41,6 +51,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             </Link>
             <Link href="/documents">Documents</Link>
             <Link href="/review">Review</Link>
+            <Link href="/design">Design</Link>
+            <span className="ml-auto flex items-baseline gap-2">
+              <CommandPalette />
+              <ThemeSwitch />
+            </span>
           </nav>
         </header>
         <div id="main" className="flex flex-1 flex-col">

@@ -29,22 +29,24 @@ import re
 import secrets
 import socket
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Annotated, Any, Final, Self
 from urllib.parse import urlsplit
 from uuid import UUID, uuid5
 
 import httpx
-from pydantic import Field, ValidationError
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import MultipleResultsFound
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import __version__
 from intake_api.queue import PermanentError, RetryPolicy
+from intake_api.review import reviewed_receipt
 from intake_api.schema import (
     deliveries,
     extraction_runs,
@@ -58,9 +60,9 @@ from intake_api.stages import Document, StageJob, StageResult
 from intake_api.tenancy import tenant_session
 from intake_schemas.receipt import Receipt
 
+# httpx logs every request's URL at INFO, and a webhook URL can carry a token (ADR 0018):
+# `intake_api.logs.configure` quiets it in every worker process.
 log = logging.getLogger(__name__)
-# httpx logs every request's URL at INFO, and a webhook URL can carry a token (ADR 0018).
-logging.getLogger("httpx").setLevel(logging.WARNING)
 
 EVENT_TYPE: Final = "document.accepted"
 SECRET_PREFIX: Final = "whsec_"  # noqa: S105 (a prefix, not a secret)
@@ -85,7 +87,38 @@ class WebhookSettings(BaseSettings):
 
     # Local development only: plain http to a loopback receiver. Off by default.
     allow_loopback: bool = False
+    # With loopback allowed, the only loopback ports an endpoint may use, comma-separated (empty:
+    # none). Required then, so the API's own port is never a valid endpoint by default.
+    loopback_ports: Annotated[frozenset[int] | None, NoDecode] = None
     timeout_s: float = Field(default=10.0, gt=0, le=ATTEMPT_DEADLINE_S)
+
+    @field_validator("loopback_ports", mode="before")
+    @classmethod
+    def _split_ports(cls, value: object) -> object:
+        if isinstance(value, str):
+            return frozenset(int(p) for p in value.split(",") if p.strip())
+        return value
+
+    @field_validator("loopback_ports")
+    @classmethod
+    def _valid_ports(cls, value: frozenset[int] | None) -> frozenset[int] | None:
+        if value is not None and any(not 0 < p < 65536 for p in value):
+            raise ValueError("ports must be in 1-65535")
+        return value
+
+    @model_validator(mode="after")
+    def _ports_listed(self) -> Self:
+        if self.allow_loopback and self.loopback_ports is None:
+            raise ValueError(
+                "INTAKE_WEBHOOK_LOOPBACK_PORTS is required when INTAKE_WEBHOOK_ALLOW_LOOPBACK is"
+                " on (comma-separated; empty allows no loopback port)"
+            )
+        return self
+
+    @property
+    def allowed_loopback_ports(self) -> frozenset[int]:
+        """The loopback ports endpoints may use: none unless loopback is allowed."""
+        return (self.loopback_ports or frozenset()) if self.allow_loopback else frozenset()
 
 
 # -- signing (Standard Webhooks) --------------------------------------------------------------
@@ -137,11 +170,12 @@ _DNS_LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 _NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*")
 
 
-def check_url(url: str, *, allow_loopback: bool) -> Target:
+def check_url(url: str, *, allow_loopback: bool, loopback_ports: Collection[int] = ()) -> Target:
     """The URL's checks that need no DNS, made on the URL as httpx parses and sends it: https
     (http only to loopback, when allowed), no user-info, a port in 1-65535, a bounded length, no
     whitespace or control characters, and a host that is a DNS name (IDNA-encoded) or an IP
-    literal that `address_allowed` takes."""
+    literal that `address_allowed` takes. A loopback host (`localhost` or a loopback literal) must
+    use one of `loopback_ports`."""
     if len(url) > MAX_URL_LENGTH:
         raise UrlRefused("URL too long")
     if any(ch.isspace() or not ch.isprintable() for ch in url):
@@ -168,12 +202,18 @@ def check_url(url: str, *, allow_loopback: bool) -> Target:
         raise UrlRefused("host is not a DNS name")
     if literal is not None and not address_allowed(literal, allow_loopback=allow_loopback):
         raise UrlRefused("address not allowed")
-    if scheme == "http" and not (allow_loopback and _is_loopback_host(host, literal)):
+    loopback = _is_loopback_host(host, literal) or (
+        literal is not None and not address_allowed(literal, allow_loopback=False)
+    )
+    if scheme == "http" and not (allow_loopback and loopback):
         raise UrlRefused("scheme must be https")
+    port = port or (443 if scheme == "https" else 80)
+    if loopback and port not in loopback_ports:
+        raise UrlRefused("loopback port not allowed")
     normalised = str(parsed.copy_with(scheme=scheme, host=host))
     if len(normalised) > MAX_URL_LENGTH:
         raise UrlRefused("URL too long")
-    return Target(scheme, host, port or (443 if scheme == "https" else 80), normalised)
+    return Target(scheme, host, port, normalised)
 
 
 def _is_dns_name(host: str) -> bool:
@@ -261,6 +301,8 @@ def new_client(settings: WebhookSettings) -> httpx.AsyncClient:
 class WebhookSender:
     client: httpx.AsyncClient
     allow_loopback: bool = False
+    # The loopback ports endpoints may use when loopback is allowed (`WebhookSettings`).
+    loopback_ports: frozenset[int] = frozenset()
     resolver: Resolver = resolve
     deadline_s: float = ATTEMPT_DEADLINE_S
     clock: Callable[[], float] = time.time
@@ -283,7 +325,9 @@ class WebhookSender:
             return SendResult(False, permanent=True, error_class=type(exc).__name__)
 
     async def _send(self, url: str, secret: str, msg_id: str, body: bytes) -> SendResult:
-        target = check_url(url, allow_loopback=self.allow_loopback)
+        target = check_url(
+            url, allow_loopback=self.allow_loopback, loopback_ports=self.loopback_ports
+        )
         addresses = await self.resolver(target.host, target.port)
         parsed = [_ip_literal(a.split("%", 1)[0]) for a in addresses]
         checked = [a for a in parsed if a is not None]
@@ -294,6 +338,11 @@ class WebhookSender:
         ):
             # One refused address refuses the URL: a DNS answer can mix public and private ones.
             raise UrlRefused("address not allowed")
+        if target.port not in self.loopback_ports and any(
+            not address_allowed(a, allow_loopback=False) for a in checked
+        ):
+            # A name that resolves to loopback gets the same port list as a loopback literal.
+            raise UrlRefused("loopback port not allowed")
         timestamp = int(self.clock())
         default_port = 443 if target.scheme == "https" else 80
         host_header = target.host if ":" not in target.host else f"[{target.host}]"
@@ -594,19 +643,27 @@ async def _event_body(session: AsyncSession, doc: Document) -> str:
     review: dict[str, Any] | None = None
     if accepted.decision != "accepted":
         # The rules sent it to review and a reviewer approved it: send the receipt as reviewed.
-        task = (
+        # The approval must be of this verdict (validate writes the task in the verdict's run,
+        # so it is live with it); the corrected receipt comes from the review module's reader.
+        task_id: UUID | None = (
             await session.execute(
-                select(review_tasks.c.id, review_tasks.c.corrected_output).where(
+                select(review_tasks.c.id).where(
                     review_tasks.c.validation_result_id == accepted.validation_result_id,
                     review_tasks.c.status == "approved",
                 )
             )
-        ).one_or_none()
-        if task is None:
+        ).scalar_one_or_none()
+        if task_id is None:
             raise PermanentError("accepted document has neither an accepted verdict nor a review")
-        if task.corrected_output is not None:
-            receipt = task.corrected_output
-        review = {"task_id": str(task.id), "corrected": task.corrected_output is not None}
+        try:
+            # By document and generation: with this verdict's task approved, a second approved
+            # task there raises, so another task's corrections are never sent.
+            corrected = await reviewed_receipt(session, doc.id, doc.generation)
+        except MultipleResultsFound as exc:
+            raise PermanentError("more than one approved review for the generation") from exc
+        if corrected is not None:
+            receipt = corrected
+        review = {"task_id": str(task_id), "corrected": corrected is not None}
     event = {
         "type": EVENT_TYPE,
         "timestamp": datetime.now(UTC).isoformat(),

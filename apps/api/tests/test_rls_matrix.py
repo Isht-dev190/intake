@@ -9,9 +9,10 @@ and every privilege the role does not hold is refused with "permission denied". 
 a later migration is covered without editing this file. A table added without forced RLS fails
 `test_every_table_has_forced_rls_or_is_a_named_exception`.
 
-Also here: the SECURITY DEFINER functions with cross-tenant input, and two known gaps written as
-passing tests that show what they expose (ADR 0017's chosen tenant, follow-ups 42 and 65). The
-rows this module synthesises are deleted when it ends.
+Also here: the SECURITY DEFINER functions with cross-tenant input, known gaps written as passing
+tests that show what they expose (ADR 0017's chosen tenant, follow-up 65), and the composite
+tenant foreign keys (follow-up 42, closed by migration 0011). The rows this module synthesises
+are deleted when it ends.
 """
 
 import importlib
@@ -29,9 +30,9 @@ from psycopg import errors, sql
 from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 
-from intake_api.dbadmin import libpq_dsn
+from intake_api.dbadmin import bootstrap, libpq_dsn, migrate, with_database
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID
-from tests.conftest import Db
+from tests.conftest import TEST_DATABASE, Db, SecretUrl
 
 SERVICE_ROLES = ("api", "parse_driver", "extract", "validate", "deliver", "importer", "maintenance")
 DML = ("SELECT", "INSERT", "UPDATE", "DELETE")
@@ -47,7 +48,8 @@ NON_TENANT_TABLES = {
     "procrastinate_workers": "worker heartbeats (same exception)",
     "procrastinate_periodic_defers": "maintenance's periodic task bookkeeping",
 }
-# Follow-up 42: single-column foreign keys between tenant tables, which ignore RLS.
+# Follow-up 42, closed by migration 0011: these keys named only the parent's `id`, which
+# Postgres checks with RLS off, so a row could link to another tenant's row. Now composite.
 FOLLOW_UP_42 = {
     ("extraction_runs", "stage_run_id"),
     ("extraction_runs", "parse_artefact_id"),
@@ -939,41 +941,137 @@ def test_api_never_reaches_public_samples(world: World) -> None:
             assert outcome == "", (role, outcome)
 
 
-def test_known_gap_single_column_foreign_keys_link_across_tenants(world: World) -> None:
-    """KNOWN GAP (follow-up 42): a foreign key without `tenant_id` is checked by Postgres with
-    RLS off, so a buggy writer acting for one tenant can point a row at another tenant's stage
-    run, artefact, extraction run or validation result, and the insert succeeds. The other
-    tenant's row is not readable through the link (RLS on the parent still applies), but the
-    link exists, it blocks deleting that row, and whether such an insert fails tells the writer
-    whether a guessed ID exists in another tenant. Every such key is found from the catalog;
-    the fix is composite keys (a migration). When it lands, this test fails: delete it and the
-    follow-up row."""
-    gaps = []
-    for name, table in world.catalog.rls_tables.items():
-        for local, referenced, ref_columns in table.foreign_keys:
-            if "tenant_id" in local or referenced not in world.catalog.rls_tables:
-                continue
-            gaps.append((name, local, referenced, ref_columns))
-    demonstrated = set()
-    inconclusive = []
-    for name, local, referenced, ref_columns in gaps:
+# -- tenant foreign keys (follow-up 42, closed by migration 0011) ---------------------------
+
+
+def _keys_between_tenant_tables(world: World) -> list[tuple[str, list[str], str, list[str]]]:
+    return [
+        (name, local, referenced, ref_columns)
+        for name, table in world.catalog.rls_tables.items()
+        for local, referenced, ref_columns in table.foreign_keys
+        if referenced in world.catalog.rls_tables
+    ]
+
+
+def test_every_foreign_key_between_tenant_tables_includes_the_tenant(world: World) -> None:
+    """A foreign key checks its parent with RLS off, so between tenant tables it must pair
+    `tenant_id` with the parent's `tenant_id`: else a row can link to another tenant's row.
+    Found from the catalog, so a key added later is covered."""
+    single = [
+        (name, local, referenced)
+        for name, local, referenced, ref_columns in _keys_between_tenant_tables(world)
+        if dict(zip(local, ref_columns, strict=True)).get("tenant_id") != "tenant_id"
+    ]
+    assert single == []
+    composite = {
+        (name, column)
+        for name, local, _, _ in _keys_between_tenant_tables(world)
+        for column in local
+        if column != "tenant_id"
+    }
+    assert composite >= FOLLOW_UP_42
+
+
+def test_the_database_refuses_a_link_to_another_tenants_row(world: World) -> None:
+    """For every foreign key between tenant tables that a service can write: as the writing
+    role, a row naming its own tenant's parent is accepted (the control), and the same row
+    naming another tenant's parent is refused with a foreign-key violation on that key."""
+    refused = set()
+    skipped = []
+    for name, local, referenced, ref_columns in _keys_between_tenant_tables(world):
         writer = next((r for r, t in _matrix(world, "INSERT") if t == name), None)
+        linked = [(c, r) for c, r in zip(local, ref_columns, strict=True) if c != "tenant_id"]
         if writer is None:
-            continue  # no service can write it: only a migration could misuse the key
-        # Two fresh tenants: one with the row's parents but not the row, the other with the
-        # target but none of its children, so no unique key is in the way.
+            skipped.append(f"{name}.{[c for c, _ in linked]}: no writer")
+            continue
+        # Two fresh tenants: one with the row's parents but not the row, the other with a
+        # parent of its own, so no unique key is in the way.
         tenant, other = world.new_tenant(), world.new_tenant()
         values = world.rows.detached_spec(name, tenant)
-        parent = world.rows.row(referenced, other)
-        values.update({c: parent[r] for c, r in zip(local, ref_columns, strict=True)})
+        own = world.rows.row(referenced, tenant)
+        theirs = world.rows.row(referenced, other)
         conn = world.conns[writer]
+        values.update({c: own[r] for c, r in linked})
         with as_tenant(conn, tenant):
-            try:
-                conn.execute(_insert(name, values), list(values.values()))
-                demonstrated.add((name, local[0]) if len(local) == 1 else (name, tuple(local)))
-            except psycopg.Error as e:
-                inconclusive.append(f"{writer} {name}.{local}: {type(e).__name__}")
-    print(f"\nsingle-column foreign keys linked across tenants: {sorted(demonstrated)}")
-    if inconclusive:
-        print(f"not demonstrated: {inconclusive}")
-    assert demonstrated == FOLLOW_UP_42, (demonstrated, inconclusive)
+            conn.execute(_insert(name, values), list(values.values()))  # the control
+        values.update({c: theirs[r] for c, r in linked})
+        with as_tenant(conn, tenant), pytest.raises(errors.ForeignKeyViolation) as caught:
+            conn.execute(_insert(name, values), list(values.values()))
+        # The key that refused it: the detail hides the values from a role that can't read them.
+        key = world.admin.execute(
+            "SELECT ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(n, i)"
+            " JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.n ORDER BY k.i)"
+            " AS columns FROM pg_constraint c WHERE c.conrelid = %s::regclass AND c.conname = %s",
+            (name, caught.value.diag.constraint_name),
+        ).fetchone()
+        assert key is not None and key["columns"] == local, (name, local, key)
+        refused.update((name, c) for c, _ in linked)
+    print(f"\nlinks to another tenant's row refused: {sorted(refused)}")
+    if skipped:
+        print(f"not tried: {skipped}")
+    assert refused >= FOLLOW_UP_42, (refused, skipped)
+
+
+def test_migration_0011_stops_on_an_existing_cross_tenant_link(db: Db) -> None:
+    """On a scratch database at 0010, a row already linking to another tenant's stage run makes
+    the upgrade to 0011 fail with a message naming the key, and leaves the database at 0010
+    with its single-column key; without that row the upgrade succeeds."""
+    scratch = f"{TEST_DATABASE}_fk42"
+    admin = SecretUrl(with_database(db.admin, database=scratch))
+    migrator = SecretUrl(with_database(db.url("migrator"), database=scratch))
+    bootstrap(db.admin, scratch, recreate=True)
+    try:
+        migrate(migrator, "0010")
+        with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:  # a superuser: no RLS
+            a, b = uuid4(), uuid4()
+            for tenant in (a, b):
+                conn.execute(
+                    "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, 'fk42')",
+                    (tenant, f"fk42-{tenant.hex[:12]}"),
+                )
+                conn.execute(
+                    "INSERT INTO documents (tenant_id, source, filename, content_type,"
+                    " size_bytes, sha256, object_key) VALUES (%s, 'upload', 'r.pdf',"
+                    " 'application/pdf', 1, %s, %s)",
+                    (tenant, "0" * 64, f"k/{tenant}"),
+                )
+                conn.execute(
+                    "INSERT INTO stage_runs (tenant_id, document_id, generation, stage, attempt)"
+                    " SELECT tenant_id, id, 1, 'extract', 1 FROM documents WHERE tenant_id = %s",
+                    (tenant,),
+                )
+            row = conn.execute(
+                "INSERT INTO extraction_runs (tenant_id, document_id, generation, stage_run_id,"
+                " provider, model_requested, input_mode, thinking, prompt_hash, schema_version,"
+                " pipeline_version, outcome)"
+                " SELECT d.tenant_id, d.id, 1, s.id, 'scripted', 'm', 'text', false, %s, 's',"
+                " 'p', 'error' FROM documents d, stage_runs s"
+                " WHERE d.tenant_id = %s AND s.tenant_id = %s RETURNING id",
+                ("0" * 64, a, b),
+            ).fetchone()
+            assert row is not None
+            with pytest.raises(
+                RuntimeError, match=r"extraction_runs\.stage_run_id -> stage_runs: 1"
+            ):
+                migrate(migrator, "0011")
+            version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
+            assert version == ("0010",)
+            names = conn.execute(
+                "SELECT conname FROM pg_constraint WHERE conrelid = 'extraction_runs'::regclass"
+                " AND contype = 'f' ORDER BY conname"
+            ).fetchall()
+            assert ("extraction_runs_stage_run_id_fkey",) in names
+            forced = conn.execute(
+                "SELECT bool_and(relforcerowsecurity) FROM pg_class WHERE relname = ANY(%s)",
+                (["extraction_runs", "validation_results", "review_tasks", "stage_runs"],),
+            ).fetchone()
+            assert forced == (True,)
+            conn.execute("DELETE FROM extraction_runs WHERE id = %s", (row[0],))
+            migrate(migrator, "0011")
+            version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
+            assert version == ("0011",)
+    finally:
+        with psycopg.connect(libpq_dsn(db.admin), autocommit=True) as conn:
+            conn.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(scratch))
+            )

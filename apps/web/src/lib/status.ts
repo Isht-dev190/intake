@@ -4,6 +4,7 @@
  */
 
 import type { FieldState, Position, RuleStatus, Stage, StageStatus } from "@/lib/api";
+import type { TaskStatus } from "@/lib/review";
 
 export type Tone = "ok" | "warn" | "danger" | "muted";
 export type Mark = { symbol: string; label: string; tone: Tone };
@@ -17,6 +18,21 @@ export const POSITION_LABEL: Record<Position, string> = {
   accepted: "Accepted",
   rejected: "Rejected",
   delivered: "Delivered",
+};
+
+/**
+ * A position as symbol + word for the inbox. The symbols fill as a document moves through the
+ * pipeline; the end states have their own. The word carries the meaning.
+ */
+export const POSITION_MARK: Record<Position, Mark> = {
+  received: { symbol: "○", label: POSITION_LABEL.received, tone: "muted" },
+  parsed: { symbol: "◔", label: POSITION_LABEL.parsed, tone: "muted" },
+  extracted: { symbol: "◑", label: POSITION_LABEL.extracted, tone: "muted" },
+  validated: { symbol: "◕", label: POSITION_LABEL.validated, tone: "muted" },
+  needs_review: { symbol: "!", label: POSITION_LABEL.needs_review, tone: "warn" },
+  accepted: { symbol: "✓", label: POSITION_LABEL.accepted, tone: "ok" },
+  rejected: { symbol: "✗", label: POSITION_LABEL.rejected, tone: "danger" },
+  delivered: { symbol: "↗", label: POSITION_LABEL.delivered, tone: "ok" },
 };
 
 export const STAGE_STATUS_MARK: Record<StageStatus, Mark> = {
@@ -48,11 +64,27 @@ export const DECISION_MARK: Record<"accepted" | "needs_review", Mark> = {
 /** A field a reviewer changed: the value shown is the reviewer's, not the model's (D36). */
 export const EDITED_MARK: Mark = { symbol: "✎", label: "Edited in review", tone: "muted" };
 
-export const TASK_STATUS_MARK: Record<"open" | "approved" | "rejected", Mark> = {
+export const TASK_STATUS_MARK: Record<TaskStatus, Mark> = {
   open: { symbol: "!", label: "Open", tone: "warn" },
   approved: { symbol: "✓", label: "Approved", tone: "ok" },
   rejected: { symbol: "✗", label: "Rejected", tone: "danger" },
+  // Closed by a reprocess, not decided by a person.
+  superseded: { symbol: "⤳", label: "Superseded", tone: "muted" },
 };
+
+/**
+ * A task status as a mark. The API JSON is cast, not checked, so a status this build doesn't
+ * know (a newer API) shows as its own word instead of breaking the page.
+ */
+export function taskStatusMark(status: string): Mark {
+  return (
+    (TASK_STATUS_MARK as Record<string, Mark | undefined>)[status] ?? {
+      symbol: "?",
+      label: status,
+      tone: "muted",
+    }
+  );
+}
 
 const STAGE_NAME: Record<Stage, string> = {
   parse: "parse",

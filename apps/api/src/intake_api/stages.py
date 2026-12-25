@@ -466,17 +466,38 @@ class StageRunner:
     async def _hold_run(self, session: AsyncSession, run_id: UUID) -> bool:
         """The fence: this run may write only while its stage run is still `running`. A newer
         run of the same job closes it first (`_start`), and the row lock taken here makes the
-        two take turns."""
-        held = (
+        two take turns.
+
+        A closed run was closed either by someone else (a newer run of the job in `_start`, or
+        the sweeper: both write `WorkerLost`) or by this run itself, when its finishing commit
+        went through but the reply was lost and the error came back here (follow-up 80). The
+        log says which."""
+        row = (
             await session.execute(
-                select(stage_runs.c.id)
-                .where(stage_runs.c.id == run_id, stage_runs.c.outcome == "running")
+                select(stage_runs.c.outcome, stage_runs.c.error_class)
+                .where(stage_runs.c.id == run_id)
                 .with_for_update()
             )
         ).one_or_none()
-        if held is None:
-            log.warning("stage run already closed (a newer run took over); writing nothing")
-        return held is not None
+        if row is not None and row.outcome == "running":
+            return True
+        ctx = {"stage": self.stage, "stage_run_id": str(run_id)}
+        if row is None:
+            log.warning("stage run not found; writing nothing", extra=ctx)
+        elif row.error_class == "WorkerLost":
+            log.warning(
+                "stage run already closed by another run (a newer run or the sweeper took over);"
+                " writing nothing",
+                extra=ctx,
+            )
+        else:
+            log.warning(
+                "stage run already closed by its own earlier commit (outcome %s; the reply was"
+                " lost); writing nothing",
+                row.outcome,
+                extra=ctx,
+            )
+        return False
 
     async def _close_run(
         self, session: AsyncSession, run_id: UUID, outcome: str, error_class: str | None = None

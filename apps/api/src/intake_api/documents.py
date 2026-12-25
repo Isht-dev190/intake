@@ -1,5 +1,19 @@
 """Document intake and reads (1.2). Every query runs in a tenant session, so RLS (ADR 0017)
-decides what exists: another tenant's document is a 404, never a 403."""
+decides what exists: another tenant's document is a 404, never a 403.
+
+An upload may carry an `Idempotency-Key` header (follow-up 83; the IETF httpapi
+idempotency-key draft): the key is stored on the document, unique per tenant. A retry with the
+same key and the same bytes gets the original document back (200, `Idempotent-Replayed: true`)
+and creates no second document or parse job; the same key with other bytes is refused (422, as
+the draft recommends for a reused key with a different payload). Concurrent requests with one
+key are settled by the unique index (`INSERT ... ON CONFLICT DO NOTHING`), not by a
+check-then-insert. Without the header nothing changes.
+
+Keys are scoped to the tenant, not to the API key or client (unlike the draft's per-client
+scope): two integrations of one tenant that both send `upload-1` share it, and the second gets
+the first's document (same bytes) or a 422 (other bytes). Clients should send a UUID per upload.
+Chosen for now so that a client that rotates its API key mid-retry still replays; recorded with
+key expiry in follow-up 90."""
 
 import base64
 import binascii
@@ -8,9 +22,10 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, computed_field
-from sqlalchemy import Select, func, insert, select, true, tuple_, update
+from sqlalchemy import Select, func, select, true, tuple_, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
@@ -25,7 +40,7 @@ from intake_api.blobstore import (
     sha256_hex,
 )
 from intake_api.queue import enqueue, next_utc_midnight
-from intake_api.schema import documents, stage_runs
+from intake_api.schema import documents, review_tasks, stage_runs
 from intake_api.settings import Settings
 from intake_api.stages import ACTIVE_STAGES, RANK, STAGE_AT
 from intake_api.tenancy import tenant_session
@@ -195,19 +210,69 @@ _UPLOAD_BODY: dict[str, Any] = {
 }
 
 
+IDEMPOTENCY_KEY = "Idempotency-Key"
+REPLAYED = "Idempotent-Replayed"
+
+IdempotencyKey = Annotated[
+    str | None,
+    Header(
+        alias=IDEMPOTENCY_KEY,
+        min_length=1,
+        max_length=255,
+        pattern=r"^[\x20-\x7e]+$",
+        description="Optional; 1-255 printable ASCII. A retry with the same key and the same"
+        " file returns the original document (200) instead of creating another. Keys are unique"
+        " per tenant, shared by all its API keys and clients: send a UUID per upload.",
+    ),
+]
+
+
+def _replay(document: DocumentOut, sha256: str, response: Response) -> DocumentOut:
+    """The document an earlier upload with this key created, if it holds these bytes."""
+    if document.sha256 != sha256:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"{IDEMPOTENCY_KEY} was already used for a different file",
+        )
+    response.status_code = status.HTTP_200_OK
+    response.headers[REPLAYED] = "true"
+    response.headers["Location"] = f"/documents/{document.id}"
+    log.info("document upload replayed", extra={"document_id": str(document.id)})
+    return document
+
+
+async def _keyed(session: AsyncSession, key: str) -> DocumentOut | None:
+    row = (
+        await session.execute(_read_documents().where(documents.c.idempotency_key == key))
+    ).one_or_none()
+    return None if row is None else DocumentOut.model_validate(row._asdict())
+
+
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
     openapi_extra=_UPLOAD_BODY,
     responses={
+        200: {
+            "description": f"Replay: an earlier upload with this {IDEMPOTENCY_KEY} and the same"
+            f" file created this document; `{REPLAYED}: true`",
+            "model": DocumentOut,
+        },
         411: {"description": "Content-Length header required"},
         413: {"description": "File larger than the upload cap"},
         415: {"description": "Not a PDF, PNG, JPEG, TIFF or WebP file"},
+        422: {"description": f"Invalid {IDEMPOTENCY_KEY}, or the key was used for another file"},
         503: {"description": "Object store or database unavailable; nothing was created"},
     },
 )
-async def upload(request: Request, response: Response, tenant_id: Tenant) -> DocumentOut:
+async def upload(
+    request: Request, response: Response, tenant_id: Tenant, idempotency_key: IdempotencyKey = None
+) -> DocumentOut:
     """Store one uploaded file and create its document at position `received`."""
+    if len(request.headers.getlist(IDEMPOTENCY_KEY)) > 1:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, f"send one {IDEMPOTENCY_KEY} header"
+        )
     settings: Settings = request.app.state.settings
     data, filename = await _read_single_file(request, settings.upload_max_bytes)
 
@@ -219,6 +284,17 @@ async def upload(request: Request, response: Response, tenant_id: Tenant) -> Doc
         )
     sha256 = sha256_hex(data)
     key = blob_key(tenant_id, sha256)
+
+    if idempotency_key is not None:
+        # A retry of a finished upload: answered without storing the file again. Two requests
+        # racing past this read are settled by the unique index below.
+        try:
+            async with tenant_session(request.app.state.sessions, tenant_id) as session:
+                earlier = await _keyed(session, idempotency_key)
+        except DBAPIError as exc:
+            raise _db_error(exc, "upload") from exc
+        if earlier is not None:
+            return _replay(earlier, sha256, response)
 
     # The file is stored before the row exists, so a document never points at a missing file.
     # If the insert then fails, the object is an orphan that a later upload of the same file
@@ -235,30 +311,42 @@ async def upload(request: Request, response: Response, tenant_id: Tenant) -> Doc
             status.HTTP_500_INTERNAL_SERVER_ERROR, "server configuration error"
         ) from exc
 
+    statement = insert(documents).values(
+        tenant_id=tenant_id,
+        source="upload",
+        filename=clean_filename(filename),
+        content_type=content_type,
+        size_bytes=len(data),
+        sha256=sha256,
+        object_key=key,
+        idempotency_key=idempotency_key,
+    )
+    if idempotency_key is not None:
+        # A concurrent insert with the same key waits on the unique index; once that one
+        # commits this inserts nothing, and the next statement (READ COMMITTED: a new
+        # snapshot) reads the winner's document.
+        statement = statement.on_conflict_do_nothing(
+            index_elements=[documents.c.tenant_id, documents.c.idempotency_key],
+            index_where=documents.c.idempotency_key.is_not(None),
+        )
+    earlier = None
     try:
         async with (
             tenant_session(request.app.state.sessions, tenant_id) as session,
             session.begin(),
         ):
-            row = (
-                await session.execute(
-                    insert(documents)
-                    .values(
-                        tenant_id=tenant_id,
-                        source="upload",
-                        filename=clean_filename(filename),
-                        content_type=content_type,
-                        size_bytes=len(data),
-                        sha256=sha256,
-                        object_key=key,
-                    )
-                    .returning(*_COLUMNS)
-                )
-            ).one()
-            # Same transaction: the document and its parse job exist together or not at all.
-            await enqueue(session, "parse", row.id, row.generation)
+            row = (await session.execute(statement.returning(*_COLUMNS))).one_or_none()
+            if row is not None:
+                # Same transaction: the document and its parse job exist together or not at all.
+                await enqueue(session, "parse", row.id, row.generation)
+            elif idempotency_key is not None:
+                earlier = await _keyed(session, idempotency_key)
     except DBAPIError as exc:
         raise _db_error(exc, "upload") from exc
+    if earlier is not None:
+        return _replay(earlier, sha256, response)
+    if row is None:  # an insert without ON CONFLICT returns its row or raises
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "upload created nothing")
 
     document = DocumentOut.model_validate(row._asdict())
     response.headers["Location"] = f"/documents/{document.id}"
@@ -341,6 +429,9 @@ class RetryRequest(BaseModel):
     generation: int
 
 
+SUPERSEDED_REASON = "superseded by reprocess"
+
+
 class ReprocessRequest(BaseModel):
     # received: parse again; parsed: extract again from the current parse output.
     from_position: Literal["received", "parsed"]
@@ -401,7 +492,8 @@ async def reprocess(
     request: Request, tenant_id: Tenant, document_id: UUID, body: ReprocessRequest
 ) -> DocumentOut:
     """Send a document back to `received` or `parsed` as a new generation (ADR 0012): jobs of
-    the old generation become superseded and store nothing."""
+    the old generation become superseded and store nothing, and an open review task of an older
+    generation is closed as `superseded` in the same transaction (follow-up 67)."""
     guard = [documents.c.id == document_id, documents.c.generation == body.generation]
     if body.from_position == "parsed":
         # Only a document that was parsed has a parse output to extract from.
@@ -411,6 +503,9 @@ async def reprocess(
             tenant_session(request.app.state.sessions, tenant_id) as session,
             session.begin(),
         ):
+            # The document row first, then its task rows: validate, edit, approve and reject
+            # lock in that order too, so a decision racing this reprocess waits on the document
+            # instead of deadlocking (test_reprocess_review.py, the lock-order tests).
             row = (
                 await session.execute(
                     update(documents)
@@ -430,6 +525,22 @@ async def reprocess(
                 raise await _conflict_or_missing(
                     session, document_id, "stale generation, or nothing to reprocess from"
                 )
+            # After the document lock, so it also sees a task a validate run committed while
+            # this transaction waited on the document row.
+            await session.execute(
+                update(review_tasks)
+                .where(
+                    review_tasks.c.document_id == document_id,
+                    review_tasks.c.generation < row.generation,
+                    review_tasks.c.status == "open",
+                )
+                .values(
+                    status="superseded",
+                    decided_at=func.now(),
+                    reason=SUPERSEDED_REASON,
+                    updated_at=func.now(),
+                )
+            )
             await enqueue(session, STAGE_AT[body.from_position], document_id, row.generation)
     except DBAPIError as exc:
         raise _db_error(exc, "reprocess") from exc
