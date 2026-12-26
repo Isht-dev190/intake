@@ -31,7 +31,7 @@ from intake_evals.__main__ import main
 from intake_evals.cord import DEV_SAMPLE_SEED, REVISION, split_dir, write_split
 from intake_evals.harness import RunConfig, StopRun, fill_config, load_record, run_eval
 from intake_evals.types import Sample
-from intake_schemas.receipt import LineItem, Receipt
+from intake_schemas.receipt import SCHEMA_VERSION, LineItem, Receipt
 
 CONFIG_FILE = Path(__file__).resolve().parents[1] / "configs" / "eval0-dev-gemini-image.json"
 MODEL = "gemini-3.6-flash"
@@ -361,7 +361,7 @@ def _day(day: int) -> Callable[[], datetime]:
 
 
 def test_a_stopped_run_resumes_from_the_cache(tmp_path: Path) -> None:
-    """Day 1: five calls answer, the sixth hits the daily quota, the run stops with no record.
+    """Day 1: five calls answer, the sixth hits the daily quota, the run stops with no run record.
     Day 2: a new run with the same configuration calls only the four missing (sample, repeat)
     pairs; the cached five keep what they were (latency, served model), and the record's notes
     say how many came from the cache, per repeat, and the dates of their calls."""
@@ -386,11 +386,22 @@ def test_a_stopped_run_resumes_from_the_cache(tmp_path: Path) -> None:
         run_eval(config, samples, extractor, git=git)
     assert len(first.requests) == 6
     assert clock.sleeps == [pytest.approx(6.5)] * 5  # pacing only: the quota 429 waits for nothing
-    assert "the 5 predictions made so far are in the call cache" in raised.value.resume
+    assert "the 5 predictions made so far" in raised.value.resume
     assert len(list(calls_dir.glob("*.json"))) == 5
     assert (calls_dir / ".gitignore").read_text(encoding="utf-8") == "*\n"
     entry = next(calls_dir.glob("*.json")).read_text(encoding="utf-8")
-    assert set(json.loads(entry)) == {"format", "key", "called_on", "prediction"}
+    data = json.loads(entry)
+    assert set(data) == {"format", "key", "outputs"}
+    assert data["format"] == "call-cache-v2"
+    assert data["key"]["schema_version"] == SCHEMA_VERSION
+    (output,) = data["outputs"]
+    # The raw model output and finish reason, not a validated receipt (follow-up 176).
+    assert (output["kind"], output["text"], output["finish_reason"]) == (
+        "first",
+        json.dumps(RECEIPT),
+        "STOP",
+    )
+    assert "receipt" not in output and output["called_on"] == "2026-12-26"
     assert "inlineData" not in entry and "image-mode" not in entry  # no image, no prompt
 
     clock2 = FakeClock()
@@ -400,7 +411,8 @@ def test_a_stopped_run_resumes_from_the_cache(tmp_path: Path) -> None:
     record = run_eval(config2, samples, extractor2, git=git)
     assert len(second.requests) == 4  # 9 pairs, 5 from the cache
     notes = record["configuration"]["notes"]
-    assert "5 predictions of this configuration were cached" in notes
+    assert "5 predictions of this configuration had model outputs cached" in notes
+    assert "validated again in this run, under schema" in notes
     assert "(repeat 1: 3, repeat 2: 2)" in notes
     assert "from calls made on UTC dates 2026-12-26;" in notes
     assert "(from 2026-12-27 UTC)" in notes
@@ -483,6 +495,69 @@ def test_a_corrupt_cache_entry_stops_the_run(tmp_path: Path) -> None:
     with pytest.raises(adapters.CallCacheError) as raised:
         _extractor(gemini, clock, cache=cache)(_sample(tmp_path))
     assert isinstance(raised.value, StopRun)
+    assert len(gemini.requests) == 1
+
+
+def test_a_cache_that_cannot_store_a_finished_call_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of 2026-12-26 (Medium): a failed store is not a model failure. Scoring it as a
+    failed prediction would lower the accuracy and drop the call's cost; the run stops."""
+    clock = FakeClock()
+    gemini = Gemini(lambda _r: _reply(json.dumps(RECEIPT)), clock)
+    cache = adapters.CallCache(tmp_path / "calls", now=_day(26))
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise PermissionError("the file is held by another process")
+
+    monkeypatch.setattr(cache, "put", refuse)
+    with pytest.raises(adapters.CallCacheError, match="could not store") as raised:
+        _extractor(gemini, clock, cache=cache)(_sample(tmp_path))
+    assert isinstance(raised.value, StopRun)
+    assert len(gemini.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("latency_s", float("nan")),
+        ("latency_s", -1.0),
+        ("latency_s", True),
+        ("cost_usd", "-0.01"),
+        ("cost_usd", "NaN"),
+        ("input_tokens", -5),
+    ],
+)
+def test_a_cache_entry_with_impossible_numbers_stops_the_run(
+    tmp_path: Path, field: str, value: Any
+) -> None:
+    calls_dir, sample = tmp_path / "calls", _sample(tmp_path)
+    clock = FakeClock()
+    gemini = Gemini(lambda _r: _reply(json.dumps(RECEIPT)), clock)
+    _extractor(gemini, clock, cache=adapters.CallCache(calls_dir, now=_day(26)))(sample)
+    (path,) = calls_dir.glob("*.json")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["outputs"][0][field] = value
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(adapters.CallCacheError):
+        _extractor(gemini, clock, cache=adapters.CallCache(calls_dir, now=_day(27)))(sample)
+    assert len(gemini.requests) == 1
+
+
+def test_the_data_guard_refuses_a_cached_sample_that_is_not_public(tmp_path: Path) -> None:
+    """ADR 0004 before the cache: a cached entry for a sample whose bytes are off the public
+    list is never read back or returned."""
+    import hashlib
+
+    calls_dir, sample = tmp_path / "calls", _sample(tmp_path)
+    clock = FakeClock()
+    gemini = Gemini(lambda _r: _reply(json.dumps(RECEIPT)), clock)
+    listed = {sample.id: hashlib.sha256(PNG).hexdigest()}
+    cache = adapters.CallCache(calls_dir, now=_day(26))
+    assert _extractor(gemini, clock, cache=cache, public_sha256=listed)(sample).error is None
+    unlisted = {sample.id: "0" * 64}
+    with pytest.raises(DataGuardRefusal):
+        _extractor(gemini, clock, cache=cache, public_sha256=unlisted)(sample)
     assert len(gemini.requests) == 1
 
 
@@ -701,9 +776,211 @@ def test_cli_prints_one_line_and_exits_3_on_a_quota_stop(
     assert main([*args, "--extractor", f"{module.__name__}:gemini", "--out-dir", str(out)]) == 3
     captured = capsys.readouterr()
     (line,) = captured.err.splitlines()
-    assert line.startswith("run stopped, no record written: cord-v2-dev-")
+    assert line.startswith("run stopped, no run record: cord-v2-dev-")
     assert f"repeat 1: HTTP 429, quota {DAILY}, retry delay 74808 s" in line
     assert "to resume, re-run the same command after the quota resets: the 2 predictions" in line
     assert "Traceback" not in captured.err and QUOTA_TEXT not in captured.err
-    assert not out.exists() or list(out.glob("eval-*.json")) == []
+    assert list(out.glob("eval-*.json")) == []  # no run record
+    (failure,) = out.glob("stopped-eval-*.json")  # follow-up 175: a failure record instead
+    assert f"failure record {failure} (not a result)" in line
+    record = json.loads(failure.read_text(encoding="utf-8"))
+    assert (record["record_format"], record["status"], record["purpose"]) == (
+        "eval-run-stopped-v1",
+        "stopped",
+        "failed: QuotaExhausted",
+    )
+    assert record["stop"]["quota_ids"] == [DAILY]
+    assert record["stop"]["retry_delay_s"] == 74808.0
+    assert (record["calls_attempted"], record["cache_hits"]) == (3, 0)
+    assert record["progress"]["outcome_counts"] == {"extracted": 2}
+    assert record["models_served"] == [SERVED]
+    assert QUOTA_TEXT not in failure.read_text(encoding="utf-8")
     assert len(gemini.requests) == 3
+
+
+# --- follow-up 176: the cache holds raw outputs, validated on every read ---------------------
+
+
+def _cached_run(
+    calls_dir: Path, script: Script, sample: Sample, day: int = 26, **kwargs: Any
+) -> tuple[Any, Gemini]:
+    clock = FakeClock()
+    gemini = Gemini(script, clock)
+    cache = adapters.CallCache(calls_dir, now=_day(day))
+    return _extractor(gemini, clock, cache=cache, **kwargs)(sample), gemini
+
+
+def _rejects_everything(_completion: Any) -> tuple[None, str]:
+    return None, "total: stricter_rule"
+
+
+def test_a_cached_raw_output_is_validated_again_by_the_current_validator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same cached output, read after a validator change, gives the new validator's result:
+    a different receipt with no call, or (rejected) the repair call made live, as on a live run."""
+    calls_dir, sample = tmp_path / "calls", _sample(tmp_path)
+    first, gemini = _cached_run(calls_dir, [_reply(json.dumps(RECEIPT))], sample)
+    assert first.receipt == Receipt.model_validate(RECEIPT) and len(gemini.requests) == 1
+
+    other = Receipt(total="9.000")
+    monkeypatch.setattr(adapters, "validate_completion", lambda _c: (other, ""))
+    again, gemini = _cached_run(calls_dir, [], sample)
+    assert (again.receipt, again.repair_calls, gemini.requests) == (other, 0, [])
+    assert again.latency_s == pytest.approx(0.5)  # the original call's
+
+    monkeypatch.setattr(adapters, "validate_completion", _rejects_everything)
+    rejected, gemini = _cached_run(calls_dir, [_reply(json.dumps(RECEIPT))], sample, day=27)
+    assert (rejected.receipt, rejected.error, rejected.repair_calls) == (
+        None,
+        "SchemaValidation",
+        1,
+    )
+    assert len(gemini.requests) == 1  # the first call came from the cache; the repair is live
+    assert "untrusted_previous_output" in gemini.body(0)["contents"][0]["parts"][1]["text"]
+
+    monkeypatch.undo()
+    back, gemini = _cached_run(calls_dir, [], sample, day=28)
+    assert (back.receipt, back.repair_calls, gemini.requests) == (
+        Receipt.model_validate(RECEIPT),
+        0,
+        [],
+    )  # the stored repair is ignored: the first output is valid again
+
+
+def test_a_schema_version_change_misses_the_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls_dir, sample = tmp_path / "calls", _sample(tmp_path)
+    script = lambda _r: _reply(json.dumps(RECEIPT))  # noqa: E731
+    _cached_run(calls_dir, script, sample)
+    _, gemini = _cached_run(calls_dir, script, sample)
+    assert gemini.requests == []  # a hit
+    monkeypatch.setattr(adapters, "SCHEMA_VERSION", "receipt-v999")
+    _, gemini = _cached_run(calls_dir, script, sample)
+    assert len(gemini.requests) == 1  # the key names the schema version: a miss
+    assert len(list(calls_dir.glob("*.json"))) == 2  # both kept, neither overwritten
+
+
+def test_a_cached_repair_is_reused_and_a_missing_one_is_called(tmp_path: Path) -> None:
+    """An invalid first output with its repair cached: no call. A quota stop on the repair keeps
+    the first output; the resumed run makes only the repair call."""
+    calls_dir = tmp_path / "calls"
+    one = _sample(tmp_path, "cord-v2-dev-0001")
+    made, _ = _cached_run(calls_dir, [_reply("not json"), _reply(json.dumps(RECEIPT))], one)
+    replay, gemini = _cached_run(calls_dir, [], one, day=27)
+    assert gemini.requests == []
+    assert (replay.receipt, replay.repair_calls) == (made.receipt, 1)
+    assert replay.latency_s == pytest.approx(made.latency_s)
+
+    two = _sample(tmp_path, "cord-v2-dev-0002", PNG + b"2")
+    with pytest.raises(adapters.QuotaExhausted):
+        _cached_run(calls_dir, [_reply("not json"), _quota()], two, min_interval_s=0.0)
+    (path,) = calls_dir.glob("cord-v2-dev-0002.*.json")
+    kinds = [o["kind"] for o in json.loads(path.read_text(encoding="utf-8"))["outputs"]]
+    assert kinds == ["first"]
+    resumed, gemini = _cached_run(calls_dir, [_reply(json.dumps(RECEIPT))], two, day=27)
+    assert len(gemini.requests) == 1  # the repair only
+    assert "untrusted_previous_output" in gemini.body(0)["contents"][0]["parts"][1]["text"]
+    assert (resumed.receipt, resumed.repair_calls) == (Receipt.model_validate(RECEIPT), 1)
+
+
+def test_a_cached_repair_of_another_repair_request_is_called_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The repair quotes the validator's problem summary: when that changes, the cached repair
+    answered another request, so the repair call is made again and replaces it."""
+    calls_dir, sample = tmp_path / "calls", _sample(tmp_path)
+    _cached_run(calls_dir, [_reply("not json"), _reply(json.dumps(RECEIPT))], sample)
+    real = adapters.validate_completion
+
+    def other_summary(completion: Any) -> tuple[Receipt | None, str]:
+        receipt, problem = real(completion)
+        return receipt, problem and f"{problem} (worded otherwise)"
+
+    monkeypatch.setattr(adapters, "validate_completion", other_summary)
+    again, gemini = _cached_run(calls_dir, [_reply(json.dumps(RECEIPT))], sample, day=27)
+    assert len(gemini.requests) == 1 and again.repair_calls == 1
+    _, gemini = _cached_run(calls_dir, [], sample, day=28)
+    assert gemini.requests == []  # the new repair is the cached one now
+
+
+def test_old_format_cache_entries_are_ignored_and_named_in_the_notes(tmp_path: Path) -> None:
+    """call-cache-v1 held validated predictions: never reused, never mixed, counted in notes."""
+    calls_dir, sample = tmp_path / "calls", _sample(tmp_path)
+    calls_dir.mkdir()
+    old = {"format": "call-cache-v1", "key": {}, "called_on": "2026-12-26", "prediction": {}}
+    (calls_dir / "cord-v2-dev-0001.r1.0123456789abcdef.json").write_text(
+        json.dumps(old), encoding="utf-8"
+    )
+    clock = FakeClock()
+    gemini = Gemini(lambda _r: _reply(json.dumps(RECEIPT)), clock)
+    extractor = _extractor(gemini, clock, cache=adapters.CallCache(calls_dir, now=_day(26)))
+    notes = extractor.prepare([sample])["notes"]
+    assert "nothing cached for these samples" in notes
+    assert "1 entries of an earlier cache format (call-cache-v1" in notes
+    assert extractor(sample).error is None and len(gemini.requests) == 1
+    assert len(list(calls_dir.glob("*.json"))) == 2  # the old file is left as it was
+
+
+def test_a_corrupt_v2_entry_stops_the_run(tmp_path: Path) -> None:
+    calls_dir, sample = tmp_path / "calls", _sample(tmp_path)
+    _cached_run(calls_dir, [_reply(json.dumps(RECEIPT))], sample)
+    (path,) = calls_dir.glob("*.json")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["outputs"][0]["error"] = "ProviderRefusedError"  # both an output and an error
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(adapters.CallCacheError, match="unreadable"):
+        _cached_run(calls_dir, [], sample)
+
+
+# --- follow-up 175: a quota stop leaves a failure record --------------------------------------
+
+
+def test_a_quota_stop_carries_a_failure_record(tmp_path: Path) -> None:
+    samples = [_sample(tmp_path, f"cord-v2-dev-000{i}", PNG + bytes([i])) for i in (1, 2, 3)]
+    clock = FakeClock()
+    replies = [_reply(json.dumps(RECEIPT)), httpx.Response(400, json={"error": {}}), _quota()]
+    gemini = Gemini(replies, clock)
+    cache = adapters.CallCache(tmp_path / "calls", now=_day(26))
+    extractor = _extractor(gemini, clock, cache=cache, min_interval_s=0.0)
+    with pytest.raises(adapters.QuotaExhausted) as raised:
+        run_eval(_fixture_config(), samples, extractor, git=lambda: ("abc1234", True))
+    record = raised.value.stopped_record
+    assert record is not None
+    assert record["run_id"].startswith("stopped-eval-")
+    assert (record["pipeline_sha"], record["working_tree_dirty"]) == ("abc1234", True)
+    assert record["stop"] == {
+        "reason_class": "QuotaExhausted",
+        "during": "repeats",
+        "sample_id": "cord-v2-dev-0003",
+        "repeat": 1,
+        "quota_ids": [DAILY],
+        "retry_delay_s": 74808.0,
+        "http_status": 429,
+    }
+    assert (record["calls_attempted"], record["cache_hits"]) == (3, 0)
+    progress = record["progress"]
+    assert progress["outcome_counts"] == {"ProviderRefusedError HTTP 400": 1, "extracted": 1}
+    assert progress["per_repeat"] == [
+        {
+            "repeat": 1,
+            "predictions": [
+                {"sample_id": "cord-v2-dev-0001", "outcome": "extracted"},
+                {"sample_id": "cord-v2-dev-0002", "outcome": "ProviderRefusedError HTTP 400"},
+            ],
+        }
+    ]
+    assert record["models_served"] == [SERVED]
+    assert "ES TEH" not in json.dumps(record)  # nothing the model returned
+
+    def keys(value: Any) -> set[str]:
+        if isinstance(value, dict):
+            return set(value) | {k for v in value.values() for k in keys(v)}
+        if isinstance(value, list):
+            return {k for v in value for k in keys(v)}
+        return set()
+
+    found = keys(record)
+    for absent in ("receipt", "latency_s", "input_tokens", "cost_usd", "results", "truth"):
+        assert absent not in found

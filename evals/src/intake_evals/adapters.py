@@ -11,7 +11,8 @@ For the CLI (`python -m intake_evals run`, docs/evals/running.md):
 - `--extractor intake_evals.adapters:gemini_image_extractor`: Gemini in the extract stage's
   `image` mode (`GeminiImageExtractor`): the CORD image straight to the model with the
   production prompt, validation and repair call, no parse step and no stack. Paced for the free
-  tier; see the class docstring for retries, the daily-quota stop, the per-call cache that lets a
+  tier; see the class docstring for retries, the daily-quota stop (a failure record, no run
+  record), the per-call cache of raw model outputs, validated again on every read, that lets a
   stopped run resume on a later day (`CallCache`, gitignored `evals/data/cord-v2/calls/`), the
   request-size limit and the data guard.
 
@@ -47,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -82,6 +84,7 @@ from intake_api.providers import (
     ProviderRouter,
     ProviderUnavailableError,
     SpendGuard,
+    parse_json_object,
 )
 from intake_evals.cord import (
     DATA_DIR,
@@ -96,7 +99,7 @@ from intake_evals.cord import (
 )
 from intake_evals.harness import StopRun
 from intake_evals.types import Prediction, Sample
-from intake_schemas.receipt import Receipt
+from intake_schemas.receipt import SCHEMA_VERSION, Receipt
 
 if TYPE_CHECKING:
     from intake_api.importer import Importer
@@ -635,7 +638,8 @@ MAX_TRANSIENT_RETRIES: Final = 3
 BACKOFF_BASE_S: Final = 10.0
 MAX_RETRY_WAIT_S: Final = 300.0
 # This many samples in a row still rate-limited (HTTP 429) after their retries stop the run with
-# no record (`QuotaExhausted`): a spent daily quota is not a measurement. A first value.
+# no run record, only a failure record (`QuotaExhausted`): a spent daily quota is not a
+# measurement. A first value.
 QUOTA_STOP_AFTER: Final = 3
 # Gemini inline data: "Inline image data limits your total request size (text prompts, system
 # instructions, and inline bytes) to 20MB" (aistudio.google.com/docs/image-understanding,
@@ -651,8 +655,10 @@ class QuotaExhausted(StopRun):
     """The provider's quota is spent: a daily-quota 429 (`_daily_quota`), or `QUOTA_STOP_AFTER`
     samples in a row still rate-limited after their retries. `resume` says how to go on."""
 
-    def __init__(self, message: str, resume: str = "") -> None:
-        super().__init__(message)
+    def __init__(
+        self, message: str, resume: str = "", *, details: Mapping[str, Any] | None = None
+    ) -> None:
+        super().__init__(message, details=details)
         self.resume = resume
 
 
@@ -729,7 +735,13 @@ class _Calls:
 
 ENV_NO_CALL_CACHE: Final = "INTAKE_EVALS_NO_CALL_CACHE"
 CALL_CACHE_DIR: Final = DATA_DIR / "calls"
-CALL_CACHE_FORMAT: Final = "call-cache-v1"
+# v2 (follow-up 176): the raw model output of each call, validated again on every read. v1 held
+# the validated prediction; its files are never read as predictions and never mixed with v2: they
+# are counted in the record's notes as ignored and left in place.
+CALL_CACHE_FORMAT: Final = "call-cache-v2"
+_OLD_CALL_CACHE_FORMATS: Final = frozenset({"call-cache-v1"})
+FIRST: Final = "first"
+REPAIR: Final = "repair"
 _SAFE_ID: Final = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 _REPEAT_IN_NAME: Final = re.compile(r"\.r(\d{1,6})\.[0-9a-f]{16}\.json")
 
@@ -741,7 +753,7 @@ class CallCacheError(StopRun):
 
 @dataclass(frozen=True)
 class CallKey:
-    """Everything a cached prediction stands for. Any field that differs is a miss."""
+    """Everything a cached call stands for. Any field that differs is a miss."""
 
     sample_id: str
     repeat: int  # 1-based, as the harness numbers repeats
@@ -753,6 +765,9 @@ class CallKey:
     thinking: bool
     cost_per_1k_input_usd: str
     cost_per_1k_output_usd: str
+    # The receipt schema version (which names the validator too): `prompt_hash` covers it as
+    # well, but the key says so on its own (follow-up 176).
+    schema_version: str
     input_mode: str = IMAGE_INPUT_MODE
 
     def digest(self) -> str:
@@ -760,37 +775,112 @@ class CallKey:
 
 
 @dataclass(frozen=True)
+class CachedOutput:
+    """One model call (the first or the repair) as it ended: the raw output and finish reason
+    the provider returned, or the final provider error (a refusal or a bad response). Never a
+    validated receipt: validation runs on every read, under the current schema and code."""
+
+    kind: str  # FIRST or REPAIR
+    request_sha256: str  # sha256 of the request's prompt; a repair is reused only for the same one
+    called_on: str  # UTC date (YYYY-MM-DD) the call finished
+    latency_s: float  # inside the call's attempts, retries included
+    text: str | None  # the raw output (thinking excluded); None when the call ended in an error
+    finish_reason: str | None
+    error: str | None  # the error class of a final provider error; None when the call answered
+    model_served: str | None
+    model_digest: str | None
+    input_tokens: int | None
+    output_tokens: int | None
+    cost_usd: str  # a Decimal, as text
+
+    @classmethod
+    def answered(
+        cls, kind: str, request_sha256: str, day: str, latency_s: float, c: Completion
+    ) -> CachedOutput:
+        return cls(
+            kind,
+            request_sha256,
+            day,
+            latency_s,
+            c.text,
+            c.finish_reason,
+            None,
+            c.model_served,
+            c.model_digest,
+            c.input_tokens,
+            c.output_tokens,
+            str(c.cost_usd),
+        )
+
+    @classmethod
+    def failed(
+        cls, kind: str, request_sha256: str, day: str, latency_s: float, error: str
+    ) -> CachedOutput:
+        return cls(
+            kind, request_sha256, day, latency_s, None, None, error, None, None, None, None, "0"
+        )
+
+    def completion(self, model_requested: str) -> Completion:
+        """The call's reply as the provider gave it: `data` parsed from the raw text again."""
+        if self.text is None:
+            raise ValueError("a failed call has no completion")
+        return Completion(
+            text=self.text,
+            data=parse_json_object(self.text),
+            model_requested=model_requested,
+            model_served=self.model_served or "",
+            model_digest=self.model_digest,
+            input_tokens=self.input_tokens,
+            output_tokens=self.output_tokens,
+            latency_ms=round(self.latency_s * 1000),
+            cost_usd=Decimal(self.cost_usd),
+            finish_reason=self.finish_reason,
+        )
+
+
+@dataclass(frozen=True)
 class CachedCall:
     key: CallKey
-    prediction: Prediction
-    called_on: str  # UTC date (YYYY-MM-DD) the prediction's last call finished
+    outputs: tuple[CachedOutput, ...]  # the first call, then the repair when one was made
+
+    def output(self, kind: str) -> CachedOutput | None:
+        return next((o for o in self.outputs if o.kind == kind), None)
 
 
-def _prediction_to_json(p: Prediction) -> dict[str, Any]:
-    return {
-        "receipt": None if p.receipt is None else p.receipt.model_dump(mode="json"),
-        "latency_s": p.latency_s,
-        "cost_usd": str(p.cost_usd),
-        "error": p.error,
-        "input_tokens": p.input_tokens,
-        "output_tokens": p.output_tokens,
-        "model_served": p.model_served,
-        "repair_calls": p.repair_calls,
-    }
+def _optional(value: Any, kind: type) -> Any:
+    if value is not None and (not isinstance(value, kind) or isinstance(value, bool)):
+        raise TypeError("wrong type")
+    return value
 
 
-def _prediction_from_json(sample_id: str, d: Mapping[str, Any]) -> Prediction:
-    return Prediction(
-        sample_id,
-        None if d["receipt"] is None else Receipt.model_validate(d["receipt"]),
-        float(d["latency_s"]),
-        Decimal(d["cost_usd"]),
-        d["error"],
-        input_tokens=d["input_tokens"],
-        output_tokens=d["output_tokens"],
-        model_served=d["model_served"],
-        repair_calls=int(d["repair_calls"]),
+def _output_from_json(d: Mapping[str, Any]) -> CachedOutput:
+    out = CachedOutput(
+        kind=str(d["kind"]),
+        request_sha256=str(d["request_sha256"]),
+        called_on=str(d["called_on"]),
+        latency_s=float(d["latency_s"]),
+        text=_optional(d["text"], str),
+        finish_reason=_optional(d["finish_reason"], str),
+        error=_optional(d["error"], str),
+        model_served=_optional(d["model_served"], str),
+        model_digest=_optional(d["model_digest"], str),
+        input_tokens=_optional(d["input_tokens"], int),
+        output_tokens=_optional(d["output_tokens"], int),
+        cost_usd=str(Decimal(str(d["cost_usd"]))),
     )
+    if out.kind not in (FIRST, REPAIR) or len(out.called_on) != 10:
+        raise ValueError("bad kind or call date")
+    if isinstance(d["latency_s"], bool) or not math.isfinite(out.latency_s) or out.latency_s < 0:
+        raise ValueError("latency must be a finite, non-negative number")
+    cost = Decimal(out.cost_usd)
+    if not cost.is_finite() or cost < 0:
+        raise ValueError("cost must be a finite, non-negative number")
+    for tokens in (out.input_tokens, out.output_tokens):
+        if tokens is not None and (isinstance(tokens, bool) or tokens < 0):
+            raise ValueError("token counts must be non-negative integers")
+    if (out.text is None) == (out.error is None):
+        raise ValueError("a call holds either an output or an error")
+    return out
 
 
 def _display(path: Path) -> str:
@@ -808,8 +898,9 @@ def _utc_now() -> datetime:
 @dataclass
 class CallCache:
     """One JSON file per `CallKey` (gitignored `evals/data/cord-v2/calls/`), written atomically:
-    the prediction as it was made (receipt, error, latency, tokens, cost, served model, repair
-    count) and the UTC date of the call. Never the image or the prompt."""
+    the raw output of the first call and of the repair call when one was made (text, finish
+    reason, served model, tokens, cost, the call's latency and its UTC date), or the final
+    provider error of a call. Never the image, the prompt or a validated receipt."""
 
     directory: Path = CALL_CACHE_DIR
     now: Callable[[], datetime] = _utc_now
@@ -837,10 +928,25 @@ class CallCache:
                 continue
             candidate = replace(key, repeat=int(match.group(1)))
             if path.name == self.path(candidate).name:  # another configuration's entry: skip
-                found.append(self._read(path, candidate))
+                entry = self._read(path, candidate)
+                if entry is not None:
+                    found.append(entry)
         return found
 
-    def put(self, key: CallKey, prediction: Prediction) -> None:
+    def old_entries(self) -> int:
+        """Files of an earlier cache format here: ignored, never read as predictions."""
+        if not self.directory.is_dir():
+            return 0
+        old = 0
+        for path in self.directory.glob("*.json"):
+            try:
+                found = json.loads(path.read_text(encoding="utf-8")).get("format")
+            except (OSError, ValueError, AttributeError):
+                continue  # unreadable: `get` stops the run if this file is ever its key's
+            old += found in _OLD_CALL_CACHE_FORMATS
+        return old
+
+    def put(self, key: CallKey, outputs: Sequence[CachedOutput]) -> None:
         path = self.path(key)
         if not self.directory.is_dir():
             self.directory.mkdir(parents=True, exist_ok=True)
@@ -849,8 +955,7 @@ class CallCache:
         entry = {
             "format": CALL_CACHE_FORMAT,
             "key": asdict(key),
-            "called_on": self.today(),
-            "prediction": _prediction_to_json(prediction),
+            "outputs": [asdict(o) for o in outputs],
         }
         tmp = path.with_name(path.name + ".tmp")
         with tmp.open("w", encoding="utf-8", newline="\n") as f:
@@ -859,22 +964,28 @@ class CallCache:
         os.replace(tmp, path)
 
     @staticmethod
-    def _read(path: Path, key: CallKey) -> CachedCall:
+    def _read(path: Path, key: CallKey) -> CachedCall | None:
+        """The entry, or None for a file of an earlier format (ignored, never mixed)."""
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if data.get("format") != CALL_CACHE_FORMAT:
+            found = data.get("format")
+            if found in _OLD_CALL_CACHE_FORMATS:
+                return None
+            if found != CALL_CACHE_FORMAT:
                 raise CallCacheError(f"{path.name}: not a {CALL_CACHE_FORMAT} entry")
             if data["key"] != asdict(key):
                 raise CallCacheError(f"{path.name}: its key is not the one its name stands for")
-            called_on = data["called_on"]
-            if not isinstance(called_on, str) or len(called_on) != 10:
-                raise CallCacheError(f"{path.name}: no call date")
-            prediction = _prediction_from_json(key.sample_id, data["prediction"])
+            outputs = tuple(_output_from_json(o) for o in data["outputs"])
+            kinds = [o.kind for o in outputs]
+            if kinds not in ([FIRST], [FIRST, REPAIR]):
+                raise CallCacheError(f"{path.name}: calls {kinds}, expected the first [and repair]")
+            if outputs[0].error is not None and len(outputs) > 1:
+                raise CallCacheError(f"{path.name}: a repair after a failed first call")
         except CallCacheError:
             raise
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
             raise CallCacheError(f"{path.name}: unreadable ({type(exc).__name__})") from None
-        return CachedCall(key, prediction, called_on)
+        return CachedCall(key, outputs)
 
 
 @dataclass
@@ -903,14 +1014,20 @@ class GeminiImageExtractor:
       prediction with the error class. A daily-quota 429 (a `QuotaFailure` quotaId with
       "PerDay", or a `RetryInfo` delay past `MAX_RETRY_WAIT_S`) raises `QuotaExhausted` at once,
       with no retry wait; so do `QUOTA_STOP_AFTER` samples in a row still at HTTP 429. Either
-      way the run stops with no record.
-    - The call cache (`cache`, follow-up 160): the harness calls once per sample per repeat in a
-      fixed order, so the n-th call for a sample id is repeat n. A prediction that is final (a
-      receipt, `SchemaValidation`, or a provider refusal or bad response) is stored under its
-      `CallKey`; a later run with the same key returns it as made, with no call. A quota stop or
-      a transient failure left after the retries is not stored, so a re-run after the quota
-      resets calls only what is missing. `prepare` puts the cached count per repeat and the
-      call dates in the notes. Checks that make no call (image type and size) are not cached.
+      way the run stops: no run record, a failure record with the quota ids and delay
+      (`QuotaExhausted.details`) and this run's call counts (`stop_details`, follow-up 175).
+    - The call cache (`cache`, follow-ups 160 and 176): the harness calls once per sample per
+      repeat in a fixed order, so the n-th call for a sample id is repeat n. Each call that ends
+      for good (an answer, valid or not, or a provider refusal or bad response) is stored under
+      its `CallKey` as soon as it ends, as its raw output; the repair call is stored with the
+      sha256 of its request. A read validates the raw output again, under the current schema
+      version (in the key) with the current `validate_completion`, and goes on as a live call
+      would: an invalid first output takes the cached repair if it answered the same repair
+      request, else the repair call is made now. A quota stop or a transient failure left after
+      the retries is not stored, so a re-run after the quota resets calls only what is missing,
+      a stopped sample's first call included when it was made. `prepare` puts the cached count
+      per repeat, the call dates and any ignored entries of the old format in the notes. Checks
+      that make no call (image type and size) are not cached.
     - Latency is the time inside the model calls only (every attempt, the repair included);
       pacing and backoff waits are not in it. Tokens and cost add up over the calls that
       answered; `model_served` is the last answer's `modelVersion`.
@@ -941,6 +1058,8 @@ class GeminiImageExtractor:
     _repeats: dict[str, int] = field(default_factory=dict, init=False)
     _cache_hits: int = field(default=0, init=False)
     _cache_stored: int = field(default=0, init=False)
+    _calls_attempted: int = field(default=0, init=False)
+    _served: set[str] = field(default_factory=set, init=False)
 
     def _public(self, sample: Sample, image: bytes) -> bool:
         if not self.is_public_sample:
@@ -954,6 +1073,16 @@ class GeminiImageExtractor:
         a sample (the config lookup in `prepare`) only `is_public_sample` counts."""
         public = self.is_public_sample if sample is None else self._public(sample, image)
         return self.router.choose(is_public_sample=public, preferred=self.provider_name)
+
+    def stop_details(self) -> dict[str, Any]:
+        """For a stopped run's failure record (`harness.stopped_record`): the model requests this
+        run attempted (every retry and repair), the predictions taken whole from the call cache,
+        and the served models seen. Counts and model names only."""
+        return {
+            "calls_attempted": self._calls_attempted,
+            "cache_hits": self._cache_hits,
+            "models_served": sorted(self._served),
+        }
 
     def prepare(self, samples: Sequence[Sample]) -> dict[str, Any]:
         cfg = self._provider().config
@@ -1030,28 +1159,40 @@ class GeminiImageExtractor:
             thinking=self.thinking,
             cost_per_1k_input_usd=str(cfg.cost_per_1k_input_usd),
             cost_per_1k_output_usd=str(cfg.cost_per_1k_output_usd),
+            schema_version=SCHEMA_VERSION,
         )
 
     def _cache_note(self, cached: Sequence[CachedCall]) -> str:
         if self.cache is None:
             off = f"call cache off ({ENV_NO_CALL_CACHE})"
             return f"{off}: every prediction is a call made in this run"
-        where = _display(self.cache.directory)
+        where = f"{_display(self.cache.directory)}, {CALL_CACHE_FORMAT}"
         today = self.cache.today()
+        old = self.cache.old_entries()
+        ignored = (
+            f"; {old} entries of an earlier cache format"
+            f" ({', '.join(sorted(_OLD_CALL_CACHE_FORMATS))},"
+            " validated predictions) ignored: not reused, not mixed"
+            if old
+            else ""
+        )
         if not cached:
             return (
                 f"call cache ({where}): nothing cached for these samples and this configuration;"
-                f" every prediction is a call made in this run (from {today} UTC)"
+                f" every prediction is a call made in this run (from {today} UTC){ignored}"
             )
         by_repeat = sorted(Counter(c.key.repeat for c in cached).items())
         counts = ", ".join(f"repeat {r}: {n}" for r, n in by_repeat)
-        dates = ", ".join(sorted({c.called_on for c in cached}))
+        dates = ", ".join(sorted({o.called_on for c in cached for o in c.outputs}))
         return (
-            f"call cache ({where}): {len(cached)} predictions of this configuration were cached"
-            f" for these samples before the run ({counts}), from calls made on UTC dates {dates};"
-            " each is returned as it was made (receipt, error, latency, tokens, cost, served"
-            " model, repair calls) and not called again; every other prediction is a call made"
-            f" in this run (from {today} UTC)"
+            f"call cache ({where}): {len(cached)} predictions of this configuration had model"
+            f" outputs cached for these samples before the run ({counts}), from calls made on UTC"
+            f" dates {dates}; each cached raw output is validated again in this run, under schema"
+            f" {SCHEMA_VERSION} with the current validation, and not called again (latency,"
+            " tokens, cost and served model are the original call's); an invalid first output"
+            " takes its cached repair only if that answered the same repair request, else the"
+            f" repair is called in this run; every other call is made in this run (from {today}"
+            f" UTC){ignored}"
         )
 
     def __call__(self, sample: Sample) -> Prediction:
@@ -1064,73 +1205,148 @@ class GeminiImageExtractor:
         request = self._request(image)
         if request_bytes(request) > self.max_request_bytes:
             return calls.prediction(sample.id, None, "ImageTooLarge")
-        key = None
+        key, cached = None, None
         if self.cache is not None:
             key = self._key(sample.id, repeat, provider.config, image)
-            hit = self.cache.get(key)
-            if hit is not None:
-                self._cache_hits += 1
-                return hit.prediction
+            cached = self.cache.get(key)
         where = f"{sample.id} repeat {repeat}"
-        prediction, final = self._extract(sample.id, where, provider, request, calls)
-        if key is not None and self.cache is not None and final:
-            self.cache.put(key, prediction)
-            self._cache_stored += 1
+        prediction, final, live = self._extract(
+            sample.id, where, provider, request, calls, key, cached
+        )
+        if self.cache is not None and final:
+            if live:
+                self._cache_stored += 1
+            else:
+                self._cache_hits += 1
         return prediction
 
     def _extract(
-        self, sample_id: str, where: str, provider: Provider, request: ModelRequest, calls: _Calls
-    ) -> tuple[Prediction, bool]:
-        """The first call and its one repair: the prediction, and whether it is final (the same
-        call would give the same kind of outcome, so a later run may reuse it)."""
+        self,
+        sample_id: str,
+        where: str,
+        provider: Provider,
+        request: ModelRequest,
+        calls: _Calls,
+        key: CallKey | None,
+        cached: CachedCall | None,
+    ) -> tuple[Prediction, bool, bool]:
+        """The first call and its one repair, each from the cache or made now: the prediction,
+        whether it is final (every call it needed ended for good and is cached when the cache is
+        on), and whether a call was made in this run."""
+        outputs: dict[str, CachedOutput] = {o.kind: o for o in cached.outputs} if cached else {}
+        live = False
         try:
-            receipt, bad_output, problem = self._attempt(where, provider, request, calls)
+            first, made = self._output(FIRST, where, provider, request, calls, key, outputs)
+            live = made
+            if first.error is not None:
+                return calls.prediction(sample_id, None, first.error), True, live
+            receipt, problem = validate_completion(first.completion(provider.config.model))
             if receipt is None:
                 calls.repairs = 1
-                retry = repair_request(request, bad_output, problem)
-                receipt, _, _ = self._attempt(where, provider, retry, calls)
-        except QuotaExhausted:
+                retry = repair_request(request, first.text or "", problem)
+                second, made = self._output(REPAIR, where, provider, retry, calls, key, outputs)
+                live = live or made
+                if second.error is not None:
+                    return calls.prediction(sample_id, None, second.error), True, live
+                receipt, _ = validate_completion(second.completion(provider.config.model))
+        except StopRun:
             raise
-        except (ProviderRefusedError, ProviderBadResponseError) as exc:
-            return calls.prediction(sample_id, None, _error_class(exc)), True
         except Exception as exc:  # transient left after retries, spend caps: not final
-            return calls.prediction(sample_id, None, _error_class(exc)), False
+            return calls.prediction(sample_id, None, _error_class(exc)), False, True
         if receipt is None:
-            return calls.prediction(sample_id, None, "SchemaValidation"), True
-        return calls.prediction(sample_id, receipt, None), True
+            return calls.prediction(sample_id, None, "SchemaValidation"), True, live
+        return calls.prediction(sample_id, receipt, None), True, live
 
-    def _quota_stop(self, message: str) -> QuotaExhausted:
+    def _output(
+        self,
+        kind: str,
+        where: str,
+        provider: Provider,
+        request: ModelRequest,
+        calls: _Calls,
+        key: CallKey | None,
+        outputs: dict[str, CachedOutput],
+    ) -> tuple[CachedOutput, bool]:
+        """One call's output: the cached one when it answered this very request, else a call
+        made now (stored at once when it ends for good). Adds its latency and reply to `calls`;
+        returns whether a call was made."""
+        request_sha = _sha256(request.prompt.encode("utf-8"))
+        found = outputs.get(kind)
+        if found is not None and found.request_sha256 == request_sha:
+            calls.latency_s += found.latency_s
+            made = False
+        else:
+            made = True
+            before = calls.latency_s
+            try:
+                completion = self._attempt(where, provider, request, calls)
+            except (ProviderRefusedError, ProviderBadResponseError) as exc:
+                found = CachedOutput.failed(
+                    kind, request_sha, self._today(), calls.latency_s - before, _error_class(exc)
+                )
+            else:
+                found = CachedOutput.answered(
+                    kind, request_sha, self._today(), calls.latency_s - before, completion
+                )
+            outputs[kind] = found
+            if kind == FIRST:
+                outputs.pop(REPAIR, None)  # a repair of another first output is not this one's
+        if found.text is not None:
+            calls.completions.append(found.completion(provider.config.model))
+        if made and self.cache is not None and key is not None:
+            try:
+                self.cache.put(key, [outputs[k] for k in (FIRST, REPAIR) if k in outputs])
+            except OSError as exc:
+                # Not a model failure: a prediction scored as one would lower the accuracy and
+                # drop the call's cost. The run stops with a failure record instead.
+                raise CallCacheError(
+                    f"{where}: the call cache could not store a finished call"
+                    f" ({type(exc).__name__}); the run stops rather than score it as a failure"
+                ) from exc
+        return found, made
+
+    def _today(self) -> str:
+        """The UTC date a call finished, by the cache's clock when there is one."""
+        return self.cache.today() if self.cache is not None else _utc_now().date().isoformat()
+
+    def _quota_stop(self, message: str, exc: ProviderUnavailableError) -> QuotaExhausted:
         if self.cache is None:
             resume = f"the call cache is off ({ENV_NO_CALL_CACHE}): a re-run starts over"
         else:
             made = self._cache_hits + self._cache_stored
             resume = (
                 "re-run the same command after the quota resets: the"
-                f" {made} predictions made so far are in the call cache"
-                f" ({_display(self.cache.directory)}) and are not called again"
+                f" {made} predictions made so far, and the first call of a sample stopped on its"
+                f" repair, are in the call cache ({_display(self.cache.directory)}) and are not"
+                " called again"
             )
-        return QuotaExhausted(message, resume)
+        details = {
+            "quota_ids": list(exc.quota_ids),
+            "retry_delay_s": exc.retry_delay_s,
+            "http_status": exc.status,
+        }
+        return QuotaExhausted(message, resume, details=details)
 
     def _attempt(
         self, where: str, provider: Provider, request: ModelRequest, calls: _Calls
-    ) -> tuple[Receipt | None, str, str]:
-        """One call with its retries: the receipt, or None with the raw output and the problem.
-        A provider error left after the retries is raised; a daily-quota 429 raises
-        `QuotaExhausted` at once."""
+    ) -> Completion:
+        """One call with its retries: the provider's reply (not validated; every attempt's time
+        is added to `calls`). A provider error left after the retries is raised; a daily-quota
+        429 raises `QuotaExhausted` at once."""
         for retry in range(self.max_retries + 1):
             self._pace()
             outcome, elapsed = asyncio.run(self._timed(provider, request))
             calls.latency_s += elapsed
             if isinstance(outcome, Completion):
                 self._quota_failures = 0
-                calls.completions.append(outcome)
-                receipt, problem = validate_completion(outcome)
-                return receipt, outcome.text, problem
+                self._served.add(outcome.model_served)
+                return outcome
             daily = _daily_quota(outcome)
-            if daily is not None:
+            if daily is not None and isinstance(outcome, ProviderUnavailableError):
                 raise self._quota_stop(
                     f"{where}: HTTP 429, {daily}: the daily quota is spent; the run stops with"
-                    " no record"
+                    " no run record",
+                    outcome,
                 )
             wait = self._retry_wait(outcome, retry)
             if wait is None:
@@ -1147,6 +1363,7 @@ class GeminiImageExtractor:
         self, provider: Provider, request: ModelRequest
     ) -> tuple[Completion | Exception, float]:
         await self.spend.check(estimate_usd(provider.config, request))
+        self._calls_attempted += 1
         started = self.clock()
         try:
             completion = await provider.complete(request)
@@ -1182,7 +1399,9 @@ class GeminiImageExtractor:
         if self.quota_stop_after and self._quota_failures >= self.quota_stop_after:
             raise self._quota_stop(
                 f"{self._quota_failures} samples in a row (the last {where}) still at HTTP"
-                " 429 after their retries: the quota looks spent; the run stops with no record"
+                " 429 after their retries: the quota looks spent; the run stops with no run"
+                " record",
+                exc,
             )
 
 

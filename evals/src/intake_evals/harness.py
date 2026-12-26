@@ -14,8 +14,13 @@ that is not a test fixture needs a git SHA, and a prediction whose extraction st
 `pipeline_version` other than that SHA (the settings default "dev" included) stops the run
 (follow-up 41).
 
-An extractor that raises `StopRun` stops the run with no record (a spent provider quota is not
-a measurement); any other exception it raises is a failed prediction of that sample.
+An extractor that raises `StopRun` stops the run (a spent provider quota is not a measurement):
+no run record, but a failure record (`stopped_record`, format `eval-run-stopped-v1`, written as
+`docs/runs/stopped-eval-<id>.json`) that says what stopped it and how far it got: counts and error
+classes only, never a receipt, accuracy, latency, token or cost figure. `load_record` refuses a
+failure record, and the scoring, comparison and version checks refuse one passed to them
+(`StoppedRunRecord`), so it is never scored, gated or picked by the winner rule. Any other
+exception an extractor raises is a failed prediction of that sample.
 
 Re-scoring is version-aware: a record is scored only by the metric, normalisation and schema it
 names. One recorded under a version the code lists as retired (a legitimate bump, metric.md) is not
@@ -34,6 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import statistics
 import subprocess
@@ -57,6 +63,13 @@ from intake_evals.winner import ModeResult
 from intake_schemas.receipt import SCHEMA_VERSION, Receipt, render_receipt_schema
 
 RECORD_FORMAT: Final = "eval-run-v1"
+# A stopped run's failure record (follow-up 175): another format, so nothing that reads run records
+# can take one for a result, and another file-name prefix, so `gate-ci` and `gate-changes` (which
+# read `docs/runs/eval-*.json`) never count one as a recorded run.
+STOPPED_FORMAT: Final = "eval-run-stopped-v1"
+STOPPED_STATUS: Final = "stopped"
+STOPPED_PREFIX: Final = "stopped-"
+STOPPED_GLOB: Final = f"{STOPPED_PREFIX}eval-*.json"
 REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 RUNS_DIR: Final = REPO_ROOT / "docs" / "runs"
 # The attribution text of docs/evals/dataset.md, as written there, with the run's revision and
@@ -93,8 +106,23 @@ Extractor = Callable[[Sample], Prediction]
 
 class StopRun(Exception):
     """Raised by an extractor when the run can no longer give a result (for example a provider
-    quota spent for the day): the run stops and writes no record. Every other extractor
-    exception is a failed prediction of that one sample."""
+    quota spent for the day): the run stops; it writes no run record, only a failure record
+    (`stopped_record`). Every other extractor exception is a failed prediction of that sample.
+
+    `details`: what the extractor can say about the stop without quoting anything; only the keys
+    of `STOP_DETAIL_KEYS` are recorded. `run_eval` attaches the failure record to the exception
+    it re-raises (`stopped_record`)."""
+
+    stopped_record: dict[str, Any] | None = None
+
+    def __init__(self, message: str = "", *, details: Mapping[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.details: dict[str, Any] = dict(details or {})
+
+
+class StoppedRunRecord(ValueError):
+    """A failure record (a stopped run) where a run record is needed: it holds no predictions to
+    score, so it is never re-scored, gated or compared."""
 
 
 class NotRescorable(ValueError):
@@ -229,6 +257,7 @@ def version_differences(record: Mapping[str, Any]) -> list[str]:
     Only a retired version (the `RETIRED_*` maps) counts as a difference. Raises `UnknownVersion`
     for a missing, malformed or unknown one: that record must fail, not be skipped.
     """
+    refuse_stopped(record)
     schema = record.get("schema")
     pairs = (
         ("metric", record.get("metric_version"), METRIC_VERSION, RETIRED_METRIC_VERSIONS),
@@ -401,10 +430,27 @@ def run_eval(
     if sha == _UNKNOWN_SHA and not fixture:
         # Before any call: a record that names no commit can't be traced (follow-up 41).
         raise ValueError("git could not name the commit: a run record must carry its pipeline SHA")
-    repeats = [
-        {"repeat": r, "predictions": [_call(extractor, s, clock, sha) for s in samples]}
-        for r in range(1, config.repeats + 1)
-    ]
+    repeats: list[dict[str, Any]] = []
+    at: tuple[str, int] | None = None
+    try:
+        for r in range(1, config.repeats + 1):
+            predictions: list[dict[str, Any]] = []
+            repeats.append({"repeat": r, "predictions": predictions})
+            for s in samples:
+                at = (s.id, r)
+                predictions.append(_call(extractor, s, clock, sha))
+    except StopRun as exc:
+        exc.stopped_record = stopped_record(
+            config,
+            exc,
+            started=started,
+            git=(sha, dirty),
+            samples=len(samples),
+            repeats=repeats,
+            stopped_at=at,
+            extractor=extractor,
+        )
+        raise
     record: dict[str, Any] = {
         "record_format": RECORD_FORMAT,
         "run_id": new_run_id(started),
@@ -436,6 +482,7 @@ def compute_results(record: Mapping[str, Any]) -> dict[str, Any]:
     Raises `NotRescorable` for a record of another metric, normalisation or schema version: the
     current code would score it by rules it was not recorded under.
     """
+    refuse_stopped(record)
     check_current_versions(record)
     truth = {s["id"]: Receipt.model_validate(s["truth"]) for s in record["samples"]}
     per_repeat: list[dict[str, Any]] = []
@@ -531,11 +578,178 @@ def write_record(record: Mapping[str, Any], out_dir: Path = RUNS_DIR) -> Path:
 
 
 def load_record(path: Path) -> dict[str, Any]:
+    """A run record. Refuses a failure record (`StoppedRunRecord`) and any other format."""
     with path.open(encoding="utf-8") as f:
         record: dict[str, Any] = json.load(f)
+    refuse_stopped(record)
     if record.get("record_format") != RECORD_FORMAT:
         raise ValueError(f"{path}: not an {RECORD_FORMAT} record")
     return record
+
+
+# --- failure records of stopped runs (follow-up 175) -------------------------------------------
+
+# What a `StopRun` may put in the record, and the type each value must have. Anything else it
+# carries is dropped: the record states the stop, never a message that could quote a reply.
+STOP_DETAIL_KEYS: Final[Mapping[str, type]] = {
+    "quota_ids": list,  # the provider's quota ids (identifiers only, `_SAFE_TOKEN`)
+    "retry_delay_s": float,  # the delay the provider asked for, when it gave one
+    "http_status": int,
+}
+# What an extractor's `stop_details()` may report about this run's calls.
+EXTRACTOR_COUNT_KEYS: Final = ("calls_attempted", "cache_hits")
+_SAFE_TOKEN: Final = re.compile(r"[A-Za-z0-9_.:/@+-]{1,200}")
+_EXTRACTED: Final = "extracted"  # the outcome class of a prediction with a receipt (not scored)
+
+
+def is_stopped(record: Mapping[str, Any]) -> bool:
+    """A failure record: its format, or a `status` of "stopped" on any record."""
+    return record.get("record_format") == STOPPED_FORMAT or record.get("status") == STOPPED_STATUS
+
+
+def refuse_stopped(record: Mapping[str, Any]) -> None:
+    """Raise `StoppedRunRecord` for a failure record: it is never scored, gated or compared."""
+    if is_stopped(record):
+        raise StoppedRunRecord(
+            f"{record.get('run_id')} is the failure record of a stopped run "
+            f"({record.get('purpose')}): not a result, never scored, gated or compared"
+        )
+
+
+def _clean_details(details: Mapping[str, Any]) -> dict[str, Any]:
+    clean: dict[str, Any] = {}
+    for key, kind in STOP_DETAIL_KEYS.items():
+        value = details.get(key)
+        if value is None:
+            continue
+        if kind is list:
+            if isinstance(value, list | tuple):
+                clean[key] = [str(v) for v in value if _SAFE_TOKEN.fullmatch(str(v))]
+        elif kind is float and isinstance(value, int | float) and not isinstance(value, bool):
+            clean[key] = float(value)
+        elif kind is int and isinstance(value, int) and not isinstance(value, bool):
+            clean[key] = value
+    return clean
+
+
+def _extractor_counts(extractor: object) -> tuple[dict[str, int | None], set[str]]:
+    """(calls attempted and cache hits, served models) from `extractor.stop_details()`, when the
+    extractor has one; counts it does not report are None."""
+    report = getattr(extractor, "stop_details", None)
+    try:
+        found: Mapping[str, Any] = report() if callable(report) else {}
+    except Exception:  # the stop and its record matter more than the counts
+        found = {}
+    if not isinstance(found, Mapping):
+        found = {}
+    counts: dict[str, int | None] = {}
+    for key in EXTRACTOR_COUNT_KEYS:
+        value = found.get(key)
+        ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        counts[key] = value if ok else None
+    served = found.get("models_served") or ()
+    models = {str(m) for m in served if _SAFE_TOKEN.fullmatch(str(m))}
+    return counts, models
+
+
+def _outcome(p: Mapping[str, Any]) -> str:
+    """The outcome class of a recorded prediction: "extracted" or its error class (our own
+    labels, never document text)."""
+    return _EXTRACTED if p["receipt"] is not None else str(p["error"] or "failed")
+
+
+def stopped_record(
+    config: RunConfig,
+    exc: StopRun,
+    *,
+    started: datetime | None = None,
+    git: tuple[str, bool] | None = None,
+    samples: int | None = None,
+    repeats: Sequence[Mapping[str, Any]] = (),
+    stopped_at: tuple[str, int] | None = None,
+    extractor: object = None,
+) -> dict[str, Any]:
+    """The failure record of a run that `exc` stopped (follow-up 175).
+
+    It carries the configuration, the commit and dirty flag, the stop's class and its clean
+    details (quota ids, retry delay), where it stopped, the calls the extractor attempted and the
+    cache hits (when it reports them), the outcome class of every prediction made so far and their
+    counts, and the served models seen. No receipt, truth, accuracy, latency, token or cost
+    figure: a stopped run is not a measurement. Format `STOPPED_FORMAT`, status "stopped", purpose
+    "failed: <class>", run ID `stopped-eval-...`.
+    """
+    started = started or datetime.now(UTC)
+    sha, dirty = git if git is not None else git_state()
+    counts, served = _extractor_counts(extractor)
+    per_repeat = []
+    outcomes: dict[str, int] = {}
+    made = 0
+    for rep in repeats:
+        rows = [{"sample_id": p["sample_id"], "outcome": _outcome(p)} for p in rep["predictions"]]
+        for row in rows:
+            outcomes[row["outcome"]] = outcomes.get(row["outcome"], 0) + 1
+        served |= {
+            str(p["model_served"])
+            for p in rep["predictions"]
+            if p.get("model_served") and _SAFE_TOKEN.fullmatch(str(p["model_served"]))
+        }
+        made += len(rows)
+        per_repeat.append({"repeat": rep["repeat"], "predictions": rows})
+    reason = type(exc).__name__
+    stop: dict[str, Any] = {
+        "reason_class": reason,
+        "during": "repeats" if stopped_at is not None else "prepare",
+        "sample_id": stopped_at[0] if stopped_at else None,
+        "repeat": stopped_at[1] if stopped_at else None,
+        **_clean_details(exc.details),
+    }
+    return {
+        "record_format": STOPPED_FORMAT,
+        "status": STOPPED_STATUS,
+        "run_id": f"{STOPPED_PREFIX}{new_run_id(started)}",
+        "date": started.isoformat(),
+        "stopped_at": datetime.now(UTC).isoformat(),
+        "purpose": f"failed: {reason}",
+        "pipeline_sha": sha,
+        "working_tree_dirty": dirty,
+        "configuration": asdict(config),
+        "schema": {"version": SCHEMA_VERSION, "sha256": schema_sha256()},
+        "stop": stop,
+        "calls_attempted": counts["calls_attempted"],
+        "cache_hits": counts["cache_hits"],
+        "progress": {
+            "samples": samples,
+            "repeats_configured": config.repeats,
+            "predictions_made": made,
+            "outcome_counts": dict(sorted(outcomes.items())),
+            "per_repeat": per_repeat,
+        },
+        "models_served": sorted(served),
+        "note": (
+            "A stopped run: not a result. It holds outcome classes and counts only (no receipt, "
+            "truth, accuracy, latency, token or cost figure); score, gate, gate-ci and winner "
+            "refuse or skip it. calls_attempted and cache_hits are null when the extractor does "
+            "not report them."
+        ),
+    }
+
+
+def load_stopped_record(path: Path) -> dict[str, Any]:
+    """A failure record; refuses anything else."""
+    with path.open(encoding="utf-8") as f:
+        record: dict[str, Any] = json.load(f)
+    if record.get("record_format") != STOPPED_FORMAT or record.get("status") != STOPPED_STATUS:
+        raise ValueError(f"{path}: not an {STOPPED_FORMAT} record")
+    if not str(record.get("run_id", "")).startswith(STOPPED_PREFIX):
+        raise ValueError(f"{path}: a failure record's run ID starts with {STOPPED_PREFIX!r}")
+    if not isinstance(record.get("configuration"), dict):
+        raise ValueError(f"{path}: a failure record carries its configuration")
+    return record
+
+
+def stopped_records(runs_dir: Path) -> list[dict[str, Any]]:
+    """Every failure record (`STOPPED_GLOB`) in `runs_dir`, by file name."""
+    return [load_stopped_record(p) for p in sorted(runs_dir.glob(STOPPED_GLOB))]
 
 
 def rescore(record: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -583,6 +797,8 @@ def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
     if not records:
         raise ValueError("no records")
     for r in records:
+        refuse_stopped(r)
+    for r in records:
         config = r["configuration"]
         if config.get("split") != "dev":
             raise ValueError(
@@ -625,6 +841,8 @@ def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
     """
     if not records:
         raise ValueError("no records")
+    for r in records:
+        refuse_stopped(r)
     for r in records:
         config = r["configuration"]
         required = [

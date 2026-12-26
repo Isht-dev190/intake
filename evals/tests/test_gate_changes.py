@@ -50,6 +50,7 @@ def test_an_added_eval_record_satisfies_the_check(capsys: pytest.CaptureFixture[
         ("D", "docs/runs/eval-20261225-090000-000-abcd.json"),
         ("A", "docs/runs/parse-soak-20261225-090000.json"),  # not an eval record
         ("A", "evals/tests/fixtures/gate/eval-x.json"),  # not in docs/runs
+        ("A", "docs/runs/stopped-eval-20261226-124737-331-c63f.json"),  # a failure record
     ],
 )
 def test_only_an_added_eval_record_counts_as_a_new_run(record: tuple[str, str]) -> None:
