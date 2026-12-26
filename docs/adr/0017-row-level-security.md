@@ -147,3 +147,35 @@ Option 2.
 - Measured RLS overhead exceeds 10% on the hottest query (a planning threshold).
 - A connection pooler is introduced.
 - A tenant needs physical separation (option 4 or 5).
+
+## Outcome of 1.3 (2026-12-24): enqueue-only rights
+- Follow-up 6 confirmed that plain grants can't give enqueue-only rights: Procrastinate's defer inserts with
+  `RETURNING id` (needs SELECT) and its triggers write `procrastinate_events`.
+- Instead, `api` and `importer` hold no rights at all on Procrastinate's tables and functions. They can only execute
+  `intake_enqueue_stage`, a `SECURITY DEFINER` function owned by `migrator`. It enqueues only for a document that
+  exists at that generation under the tenant the caller set, and writes that tenant into the job's arguments
+  itself. The tenant is a setting any caller can choose, so this is a consistency check, not a boundary against a
+  compromised role. The same holds for RLS as a whole: `app.tenant_id` is set by the service itself, so RLS stops a
+  buggy query from crossing tenants, not an attacker who can run SQL as a service role (that needs per-tenant
+  credentials, out of scope for the MVP).
+- Definer-rights hygiene (review 1.3, H1, reproduced before the fix: as `api`, a temporary table named
+  `documents` made the function enqueue a job for a document that does not exist): the function's search path ends
+  in `pg_temp`, every name in it is schema-qualified, and PUBLIC loses `TEMPORARY` on the database and, by default,
+  `EXECUTE` on new functions. `test_catalog.py` and `test_queue.py` check all of it.
+- This narrows the known exception: only the worker roles and `maintenance` can read or change job rows. Tested in
+  `test_catalog.py` (grants and function rights) and `test_queue.py` (refusals as `api` and `importer`).
+
+## Amendment 2026-12-24: `api` never acts for `public-samples` (migration 0009)
+
+The review of 5.3 showed that `api` could set the `public-samples` tenant (the known limit above) and then
+read, change or enqueue work on dataset documents, where enqueueing extract is a model call per document.
+The API never does that; migration 0009 makes the database refuse it too:
+
+- a restrictive policy `api_not_public_samples` for `api` on every tenant table, for all commands
+  (`tenant_id <> '<public-samples id>'`), ANDed with the tenant policy;
+- a check in `intake_enqueue_stage`, which runs as its owner so a policy for `api` doesn't reach inside it: it
+  refuses when the login role is, or is a member of, `api` and the tenant is `public-samples`.
+
+Other roles are unchanged: `importer` still creates and reads public samples, the stage roles still process them.
+A tenant table added later needs the same policy in its own migration; `tests/test_rls_matrix.py` fails without it.
+The general limit (any role can set any ordinary tenant) stays open as follow-up 65.

@@ -1,0 +1,17 @@
+# Build contexts get only what Dockerfiles copy.
+**/.venv
+**/node_modules
+**/__pycache__
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache
+**/.next
+.git
+infra/local
+docs/private
+# Env files and generated credentials anywhere in the tree, not only at the root (review 1.4).
+**/.env
+**/.env.*
+*.pdf
+**/credentials
+**/secrets

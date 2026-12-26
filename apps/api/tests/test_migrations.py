@@ -1,0 +1,333 @@
+"""Migration round trip (follow-up 77): head, base, head again on a scratch database.
+
+Every downgrade runs, and the second upgrade must rebuild the same catalog as the first: tables
+and columns, constraints, indexes, RLS flags, policies, functions, triggers, types, grants and
+default privileges. Roles are cluster-wide and left in place by design (migration 0001), so they
+are not part of the comparison.
+"""
+
+from collections.abc import Iterator
+from uuid import uuid4
+
+import psycopg
+import pytest
+from alembic import command
+from alembic.config import Config
+from psycopg import sql
+from pydantic import SecretStr
+
+from intake_api.dbadmin import (
+    ALEMBIC_INI,
+    AdminSettings,
+    bootstrap,
+    libpq_dsn,
+    local_role_passwords,
+    set_role_passwords,
+    with_database,
+)
+from intake_api.devsetup import database_password
+from intake_api.settings import with_password
+from tests.conftest import TEST_DATABASE
+
+SCRATCH = f"{TEST_DATABASE}_migrations"
+
+# Each query returns rows that describe one part of the schema, sorted, with no OIDs in them.
+CATALOG: dict[str, str] = {
+    "columns": """
+        SELECT table_name, column_name, data_type, is_nullable, column_default
+        FROM information_schema.columns WHERE table_schema = 'public'
+    """,
+    "constraints": """
+        SELECT c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid)
+        FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
+        WHERE n.nspname = 'public'
+    """,
+    "indexes": "SELECT tablename, indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'",
+    "rls": """
+        SELECT c.relname, c.relkind::text, c.relrowsecurity, c.relforcerowsecurity
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'S')
+    """,
+    "policies": """
+        SELECT tablename, policyname, permissive, roles::text, cmd, qual, with_check
+        FROM pg_policies WHERE schemaname = 'public'
+    """,
+    "functions": """
+        SELECT p.oid::regprocedure::text, pg_get_functiondef(p.oid), p.prosecdef,
+               coalesce(p.proconfig::text, '')
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+    """,
+    "triggers": """
+        SELECT t.tgrelid::regclass::text, t.tgname, pg_get_triggerdef(t.oid)
+        FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND NOT t.tgisinternal
+    """,
+    "types": """
+        SELECT t.typname, t.typtype::text,
+               coalesce(string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder), '')
+        FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+        LEFT JOIN pg_enum e ON e.enumtypid = t.oid
+        WHERE n.nspname = 'public' AND t.typtype IN ('e', 'c', 'd')
+          AND (t.typrelid = 0 OR (SELECT relkind FROM pg_class WHERE oid = t.typrelid) = 'c')
+        GROUP BY t.typname, t.typtype
+    """,
+    # Grants on tables, sequences and views, column grants included, by grantee.
+    "relation_grants": """
+        SELECT c.relname, a.grantee::regrole::text, a.privilege_type, a.is_grantable
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+             aclexplode(c.relacl) a
+        WHERE n.nspname = 'public' AND a.grantee <> 0
+    """,
+    "column_grants": """
+        SELECT table_name, column_name, grantee, privilege_type
+        FROM information_schema.column_privileges
+        WHERE table_schema = 'public' AND grantee NOT IN ('migrator', 'PUBLIC')
+    """,
+    "function_grants": """
+        SELECT p.oid::regprocedure::text,
+               CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,
+               a.privilege_type
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace,
+             aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+        WHERE n.nspname = 'public'
+    """,
+    "schema_and_database_grants": """
+        SELECT 'schema', CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,
+               a.privilege_type
+        FROM pg_namespace n, aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a
+        WHERE n.nspname = 'public'
+        UNION ALL
+        SELECT 'database', CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END,
+               a.privilege_type
+        FROM pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a
+        WHERE d.datname = current_database()
+    """,
+    "default_privileges": """
+        SELECT d.defaclrole::regrole::text, coalesce(d.defaclnamespace::regnamespace::text, ''),
+               d.defaclobjtype::text, d.defaclacl::text
+        FROM pg_default_acl d
+    """,
+}
+
+
+def _snapshot(conn: psycopg.Connection) -> dict[str, list[tuple[object, ...]]]:
+    return {
+        part: sorted(tuple(row) for row in conn.execute(query).fetchall())
+        for part, query in CATALOG.items()
+    }
+
+
+@pytest.fixture
+def scratch() -> Iterator[tuple[Config, str]]:
+    """An empty scratch database owned by `migrator`, built like the test database is."""
+    admin_url = AdminSettings().admin_database_url
+    bootstrap(admin_url, SCRATCH, recreate=True)
+    set_role_passwords(admin_url, local_role_passwords())
+    password = database_password("migrator")
+    migrator = with_database(admin_url, user="migrator", database=SCRATCH)
+    if password:
+        migrator = with_password(migrator, SecretStr(password))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.set_main_option("sqlalchemy.url", migrator.replace("%", "%%"))
+    try:
+        yield cfg, with_database(admin_url, database=SCRATCH)
+    finally:
+        with psycopg.connect(libpq_dsn(admin_url), autocommit=True) as conn:
+            conn.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(SCRATCH))
+            )
+
+
+def test_every_downgrade_runs_and_a_second_upgrade_rebuilds_the_same_catalog(
+    scratch: tuple[Config, str],
+) -> None:
+    cfg, admin = scratch
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:
+        empty = _snapshot(conn)
+
+        command.upgrade(cfg, "head")
+        first = _snapshot(conn)
+        assert first["policies"], "the upgrade built no policies"
+        assert first["functions"], "the upgrade built no functions"
+
+        command.downgrade(cfg, "base")
+        base = _snapshot(conn)
+        # alembic_version stays behind (empty); nothing else from the migrations does.
+        leftover = {
+            part: [r for r in rows if "alembic_version" not in str(r)]
+            for part, rows in base.items()
+        }
+        assert leftover == {
+            part: [r for r in rows if "alembic_version" not in str(r)]
+            for part, rows in empty.items()
+        }
+        assert conn.execute("SELECT count(*) FROM alembic_version").fetchone() == (0,)
+
+        command.upgrade(cfg, "head")
+        second = _snapshot(conn)
+
+    for part in CATALOG:
+        assert second[part] == first[part], f"{part} differ after the round trip"
+
+
+def test_a_downgrade_past_base_is_refused(scratch: tuple[Config, str]) -> None:
+    """Negative case: a revision that doesn't exist changes nothing and raises."""
+    cfg, admin = scratch
+    command.upgrade(cfg, "head")
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:
+        before = _snapshot(conn)
+        with pytest.raises(Exception, match="no-such-revision"):
+            command.downgrade(cfg, "no-such-revision")
+        assert _snapshot(conn) == before
+
+
+# -- 0010 downgrade with data (review finding: the round trip above runs on zero rows) ---------
+
+
+def _seed_superseded_task(conn: psycopg.Connection) -> tuple[object, object]:
+    """One tenant's document with an Idempotency-Key and a claimed task closed as `superseded`,
+    inserted as the admin (no RLS). Returns (document id, task id)."""
+    tenant = uuid4()
+    conn.execute(
+        "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, 'm0010')",
+        (tenant, f"m0010-{tenant.hex[:12]}"),
+    )
+    doc = conn.execute(
+        "INSERT INTO documents (tenant_id, source, filename, content_type, size_bytes, sha256,"
+        " object_key, idempotency_key) VALUES (%s, 'upload', 'r.pdf', 'application/pdf', 1,"
+        " %s, %s, 'upload-1') RETURNING id",
+        (tenant, "0" * 64, f"{tenant}/{'0' * 64}"),
+    ).fetchone()
+    assert doc is not None
+    run = conn.execute(
+        "INSERT INTO stage_runs (tenant_id, document_id, generation, stage, attempt)"
+        " VALUES (%s, %s, 1, 'validate', 1) RETURNING id",
+        (tenant, doc[0]),
+    ).fetchone()
+    assert run is not None
+    extraction = conn.execute(
+        "INSERT INTO extraction_runs (tenant_id, document_id, generation, stage_run_id,"
+        " provider, model_requested, input_mode, thinking, prompt_hash, schema_version,"
+        " pipeline_version, outcome) VALUES (%s, %s, 1, %s, 'scripted', 'm', 'text', false,"
+        " %s, 's', 'p', 'error') RETURNING id",
+        (tenant, doc[0], run[0], "0" * 64),
+    ).fetchone()
+    assert extraction is not None
+    result = conn.execute(
+        "INSERT INTO validation_results (tenant_id, document_id, generation, stage_run_id,"
+        " extraction_run_id, rules_version, decision, verdict)"
+        " VALUES (%s, %s, 1, %s, %s, 'r', 'needs_review', '{}') RETURNING id",
+        (tenant, doc[0], run[0], extraction[0]),
+    ).fetchone()
+    assert result is not None
+    task = conn.execute(
+        "INSERT INTO review_tasks (tenant_id, document_id, generation, stage_run_id,"
+        " validation_result_id, status, claimed_by, claimed_at, decided_at, reason)"
+        " VALUES (%s, %s, 1, %s, %s, 'superseded', 'rev-a', now(), now(), 'reprocessed')"
+        " RETURNING id",
+        (tenant, doc[0], run[0], result[0]),
+    ).fetchone()
+    assert task is not None
+    return doc[0], task[0]
+
+
+def test_the_0010_downgrade_reopens_a_superseded_task(scratch: tuple[Config, str]) -> None:
+    """At 0010 with a claimed superseded task and a keyed document, a downgrade to 0009 reopens
+    the task (decided_at and reason cleared, the claim kept), restores 0006's CHECKs, which
+    then hold on the row, and turns FORCE back on. Upgrades and downgrades through 0011 then run
+    on the same linked rows."""
+    cfg, admin = scratch
+    command.upgrade(cfg, "0010")
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:  # a superuser: no RLS
+        doc_id, task_id = _seed_superseded_task(conn)
+
+        command.downgrade(cfg, "0009")
+
+        task = conn.execute(
+            "SELECT status, decided_by, decided_at, reason, claimed_by, claimed_at IS NOT NULL"
+            " FROM review_tasks WHERE id = %s",
+            (task_id,),
+        ).fetchone()
+        assert task == ("open", None, None, None, "rev-a", True)
+        checks = conn.execute(
+            "SELECT conname, convalidated FROM pg_constraint"
+            " WHERE conrelid = 'review_tasks'::regclass AND contype = 'c' ORDER BY conname"
+        ).fetchall()
+        names = {name for name, _ in checks}
+        assert {"review_tasks_status_check", "review_tasks_check2", "review_tasks_check3"} <= names
+        assert not names & {"review_tasks_decided_by_set", "review_tasks_reason_set"}
+        assert all(valid for _, valid in checks)
+        with pytest.raises(psycopg.errors.CheckViolation):  # 0006's status list is back
+            conn.execute("UPDATE review_tasks SET status = 'superseded' WHERE id = %s", (task_id,))
+        forced = conn.execute(
+            "SELECT relforcerowsecurity FROM pg_class WHERE relname = 'review_tasks'"
+        ).fetchone()
+        assert forced == (True,)
+        column = conn.execute(
+            "SELECT count(*) FROM information_schema.columns"
+            " WHERE table_name = 'documents' AND column_name = 'idempotency_key'"
+        ).fetchone()
+        assert column == (0,)
+        assert conn.execute(
+            "SELECT count(*) FROM documents WHERE id = %s", (doc_id,)
+        ).fetchone() == (1,)
+
+        # Up and down through 0011 with linked rows: its key changes validate existing data.
+        command.upgrade(cfg, "head")
+        command.downgrade(cfg, "0010")
+        command.upgrade(cfg, "head")
+        again = conn.execute("SELECT status FROM review_tasks WHERE id = %s", (task_id,)).fetchone()
+        assert again == ("open",)
+        forced = conn.execute(
+            "SELECT bool_and(relforcerowsecurity) FROM pg_class WHERE relname = ANY(%s)",
+            (["extraction_runs", "validation_results", "review_tasks", "stage_runs"],),
+        ).fetchone()
+        assert forced == (True,)
+
+
+# -- 0020: a database already at 0019 upgrades in place (review of 2026-12-26, Medium) ---------
+
+
+def test_a_database_at_0019_upgrades_in_place_and_keeps_its_drive_connection(
+    scratch: tuple[Config, str],
+) -> None:
+    """Migration 0019 had been pushed when Drive's revoke was added, so the revoke is its own
+    migration (CLAUDE.md §6): a database at 0019 (the dev `intake` was) upgrades with no
+    downgrade, its connection rows kept, and the revoke column and its CHECKs then hold."""
+    cfg, admin = scratch
+    command.upgrade(cfg, "0019")
+    tenant = uuid4()
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, 'm0020')",
+            (tenant, f"m0020-{tenant.hex[:12]}"),
+        )
+        row = conn.execute(
+            "INSERT INTO drive_connections (tenant_id, status, scope, connected_by,"
+            " disconnected_at) VALUES (%s, 'disconnected',"
+            " 'https://www.googleapis.com/auth/drive.readonly', 'dev', now()) RETURNING id",
+            (tenant,),
+        ).fetchone()
+        assert row is not None
+        command.upgrade(cfg, "head")
+        assert conn.execute(
+            "SELECT status, revoke_status FROM drive_connections WHERE id = %s", (row[0],)
+        ).fetchone() == ("disconnected", None)
+        conn.execute(
+            "UPDATE drive_connections SET revoke_status = 'skipped_shared' WHERE id = %s",
+            (row[0],),
+        )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                "UPDATE drive_connections SET revoke_status = 'later' WHERE id = %s", (row[0],)
+            )
+        with pytest.raises(psycopg.errors.CheckViolation):  # connected rows have no revoke
+            conn.execute(
+                "INSERT INTO drive_connections (tenant_id, scope, connected_by, revoke_status)"
+                " VALUES (%s, 'https://www.googleapis.com/auth/drive.readonly', 'dev',"
+                " 'pending')",
+                (tenant,),
+            )
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0021",)

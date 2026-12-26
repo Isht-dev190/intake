@@ -3,7 +3,8 @@
 Status: accepted (2026-12-21). The maintainer chose option 3; the assistant had recommended option 2.
 Amended the same day after review: the sweeper works tenant by tenant, Procrastinate's migrations go through Alembic,
 and finished jobs are cleaned up. Later rounds: job arguments carry the document's
-generation, the sweeper skips retrying and dead stages, and the `maintenance` role runs it.
+generation, the sweeper skips retrying and dead stages, and the `maintenance` role runs it. Amended 2026-12-24
+(1.3) with what was verified; see "Outcome of 1.3".
 
 ## Context
 - **CLAUDE.md §6:** anything calling a model or a third party runs through a durable queue, with timeouts, retries
@@ -82,3 +83,49 @@ here.
 - Procrastinate has no release for 6 months (a planning threshold), or hits a blocking bug.
 - Transactional enqueue is impossible and the sweeper delays documents by more than 1 minute (a planning threshold).
 - A needed feature is missing (for example, jitter can't be added cleanly).
+
+## Outcome of 1.3 (2026-12-24)
+- **Transactional enqueue: yes.** Procrastinate 3.12.0 defers through a plpgsql function
+  (`procrastinate_defer_jobs_v2`), so a job can be created inside our own SQLAlchemy transaction. Our
+  `intake_enqueue_stage(stage, document_id, generation)` database function (migration 0002) wraps it, and
+  `intake_api.queue.enqueue(session, stage, document_id, generation)` calls it. The tenant comes from the
+  transaction's `app.tenant_id`, not from an argument; the idempotency key is Procrastinate's queueing lock on
+  stage, document and generation, so a second enqueue of a waiting job is a no-op. Upload, stage handoff, retry and
+  reprocess all enqueue in the same transaction as their state change, so the sweeper is a safety net, not the
+  handoff.
+- **Schema:** Procrastinate's `schema.sql` for 3.12.0 is vendored verbatim (`apps/api/migrations/sql/`, with its
+  MIT notice and the original file's SHA-256) and applied by Alembic revision 0002. Upgrades copy the release's
+  migration files into new revisions.
+- **Provider pause without using an attempt: not available.** Every retry increments `attempts`
+  (`procrastinate_retry_job_v2`), so per ADR 0012 extract gets one queue per provider (built with 1.5 / 2.3).
+- **Retries:** `RetryPolicy`: exponential backoff with full jitter; first values 5 attempts, 2 s base, 300 s cap
+  (guesses, tuned in 2.1). Errors are transient unless known to be permanent (`queue.is_transient`): a stage's
+  `PermanentError`; from the database, an integrity or data error or a SQL programming error (SQLSTATE class 42,
+  privileges and missing tables or columns included, and P0002, which `intake_enqueue_stage` raises); a missing,
+  refused or corrupt blob. Locks, timeouts, serialization failures and lost connections stay transient. One
+  consequence: documents in flight while worker code and schema are out of step during a deploy go `dead`, and are
+  recovered with the retry endpoint. A failure in the stage's finishing transaction is recorded like any other
+  (review 1.3, H2).
+- **Delivery is at least once.** The queue hands out one job per document at a time, but a job whose worker stops
+  heartbeating is run again even if the first run is only slow. A stage run is the fence for our own tables: the
+  newer run closes the older one's stage run before working, and a run writes documents, artefacts and stage runs
+  only while its own stage run is still `running`, under a row lock (`StageRunner._hold_run`; tested with two
+  concurrent runs, without the job row). The fence does not cover Procrastinate's job row: the stale worker still
+  marks the job finished, so the newer run's own finish or retry fails and the document can be left `retrying`
+  with no live job. The sweeper recovers that case (below). The cost of a double run is its work, and for extract,
+  its model calls.
+- **Maintenance worker** (`intake-worker maintenance`, role `maintenance`), every minute: the sweeper (tenant by
+  tenant, for an `ok` or `retrying` stage with no live job: dead if that stage's latest job for the generation
+  ended failed, or if it has used its attempts, counted in stage runs, which a requeue never resets; requeued
+  otherwise; closing review follow-up 4) and the stalled-job check (a job whose worker stopped heartbeating for the
+  stall threshold below is retried, which uses an attempt; out of attempts, the job fails and the stage goes
+  `dead`). Hourly: finished-job cleanup, succeeded jobs after 7 days, failed, cancelled and aborted after 30 days
+  (first values).
+- **Stall threshold:** 120 s without a heartbeat (Procrastinate sends one every 10 s), used both for Procrastinate's
+  own worker pruning and for the stalled-job check, so the two agree. A first value, traded between crash recovery
+  time and needless double runs.
+- **Tested:** the schedule is deferred by a real maintenance worker and cleanup deletes an expired job, both as
+  the `maintenance` role (`test_maintenance_runs_its_periodic_jobs_and_cleanup_with_its_own_rights`).
+- **Acceptance test passed:** `test_a_worker_killed_mid_job_is_retried_and_the_document_finishes_once` hard-kills a
+  worker process mid-job; the stalled-job check (run with a 2 s threshold in the test) retries it and a new worker finishes the document with one
+  artefact and one successful stage run (`apps/api/tests/test_queue.py`).

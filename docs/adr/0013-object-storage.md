@@ -1,7 +1,8 @@
 # 0013 File storage: a local S3-compatible object store
 
 Status: accepted (2026-12-21). Amended the same day after review: keys are prefixed by tenant, the API signs URLs only
-after a tenant check, and the disk fallback is defined.
+after a tenant check, and the disk fallback is defined. Amended 2026-12-24 (1.2): server chosen (SeaweedFS), upload cap
+set, the API writes uploads without reading them.
 
 ## Context
 - **What gets stored:** uploads are untrusted. They are stored once, read by the parse driver (ADR 0010) and never
@@ -42,7 +43,53 @@ Option 4:
   - **if no candidate passes, fall back to option 2** behind the same interface. Disk has no per-service keys or
     presigning, so only the trusted services mount the folder (never the parser), and the API streams page images
     itself after the same tenant check.
-- **Upload size cap:** 20 MB (**proposal**, set in 1.2).
+- **Upload size cap:** 20 MB (set in 1.2, `INTAKE_UPLOAD_MAX_BYTES`). The API refuses a larger `Content-Length` before
+  it parses the body, and checks the file's real size after.
+
+## Outcome of the 1.2 check (2026-12-24)
+- **Licences**, read on 2026-12-24 from the GitHub API (`https://api.github.com/repos/seaweedfs/seaweedfs`,
+  `https://api.github.com/repos/minio/minio`) and Garage's licence file
+  (`https://git.deuxfleurs.fr/Deuxfleurs/garage/raw/branch/main/LICENSE`): SeaweedFS Apache-2.0 (release 4.59,
+  2026-12-21); MinIO AGPL-3.0, with `"archived": true` in the API response; Garage AGPL-3.0. SeaweedFS is the only
+  candidate that passes.
+- **Chosen:** SeaweedFS 4.59, pinned by digest, as two Compose services sharing one network namespace:
+  - `objects` runs `weed mini` (master, volume, filer) bound to 127.0.0.1 inside that namespace, with the admin
+    interface kept on loopback, WebDAV, the message broker, the vector engine and the Iceberg and Lance ports off,
+    and telemetry off. Those components take no keys, so no other container may reach them;
+  - `s3` is the S3 gateway, the only listener on 0.0.0.0 (port 8333, published on the host's 127.0.0.1).
+  - The image is large (about 1.1 GB unpacked), which is acceptable locally.
+- **Per-service keys:** `uv run intake-dev credentials` writes random keys to the gitignored `infra/local/` folder:
+  SeaweedFS's identity file and one key file per service. Nothing is committed; CI generates fresh keys per run. The
+  identity file is bind-mounted with `create_host_path: false`, so Compose refuses to start without it, and the
+  gateway's health check fails if an anonymous request is accepted.
+- **Identities** are SeaweedFS's per-bucket actions: `api` has `Write:uploads` and `Read:artefacts`, `parse_driver`
+  `Read:uploads` and `Write:artefacts`, `extract` `Read:artefacts`. The API puts uploads without reading them back
+  (keys are content hashes, so a repeat put stores identical bytes).
+- **What the tests show** (`apps/api/tests/test_blobstore.py`, against the real server):
+  - each service can get and put only in the buckets above; no service can list a bucket or create one;
+  - anonymous PUT, DELETE, list and GET get 403, and so do a tampered presigned URL and a presigned URL for a bucket
+    the signer can't read;
+  - from another container on the Compose network only port 8333 answers; the filer, master, volume and admin ports
+    are closed;
+  - a read whose bytes don't match the key's hash raises a corruption error;
+  - an unreachable store raises a retryable error, and an upload then returns 503 with no document row; refused
+    calls (wrong keys, missing bucket) are not retryable and an upload returns 500.
+- **Known gap:** SeaweedFS's `Write` action includes overwrite and delete, so the API key can replace or delete an
+  upload: `uploads` is immutable by convention, not by permission. A replaced upload is caught on read by the hash
+  check; a deleted one fails the parse as missing. A strict expected-failure test marks the gap; follow-up 14
+  (S5.1) tries SeaweedFS's policy-based IAM (`s3:PutObject` only) or object lock.
+
+## Amendment 2026-12-24: validate reads artefacts
+The validate worker gets `Read:artefacts` (maintainer decision 2026-12-24): the D36 grounding check needs the parsed
+text, which lives in the object store. It gets no write access and no access to `uploads`. Its keys are generated
+by `intake-dev credentials` like the others.
+
+## Amendment 2026-12-24: the importer writes uploads (maintainer decision 2026-12-24)
+The `importer` (ADR 0017: the only role that creates documents in `public-samples`) gets `Write:uploads` for the
+dataset documents it imports, and nothing else: no reads, no artefacts, no listing. Its keys come from
+`intake-dev credentials` like the others. Reading parsed text for evals is not granted to it here: until a decision,
+the eval adapter reads as the `extract` role scoped to `public-samples`, an interim the maintainer accepted on
+2026-12-24 for the dev machine (follow-up 61).
 
 ## Consequences
 - **Easier:** practice with the S3 API, presigned URLs and per-service credentials that carry over to any cloud.

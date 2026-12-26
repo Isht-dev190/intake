@@ -1,0 +1,224 @@
+"""Worker processes: `intake-worker <stage>` runs one stage's queue as that stage's own database
+role (ADR 0012 bulkheads, ADR 0017); `intake-worker maintenance` runs the periodic upkeep."""
+
+import argparse
+import asyncio
+import logging
+import sys
+from collections.abc import AsyncIterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
+from decimal import Decimal
+from uuid import UUID
+
+import procrastinate
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from intake_api import containment, logs, maintenance, observability, queue
+from intake_api.blobstore import open_s3
+from intake_api.db import create_engine
+from intake_api.dbadmin import libpq_dsn
+from intake_api.deliver import WebhookSender, WebhookSettings, new_client
+from intake_api.extract import ExtractStage, spent_today
+from intake_api.parse import ParserClient, ParseStage
+from intake_api.providers import (
+    ProviderRouter,
+    SpendGuard,
+    load_provider_settings,
+    load_providers,
+    spend_guard,
+)
+from intake_api.settings import Settings, load_settings
+from intake_api.stages import Outcome, StageJob, StageRunner, StageWork
+from intake_api.tenancy import session_factory
+from intake_api.validate import ValidateStage
+
+log = logging.getLogger(__name__)
+
+# The database role (and object-store identity) each stage runs as.
+STAGE_ROLES: Mapping[str, str] = {
+    "parse": "parse_driver",
+    "extract": "extract",
+    "validate": "validate",
+    "deliver": "deliver",
+}
+
+
+class ReportingStageRunner(StageRunner):
+    """The stage runner, reporting to Sentry (S7.1; a no-op while it is off): each job is a
+    trace of its own, and a stage that goes dead is reported once, when the runner records it
+    dead. A failure the queue will retry is not reported, so a stage with three attempts costs
+    one event, not three, of the plan's 5,000 a month. Paths that mark a stage dead without a
+    failing attempt (the stalled-job handler, an operator) are not reported."""
+
+    async def run(
+        self, job: queue.JobInfo, tenant_id: UUID, document_id: UUID, generation: int
+    ) -> Outcome:
+        with observability.stage_span(self.stage, document_id, job.attempt):
+            return await super().run(job, tenant_id, document_id, generation)
+
+    async def _record_failure(
+        self, job: StageJob, run_id: UUID, exc: BaseException
+    ) -> Outcome | None:
+        # The same decision the runner makes inside (`job_will_retry` is a pure function of the
+        # job and the error); `None` back means this call wrote the failure, so the document
+        # went dead here and not in a superseded, duplicate or fenced job.
+        dead = not self.job_will_retry(job, exc)
+        outcome = await super()._record_failure(job, run_id, exc)
+        if dead and outcome is None:
+            observability.capture_dead(exc)
+        return outcome
+
+
+@asynccontextmanager
+async def stage_work(
+    stage: str,
+    settings: Settings,
+    sessions: async_sessionmaker[AsyncSession],
+    policy: queue.RetryPolicy | None = None,
+) -> AsyncIterator[StageWork]:
+    """The work function of each built stage, with the clients it holds open. Stages join as they
+    are built. `policy` is the runner's (deliver marks rows dead when the runner won't retry)."""
+    if stage == "parse":
+        async with open_s3(settings) as store:
+            yield ParseStage(
+                store, ParserClient(settings.parser_url, timeout_s=settings.parser_timeout_s)
+            )
+        return
+    if stage == "extract" and settings.extract_mode == "rules":
+        # The rules baseline: no provider keys are loaded and the router is empty, so even a
+        # bug that reached the provider path could call nothing. The guard is never consulted.
+        if settings.extract_provider is not None or settings.extract_thinking:
+            raise SystemExit("INTAKE_EXTRACT_PROVIDER and _THINKING have no effect in rules mode")
+        async with open_s3(settings) as store:
+            yield ExtractStage(
+                store,
+                ProviderRouter([]),
+                SpendGuard(
+                    per_run_cap_usd=Decimal(0),
+                    per_day_cap_usd=Decimal(0),
+                    spent_today=spent_today(sessions),
+                ),
+                sessions,
+                mode="rules",
+                pipeline_version=settings.pipeline_version,
+            )
+        return
+    if stage == "extract":
+        # Model keys are loaded here only, from the extract service's own credentials.
+        provider_settings = load_provider_settings("extract")
+        providers = load_providers(provider_settings)
+        if not providers:
+            raise SystemExit("no model provider configured (INTAKE_OLLAMA_URL or a Gemini key)")
+        names = {p.config.name for p in providers}
+        if settings.extract_provider is not None and settings.extract_provider not in names:
+            # A typo would otherwise send every document dead (review 1.5, L7).
+            raise SystemExit(f"INTAKE_EXTRACT_PROVIDER names no configured provider: {names}")
+        async with open_s3(settings) as store:
+            yield ExtractStage(
+                store,
+                ProviderRouter(providers),
+                spend_guard(provider_settings, spent_today(sessions)),
+                sessions,
+                mode=settings.extract_mode,
+                thinking=settings.extract_thinking,
+                preferred_provider=settings.extract_provider,
+                pipeline_version=settings.pipeline_version,
+                # ADR 0015 §2.3: the provider pause, shared by every extract worker.
+                pauses=containment.ProviderPauses(
+                    sessions, pause_on_quota=settings.extract_pause_on_quota
+                ),
+            )
+        return
+    if stage == "validate":
+        # Read-only artefact keys: validate grounds each value in the parsed text (D36).
+        async with open_s3(settings) as store:
+            yield ValidateStage(store, sessions)
+        return
+    if stage == "deliver":
+        # Webhook secrets are readable by the `deliver` role only (ADR 0018); no object store.
+        webhooks = WebhookSettings()
+        async with new_client(webhooks) as client:
+            sender = WebhookSender(
+                client,
+                allow_loopback=webhooks.allow_loopback,
+                loopback_ports=webhooks.allowed_loopback_ports,
+            )
+            # S6.5 (ADR 0025): the same stage, also writing the Google Sheets outbox row of the
+            # accepted generation when the tenant has a sheet target (`intake_api.sheets`).
+            from intake_api.sheets import DeliverStageWithSheets
+
+            yield DeliverStageWithSheets(sessions, sender, policy or queue.RetryPolicy())
+        return
+    raise SystemExit(f"stage {stage!r} is not built yet")
+
+
+def register_maintenance(
+    app: procrastinate.App,
+    sessions: async_sessionmaker[AsyncSession],
+    policy: queue.RetryPolicy,
+) -> None:
+    queue.register_periodic(app, "sweep", "* * * * *", lambda: maintenance.sweep(sessions))
+    queue.register_periodic(
+        app, "stalled", "* * * * *", lambda: maintenance.handle_stalled(app, sessions, policy)
+    )
+    queue.register_periodic(app, "cleanup", "17 * * * *", lambda: maintenance.cleanup(app))
+    # ADR 0015 §2.3: alert on the age of each stage's oldest due job, not only on queue length.
+    queue.register_periodic(
+        app, "queue_age", "* * * * *", lambda: containment.alert_queue_age(sessions)
+    )
+
+
+async def run(name: str, concurrency: int) -> None:
+    role = STAGE_ROLES.get(name, "maintenance")
+    settings = load_settings(role)
+    logs.configure(logging.INFO, settings.log_format)
+    observability.init("worker", queue=name)
+    engine = create_engine(settings.database_url)
+    sessions = session_factory(engine)
+    app = queue.create_app(libpq_dsn(settings.database_url), pool_max=concurrency + 2)
+    policy = queue.RetryPolicy()
+    if name == "maintenance":
+        register_maintenance(app, sessions, policy)
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(engine.dispose)
+        if name != "maintenance":
+            work = await stack.enter_async_context(stage_work(name, settings, sessions, policy))
+            runner = ReportingStageRunner(name, work, sessions, policy)
+            # One policy for the handler's retrying/dead decision and the queue's retry (L6).
+            queue.register_stage(app, name, runner, runner.policy)
+        log.info("worker starting", extra={"queue": name, "role": role})
+        await queue.run_worker(app, [name], concurrency=concurrency)
+
+
+# `intake-worker drive` (S6.2, ADR 0024 P4; follow-up 146): the Google Drive poller. It is the
+# API service's own process, as the `api` role with the API's object-store keys and OAuth client
+# file (`load_settings("api")`), not a Procrastinate queue: the connection rows are its schedule,
+# lease and dead letter. `--once` runs one round and exits.
+DRIVE_COMMAND = "drive"
+
+# `intake-worker sheets` (S6.5, ADR 0025): the Google Sheets exporter. It is the deliver
+# service's own process, as the `deliver` role with the deliver service's credentials folder
+# (its OAuth client file; the refresh tokens are readable by `deliver` only). Like the Drive
+# poller, its target rows are its schedule, lease and dead letter. `--once` runs one round.
+SHEETS_COMMAND = "sheets"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="intake-worker")
+    parser.add_argument(
+        "queue", choices=[*STAGE_ROLES, "maintenance", DRIVE_COMMAND, SHEETS_COMMAND]
+    )
+    parser.add_argument("--concurrency", type=int, default=1)
+    parser.add_argument("--once", action="store_true", help="drive, sheets: one round, then exit")
+    args = parser.parse_args()
+    # psycopg's async mode can't run on Windows' default ProactorEventLoop.
+    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    if args.queue == DRIVE_COMMAND:
+        from intake_api.drive import run_poller
+
+        raise SystemExit(asyncio.run(run_poller(once=args.once), loop_factory=loop_factory))
+    if args.queue == SHEETS_COMMAND:
+        from intake_api.sheets import run_exporter
+
+        raise SystemExit(asyncio.run(run_exporter(once=args.once), loop_factory=loop_factory))
+    asyncio.run(run(args.queue, args.concurrency), loop_factory=loop_factory)

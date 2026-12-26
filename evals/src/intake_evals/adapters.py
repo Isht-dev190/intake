@@ -1,0 +1,1468 @@
+"""Adapters that run Eval 0 through our own pipeline's parse stage (section 3.3, ADR 0014).
+
+For the CLI (`python -m intake_evals run`, docs/evals/running.md):
+
+- `--samples intake_evals.adapters:dev_sample` (the seeded 30-document selection sample) or
+  `intake_evals.adapters:test_split` (all of test). Both read the unpacked CORD v2 snapshot at
+  `$INTAKE_EVALS_CORD_DIR` (default `evals/data/cord-v2/raw/<pinned revision>`) and report the
+  revision, overlay version and seed, so the run config cannot claim another snapshot.
+- `--extractor intake_evals.adapters:rules_extractor`: the rules baseline
+  (`intake_api.baseline.extract_receipt`) over the Docling text our parse stage produced.
+- `--extractor intake_evals.adapters:gemini_image_extractor`: Gemini in the extract stage's
+  `image` mode (`GeminiImageExtractor`): the CORD image straight to the model with the
+  production prompt, validation and repair call, no parse step and no stack. Paced for the free
+  tier; see the class docstring for retries, the daily-quota stop (a failure record, no run
+  record), the per-call cache of raw model outputs, validated again on every read, that lets a
+  stopped run resume on a later day (`CallCache`, gitignored `evals/data/cord-v2/calls/`), the
+  request-size limit and the data guard.
+
+Getting the Docling text (`ParseCache`): each image is imported in-process by the dataset
+importer (`intake_api.importer`, ADR 0017): as the `importer` role, into the `public-samples`
+tenant, with the importer's own object-store keys (`Write:uploads`), which also queues its parse
+job. The same bytes imported again return the existing document. The adapter then polls the
+document's state as `importer` (it can read its own tenant's documents) until it is past
+`received`, and reads its `parsed_text` artefact as the `extract` role, scoped to
+`public-samples` (`ExtractRoleReader`): `importer` holds no artefact rights in the database or
+the object store (ADR 0013), so the read uses the role that reads that text in the pipeline.
+
+The text is cached on disk (gitignored `evals/data/cord-v2/parsed/`) per sample id, image
+sha256, parser version and text export (the sha256 of the source that turns Docling's document
+into the stored text: the parser's `child.py` and `intake_api/parse.py`, as checked out), so the
+three repeats and the later modes reuse one parse: by construction the rules baseline's repeats
+see the same text (ADR 0014). An edit to either file makes the old entries a miss. Set
+`$INTAKE_EVALS_PARSER_VERSION` to accept only entries from that parser; otherwise a run whose
+entries come from more than one parser version stops.
+
+Failures: a document the pipeline gave up on (`dead` at parse) becomes a failed prediction whose
+error is the exception's class name. Anything that says the stack itself is not working (the
+database or object store unreachable, a parse that never finishes) stops the run before any
+record is written, so a broken stack never shows up as a score.
+
+Public samples: these documents are flagged `is_public_sample` by the schema, so the provider
+data guard (ADR 0004) treats them as public. The rules baseline calls no model. The Gemini
+adapter calls the model in-process, so it passes the flag to the router itself.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import math
+import os
+import random
+import re
+import statistics
+import sys
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AsyncExitStack
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
+from decimal import Decimal
+from importlib.util import find_spec
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, Protocol
+from uuid import UUID
+
+from intake_api import baseline
+from intake_api.extract import (
+    estimate_usd,
+    model_request,
+    prompt_hash,
+    repair_request,
+    validate_completion,
+)
+from intake_api.providers import (
+    Completion,
+    ModelRequest,
+    Provider,
+    ProviderBadResponseError,
+    ProviderConfig,
+    ProviderRefusedError,
+    ProviderRouter,
+    ProviderUnavailableError,
+    SpendGuard,
+    parse_json_object,
+)
+from intake_evals.cord import (
+    DATA_DIR,
+    DATASET,
+    DEV_SAMPLE_SEED,
+    RAW_DIR,
+    REVISION,
+    CordSplit,
+    Split,
+    dev_sample_ids,
+    load_split,
+)
+from intake_evals.harness import StopRun
+from intake_evals.types import Prediction, Sample
+from intake_schemas.receipt import SCHEMA_VERSION, Receipt
+
+if TYPE_CHECKING:
+    from intake_api.importer import Importer
+    from intake_api.settings import Settings
+
+ENV_CORD_DIR: Final = "INTAKE_EVALS_CORD_DIR"
+ENV_PARSER_VERSION: Final = "INTAKE_EVALS_PARSER_VERSION"
+PARSE_CACHE_DIR: Final = DATA_DIR / "parsed"
+CACHE_FORMAT: Final = "parse-cache-v2"
+# Earlier formats are a miss, not an error: v1 entries carry no text-export hash and came from
+# local-dev-tenant documents.
+_OLD_CACHE_FORMATS: Final = frozenset({"parse-cache-v1"})
+DATASET_LABEL: Final = f"cord-v2@{REVISION}"
+_REPO_ROOT: Final = Path(__file__).resolve().parents[3]
+# The source that turns Docling's document into the stored parsed_text: the parser exports it
+# (`export_to_markdown`), the driver stores it. Hashed whole: any edit is a cache miss.
+TEXT_EXPORT_SOURCES: Final = (
+    _REPO_ROOT / "apps" / "parser" / "src" / "intake_parser" / "child.py",
+    "intake_api.parse",
+)
+
+
+_CONTENT_TYPES: Final = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+
+
+# --- samples --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SampleSet:
+    """Samples plus the config fields they fix (`harness.fill_config`). Iterates as samples."""
+
+    samples: tuple[Sample, ...]
+    run_fields: Mapping[str, Any]
+
+    def __iter__(self) -> Iterator[Sample]:
+        return iter(self.samples)
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+
+def snapshot_dir() -> Path:
+    """The unpacked snapshot: `$INTAKE_EVALS_CORD_DIR`, else `raw/<pinned revision>`. The folder
+    must be named after the pinned revision, so a run cannot read another snapshot by accident."""
+    configured = os.environ.get(ENV_CORD_DIR)
+    path = Path(configured) if configured else RAW_DIR / REVISION
+    if path.name != REVISION:
+        raise ValueError(f"{ENV_CORD_DIR} must name a folder called {REVISION}, got {path}")
+    return path
+
+
+def _load(split: Split) -> CordSplit:
+    return load_split(split, root=snapshot_dir().parent)
+
+
+def _fields(cord: CordSplit, seed: int | None, notes: str) -> dict[str, Any]:
+    return {
+        "dataset_revision": cord.revision,
+        "overlay_version": cord.overlay_version,
+        "overlay_sha256": cord.overlay_sha256,
+        "labels_audited": cord.labels_audited,
+        "sample_seed": seed,
+        "notes": notes,
+    }
+
+
+def dev_sample() -> SampleSet:
+    """The 30-document dev selection sample (ADR 0016), minus any overlay exclusions."""
+    cord = _load("dev")
+    ids = dev_sample_ids(cord.all_ids)
+    samples = cord.select(ids)
+    excluded = sorted(set(ids) - {s.id for s in samples})
+    notes = f"dev sample: {len(ids)} ids drawn, {len(samples)} after overlay exclusions"
+    if excluded:
+        notes += f" (excluded: {', '.join(excluded)})"
+    return SampleSet(samples, _fields(cord, DEV_SAMPLE_SEED, notes))
+
+
+def test_split() -> SampleSet:
+    """Every test document after overlay exclusions (the published runs, ADR 0014)."""
+    cord = _load("test")
+    notes = f"test split: {len(cord.all_ids)} documents, {len(cord.samples)} after exclusions"
+    return SampleSet(cord.samples, _fields(cord, None, notes))
+
+
+# --- parse cache ----------------------------------------------------------------------------
+
+
+class DocumentDeadError(Exception):
+    """The pipeline gave up on the document at parse (`stage_status` dead). A measured outcome."""
+
+
+class ParseTimeoutError(Exception):
+    """The document did not get past `received` in time: the stack is not parsing. Stops the run."""
+
+
+class ParseCacheError(Exception):
+    """A cache entry or a read that does not add up (hash or version mismatch). Stops the run."""
+
+
+@dataclass(frozen=True)
+class StoredText:
+    """The parsed_text artefact as the pipeline stored it."""
+
+    text: str
+    sha256: str  # of the UTF-8 bytes, as recorded on the artefact row
+    producer: str  # "<parser name>-<parser version>", as recorded on the artefact row
+    parser: Mapping[str, Any]  # the artefact's metadata.parser: name, version, ocr
+
+
+class TextReader(Protocol):
+    def __call__(self, document_id: UUID) -> StoredText: ...
+
+
+@dataclass(frozen=True)
+class Submitted:
+    """A sample handed to the pipeline: its document and whether this call created it."""
+
+    document_id: UUID
+    sha256: str
+    created: bool  # False: the same bytes were imported before; the existing document is reused
+
+
+class Pipeline(Protocol):
+    """How the cache hands a file to the pipeline and follows its document."""
+
+    def submit(self, filename: str, data: bytes) -> Submitted: ...
+
+    def state(self, document_id: UUID) -> tuple[str, str]:
+        """(position, stage_status) of the document."""
+        ...
+
+    def close(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class ParsedText:
+    """One cache entry: the Docling text of one sample and where it came from."""
+
+    sample_id: str
+    image_sha256: str
+    document_id: str
+    parser_version: str  # the artefact's producer
+    text_export: str  # sha256 of TEXT_EXPORT_SOURCES when the entry was written
+    ocr: str | None
+    artefact_sha256: str
+    # Client-observed, import to parsed (includes queue wait and polling); None when the
+    # import found an existing document, whose parse this run did not see.
+    parse_wall_s: float | None
+    parsed_at: str
+    text: str
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def text_export_sha256(sources: Sequence[Path | str] = TEXT_EXPORT_SOURCES) -> str:
+    """sha256 over the text-export source files (paths, or modules by name), in order."""
+    digest = hashlib.sha256()
+    for source in sources:
+        if isinstance(source, str):
+            spec = find_spec(source)
+            if spec is None or spec.origin is None:
+                raise ParseCacheError(f"text export source {source} not found")
+            path = Path(spec.origin)
+        else:
+            path = source
+        if not path.is_file():
+            raise ParseCacheError(f"text export source {path} not found")
+        data = path.read_bytes()
+        digest.update(f"{path.name}:{len(data)}:".encode())
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def _selector_loop() -> Callable[[], asyncio.AbstractEventLoop] | None:
+    # psycopg's async driver needs a selector loop on Windows (as in intake_api.worker).
+    return asyncio.SelectorEventLoop if sys.platform == "win32" else None
+
+
+@dataclass(frozen=True)
+class ExtractRoleReader:
+    """Reads a public-samples document's newest parsed_text artefact as the `extract` role: the
+    row under the `public-samples` tenant (RLS: a document of any other tenant is not found),
+    the object with extract's own keys (`load_settings("extract")`, which reads the gitignored
+    credentials folder; nothing is printed), checked against the row's hash. The tenant is
+    fixed: the eval reads nothing but public samples."""
+
+    settings: Settings | None = None  # None: `load_settings("extract")`
+
+    def __call__(self, document_id: UUID) -> StoredText:
+        return asyncio.run(self.read(document_id), loop_factory=_selector_loop())
+
+    async def read(self, document_id: UUID) -> StoredText:
+        from intake_api.blobstore import ARTEFACTS, open_s3, sha256_hex
+        from intake_api.db import create_engine
+        from intake_api.settings import load_settings
+        from intake_api.stages import current_artefact
+        from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, session_factory, tenant_session
+
+        settings = self.settings or load_settings("extract")
+        engine = create_engine(settings.database_url)
+        try:
+            async with (
+                tenant_session(session_factory(engine), PUBLIC_SAMPLES_TENANT_ID) as session,
+                session.begin(),
+            ):
+                row = await current_artefact(session, document_id, "parsed_text")
+        finally:
+            await engine.dispose()
+        if row is None:
+            raise ParseCacheError(f"document {document_id} has no parsed_text in public-samples")
+        async with open_s3(settings) as store:
+            data = await store.get(ARTEFACTS, row["object_key"])
+        if sha256_hex(data) != row["sha256"]:
+            raise ParseCacheError(f"document {document_id}: artefact does not match its hash")
+        parser = row["metadata"].get("parser", {}) if isinstance(row["metadata"], dict) else {}
+        return StoredText(data.decode("utf-8"), row["sha256"], row["producer"], parser)
+
+
+class ImporterPipeline:
+    """The dataset importer in-process, on one event loop that lives until `close()`: one
+    database pool and one object-store client for the whole run, opened on first use."""
+
+    def __init__(self, label: str = DATASET_LABEL, settings: Settings | None = None) -> None:
+        self.label = label
+        self._settings = settings
+        self._runner: asyncio.Runner | None = None
+        self._stack: AsyncExitStack | None = None
+        self._importer: Importer | None = None
+
+    def _open(self) -> tuple[asyncio.Runner, Importer]:
+        if self._runner is None or self._importer is None:
+            from intake_api.importer import open_importer
+
+            runner = asyncio.Runner(loop_factory=_selector_loop())
+            stack = AsyncExitStack()
+            try:
+                importer = runner.run(stack.enter_async_context(open_importer(self._settings)))
+            except BaseException:
+                runner.close()
+                raise
+            self._runner, self._stack, self._importer = runner, stack, importer
+        return self._runner, self._importer
+
+    def submit(self, filename: str, data: bytes) -> Submitted:
+        runner, importer = self._open()
+        result = runner.run(importer.import_file(data, filename, self.label))
+        return Submitted(result.document_id, result.sha256, result.created)
+
+    def state(self, document_id: UUID) -> tuple[str, str]:
+        runner, importer = self._open()
+        found = runner.run(importer.state(document_id))
+        if found is None or not found.is_public_sample:
+            raise ParseCacheError(f"document {document_id} is not a public-samples document")
+        return found.position, found.stage_status
+
+    def close(self) -> None:
+        runner, stack = self._runner, self._stack
+        self._runner = self._stack = self._importer = None
+        if runner is None:
+            return
+        try:
+            if stack is not None:
+                runner.run(stack.aclose())
+        finally:
+            runner.close()
+
+
+@dataclass
+class ParseCache:
+    """Docling text per sample, from the cache or from one parse through the running stack."""
+
+    pipeline: Pipeline
+    reader: TextReader
+    directory: Path = PARSE_CACHE_DIR
+    expected_parser_version: str | None = None
+    text_export: str = field(default_factory=text_export_sha256)
+    timeout_s: float = 600.0
+    poll_s: float = 0.25
+    max_poll_s: float = 2.0
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.monotonic
+
+    def get(self, sample: Sample) -> tuple[ParsedText, bool]:
+        """(entry, from_cache). Raises DocumentDeadError for a document dead at parse."""
+        image = sample.image_path.read_bytes()
+        image_sha = _sha256(image)
+        cached = self._lookup(sample.id, image_sha)
+        if cached is not None:
+            return cached, True
+        entry = self._parse(sample, image, image_sha)
+        if (
+            self.expected_parser_version is not None
+            and entry.parser_version != self.expected_parser_version
+        ):
+            raise ParseCacheError(
+                f"the stack parsed {sample.id} with {entry.parser_version!r}, "
+                f"expected {self.expected_parser_version!r}"
+            )
+        self._store(entry)
+        return entry, False
+
+    def close(self) -> None:
+        """Release the pipeline's connections; it reopens if another parse is needed."""
+        self.pipeline.close()
+
+    def _prefix(self, sample_id: str, image_sha: str) -> str:
+        return f"{sample_id}.{image_sha[:16]}."
+
+    def _lookup(self, sample_id: str, image_sha: str) -> ParsedText | None:
+        if not self.directory.is_dir():
+            return None
+        entries = []
+        for path in sorted(self.directory.glob(f"{self._prefix(sample_id, image_sha)}*.json")):
+            entry = self._read_entry(path)
+            if entry is None or entry.sample_id != sample_id or entry.image_sha256 != image_sha:
+                continue  # an older format, or a 16-hex prefix collision: not this image
+            if entry.text_export != self.text_export:
+                continue  # written by another text export: stale
+            if self.expected_parser_version in (None, entry.parser_version):
+                entries.append(entry)
+        if len(entries) > 1:
+            versions = ", ".join(e.parser_version for e in entries)
+            raise ParseCacheError(
+                f"{sample_id} is cached for several parser versions ({versions}): "
+                f"set {ENV_PARSER_VERSION} to choose one"
+            )
+        return entries[0] if entries else None
+
+    @staticmethod
+    def _read_entry(path: Path) -> ParsedText | None:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        found = data.pop("format", None)
+        if found in _OLD_CACHE_FORMATS:
+            return None
+        if found != CACHE_FORMAT:
+            raise ParseCacheError(f"{path.name}: not a {CACHE_FORMAT} entry")
+        entry = ParsedText(**data)
+        if _sha256(entry.text.encode("utf-8")) != entry.artefact_sha256:
+            raise ParseCacheError(f"{path.name}: text does not match its artefact hash")
+        return entry
+
+    def _store(self, entry: ParsedText) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        version_tag = _sha256(f"{entry.parser_version}\0{entry.text_export}".encode())[:12]
+        path = (
+            self.directory
+            / f"{self._prefix(entry.sample_id, entry.image_sha256)}{version_tag}.json"
+        )
+        tmp = path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8", newline="\n") as f:
+            json.dump({"format": CACHE_FORMAT, **asdict(entry)}, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        tmp.replace(path)
+
+    def _parse(self, sample: Sample, image: bytes, image_sha: str) -> ParsedText:
+        if sample.image_path.suffix.lower() not in _CONTENT_TYPES:
+            raise ParseCacheError(f"{sample.id}: image is not PNG or JPEG")
+        started = self.clock()
+        submitted = self.pipeline.submit(sample.image_path.name, image)
+        if submitted.sha256 != image_sha:
+            raise ParseCacheError(f"{sample.id}: the importer stored other bytes than the image")
+        if not submitted.created:
+            # A cache miss that lands on an image imported before: its parsed text was made by
+            # whatever parser and text-export code ran then, which this run can't show is the
+            # current code (review 3.2 re-review, M1). Refuse rather than stamp it as current.
+            raise ParseCacheError(
+                f"{sample.id}: the image was imported before ({submitted.document_id}) and its"
+                " parse isn't in the cache: its text can't be shown to come from the current"
+                " parser and text export; restore the parse cache (public samples have no"
+                " re-parse path yet)"
+            )
+        self._wait_parsed(submitted.document_id, started)
+        wall = self.clock() - started
+        stored = self.reader(submitted.document_id)
+        if _sha256(stored.text.encode("utf-8")) != stored.sha256:
+            raise ParseCacheError(f"{sample.id}: parsed text does not match its artefact hash")
+        ocr = stored.parser.get("ocr")
+        return ParsedText(
+            sample_id=sample.id,
+            image_sha256=image_sha,
+            document_id=str(submitted.document_id),
+            parser_version=stored.producer,
+            text_export=self.text_export,
+            ocr=ocr if isinstance(ocr, str) else None,
+            artefact_sha256=stored.sha256,
+            parse_wall_s=wall,
+            parsed_at=datetime.now(UTC).isoformat(),
+            text=stored.text,
+        )
+
+    def _wait_parsed(self, document_id: UUID, started: float) -> None:
+        delay = self.poll_s
+        while True:
+            position, stage_status = self.pipeline.state(document_id)
+            if position != "received":
+                return  # parse finished; later stages (if their workers run) don't matter here
+            if stage_status == "dead":
+                raise DocumentDeadError(f"document {document_id} is dead at parse")
+            if self.clock() - started > self.timeout_s:
+                raise ParseTimeoutError(
+                    f"document {document_id} not parsed after {self.timeout_s:.0f} s: "
+                    "is the parse driver running?"
+                )
+            self.sleep(delay)
+            delay = min(delay * 2, self.max_poll_s)
+
+
+# --- the rules baseline ---------------------------------------------------------------------
+
+
+@dataclass
+class RulesExtractor:
+    """`Sample -> Prediction` with the rules baseline over the cached Docling text.
+
+    `prepare(samples)` parses (or loads) every sample once, before the timed repeats, releases
+    the pipeline's connections, and returns the config fields the run found. Latency is the
+    extractor's own work, timed with `perf_counter` from the cached text to the prediction: the
+    extraction for a parsed document; for a document dead at parse, the time to return its
+    failure (no extraction runs). Parse time is not in latency for any document; it goes in the
+    notes. Cost is 0: no model call.
+    """
+
+    cache: ParseCache
+    clock: Callable[[], float] = time.perf_counter
+    _texts: dict[str, ParsedText] = field(default_factory=dict, init=False)
+    _failures: dict[str, str] = field(default_factory=dict, init=False)
+    _cached: set[str] = field(default_factory=set, init=False)
+
+    def _load(self, sample: Sample) -> None:
+        try:
+            entry, from_cache = self.cache.get(sample)
+        except DocumentDeadError as exc:
+            self._failures[sample.id] = type(exc).__name__  # the class only: never document text
+            return
+        self._texts[sample.id] = entry
+        if from_cache:
+            self._cached.add(sample.id)
+
+    def prepare(self, samples: Sequence[Sample]) -> dict[str, Any]:
+        try:
+            for sample in samples:
+                if sample.id not in self._texts and sample.id not in self._failures:
+                    self._load(sample)
+        finally:
+            self.cache.close()
+        entries = [self._texts[s.id] for s in samples if s.id in self._texts]
+        versions = sorted({e.parser_version for e in entries})
+        if len(versions) > 1:
+            raise ParseCacheError(
+                f"the samples were parsed by {len(versions)} parser versions"
+                f" ({', '.join(versions)}): set {ENV_PARSER_VERSION} to one and re-run"
+            )
+        ocr = sorted({e.ocr for e in entries if e.ocr})
+        dead = sorted(s.id for s in samples if s.id in self._failures)
+        walls = [e.parse_wall_s for e in entries if e.parse_wall_s is not None]
+        from_cache = sum(e.sample_id in self._cached for e in entries)
+        parsed_now = [e for e in entries if e.sample_id not in self._cached]
+        reused = sum(e.parse_wall_s is None for e in parsed_now)
+        notes = [
+            "rules baseline over our parse stage's parsed_text; one parse artefact per document"
+            " reused across repeats",
+            f"documents in the public-samples tenant via intake_api.importer ({DATASET_LABEL});"
+            f" {from_cache} from the parse cache, {len(parsed_now) - reused} imported and"
+            f" parsed in this run, {reused} already imported (existing document reused)",
+            f"text export sha256 {self.cache.text_export}",
+            f"ocr: {', '.join(ocr) or 'not reported'}",
+        ]
+        if walls:
+            notes.append(
+                f"parse wall per document (client-observed import to parsed, recorded when each"
+                f" was parsed; includes queue wait and polling): median"
+                f" {statistics.median(walls):.3f} s over {len(walls)}"
+            )
+        if dead:
+            notes.append(
+                f"dead at parse (failed predictions; latency is the time to return the failure,"
+                f" no extraction ran): {', '.join(dead)}"
+            )
+        hashes = {e.sample_id: e.artefact_sha256 for e in entries}
+        notes.append(f"parsed_text sha256 by sample: {json.dumps(hashes, sort_keys=True)}")
+        return {
+            "parser_version": versions[0] if versions else None,
+            "prompt_sha256": baseline.config_hash(),
+            "model_requested": baseline.BASELINE_VERSION,
+            "notes": "; ".join(notes),
+        }
+
+    def __call__(self, sample: Sample) -> Prediction:
+        if sample.id not in self._texts and sample.id not in self._failures:
+            self._load(sample)
+        start = self.clock()
+        if sample.id in self._failures:
+            error = self._failures[sample.id]
+            return Prediction(
+                sample.id,
+                None,
+                self.clock() - start,
+                Decimal(0),
+                error,
+                model_served=baseline.BASELINE_VERSION,
+            )
+        receipt = baseline.extract_receipt(self._texts[sample.id].text)
+        latency = self.clock() - start
+        return Prediction(
+            sample.id, receipt, latency, Decimal(0), None, model_served=baseline.BASELINE_VERSION
+        )
+
+
+def parse_cache() -> ParseCache:
+    """The cache against the running local stack, through the in-process importer."""
+    return ParseCache(
+        ImporterPipeline(),
+        ExtractRoleReader(),
+        expected_parser_version=os.environ.get(ENV_PARSER_VERSION) or None,
+    )
+
+
+def rules_extractor() -> RulesExtractor:
+    """Factory for `--extractor intake_evals.adapters:rules_extractor`."""
+    return RulesExtractor(parse_cache())
+
+
+# --- Gemini, image mode ---------------------------------------------------------------------
+
+ENV_MIN_CALL_INTERVAL: Final = "INTAKE_EVALS_MIN_CALL_INTERVAL_S"
+# The free tier's rate limits are not published per model: a first value, not measured.
+DEFAULT_MIN_CALL_INTERVAL_S: Final = 7.0
+# Transient errors (HTTP 429, 408, 5xx, timeouts) per call: retries on top of the first attempt,
+# the backoff without a Retry-After (BACKOFF_BASE_S, doubled per retry, plus up to 10 % jitter),
+# and the longest Retry-After honoured; a longer one fails the sample at once. First values.
+MAX_TRANSIENT_RETRIES: Final = 3
+BACKOFF_BASE_S: Final = 10.0
+MAX_RETRY_WAIT_S: Final = 300.0
+# This many samples in a row still rate-limited (HTTP 429) after their retries stop the run with
+# no run record, only a failure record (`QuotaExhausted`): a spent daily quota is not a
+# measurement. A first value.
+QUOTA_STOP_AFTER: Final = 3
+# Gemini inline data: "Inline image data limits your total request size (text prompts, system
+# instructions, and inline bytes) to 20MB" (aistudio.google.com/docs/image-understanding,
+# accessed 2026-12-26). Checked against the JSON body estimate below, base64 included.
+GEMINI_MAX_REQUEST_BYTES: Final = 20_000_000
+_REQUEST_ENVELOPE_BYTES: Final = 4096  # contents/parts/generationConfig keys, a generous bound
+# The RunConfig label of the extract stage's `image` mode (harness.RunConfig.input_mode).
+IMAGE_INPUT_MODE: Final = "image-first"
+_PNG_MAGIC: Final = b"\x89PNG\r\n\x1a\n"
+
+
+class QuotaExhausted(StopRun):
+    """The provider's quota is spent: a daily-quota 429 (`_daily_quota`), or `QUOTA_STOP_AFTER`
+    samples in a row still rate-limited after their retries. `resume` says how to go on."""
+
+    def __init__(
+        self, message: str, resume: str = "", *, details: Mapping[str, Any] | None = None
+    ) -> None:
+        super().__init__(message, details=details)
+        self.resume = resume
+
+
+def _daily_quota(exc: Exception) -> str | None:
+    """For a 429 whose quota will not come back within `MAX_RETRY_WAIT_S` (a `QuotaFailure`
+    violation whose quotaId names a per-day quota, or a `RetryInfo` delay past the bound), what
+    the body said: the quota ids and the delay only, never its text. Else None."""
+    if not isinstance(exc, ProviderUnavailableError) or exc.status != 429:
+        return None
+    daily = [q for q in exc.quota_ids if "PerDay" in q]
+    delay = exc.retry_delay_s
+    if not daily and (delay is None or delay <= MAX_RETRY_WAIT_S):
+        return None
+    quota = ", ".join(daily or exc.quota_ids) or "not named"
+    wait = "not given" if delay is None else f"{delay:.0f} s (about {delay / 3600:.1f} h)"
+    return f"quota {quota}, retry delay {wait}"
+
+
+def request_bytes(request: ModelRequest) -> int:
+    """An upper estimate of the Gemini JSON body for `request`: base64 images, prompt, schema."""
+    images = sum(4 * ((len(image) + 2) // 3) for image in request.images)
+    schema = len(json.dumps(request.schema).encode("utf-8"))
+    return images + len(request.prompt.encode("utf-8")) + schema + _REQUEST_ENVELOPE_BYTES
+
+
+def min_call_interval_s() -> float:
+    raw = os.environ.get(ENV_MIN_CALL_INTERVAL)
+    if raw is None or raw == "":
+        return DEFAULT_MIN_CALL_INTERVAL_S
+    value = float(raw)
+    if not 0 <= value <= 3600:
+        raise ValueError(f"{ENV_MIN_CALL_INTERVAL} must be between 0 and 3600 seconds")
+    return value
+
+
+def _error_class(exc: BaseException) -> str:
+    """The class name, plus the HTTP status when the provider gave one: never a message, which
+    can quote the reply."""
+    status = getattr(exc, "status", None)
+    return f"{type(exc).__name__} HTTP {status}" if isinstance(status, int) else type(exc).__name__
+
+
+def _total(values: Sequence[int | None]) -> int | None:
+    """The sum over the calls made; None when there was no call or one call reported none."""
+    if not values or any(v is None for v in values):
+        return None
+    return sum(v for v in values if v is not None)
+
+
+@dataclass
+class _Calls:
+    """What one sample's model calls added up to (first call, repair, retried attempts)."""
+
+    completions: list[Completion] = field(default_factory=list)
+    latency_s: float = 0.0
+    repairs: int = 0
+
+    def prediction(self, sample_id: str, receipt: Receipt | None, error: str | None) -> Prediction:
+        done = self.completions
+        return Prediction(
+            sample_id,
+            receipt,
+            self.latency_s,
+            sum((c.cost_usd for c in done), Decimal(0)),
+            error,
+            input_tokens=_total([c.input_tokens for c in done]),
+            output_tokens=_total([c.output_tokens for c in done]),
+            model_served=done[-1].model_served if done else None,
+            repair_calls=self.repairs,
+        )
+
+
+# --- the per-call cache: a run stopped by a daily quota resumes on a later day ---------------
+
+ENV_NO_CALL_CACHE: Final = "INTAKE_EVALS_NO_CALL_CACHE"
+CALL_CACHE_DIR: Final = DATA_DIR / "calls"
+# v2 (follow-up 176): the raw model output of each call, validated again on every read. v1 held
+# the validated prediction; its files are never read as predictions and never mixed with v2: they
+# are counted in the record's notes as ignored and left in place.
+CALL_CACHE_FORMAT: Final = "call-cache-v2"
+_OLD_CALL_CACHE_FORMATS: Final = frozenset({"call-cache-v1"})
+FIRST: Final = "first"
+REPAIR: Final = "repair"
+_SAFE_ID: Final = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+_REPEAT_IN_NAME: Final = re.compile(r"\.r(\d{1,6})\.[0-9a-f]{16}\.json")
+
+
+class CallCacheError(StopRun):
+    """A call-cache entry that does not read back (corrupt, another format, a key other than its
+    file's): the run stops rather than call again or score a guess."""
+
+
+@dataclass(frozen=True)
+class CallKey:
+    """Everything a cached call stands for. Any field that differs is a miss."""
+
+    sample_id: str
+    repeat: int  # 1-based, as the harness numbers repeats
+    provider: str
+    model_requested: str
+    prompt_sha256: str
+    image_sha256: str
+    max_output_tokens: int
+    thinking: bool
+    cost_per_1k_input_usd: str
+    cost_per_1k_output_usd: str
+    # The receipt schema version (which names the validator too): `prompt_hash` covers it as
+    # well, but the key says so on its own (follow-up 176).
+    schema_version: str
+    input_mode: str = IMAGE_INPUT_MODE
+
+    def digest(self) -> str:
+        return _sha256(json.dumps(asdict(self), sort_keys=True).encode("utf-8"))
+
+
+@dataclass(frozen=True)
+class CachedOutput:
+    """One model call (the first or the repair) as it ended: the raw output and finish reason
+    the provider returned, or the final provider error (a refusal or a bad response). Never a
+    validated receipt: validation runs on every read, under the current schema and code."""
+
+    kind: str  # FIRST or REPAIR
+    request_sha256: str  # sha256 of the request's prompt; a repair is reused only for the same one
+    called_on: str  # UTC date (YYYY-MM-DD) the call finished
+    latency_s: float  # inside the call's attempts, retries included
+    text: str | None  # the raw output (thinking excluded); None when the call ended in an error
+    finish_reason: str | None
+    error: str | None  # the error class of a final provider error; None when the call answered
+    model_served: str | None
+    model_digest: str | None
+    input_tokens: int | None
+    output_tokens: int | None
+    cost_usd: str  # a Decimal, as text
+
+    @classmethod
+    def answered(
+        cls, kind: str, request_sha256: str, day: str, latency_s: float, c: Completion
+    ) -> CachedOutput:
+        return cls(
+            kind,
+            request_sha256,
+            day,
+            latency_s,
+            c.text,
+            c.finish_reason,
+            None,
+            c.model_served,
+            c.model_digest,
+            c.input_tokens,
+            c.output_tokens,
+            str(c.cost_usd),
+        )
+
+    @classmethod
+    def failed(
+        cls, kind: str, request_sha256: str, day: str, latency_s: float, error: str
+    ) -> CachedOutput:
+        return cls(
+            kind, request_sha256, day, latency_s, None, None, error, None, None, None, None, "0"
+        )
+
+    def completion(self, model_requested: str) -> Completion:
+        """The call's reply as the provider gave it: `data` parsed from the raw text again."""
+        if self.text is None:
+            raise ValueError("a failed call has no completion")
+        return Completion(
+            text=self.text,
+            data=parse_json_object(self.text),
+            model_requested=model_requested,
+            model_served=self.model_served or "",
+            model_digest=self.model_digest,
+            input_tokens=self.input_tokens,
+            output_tokens=self.output_tokens,
+            latency_ms=round(self.latency_s * 1000),
+            cost_usd=Decimal(self.cost_usd),
+            finish_reason=self.finish_reason,
+        )
+
+
+@dataclass(frozen=True)
+class CachedCall:
+    key: CallKey
+    outputs: tuple[CachedOutput, ...]  # the first call, then the repair when one was made
+
+    def output(self, kind: str) -> CachedOutput | None:
+        return next((o for o in self.outputs if o.kind == kind), None)
+
+
+def _optional(value: Any, kind: type) -> Any:
+    if value is not None and (not isinstance(value, kind) or isinstance(value, bool)):
+        raise TypeError("wrong type")
+    return value
+
+
+def _output_from_json(d: Mapping[str, Any]) -> CachedOutput:
+    out = CachedOutput(
+        kind=str(d["kind"]),
+        request_sha256=str(d["request_sha256"]),
+        called_on=str(d["called_on"]),
+        latency_s=float(d["latency_s"]),
+        text=_optional(d["text"], str),
+        finish_reason=_optional(d["finish_reason"], str),
+        error=_optional(d["error"], str),
+        model_served=_optional(d["model_served"], str),
+        model_digest=_optional(d["model_digest"], str),
+        input_tokens=_optional(d["input_tokens"], int),
+        output_tokens=_optional(d["output_tokens"], int),
+        cost_usd=str(Decimal(str(d["cost_usd"]))),
+    )
+    if out.kind not in (FIRST, REPAIR) or len(out.called_on) != 10:
+        raise ValueError("bad kind or call date")
+    if isinstance(d["latency_s"], bool) or not math.isfinite(out.latency_s) or out.latency_s < 0:
+        raise ValueError("latency must be a finite, non-negative number")
+    cost = Decimal(out.cost_usd)
+    if not cost.is_finite() or cost < 0:
+        raise ValueError("cost must be a finite, non-negative number")
+    for tokens in (out.input_tokens, out.output_tokens):
+        if tokens is not None and (isinstance(tokens, bool) or tokens < 0):
+            raise ValueError("token counts must be non-negative integers")
+    if (out.text is None) == (out.error is None):
+        raise ValueError("a call holds either an output or an error")
+    return out
+
+
+def _display(path: Path) -> str:
+    """The path relative to the repo, for a record's notes; never an absolute local path."""
+    try:
+        return path.resolve().relative_to(_REPO_ROOT).as_posix()
+    except ValueError:
+        return "a directory outside the repo"
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass
+class CallCache:
+    """One JSON file per `CallKey` (gitignored `evals/data/cord-v2/calls/`), written atomically:
+    the raw output of the first call and of the repair call when one was made (text, finish
+    reason, served model, tokens, cost, the call's latency and its UTC date), or the final
+    provider error of a call. Never the image, the prompt or a validated receipt."""
+
+    directory: Path = CALL_CACHE_DIR
+    now: Callable[[], datetime] = _utc_now
+
+    def path(self, key: CallKey) -> Path:
+        if not _SAFE_ID.fullmatch(key.sample_id):
+            raise CallCacheError(f"sample id {key.sample_id!r} cannot name a cache file")
+        return self.directory / f"{key.sample_id}.r{key.repeat}.{key.digest()[:16]}.json"
+
+    def today(self) -> str:
+        return self.now().astimezone(UTC).date().isoformat()
+
+    def get(self, key: CallKey) -> CachedCall | None:
+        path = self.path(key)
+        return self._read(path, key) if path.is_file() else None
+
+    def find(self, key: CallKey) -> list[CachedCall]:
+        """Every cached repeat of `key`'s sample and configuration (`key.repeat` is ignored)."""
+        found: list[CachedCall] = []
+        if not self.directory.is_dir():
+            return found
+        for path in sorted(self.directory.glob(f"{key.sample_id}.r*.json")):
+            match = _REPEAT_IN_NAME.search(path.name)
+            if match is None:
+                continue
+            candidate = replace(key, repeat=int(match.group(1)))
+            if path.name == self.path(candidate).name:  # another configuration's entry: skip
+                entry = self._read(path, candidate)
+                if entry is not None:
+                    found.append(entry)
+        return found
+
+    def old_entries(self) -> int:
+        """Files of an earlier cache format here: ignored, never read as predictions."""
+        if not self.directory.is_dir():
+            return 0
+        old = 0
+        for path in self.directory.glob("*.json"):
+            try:
+                found = json.loads(path.read_text(encoding="utf-8")).get("format")
+            except (OSError, ValueError, AttributeError):
+                continue  # unreadable: `get` stops the run if this file is ever its key's
+            old += found in _OLD_CALL_CACHE_FORMATS
+        return old
+
+    def put(self, key: CallKey, outputs: Sequence[CachedOutput]) -> None:
+        path = self.path(key)
+        if not self.directory.is_dir():
+            self.directory.mkdir(parents=True, exist_ok=True)
+            # The repo's .gitignore may not list this folder: keep its entries out of git anyway.
+            (self.directory / ".gitignore").write_text("*\n", encoding="utf-8", newline="\n")
+        entry = {
+            "format": CALL_CACHE_FORMAT,
+            "key": asdict(key),
+            "outputs": [asdict(o) for o in outputs],
+        }
+        tmp = path.with_name(path.name + ".tmp")
+        with tmp.open("w", encoding="utf-8", newline="\n") as f:
+            json.dump(entry, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        os.replace(tmp, path)
+
+    @staticmethod
+    def _read(path: Path, key: CallKey) -> CachedCall | None:
+        """The entry, or None for a file of an earlier format (ignored, never mixed)."""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            found = data.get("format")
+            if found in _OLD_CALL_CACHE_FORMATS:
+                return None
+            if found != CALL_CACHE_FORMAT:
+                raise CallCacheError(f"{path.name}: not a {CALL_CACHE_FORMAT} entry")
+            if data["key"] != asdict(key):
+                raise CallCacheError(f"{path.name}: its key is not the one its name stands for")
+            outputs = tuple(_output_from_json(o) for o in data["outputs"])
+            kinds = [o.kind for o in outputs]
+            if kinds not in ([FIRST], [FIRST, REPAIR]):
+                raise CallCacheError(f"{path.name}: calls {kinds}, expected the first [and repair]")
+            if outputs[0].error is not None and len(outputs) > 1:
+                raise CallCacheError(f"{path.name}: a repair after a failed first call")
+        except CallCacheError:
+            raise
+        except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
+            raise CallCacheError(f"{path.name}: unreadable ({type(exc).__name__})") from None
+        return CachedCall(key, outputs)
+
+
+@dataclass
+class GeminiImageExtractor:
+    """`Sample -> Prediction` in the extract stage's `image` mode, calling the model directly:
+    the sample's image (the CORD PNG as stored, original resolution; no parse step, so not the
+    parse stage's page images) with the production prompt and schema
+    (`intake_api.extract.model_request("image", ...)`), the production reply validation
+    (`validate_completion`) and its one repair call (`repair_request`, ADR 0015).
+
+    - The data guard (ADR 0004): every sample goes through `ProviderRouter.choose` before
+      anything is sent. With `public_sha256` (sample id -> sha256), a sample is public only if
+      `is_public_sample` is set AND its image bytes hash to the listed value; anything else
+      (a replaced parquet, a person's own receipt, a wrong directory) is passed as not public.
+      The Gemini free tier allows human review, so a non-public input raises `DataGuardRefusal`
+      and no request is made. The factory passes the committed per-image list for the pinned
+      CORD v2 revision (`evals/data/cord-v2/images-sha256.json`).
+    - Spend (CLAUDE.md §5): `SpendGuard.check` before every call with the stage's estimate. The
+      eval's calls are not written to `extraction_runs`, so the factory refuses a provider with
+      non-zero prices (a per-day cap it could not enforce across runs, follow-up 157); on the
+      free tier every price is 0.
+    - Pacing: at least `min_interval_s` between call starts. A transient error is retried up to
+      `max_retries` times: after the Retry-After header, else the error body's `RetryInfo`
+      delay, when the provider sends one (up to `MAX_RETRY_WAIT_S`; a longer Retry-After fails
+      the sample), else `BACKOFF_BASE_S` doubled per retry with jitter. Still failing: a failed
+      prediction with the error class. A daily-quota 429 (a `QuotaFailure` quotaId with
+      "PerDay", or a `RetryInfo` delay past `MAX_RETRY_WAIT_S`) raises `QuotaExhausted` at once,
+      with no retry wait; so do `QUOTA_STOP_AFTER` samples in a row still at HTTP 429. Either
+      way the run stops: no run record, a failure record with the quota ids and delay
+      (`QuotaExhausted.details`) and this run's call counts (`stop_details`, follow-up 175).
+    - The call cache (`cache`, follow-ups 160 and 176): the harness calls once per sample per
+      repeat in a fixed order, so the n-th call for a sample id is repeat n. Each call that ends
+      for good (an answer, valid or not, or a provider refusal or bad response) is stored under
+      its `CallKey` as soon as it ends, as its raw output; the repair call is stored with the
+      sha256 of its request. A read validates the raw output again, under the current schema
+      version (in the key) with the current `validate_completion`, and goes on as a live call
+      would: an invalid first output takes the cached repair if it answered the same repair
+      request, else the repair call is made now. A quota stop or a transient failure left after
+      the retries is not stored, so a re-run after the quota resets calls only what is missing,
+      a stopped sample's first call included when it was made. `prepare` puts the cached count
+      per repeat, the call dates and any ignored entries of the old format in the notes. Checks
+      that make no call (image type and size) are not cached.
+    - Latency is the time inside the model calls only (every attempt, the repair included);
+      pacing and backoff waits are not in it. Tokens and cost add up over the calls that
+      answered; `model_served` is the last answer's `modelVersion`.
+    - A PNG whose request would pass `max_request_bytes` is a failed prediction
+      (`ImageTooLarge`, no call; nothing is downscaled); an image that is not PNG is
+      `UnsupportedImageType` (the provider sends `image/png`).
+    """
+
+    router: ProviderRouter
+    spend: SpendGuard
+    is_public_sample: bool
+    public_sha256: Mapping[str, str] | None = None
+    provider_name: str = "gemini"
+    thinking: bool = False
+    min_interval_s: float = DEFAULT_MIN_CALL_INTERVAL_S
+    max_retries: int = MAX_TRANSIENT_RETRIES
+    max_request_bytes: int = GEMINI_MAX_REQUEST_BYTES
+    quota_stop_after: int = QUOTA_STOP_AFTER
+    cache: CallCache | None = None
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.perf_counter
+    rng: random.Random = field(default_factory=random.Random)
+    report: Callable[[str], None] = field(
+        default=lambda line: print(line, file=sys.stderr, flush=True)
+    )
+    _last_start: float | None = field(default=None, init=False)
+    _quota_failures: int = field(default=0, init=False)
+    _repeats: dict[str, int] = field(default_factory=dict, init=False)
+    _cache_hits: int = field(default=0, init=False)
+    _cache_stored: int = field(default=0, init=False)
+    _calls_attempted: int = field(default=0, init=False)
+    _served: set[str] = field(default_factory=set, init=False)
+
+    def _public(self, sample: Sample, image: bytes) -> bool:
+        if not self.is_public_sample:
+            return False
+        if self.public_sha256 is None:
+            return True
+        return self.public_sha256.get(sample.id) == hashlib.sha256(image).hexdigest()
+
+    def _provider(self, sample: Sample | None = None, image: bytes = b"") -> Provider:
+        """The data guard (ADR 0004): per sample, on its bytes, before anything is sent. Without
+        a sample (the config lookup in `prepare`) only `is_public_sample` counts."""
+        public = self.is_public_sample if sample is None else self._public(sample, image)
+        return self.router.choose(is_public_sample=public, preferred=self.provider_name)
+
+    def stop_details(self) -> dict[str, Any]:
+        """For a stopped run's failure record (`harness.stopped_record`): the model requests this
+        run attempted (every retry and repair), the predictions taken whole from the call cache,
+        and the served models seen. Counts and model names only."""
+        return {
+            "calls_attempted": self._calls_attempted,
+            "cache_hits": self._cache_hits,
+            "models_served": sorted(self._served),
+        }
+
+    def prepare(self, samples: Sequence[Sample]) -> dict[str, Any]:
+        cfg = self._provider().config
+        unsupported, too_large, unlisted = [], [], []
+        cached: list[CachedCall] = []
+        for sample in samples:
+            image = sample.image_path.read_bytes()
+            if not self._public(sample, image):
+                unlisted.append(sample.id)
+            if not image.startswith(_PNG_MAGIC):
+                unsupported.append(sample.id)
+            elif request_bytes(self._request(image)) > self.max_request_bytes:
+                too_large.append(sample.id)
+            elif self.cache is not None:
+                cached += self.cache.find(self._key(sample.id, 1, cfg, image))
+        notes = [
+            f"{cfg.name} image mode, called in-process from the eval (not through the extract"
+            " worker; nothing written to extraction_runs): each CORD PNG sent as stored, no"
+            " parse step, with intake_api.extract's image-mode prompt, schema, validation and"
+            " one repair call",
+            "thinking: false = no thinking config sent, so the model's default thinking applies;"
+            " thought tokens count as output tokens",
+            f"data guard: {cfg.name} allows human review; a sample is passed as public only if"
+            f" is_public_sample={self.is_public_sample} and"
+            + (
+                " its image sha256 matches the committed list for the pinned revision"
+                if self.public_sha256 is not None
+                else " (no per-image hash list given)"
+            )
+            + f" ({DATASET_LABEL})",
+            f"pacing: {self.min_interval_s:g} s minimum between calls; transient errors retried"
+            f" up to {self.max_retries} times (Retry-After or the body's RetryInfo delay up to"
+            f" {MAX_RETRY_WAIT_S:g} s, else {BACKOFF_BASE_S:g} s doubling with jitter); a"
+            " daily-quota 429 stops the run; latency is the model calls' time only",
+            f"cost from configured prices: ${cfg.cost_per_1k_input_usd} per 1k input,"
+            f" ${cfg.cost_per_1k_output_usd} per 1k output tokens",
+            self._cache_note(cached),
+        ]
+        if too_large:
+            notes.append(
+                f"over the {self.max_request_bytes} byte request limit (failed predictions"
+                f" ImageTooLarge, never sent): {', '.join(too_large)}"
+            )
+        if unlisted:
+            notes.append(
+                "image bytes not on the public list (refused by the data guard, never sent):"
+                f" {', '.join(unlisted)}"
+            )
+        if unsupported:
+            notes.append(
+                f"not PNG (failed predictions UnsupportedImageType): {', '.join(unsupported)}"
+            )
+        return {
+            "provider": cfg.name,
+            "input_mode": IMAGE_INPUT_MODE,
+            "thinking": self.thinking,
+            "model_requested": cfg.model,
+            "prompt_sha256": prompt_hash("image"),
+            "notes": "; ".join(notes),
+        }
+
+    def _request(self, image: bytes) -> ModelRequest:
+        return model_request("image", "", (image,), thinking=self.thinking)
+
+    def _key(self, sample_id: str, repeat: int, cfg: ProviderConfig, image: bytes) -> CallKey:
+        return CallKey(
+            sample_id=sample_id,
+            repeat=repeat,
+            provider=cfg.name,
+            model_requested=cfg.model,
+            prompt_sha256=prompt_hash("image"),
+            image_sha256=_sha256(image),
+            max_output_tokens=cfg.max_output_tokens,
+            thinking=self.thinking,
+            cost_per_1k_input_usd=str(cfg.cost_per_1k_input_usd),
+            cost_per_1k_output_usd=str(cfg.cost_per_1k_output_usd),
+            schema_version=SCHEMA_VERSION,
+        )
+
+    def _cache_note(self, cached: Sequence[CachedCall]) -> str:
+        if self.cache is None:
+            off = f"call cache off ({ENV_NO_CALL_CACHE})"
+            return f"{off}: every prediction is a call made in this run"
+        where = f"{_display(self.cache.directory)}, {CALL_CACHE_FORMAT}"
+        today = self.cache.today()
+        old = self.cache.old_entries()
+        ignored = (
+            f"; {old} entries of an earlier cache format"
+            f" ({', '.join(sorted(_OLD_CALL_CACHE_FORMATS))},"
+            " validated predictions) ignored: not reused, not mixed"
+            if old
+            else ""
+        )
+        if not cached:
+            return (
+                f"call cache ({where}): nothing cached for these samples and this configuration;"
+                f" every prediction is a call made in this run (from {today} UTC){ignored}"
+            )
+        by_repeat = sorted(Counter(c.key.repeat for c in cached).items())
+        counts = ", ".join(f"repeat {r}: {n}" for r, n in by_repeat)
+        dates = ", ".join(sorted({o.called_on for c in cached for o in c.outputs}))
+        return (
+            f"call cache ({where}): {len(cached)} predictions of this configuration had model"
+            f" outputs cached for these samples before the run ({counts}), from calls made on UTC"
+            f" dates {dates}; each cached raw output is validated again in this run, under schema"
+            f" {SCHEMA_VERSION} with the current validation, and not called again (latency,"
+            " tokens, cost and served model are the original call's); an invalid first output"
+            " takes its cached repair only if that answered the same repair request, else the"
+            f" repair is called in this run; every other call is made in this run (from {today}"
+            f" UTC){ignored}"
+        )
+
+    def __call__(self, sample: Sample) -> Prediction:
+        repeat = self._repeats[sample.id] = self._repeats.get(sample.id, 0) + 1
+        image = sample.image_path.read_bytes()
+        provider = self._provider(sample, image)
+        calls = _Calls()
+        if not image.startswith(_PNG_MAGIC):
+            return calls.prediction(sample.id, None, "UnsupportedImageType")
+        request = self._request(image)
+        if request_bytes(request) > self.max_request_bytes:
+            return calls.prediction(sample.id, None, "ImageTooLarge")
+        key, cached = None, None
+        if self.cache is not None:
+            key = self._key(sample.id, repeat, provider.config, image)
+            cached = self.cache.get(key)
+        where = f"{sample.id} repeat {repeat}"
+        prediction, final, live = self._extract(
+            sample.id, where, provider, request, calls, key, cached
+        )
+        if self.cache is not None and final:
+            if live:
+                self._cache_stored += 1
+            else:
+                self._cache_hits += 1
+        return prediction
+
+    def _extract(
+        self,
+        sample_id: str,
+        where: str,
+        provider: Provider,
+        request: ModelRequest,
+        calls: _Calls,
+        key: CallKey | None,
+        cached: CachedCall | None,
+    ) -> tuple[Prediction, bool, bool]:
+        """The first call and its one repair, each from the cache or made now: the prediction,
+        whether it is final (every call it needed ended for good and is cached when the cache is
+        on), and whether a call was made in this run."""
+        outputs: dict[str, CachedOutput] = {o.kind: o for o in cached.outputs} if cached else {}
+        live = False
+        try:
+            first, made = self._output(FIRST, where, provider, request, calls, key, outputs)
+            live = made
+            if first.error is not None:
+                return calls.prediction(sample_id, None, first.error), True, live
+            receipt, problem = validate_completion(first.completion(provider.config.model))
+            if receipt is None:
+                calls.repairs = 1
+                retry = repair_request(request, first.text or "", problem)
+                second, made = self._output(REPAIR, where, provider, retry, calls, key, outputs)
+                live = live or made
+                if second.error is not None:
+                    return calls.prediction(sample_id, None, second.error), True, live
+                receipt, _ = validate_completion(second.completion(provider.config.model))
+        except StopRun:
+            raise
+        except Exception as exc:  # transient left after retries, spend caps: not final
+            return calls.prediction(sample_id, None, _error_class(exc)), False, True
+        if receipt is None:
+            return calls.prediction(sample_id, None, "SchemaValidation"), True, live
+        return calls.prediction(sample_id, receipt, None), True, live
+
+    def _output(
+        self,
+        kind: str,
+        where: str,
+        provider: Provider,
+        request: ModelRequest,
+        calls: _Calls,
+        key: CallKey | None,
+        outputs: dict[str, CachedOutput],
+    ) -> tuple[CachedOutput, bool]:
+        """One call's output: the cached one when it answered this very request, else a call
+        made now (stored at once when it ends for good). Adds its latency and reply to `calls`;
+        returns whether a call was made."""
+        request_sha = _sha256(request.prompt.encode("utf-8"))
+        found = outputs.get(kind)
+        if found is not None and found.request_sha256 == request_sha:
+            calls.latency_s += found.latency_s
+            made = False
+        else:
+            made = True
+            before = calls.latency_s
+            try:
+                completion = self._attempt(where, provider, request, calls)
+            except (ProviderRefusedError, ProviderBadResponseError) as exc:
+                found = CachedOutput.failed(
+                    kind, request_sha, self._today(), calls.latency_s - before, _error_class(exc)
+                )
+            else:
+                found = CachedOutput.answered(
+                    kind, request_sha, self._today(), calls.latency_s - before, completion
+                )
+            outputs[kind] = found
+            if kind == FIRST:
+                outputs.pop(REPAIR, None)  # a repair of another first output is not this one's
+        if found.text is not None:
+            calls.completions.append(found.completion(provider.config.model))
+        if made and self.cache is not None and key is not None:
+            try:
+                self.cache.put(key, [outputs[k] for k in (FIRST, REPAIR) if k in outputs])
+            except OSError as exc:
+                # Not a model failure: a prediction scored as one would lower the accuracy and
+                # drop the call's cost. The run stops with a failure record instead.
+                raise CallCacheError(
+                    f"{where}: the call cache could not store a finished call"
+                    f" ({type(exc).__name__}); the run stops rather than score it as a failure"
+                ) from exc
+        return found, made
+
+    def _today(self) -> str:
+        """The UTC date a call finished, by the cache's clock when there is one."""
+        return self.cache.today() if self.cache is not None else _utc_now().date().isoformat()
+
+    def _quota_stop(self, message: str, exc: ProviderUnavailableError) -> QuotaExhausted:
+        if self.cache is None:
+            resume = f"the call cache is off ({ENV_NO_CALL_CACHE}): a re-run starts over"
+        else:
+            made = self._cache_hits + self._cache_stored
+            resume = (
+                "re-run the same command after the quota resets: the"
+                f" {made} predictions made so far, and the first call of a sample stopped on its"
+                f" repair, are in the call cache ({_display(self.cache.directory)}) and are not"
+                " called again"
+            )
+        details = {
+            "quota_ids": list(exc.quota_ids),
+            "retry_delay_s": exc.retry_delay_s,
+            "http_status": exc.status,
+        }
+        return QuotaExhausted(message, resume, details=details)
+
+    def _attempt(
+        self, where: str, provider: Provider, request: ModelRequest, calls: _Calls
+    ) -> Completion:
+        """One call with its retries: the provider's reply (not validated; every attempt's time
+        is added to `calls`). A provider error left after the retries is raised; a daily-quota
+        429 raises `QuotaExhausted` at once."""
+        for retry in range(self.max_retries + 1):
+            self._pace()
+            outcome, elapsed = asyncio.run(self._timed(provider, request))
+            calls.latency_s += elapsed
+            if isinstance(outcome, Completion):
+                self._quota_failures = 0
+                self._served.add(outcome.model_served)
+                return outcome
+            daily = _daily_quota(outcome)
+            if daily is not None and isinstance(outcome, ProviderUnavailableError):
+                raise self._quota_stop(
+                    f"{where}: HTTP 429, {daily}: the daily quota is spent; the run stops with"
+                    " no run record",
+                    outcome,
+                )
+            wait = self._retry_wait(outcome, retry)
+            if wait is None:
+                self._count_quota(where, outcome)
+                raise outcome
+            self.report(
+                f"{where}: {_error_class(outcome)}; retry {retry + 1} of"
+                f" {self.max_retries} in {wait:.1f} s"
+            )
+            self.sleep(wait)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    async def _timed(
+        self, provider: Provider, request: ModelRequest
+    ) -> tuple[Completion | Exception, float]:
+        await self.spend.check(estimate_usd(provider.config, request))
+        self._calls_attempted += 1
+        started = self.clock()
+        try:
+            completion = await provider.complete(request)
+        except Exception as exc:  # classified by the provider; the caller decides
+            return exc, self.clock() - started
+        elapsed = self.clock() - started
+        await self.spend.record(completion.cost_usd)
+        return completion, elapsed
+
+    def _pace(self) -> None:
+        if self._last_start is not None:
+            wait = self.min_interval_s - (self.clock() - self._last_start)
+            if wait > 0:
+                self.sleep(wait)
+        self._last_start = self.clock()
+
+    def _retry_wait(self, exc: Exception, retry: int) -> float | None:
+        """Seconds before the next attempt, or None: not transient, retries used up, or a
+        Retry-After longer than `MAX_RETRY_WAIT_S`."""
+        if not isinstance(exc, ProviderUnavailableError) or retry >= self.max_retries:
+            return None
+        told = exc.retry_after_s if exc.retry_after_s is not None else exc.retry_delay_s
+        if told is not None:
+            return told if told <= MAX_RETRY_WAIT_S else None
+        wait = BACKOFF_BASE_S * 2**retry
+        return min(wait * (1 + self.rng.uniform(0, 0.1)), MAX_RETRY_WAIT_S)
+
+    def _count_quota(self, where: str, exc: Exception) -> None:
+        if not (isinstance(exc, ProviderUnavailableError) and exc.status == 429):
+            self._quota_failures = 0
+            return
+        self._quota_failures += 1
+        if self.quota_stop_after and self._quota_failures >= self.quota_stop_after:
+            raise self._quota_stop(
+                f"{self._quota_failures} samples in a row (the last {where}) still at HTTP"
+                " 429 after their retries: the quota looks spent; the run stops with no run"
+                " record",
+                exc,
+            )
+
+
+def gemini_image_extractor() -> GeminiImageExtractor:
+    """Factory for `--extractor intake_evals.adapters:gemini_image_extractor`: the extract
+    service's provider settings (`load_provider_settings("extract")`: the key from the gitignored
+    credentials folder or the environment, never printed; `INTAKE_GEMINI_MODEL`), its spend
+    caps, `$INTAKE_EVALS_MIN_CALL_INTERVAL_S`, and the call cache in `evals/data/cord-v2/calls/`
+    (`$INTAKE_EVALS_NO_CALL_CACHE=1` turns it off). A sample counts as public only if its image
+    bytes match the committed per-image sha256 list for the pinned CORD v2 revision
+    (`$INTAKE_EVALS_IMAGE_HASHES` overrides the path, for tests). A provider with non-zero prices
+    is refused: the eval's spend is not in `extraction_runs`, so a per-day cap here would see
+    only this run (follow-up 157)."""
+    from intake_api.providers import load_provider_settings, load_providers, spend_guard
+
+    settings = load_provider_settings("extract")
+    providers = load_providers(settings)
+    if not any(p.config.name == "gemini" for p in providers):
+        raise SystemExit(
+            "no Gemini provider configured: put the key in the extract service's credentials"
+            " folder (intake_gemini_api_key) and set INTAKE_GEMINI_MODEL"
+        )
+    for p in providers:
+        if p.config.name == "gemini" and (
+            p.config.cost_per_1k_input_usd > 0 or p.config.cost_per_1k_output_usd > 0
+        ):
+            raise SystemExit(
+                "the eval refuses a priced Gemini provider: its calls are not recorded in"
+                " extraction_runs, so the per-day spend cap could not count other runs"
+                " (follow-up 157); run on the free tier (prices 0)"
+            )
+    public = load_public_image_hashes()
+    guard: SpendGuard
+
+    async def run_spend() -> Decimal:
+        # The eval's calls are not in extraction_runs: the day total here is this run's.
+        return guard.run_spent_usd
+
+    guard = spend_guard(settings, run_spend)
+    return GeminiImageExtractor(
+        ProviderRouter(providers),
+        guard,
+        is_public_sample=True,
+        public_sha256=public,
+        min_interval_s=min_call_interval_s(),
+        cache=None if os.environ.get(ENV_NO_CALL_CACHE, "") not in ("", "0") else CallCache(),
+    )
+
+
+ENV_IMAGE_HASHES: Final = "INTAKE_EVALS_IMAGE_HASHES"
+IMAGE_HASHES_FILE: Final = DATA_DIR / "images-sha256.json"
+
+
+def load_public_image_hashes(path: Path | None = None) -> dict[str, str]:
+    """Sample id -> sha256 of the image bytes in the pinned CORD v2 parquet files (computed from
+    files whose own sha256 matched `manifest.json`). Refuses a list for another revision."""
+    path = path or Path(os.environ.get(ENV_IMAGE_HASHES) or IMAGE_HASHES_FILE)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if doc.get("dataset") != DATASET or doc.get("revision") != REVISION:
+        raise SystemExit(f"{path.name} is not the image list for {DATASET}@{REVISION}")
+    images = doc.get("images")
+    if not isinstance(images, dict) or not images:
+        raise SystemExit(f"{path.name} lists no images")
+    return {str(k): str(v) for k, v in images.items()}

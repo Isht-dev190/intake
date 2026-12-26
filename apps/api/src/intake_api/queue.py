@@ -1,0 +1,310 @@
+"""The job queue behind a thin interface (ADR 0011). Only this module imports Procrastinate, so a
+hand-rolled queue could replace it.
+
+- `enqueue` creates a stage job inside the caller's SQLAlchemy transaction, through the
+  `intake_enqueue_stage` database function (migration 0002): the job exists exactly when the
+  state change that needs it commits. No sweeper is needed for the normal handoff.
+- `RetryPolicy` is the one retry layer (ADR 0015): exponential backoff with full jitter.
+- `Deferred` is not a failure: stage work that can't run yet raises it, and the stage runner
+  schedules the same job for later without using an attempt.
+- Delivery is at least once. A job whose worker stops heartbeating for `STALLED_AFTER_S` is run
+  again, even if the first run is only slow; the stage-run fence in `intake_api.stages` keeps a
+  stale run from writing, and the second run costs its work (and, for extract, its model calls).
+"""
+
+import logging
+import random
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final
+from uuid import UUID
+
+import procrastinate
+from procrastinate.jobs import Job
+from procrastinate.retry import BaseRetryStrategy, RetryDecision
+from sqlalchemy import exc as sa_exc
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from intake_api.blobstore import BlobAccessDeniedError, BlobCorruptError, BlobNotFoundError
+
+log = logging.getLogger(__name__)
+
+STAGES: Final = ("parse", "extract", "validate", "deliver")
+MAINTENANCE_QUEUE: Final = "maintenance"
+MAINTENANCE_TASK_PREFIX: Final = "intake.maintenance."
+# A worker that sends no heartbeat (every 10 s, Procrastinate's default) for this long counts as
+# gone: its jobs are run again. Used both for Procrastinate's own worker pruning and for our
+# stalled-job check, so the two agree. A first value: long enough that a busy event loop or a
+# short database blip doesn't cause a double run, short enough to recover a crash in minutes.
+STALLED_AFTER_S: Final = 120.0
+_ENQUEUE = text(
+    "SELECT intake_enqueue_stage(:stage, :document_id, :generation, CAST(:at AS timestamptz))"
+)
+
+
+async def enqueue(
+    session: AsyncSession,
+    stage: str,
+    document_id: UUID,
+    generation: int,
+    *,
+    at: datetime | None = None,
+) -> int | None:
+    """Create the job for `stage` of this document generation, in the session's transaction and
+    under its tenant; `at` schedules it for later (at most two days ahead, migration 0005).
+    Returns the job ID, or None when that job is already waiting (the database's queueing lock
+    on stage, document and generation is the idempotency key)."""
+    if stage not in STAGES:
+        raise ValueError(f"unknown stage {stage!r}")
+    if at is not None and at.tzinfo is None:
+        raise ValueError("a schedule time must be timezone-aware")
+    result = await session.execute(
+        _ENQUEUE,
+        {"stage": stage, "document_id": document_id, "generation": generation, "at": at},
+    )
+    job_id: int | None = result.scalar_one()
+    log.info(
+        "stage enqueued" if job_id else "stage already queued",
+        extra={"document_id": str(document_id), "stage": stage, "generation": generation},
+    )
+    return job_id
+
+
+class Deferred(Exception):
+    """Raised by stage work that can't run yet but will be able to later (a spend cap, a provider
+    quota). The stage runner closes the stage run as `deferred`, sets the document `waiting` and
+    schedules the same job at `until`. Not an attempt: deferrals never use up a stage's attempts
+    (ADR 0015, amendment 2026-12-24); only waiting longer than `MAX_DEFERRED_WAIT` makes the
+    stage dead. `reason` is a class name such as "SpendCapReached", stored as the run's error
+    class; never a provider message."""
+
+    def __init__(self, until: datetime, reason: str) -> None:
+        if until.tzinfo is None:
+            raise ValueError("Deferred needs a timezone-aware time")
+        super().__init__(f"deferred until {until.isoformat()}: {reason}")
+        self.until = until
+        self.reason = reason
+
+
+class PermanentError(Exception):
+    """Retrying cannot help (a bad document, a 4xx, a configuration bug). The stage goes dead."""
+
+
+class DeferralLimitReached(PermanentError):
+    """A stage asked to defer again after it had already waited `MAX_DEFERRED_WAIT` in one
+    unbroken run of deferrals: it goes dead, where an operator sees it (review M2)."""
+
+
+# The longest a stage may keep deferring before it goes dead: from the start of its first
+# deferred stage run in an unbroken run of deferrals (for the same stage and generation) to the
+# deferral that would exceed it. A first value, not measured. The total wait can pass it by one
+# deferral at most (up to a day, plus the midnight jitter): a stage that might run at its next
+# resume is not cut short.
+MAX_DEFERRED_WAIT: Final = timedelta(days=7)
+
+
+def next_utc_midnight(after: datetime) -> datetime:
+    """The first UTC midnight strictly after `after` (timezone-aware): when the per-day spend
+    total starts again."""
+    if after.tzinfo is None:
+        raise ValueError("next_utc_midnight needs a timezone-aware time")
+    tomorrow = after.astimezone(UTC).date() + timedelta(days=1)
+    return datetime.combine(tomorrow, datetime.min.time(), UTC)
+
+
+# Errors the same job will hit again however often it runs: a constraint or type violation, a
+# missing privilege or object (configuration), a blob that isn't there or isn't ours.
+_PERMANENT: Final = (
+    PermanentError,
+    sa_exc.IntegrityError,
+    sa_exc.DataError,
+    sa_exc.ProgrammingError,
+    BlobNotFoundError,
+    BlobAccessDeniedError,
+    BlobCorruptError,
+)
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Unknown errors count as transient: a few wasted attempts beat dropping a document on an
+    error nobody classified. Stages raise PermanentError for what is known to be permanent."""
+    return not isinstance(exc, _PERMANENT)
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """Attempts and backoff for one stage. The numbers are first guesses (ADR 0015: set in 1.3,
+    tuned in 2.1 from measured latencies and the drills)."""
+
+    max_attempts: int = 5
+    base_s: float = 2.0
+    cap_s: float = 300.0
+    rng: random.Random = field(default_factory=random.Random, compare=False, repr=False)
+
+    def will_retry(self, exc: BaseException, attempt: int) -> bool:
+        """`attempt` counts from 1 for the attempt that just failed."""
+        return is_transient(exc) and attempt < self.max_attempts
+
+    def wait_s(self, attempt: int) -> float:
+        # Full jitter: uniform over [0, min(cap, base * 2^(attempt - 1))].
+        return self.rng.uniform(0, min(self.cap_s, self.base_s * 2 ** (attempt - 1)))
+
+
+class _JitterRetry(BaseRetryStrategy):
+    def __init__(self, policy: RetryPolicy) -> None:
+        self.policy = policy
+
+    def get_retry_decision(self, *, exception: BaseException, job: Job) -> RetryDecision | None:
+        attempt = job.attempts + 1
+        if not self.policy.will_retry(exception, attempt):
+            return None
+        return RetryDecision(
+            retry_at=datetime.now(UTC) + timedelta(seconds=self.policy.wait_s(attempt))
+        )
+
+
+@dataclass(frozen=True)
+class JobInfo:
+    """What a stage handler learns about its job."""
+
+    job_id: int | None
+    attempt: int  # Procrastinate's attempt for this job, from 1
+
+
+StageHandler = Callable[[JobInfo, UUID, UUID, int], Awaitable[None]]
+
+
+def create_app(database_url_libpq: str, *, pool_max: int = 4) -> procrastinate.App:
+    connector = procrastinate.PsycopgConnector(
+        conninfo=database_url_libpq, min_size=1, max_size=pool_max
+    )
+    return procrastinate.App(connector=connector)
+
+
+def register_stage(
+    app: procrastinate.App, stage: str, handler: StageHandler, policy: RetryPolicy
+) -> None:
+    """Register the worker side of one stage: its task name and queue match what
+    `intake_enqueue_stage` writes."""
+    if stage not in STAGES:
+        raise ValueError(f"unknown stage {stage!r}")
+
+    async def task(
+        context: procrastinate.JobContext, tenant_id: str, document_id: str, generation: int
+    ) -> None:
+        info = JobInfo(job_id=context.job.id, attempt=context.job.attempts + 1)
+        await handler(info, UUID(tenant_id), UUID(document_id), generation)
+
+    app.task(name=f"intake.{stage}", queue=stage, pass_context=True, retry=_JitterRetry(policy))(
+        task
+    )
+
+
+async def run_worker(
+    app: procrastinate.App,
+    queues: list[str],
+    *,
+    concurrency: int = 1,
+    wait: bool = True,
+    **options: Any,
+) -> None:
+    async with app.open_async():
+        await app.run_worker_async(
+            queues=queues,
+            concurrency=concurrency,
+            wait=wait,
+            # Cleanup is `maintenance`'s job (ADR 0011); workers can't delete jobs.
+            delete_jobs="never",
+            stalled_worker_timeout=STALLED_AFTER_S,
+            **options,
+        )
+
+
+@dataclass(frozen=True)
+class StalledJob:
+    job_id: int
+    stage: str
+    tenant_id: UUID
+    document_id: UUID
+    generation: int
+    attempts: int  # finished attempts before this one
+
+
+async def stalled_jobs(app: procrastinate.App, seconds_since_heartbeat: float) -> list[StalledJob]:
+    """Stage jobs still `doing` whose worker stopped sending heartbeats (it crashed or hung)."""
+    found = []
+    for job in await app.job_manager.get_stalled_jobs(
+        seconds_since_heartbeat=seconds_since_heartbeat
+    ):
+        if job.id is None or not job.task_name.startswith("intake.") or job.queue not in STAGES:
+            continue
+        args = job.task_kwargs
+        found.append(
+            StalledJob(
+                job_id=job.id,
+                stage=job.queue,
+                tenant_id=UUID(str(args["tenant_id"])),
+                document_id=UUID(str(args["document_id"])),
+                generation=int(str(args["generation"])),
+                attempts=job.attempts,
+            )
+        )
+    return found
+
+
+async def stalled_maintenance_jobs(
+    app: procrastinate.App, seconds_since_heartbeat: float
+) -> list[int]:
+    """Maintenance's own periodic jobs still `doing` whose worker stopped sending heartbeats
+    (follow-up 21). They carry no document: ending them is all the recovery they need, since
+    the next cron tick defers a fresh one."""
+    return [
+        job.id
+        for job in await app.job_manager.get_stalled_jobs(
+            queue=MAINTENANCE_QUEUE, seconds_since_heartbeat=seconds_since_heartbeat
+        )
+        if job.id is not None and job.task_name.startswith(MAINTENANCE_TASK_PREFIX)
+    ]
+
+
+async def retry_stalled(app: procrastinate.App, job_id: int, at: datetime) -> str:
+    """Put a stalled job back in the queue; this uses up an attempt. Returns the job's status
+    afterwards: `todo` if it was retried, `failed` if Procrastinate ended it instead because
+    another job holds its queueing lock (Procrastinate 3.12 does that without raising)."""
+    await app.job_manager.retry_job_by_id_async(job_id, retry_at=at)
+    status = await app.job_manager.get_job_status_async(job_id)
+    return str(status.value)
+
+
+async def fail_stalled(app: procrastinate.App, job_id: int) -> None:
+    await app.job_manager.finish_job_by_id_async(
+        job_id, status=procrastinate.jobs.Status.FAILED, delete_job=False
+    )
+
+
+async def delete_finished_jobs(
+    app: procrastinate.App, *, succeeded_after_h: int, failed_after_h: int
+) -> None:
+    """Keep the job table bounded (ADR 0011). Job history lives in `stage_runs`, so finished
+    jobs are only kept long enough to debug from."""
+    await app.job_manager.delete_old_jobs(nb_hours=succeeded_after_h)
+    await app.job_manager.delete_old_jobs(
+        nb_hours=failed_after_h,
+        include_failed=True,
+        include_cancelled=True,
+        include_aborted=True,
+    )
+
+
+def register_periodic(
+    app: procrastinate.App, name: str, cron: str, run: Callable[[], Awaitable[object]]
+) -> None:
+    """A maintenance task on a cron schedule. The maintenance worker defers it itself."""
+
+    async def task(timestamp: int) -> None:
+        await run()
+
+    registered = app.task(name=f"{MAINTENANCE_TASK_PREFIX}{name}", queue=MAINTENANCE_QUEUE)(task)
+    app.periodic(cron=cron, periodic_id=name)(registered)

@@ -1,0 +1,36 @@
+{
+  "run_id": "parse-soak-20261224-090005",
+  "date": "2026-12-24T09:00:05.394987+00:00",
+  "purpose": "measurement: parse soak, one document at a time (ADR 0010 acceptance)",
+  "pipeline_sha": "a30dd09",
+  "working_tree_dirty": false,
+  "documents": "synthetic receipts drawn by scripts/parse_soak.py (no real data)",
+  "seed": 20261224,
+  "count": 1,
+  "parsed": 0,
+  "failed_or_timed_out": 1,
+  "seconds_upload_to_parsed": {
+    "median": null,
+    "min": null,
+    "max": null
+  },
+  "parse_attempts_total": 0,
+  "documents_retried": 0,
+  "images": {
+    "parser": "sha256:2b12a0b03db9f0a439699d6177f5c4003d149ff5a3da0dea2acb3e588a12a478",
+    "parse-driver": "sha256:017661eebf7abfd33ca583b31367d5b5c0492df8da5056c7fa234992844ffddf"
+  },
+  "parser": [],
+  "machine": "maintainer's dev machine, Docker Desktop (parser: 2 CPUs, 3 GB limit)",
+  "docs": [
+    {
+      "n": 1,
+      "document_id": "6ff50435-6057-418c-9018-88ba1be4574c",
+      "bytes": 16817,
+      "position": "received",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 1150.312,
+      "parse_attempts": 0
+    }
+  ]
+}

@@ -3,7 +3,8 @@
 Status: accepted (2026-12-21). Amended the same day after review: no transaction across a network call, Postgres
 timeouts, which errors are transient, and client retries turned off. Amended again after the second review: waiting
 for the parser to report ready is not an attempt. Later round: the idempotency key includes the document's generation
-(ADR 0012), and `dead` is a stage status, not a document state.
+(ADR 0012), and `dead` is a stage status, not a document state. Amended 2026-12-24: a spend cap or a provider quota
+defers the document instead of failing it (section at the end).
 
 ## Context
 - **CLAUDE.md §2 edge 2 and §6:**
@@ -88,3 +89,102 @@ $0 at 1x, 10x and 100x. Sentry's Developer plan allows 5,000 errors a month; noi
 - A drill or a real incident shows a failure that crosses stages.
 - Retries exceed the retry budget during an outage (measured).
 - A live backend is deployed (add automatic rollback, CLAUDE.md §7).
+
+## Amendment 2026-12-24: deferral
+Maintainer decision: waiting is better than dropping. A document stopped by a spend cap or a provider quota waits and
+resumes on its own; it does not go dead (follow-ups 35 and 38 recorded that it did).
+- **Mechanism:** stage work raises `intake_api.queue.Deferred(until, reason)`. The stage runner closes the stage run
+  as `deferred` (error class = the reason's class name), sets the document's stage status to `waiting` (position
+  unchanged) and, in the same transaction, schedules the same stage job for `until` (`intake_enqueue_stage`'s new
+  `p_scheduled_at`, migration 0005; at most two days ahead). The current job ends succeeded. On resume the stage
+  status goes back to `ok`.
+- **Not an attempt:** a stage's attempts are counted in its stage runs for the generation, `deferred` runs left out,
+  in both the stage runner and the sweeper. Deferrals never use up attempts and never reset them.
+- **Bounded (review M2):** a stage may keep deferring for at most 7 days (`queue.MAX_DEFERRED_WAIT`, a first value),
+  counted by the database clock from the start of the first deferred run since the stage's last other run for that
+  generation. The deferral that finds the wait used up goes dead instead (`DeferralLimitReached`), so a document can
+  wait past 7 days by one deferral at most and never waits unseen for ever.
+- **What defers (extract):** `SpendCapReached`, per day or per run, until the next UTC midnight plus a random 0 to
+  15 min (review L7, a first value), so capped documents don't all resume at 00:00:00. Midnight resets only the
+  per-day total: in the extract worker the per-run cap spans the worker's life (follow-up 38), so a document deferred
+  by it can pass only at a resume after the worker restarts (a restart does not run it early; it waits for its
+  scheduled time), and goes dead when the 7 days run out. HTTP 429 (rate limit or quota) until now + Retry-After,
+  kept within 30 s to 24 h, or 15 min without one: first values, not measured.
+- **What doesn't:** timeouts, 5xx and 408 stay normal retries that use attempts; permanent errors still go dead. A
+  call whose estimate alone is above the per-run or per-day cap can never pass, so it is permanent
+  (`SpendEstimateOverCap`, dead), not deferred.
+- **Shown:** `GET /documents` and `/documents/{id}` return `waiting_reason` (the error class of the stage's latest
+  deferred run) and `waiting_since` while a document waits, and `resumes_after` (the next UTC midnight) for a spend
+  cap; a quota's Retry-After is not stored, so its resume time is not shown.
+- **Around it:** a scheduled job takes the document lock in `mutex` mode, so a reprocess isn't stuck behind it. The
+  sweeper leaves a `waiting` document with its scheduled job alone and requeues one whose job vanished. Manual retry
+  stays for dead stages only (409 for `waiting`); reprocess works and supersedes the scheduled job. The UI label is
+  "Waiting".
+- **Still open:** the provider pause (2.3) is not built; each waiting document re-calls the provider once when it
+  comes due.
+
+## Outcome 2026-12-25: containment (2.3) built
+Built to the decision above, with two deviations that are **proposed and await the maintainer's
+decision** (CLAUDE.md §3.3); neither is accepted by this outcome:
+1. **A single 429 pauses the provider at once**, for its Retry-After (up to 24 h), where the
+   decision says a pause follows N consecutive failures. It is behind
+   `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, off by default, so the code follows the N-failures rule until
+   the maintainer decides. With it on, one 429 carrying a daily quota's Retry-After stops every
+   tenant's extraction on that provider for up to 24 h.
+2. **The pause is built without per-provider queues**, which ADR 0011 and the decision log
+   (2026-12-24, "provider pause needs per-provider queues") said it needs: one shared `extract`
+   queue, and a paused provider's documents defer instead (follow-up 35).
+
+Code: `intake_api.containment`, hooked into `ExtractStage`; state in `provider_pauses`
+(migration 0014); tests in `tests/test_containment.py` (scripted providers only). Every number
+is a first value, not measured, to be tuned from the 2.4 drills.
+- **Provider pause:**
+  - `PAUSE_AFTER_FAILURES` = 3 transient failures in a row (timeouts, connection errors, 5xx,
+    408, and 429 by default) pause the provider for 60 s, doubling with each pause in a row,
+    capped at 1 h. The count starts again after 10 min without a failure.
+  - Only a call admitted under the current pause epoch counts: a failure from a call admitted
+    before the latest pause began starts no new pause and leaves the probe lease alone.
+  - Proposed (deviation 1, off by default): a 429 pauses it at once, for its Retry-After within
+    30 s to 24 h (15 min without one), the same wait the document's own deferral uses.
+  - While paused, a document defers (`ProviderPaused`, not an attempt) until the pause's end plus
+    0 to 60 s of jitter, and makes no call.
+  - When the pause ends, one caller takes a probe lease (300 s, the stage timeout) and calls.
+    The others defer for 30 to 45 s and check again. Success ends the pause. A transient failure
+    pauses again with the next backoff step. A probe with no outcome releases its lease.
+  - Any answer counts as health, a refusal included. A reply that breaks the protocol is
+    neutral.
+  - The document whose call trips the pause keeps its own handling: 429 defers, 5xx and
+    timeouts use an attempt. A document that brings the provider down every time still goes
+    dead.
+  - Per provider, with no failover: a paused Gemini doesn't stop Ollama or the rules baseline,
+    and documents never move to another model (ADR 0014; the ADR 0004 guard is untouched).
+  - Global, not tenant-owned. Provider health is one fact for every tenant, and the row holds no
+    tenant data. So it has no RLS; it is a named exception in `test_rls_matrix.py`, and only
+    `extract` can read or write it.
+  - Every pause and resume is logged, as Consequences asks.
+- **Bulkheads:**
+  - Per stage: one queue and worker process per stage with its own `--concurrency`, as before.
+    Procrastinate 3.12 limits concurrency per worker only; it has no cap per queue across
+    workers.
+  - Per provider (new): a cap on calls in flight within one extract worker
+    (`INTAKE_OLLAMA_MAX_CONCURRENCY` = 1, `INTAKE_GEMINI_MAX_CONCURRENCY` = 2).
+  - A job waits up to 10 s for a slot, then defers (`ProviderBusy`) for 30 to 60 s. The 10 s
+    plus two 140 s calls stays under the 300 s stage timeout.
+- **One retry layer, audited:** no client retries anywhere.
+  - Providers, the parser and webhooks use httpx with `retries=0` (its default) and no retry
+    loop. The object store runs with `max_attempts` = 1.
+  - `test_providers_make_one_request_per_call_and_never_retry` checks Ollama and Gemini on a
+    503, a 429 and a refused connection.
+  - The parse driver re-posts on 503 busy only while waiting for an idle parser. ADR 0010 treats
+    that as waiting, not retrying.
+- **Queue-age alert:** the maintenance worker logs a warning every minute for each stage whose
+  oldest due job has waited over 15 min. Jobs scheduled ahead, such as deferrals, are not due.
+  Sentry picks the warning up in S7.
+- **Already in place before 2.3:** no transaction across a network call; poison documents going
+  `dead` with a manual retry; `/healthz/live` and `/healthz/ready`, which checks Postgres only.
+- **Still open** (follow-ups 104 to 107):
+  - the per-provider cap is per process;
+  - the pause isn't shown in the UI or the health checks, so no "Ollama degraded";
+  - no retry budget;
+  - the probe re-check writes a deferred stage run per waiting document every 30 s while a probe
+    runs. Measure it in the 2.4 drill.

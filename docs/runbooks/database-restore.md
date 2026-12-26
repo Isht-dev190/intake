@@ -1,0 +1,66 @@
+# Runbook: back up and restore the database (pg_dump)
+
+There is no scheduled backup yet: this is the manual procedure for the local Compose `db` (Postgres 17). A backup
+holds everything in the database, webhook signing secrets in plaintext included (ADR 0018, until D34), so it is
+handled like a secret: never committed, never uploaded, deleted when done. Run the commands from the repo root.
+In Git Bash on Windows, `export MSYS_NO_PATHCONV=1` first: otherwise `/tmp/...` is rewritten to a Windows path
+before it reaches the container, and `pg_dump` fails with `could not open output file "C:/Users/..."`.
+
+What a dump does not hold:
+- **Roles and their passwords** (cluster-wide, not in a database dump). `uv run intake-db setup` (from `apps/api`)
+  creates `migrator` and the service roles and sets their passwords from `infra/local/credentials/` (`dbadmin.py`).
+- **Objects** (uploads, artefacts) live in SeaweedFS (ADR 0013), not in Postgres; a restored database points at
+  object keys that must still exist. Backing up the object store is not covered here.
+
+## Back up
+
+```sh
+docker compose exec -T db pg_dump -U intake -d intake -Fc -f /tmp/intake.dump
+docker compose cp db:/tmp/intake.dump ./intake-backup.dump   # only if it must leave the container
+```
+
+`pg_dump` runs inside the container as the superuser over the trusted unix socket (`infra/postgres/pg_hba.conf`),
+so no password is typed. `-Fc` (custom format) keeps ownership, grants, row-level security policies and the
+Procrastinate tables and functions. It reads a consistent snapshot while the services keep running. Keep the file
+outside the repo; `*.dump` is not in `.gitignore`.
+
+## Restore into a new database (safe: the live one is untouched)
+
+```sh
+docker compose exec -T db createdb -U intake -O migrator intake_restore
+docker compose exec -T db pg_restore -U intake -d intake_restore --exit-on-error /tmp/intake.dump
+```
+
+The roles must exist first (`intake-db setup`), or ownership and grants fail. Then check:
+
+```sh
+docker compose exec -T db psql -U intake -d intake_restore -Atc \
+  "SELECT count(*) FILTER (WHERE relrowsecurity AND relforcerowsecurity), count(*) FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace"
+docker compose exec -T db psql -U intake -d intake_restore -Atc "SELECT version_num FROM alembic_version"
+```
+
+Compare both with the source database, and the row counts of `documents`, `stage_runs` and `procrastinate_jobs`.
+
+Checked on 2026-12-25 with a test database built from the migrations (revision `0016` of the working tree), not
+with the dev database: dump, `createdb`, `pg_restore --exit-on-error` (exit 0), then the source and the copy
+matched on tables with RLS enabled and forced, the Alembic revision, `pg_policies`, the service roles' table
+grants, table owners (`migrator` for every table) and the Procrastinate functions. The check's output was not
+kept, so no counts are quoted here; both databases and the dump were removed afterwards.
+
+## Replace the live database (destructive; maintainer only)
+
+Not run while writing this runbook. Only with the maintainer's go-ahead (CLAUDE.md §3: deleting data):
+
+1. Stop the API, every host worker and `docker compose stop parse-driver`, so nothing writes or holds a connection.
+2. Take a fresh dump of the current database first, as above, under another file name.
+3. `docker compose exec -T db dropdb -U intake --force intake`, then
+   `docker compose exec -T db createdb -U intake -O migrator intake` and the `pg_restore` line with `-d intake`.
+4. `cd apps/api && uv run intake-db setup`: role passwords, and Alembic brings the schema up to `head` if the dump
+   is older (it never edits a shipped migration). Then start the services again.
+5. Jobs that were `doing` at dump time are still `doing`: the maintenance worker's stalled check retries them
+   after 120 s (`queue.STALLED_AFTER_S`). Documents whose objects are missing go `dead` at their stage.
+
+## Clean up
+
+`docker compose exec -T db rm /tmp/intake.dump`, delete any copy taken out of the container, and
+`docker compose exec -T db dropdb -U intake intake_restore`.

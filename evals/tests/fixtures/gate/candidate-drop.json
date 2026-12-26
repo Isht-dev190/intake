@@ -1,0 +1,759 @@
+{
+  "record_format": "eval-run-v1",
+  "run_id": "fixture-gate-candidate-drop",
+  "date": "2026-12-25T09:00:00+00:00",
+  "purpose": "test fixture (not a result)",
+  "pipeline_sha": "fixture",
+  "working_tree_dirty": false,
+  "configuration": {
+    "name": "fixture/scripted",
+    "purpose": "test fixture (not a result)",
+    "provider": "fake",
+    "input_mode": "text-first",
+    "thinking": false,
+    "split": "dev",
+    "model_requested": "fake-model",
+    "model_source": null,
+    "model_digest_requested": null,
+    "prompt_sha256": null,
+    "parser_version": null,
+    "dataset": "synthetic",
+    "dataset_revision": "fixture-v1",
+    "overlay_version": "none",
+    "overlay_sha256": "none",
+    "labels_audited": null,
+    "sample_seed": 0,
+    "repeats": 3,
+    "notes": "gate test fixture: scripted predictions on hand-written truth; not a result"
+  },
+  "schema": {
+    "version": "receipt-v2",
+    "sha256": "7fa5c741a0027af4b1d25463aaa4c5b444af4bc1fbae701186298f4e81d63a96"
+  },
+  "metric_version": "metric-v1",
+  "normalisation_version": "norm-v1",
+  "attribution": "Synthetic test fixture written for Intake's tests; no third-party content. Not a result.",
+  "samples": [
+    {
+      "id": "fx-0001",
+      "truth": {
+        "line_items": [],
+        "subtotal": "10.000",
+        "tax": "1.000",
+        "service_charge": null,
+        "discount": null,
+        "total": "11.000",
+        "cash": null,
+        "change": null
+      }
+    },
+    {
+      "id": "fx-0002",
+      "truth": {
+        "line_items": [],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "5.000",
+        "cash": "10.000",
+        "change": "5.000"
+      }
+    },
+    {
+      "id": "fx-0003",
+      "truth": {
+        "line_items": [],
+        "subtotal": "20.000",
+        "tax": null,
+        "service_charge": "1.000",
+        "discount": null,
+        "total": "21.000",
+        "cash": null,
+        "change": null
+      }
+    }
+  ],
+  "repeats": [
+    {
+      "repeat": 1,
+      "predictions": [
+        {
+          "sample_id": "fx-0001",
+          "receipt": {
+            "line_items": [],
+            "subtotal": "10.000",
+            "tax": "1.000",
+            "service_charge": null,
+            "discount": null,
+            "total": "0",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 0.25,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "fake",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "fx-0002",
+          "receipt": {
+            "line_items": [],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "0",
+            "cash": "10.000",
+            "change": "5.000"
+          },
+          "latency_s": 0.25,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "fake",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "fx-0003",
+          "receipt": {
+            "line_items": [],
+            "subtotal": "20.000",
+            "tax": null,
+            "service_charge": "1.000",
+            "discount": null,
+            "total": "0",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 0.25,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "fake",
+          "repair_calls": 0,
+          "pipeline_version": null
+        }
+      ]
+    },
+    {
+      "repeat": 2,
+      "predictions": [
+        {
+          "sample_id": "fx-0001",
+          "receipt": {
+            "line_items": [],
+            "subtotal": "10.000",
+            "tax": "1.000",
+            "service_charge": null,
+            "discount": null,
+            "total": "0",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 0.25,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "fake",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "fx-0002",
+          "receipt": {
+            "line_items": [],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "0",
+            "cash": "10.000",
+            "change": "5.000"
+          },
+          "latency_s": 0.25,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "fake",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "fx-0003",
+          "receipt": {
+            "line_items": [],
+            "subtotal": "20.000",
+            "tax": null,
+            "service_charge": "1.000",
+            "discount": null,
+            "total": "0",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 0.25,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "fake",
+          "repair_calls": 0,
+          "pipeline_version": null
+        }
+      ]
+    },
+    {
+      "repeat": 3,
+      "predictions": [
+        {
+          "sample_id": "fx-0001",
+          "receipt": {
+            "line_items": [],
+            "subtotal": "10.000",
+            "tax": "1.000",
+            "service_charge": null,
+            "discount": null,
+            "total": "0",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 0.25,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "fake",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "fx-0002",
+          "receipt": {
+            "line_items": [],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "0",
+            "cash": "10.000",
+            "change": "5.000"
+          },
+          "latency_s": 0.25,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "fake",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "fx-0003",
+          "receipt": {
+            "line_items": [],
+            "subtotal": "20.000",
+            "tax": null,
+            "service_charge": "1.000",
+            "discount": null,
+            "total": "0",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 0.25,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "fake",
+          "repair_calls": 0,
+          "pipeline_version": null
+        }
+      ]
+    }
+  ],
+  "results": {
+    "summary": {
+      "docs": 3,
+      "repeats": 3,
+      "field_accuracy": {
+        "mean": {
+          "num": 2,
+          "den": 3,
+          "value": 0.6666666666666666
+        },
+        "spread": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "best": 0.6666666666666666,
+        "worst": 0.6666666666666666
+      },
+      "fully_correct": {
+        "mean": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "spread": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "best": 0.0,
+        "worst": 0.0
+      },
+      "item_precision": null,
+      "item_recall": null,
+      "latency_s": {
+        "median_per_doc": 0.25,
+        "per_repeat_median_spread": 0.0
+      },
+      "input_tokens": {
+        "mean_per_doc": null,
+        "reported_for": 0,
+        "per_repeat_mean_spread": null
+      },
+      "output_tokens": {
+        "mean_per_doc": null,
+        "reported_for": 0,
+        "per_repeat_mean_spread": null
+      },
+      "cost_usd": {
+        "total": "0",
+        "per_doc": "0",
+        "per_repeat_per_doc_spread": "0"
+      },
+      "failed_calls": 0,
+      "repair_calls": 0,
+      "model_served": [
+        "fake"
+      ]
+    },
+    "per_repeat": [
+      {
+        "repeat": 1,
+        "field_accuracy": {
+          "num": 2,
+          "den": 3,
+          "value": 0.6666666666666666
+        },
+        "fully_correct": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "item_precision": null,
+        "item_recall": null,
+        "item_exact_precision": null,
+        "item_exact_recall": null,
+        "failed_calls": 0,
+        "per_field": {
+          "subtotal": {
+            "correct": 2,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          },
+          "tax": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "service_charge": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "discount": {
+            "correct": 0,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 3
+          },
+          "total": {
+            "correct": 0,
+            "wrong": 3,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 0
+          },
+          "cash": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "change": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          }
+        },
+        "median_latency_s": 0.25,
+        "input_tokens_mean_per_doc": null,
+        "output_tokens_mean_per_doc": null,
+        "cost_usd_per_doc": "0",
+        "docs": [
+          {
+            "sample_id": "fx-0001",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "wrong",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "fx-0002",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "wrong",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "fx-0003",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "wrong",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          }
+        ]
+      },
+      {
+        "repeat": 2,
+        "field_accuracy": {
+          "num": 2,
+          "den": 3,
+          "value": 0.6666666666666666
+        },
+        "fully_correct": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "item_precision": null,
+        "item_recall": null,
+        "item_exact_precision": null,
+        "item_exact_recall": null,
+        "failed_calls": 0,
+        "per_field": {
+          "subtotal": {
+            "correct": 2,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          },
+          "tax": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "service_charge": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "discount": {
+            "correct": 0,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 3
+          },
+          "total": {
+            "correct": 0,
+            "wrong": 3,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 0
+          },
+          "cash": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "change": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          }
+        },
+        "median_latency_s": 0.25,
+        "input_tokens_mean_per_doc": null,
+        "output_tokens_mean_per_doc": null,
+        "cost_usd_per_doc": "0",
+        "docs": [
+          {
+            "sample_id": "fx-0001",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "wrong",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "fx-0002",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "wrong",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "fx-0003",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "wrong",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          }
+        ]
+      },
+      {
+        "repeat": 3,
+        "field_accuracy": {
+          "num": 2,
+          "den": 3,
+          "value": 0.6666666666666666
+        },
+        "fully_correct": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "item_precision": null,
+        "item_recall": null,
+        "item_exact_precision": null,
+        "item_exact_recall": null,
+        "failed_calls": 0,
+        "per_field": {
+          "subtotal": {
+            "correct": 2,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          },
+          "tax": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "service_charge": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "discount": {
+            "correct": 0,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 3
+          },
+          "total": {
+            "correct": 0,
+            "wrong": 3,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 0
+          },
+          "cash": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "change": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          }
+        },
+        "median_latency_s": 0.25,
+        "input_tokens_mean_per_doc": null,
+        "output_tokens_mean_per_doc": null,
+        "cost_usd_per_doc": "0",
+        "docs": [
+          {
+            "sample_id": "fx-0001",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "wrong",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "fx-0002",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "wrong",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "fx-0003",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "wrong",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          }
+        ]
+      }
+    ]
+  }
+}

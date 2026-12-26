@@ -1,0 +1,48 @@
+{
+  "_note": "SYNTHETIC. Hand-written for tests in CORD v2's ground_truth shape; not copied from CORD. Items, prices and ids are invented.",
+  "split": "dev",
+  "rows": [
+    {
+      "gt_parse": {
+        "menu": [
+          {"nm": "KOPI SUSU TEST", "cnt": "2", "unitprice": "12.500", "price": "25.000"},
+          {"nm": "ROTI BAKAR TEST", "cnt": "1", "price": "1.500,00"}
+        ],
+        "sub_total": {"subtotal_price": "26.500", "tax_price": "2.650", "service_price": "1.325"},
+        "total": {"total_price": "30.475", "cashprice": "50.000", "changeprice": "19.525"}
+      },
+      "meta": {"version": "synthetic", "split": "dev", "image_id": 3, "image_size": {"width": 8, "height": 8}}
+    },
+    {
+      "gt_parse": {
+        "menu": {"nm": "ES TEH TEST", "cnt": "1x", "price": "8,000"},
+        "total": {"total_price": "8,000"}
+      },
+      "meta": {"version": "synthetic", "split": "dev", "image_id": 7, "image_size": {"width": 8, "height": 8}}
+    },
+    {
+      "gt_parse": {
+        "menu": [
+          {"nm": "MIE AYAM TEST", "num": "101", "cnt": "1", "price": "20.000", "discountprice": "-2.000",
+           "sub": {"nm": "EXTRA PANGSIT", "price": "3.000"}},
+          {"nm": "NASI TEST", "cnt": "1", "price": "10.000",
+           "sub": [{"nm": "TELUR"}, {"nm": "SAMBAL", "cnt": "1"}]}
+        ],
+        "void_menu": {"nm": "BATAL TEST", "price": "5.000"},
+        "total": {"total_price": "28.000", "creditcardprice": "28.000", "menuqty_cnt": "2"}
+      },
+      "meta": {"version": "synthetic", "split": "dev", "image_id": 12, "image_size": {"width": 8, "height": 8}}
+    },
+    {
+      "gt_parse": {
+        "menu": [
+          {"nm": ["NASI GORENG", "SPESIAL TEST"], "cnt": "1", "price": "35.000"},
+          {"num": "999"}
+        ],
+        "sub_total": [{"subtotal_price": "35.000"}, {"discount_price": "-5.000", "etc": "MEMBER"}],
+        "total": {"total_price": "30.000", "cashprice": ""}
+      },
+      "meta": {"version": "synthetic", "split": "dev", "image_id": 20, "image_size": {"width": 8, "height": 8}}
+    }
+  ]
+}

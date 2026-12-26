@@ -1,5 +1,12 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import Link from "next/link";
+
+import { CommandPalette } from "@/components/command-palette";
+import { NavLink } from "@/components/nav-link";
+import { ThemeSwitch } from "@/components/theme-switch";
+import { THEME_SCRIPT } from "@/lib/theme";
+
 import "./globals.css";
 
 const geistSans = Geist({
@@ -22,8 +29,42 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      // The theme script sets data-theme before React hydrates (lib/theme.ts).
+      suppressHydrationWarning
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
+      <body className="min-h-full flex flex-col text-body">
+        <a
+          href="#main"
+          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:rounded-control focus:bg-surface focus:px-2 focus:py-1"
+        >
+          Skip to content
+        </a>
+        <header className="border-b border-border">
+          <nav
+            aria-label="Main"
+            className="mx-auto flex w-full max-w-content items-baseline gap-6 px-6 py-3"
+          >
+            <Link href="/" className="font-semibold no-underline">
+              Intake
+            </Link>
+            <NavLink href="/documents">Documents</NavLink>
+            <NavLink href="/review">Review</NavLink>
+            <NavLink href="/runs">Runs</NavLink>
+            <NavLink href="/integrations/drive">Drive</NavLink>
+            <NavLink href="/design">Design</NavLink>
+            <span className="ml-auto flex items-baseline gap-2">
+              <CommandPalette />
+              <ThemeSwitch />
+            </span>
+          </nav>
+        </header>
+        <div id="main" className="flex flex-1 flex-col">
+          {children}
+        </div>
+      </body>
     </html>
   );
 }

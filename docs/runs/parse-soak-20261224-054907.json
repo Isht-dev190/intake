@@ -1,0 +1,258 @@
+{
+  "run_id": "parse-soak-20261224-054907",
+  "date": "2026-12-24T05:49:07.613504+00:00",
+  "purpose": "measurement: parse soak, one document at a time (ADR 0010 acceptance)",
+  "pipeline_sha": "fee151f",
+  "working_tree_dirty": false,
+  "documents": "synthetic receipts drawn by scripts/parse_soak.py (no real data)",
+  "seed": 20261224,
+  "count": 25,
+  "parsed": 25,
+  "failed_or_timed_out": 0,
+  "seconds_upload_to_parsed": {
+    "median": 8.219,
+    "min": 7.781,
+    "max": 9.421
+  },
+  "parse_attempts_total": 25,
+  "documents_retried": 0,
+  "images": {
+    "parser": "sha256:677db5b87da38502a81a3ce962c8de4ee48b30e555f8b057433c9ec84a644bc3",
+    "parse-driver": "sha256:017661eebf7abfd33ca583b31367d5b5c0492df8da5056c7fa234992844ffddf"
+  },
+  "parser": [
+    {
+      "producer": "docling-2.159.2+models.f3c78ababc3d",
+      "version": "2.159.2+models.f3c78ababc3d",
+      "ocr": "tesseract 5.5.0 (eng)"
+    }
+  ],
+  "machine": "maintainer's dev machine, Docker Desktop (parser: 2 CPUs, 3 GB limit)",
+  "docs": [
+    {
+      "n": 1,
+      "document_id": "16d57d7b-7ddd-4ec3-97d3-e7aed0b662c6",
+      "bytes": 16817,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 9.421,
+      "parse_attempts": 1
+    },
+    {
+      "n": 2,
+      "document_id": "c3d3df33-8306-43e4-97ca-90a475a5ef95",
+      "bytes": 15956,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.672,
+      "parse_attempts": 1
+    },
+    {
+      "n": 3,
+      "document_id": "0359cb8d-c884-4270-af63-db2d62109ff9",
+      "bytes": 17361,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.781,
+      "parse_attempts": 1
+    },
+    {
+      "n": 4,
+      "document_id": "7eac89e3-55ef-4896-afb4-c9616ad1c8c3",
+      "bytes": 24718,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.985,
+      "parse_attempts": 1
+    },
+    {
+      "n": 5,
+      "document_id": "182aa086-3a90-4857-b8c7-99834da39421",
+      "bytes": 21650,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 9.079,
+      "parse_attempts": 1
+    },
+    {
+      "n": 6,
+      "document_id": "34ee2c93-4462-4e58-905c-e017de287890",
+      "bytes": 16705,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.797,
+      "parse_attempts": 1
+    },
+    {
+      "n": 7,
+      "document_id": "45ffaef4-69f0-4fa9-946f-c211f4358323",
+      "bytes": 16178,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.219,
+      "parse_attempts": 1
+    },
+    {
+      "n": 8,
+      "document_id": "99f9fec7-a886-4643-8192-8fb771cd5f98",
+      "bytes": 29347,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.422,
+      "parse_attempts": 1
+    },
+    {
+      "n": 9,
+      "document_id": "03e71c84-44e5-4f9c-8c86-75a5f9086d3e",
+      "bytes": 21343,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.797,
+      "parse_attempts": 1
+    },
+    {
+      "n": 10,
+      "document_id": "d7ac4ac5-a824-4e32-b2d3-8b60cc77fde2",
+      "bytes": 17266,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.422,
+      "parse_attempts": 1
+    },
+    {
+      "n": 11,
+      "document_id": "3c33ddad-bbf8-4a53-9957-8397ed0be3f5",
+      "bytes": 26363,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.797,
+      "parse_attempts": 1
+    },
+    {
+      "n": 12,
+      "document_id": "a064f01a-3854-463f-80c9-fe27c147a451",
+      "bytes": 18606,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.812,
+      "parse_attempts": 1
+    },
+    {
+      "n": 13,
+      "document_id": "9ce46093-67d8-4687-9100-f7d4d8c94c7e",
+      "bytes": 22238,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.781,
+      "parse_attempts": 1
+    },
+    {
+      "n": 14,
+      "document_id": "2522cc3a-2ee8-4ca8-9d67-4311fbd28ad6",
+      "bytes": 27776,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.219,
+      "parse_attempts": 1
+    },
+    {
+      "n": 15,
+      "document_id": "0d3ae66b-6d12-418b-824b-1cf89ad75727",
+      "bytes": 18436,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.0,
+      "parse_attempts": 1
+    },
+    {
+      "n": 16,
+      "document_id": "1ffaf804-10ef-46da-9822-59cd196fa86b",
+      "bytes": 28180,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.218,
+      "parse_attempts": 1
+    },
+    {
+      "n": 17,
+      "document_id": "2ddd9b2b-6b04-4147-955a-279f2174e697",
+      "bytes": 30672,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.625,
+      "parse_attempts": 1
+    },
+    {
+      "n": 18,
+      "document_id": "6c127eb9-4653-404b-a7a8-5d09d99031b8",
+      "bytes": 29579,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.64,
+      "parse_attempts": 1
+    },
+    {
+      "n": 19,
+      "document_id": "773e5aec-60aa-4960-8b07-43a5a07d2fd3",
+      "bytes": 28883,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.437,
+      "parse_attempts": 1
+    },
+    {
+      "n": 20,
+      "document_id": "f45e6956-649e-42b3-bd10-3fc39836e11b",
+      "bytes": 16602,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.422,
+      "parse_attempts": 1
+    },
+    {
+      "n": 21,
+      "document_id": "c5e5a471-ca16-4fd1-a5d6-2127a24dea24",
+      "bytes": 25787,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.219,
+      "parse_attempts": 1
+    },
+    {
+      "n": 22,
+      "document_id": "14407906-9d6e-4e04-b570-c69eb329f675",
+      "bytes": 15941,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.203,
+      "parse_attempts": 1
+    },
+    {
+      "n": 23,
+      "document_id": "15881da3-4857-4908-b1c9-d359a2d0d797",
+      "bytes": 30013,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.422,
+      "parse_attempts": 1
+    },
+    {
+      "n": 24,
+      "document_id": "d8666e7a-12d0-4e41-8cc5-ff7a2b362ca0",
+      "bytes": 32019,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.891,
+      "parse_attempts": 1
+    },
+    {
+      "n": 25,
+      "document_id": "f1973d61-67c4-444a-a0f0-bc5e6ad7b72b",
+      "bytes": 27756,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 8.203,
+      "parse_attempts": 1
+    }
+  ]
+}

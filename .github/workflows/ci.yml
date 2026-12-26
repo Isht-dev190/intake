@@ -23,6 +23,7 @@ jobs:
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
+      parser: ${{ steps.filter.outputs.parser }}
       ci: ${{ steps.filter.outputs.ci }}
     steps:
       # A PR checkout is the merge commit; its first parent is the base it merges into.
@@ -41,23 +42,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    services:
-      # Same major version as compose.yaml (D33).
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: intake
-          POSTGRES_DB: intake
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U intake -d intake"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 12
-    env:
-      INTAKE_DATABASE_URL: postgresql+psycopg://intake@127.0.0.1:5432/intake
     defaults:
       run:
         working-directory: apps/api
@@ -71,13 +55,104 @@ jobs:
           enable-cache: true
           cache-dependency-glob: apps/api/uv.lock
       - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
+      # The API, the eval package and the repo scripts share ruff.toml at the repo root.
+      - run: uv run ruff check . ../../evals ../../scripts ../../packages
+      - run: uv run ruff format --check . ../../evals ../../scripts ../../packages
       - run: uv run mypy
+      # Eval harness, metrics and loader tests: no database, no network, no model calls.
+      - run: uv run pytest ../../evals/tests
+      # Fresh random keys and database passwords per run, in the gitignored infra/local folder;
+      # nothing is stored as a secret.
+      - run: uv run intake-dev credentials
+      # Postgres and the object store run from compose.yaml, so CI tests the same configuration
+      # as local development: password logins only (infra/postgres/pg_hba.conf), which the
+      # tests' negative login checks exercise. The tests set each role's password themselves.
+      - name: Start Postgres and the object store
+        working-directory: .
+        run: docker compose up -d --wait --wait-timeout 120 db s3
       - run: uv run pytest
+        env:
+          # The login tests fail instead of skipping if this Postgres trusts TCP (follow-up 54).
+          INTAKE_REQUIRE_DB_AUTH: "1"
+      - name: Service logs on failure
+        if: failure()
+        working-directory: .
+        run: docker compose logs --tail 200 db objects s3
       # `uv audit` is a preview command; the uv version above is pinned so its output can't shift silently.
       - name: Dependency audit
         run: uv audit --locked --preview-features audit-command
+
+  # The eval gate (3.4, docs/evals/gate.md): re-scores recorded outputs offline, so it makes no
+  # model call and holds no secret. Fixture steps prove the gate mechanics on synthetic records
+  # (never results); the last step is the real gate over docs/runs/.
+  eval-gate:
+    needs: changes
+    # The parser filter too: its child and lock file are watched extraction paths.
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.parser == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      # Depth 2: a PR checkout is the merge commit, and its first parent is the base the
+      # extraction-change warning below diffs against.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+      - run: uv sync --locked
+      # Follow-up 103: a workflow warning (never a failure) when the PR changes extraction code
+      # and adds no docs/runs/eval-*.json; it fails only if git can't give the diff.
+      - name: Extraction changed without a new recorded run
+        if: github.event_name == 'pull_request'
+        run: uv run --no-sync python -m intake_evals gate-changes --base HEAD^1
+      # Each case checks the exit code and the reason printed: exit 2 also covers a missing or
+      # unreadable record, and exit 1 also covers stale stored results.
+      - name: Gate mechanics on fixture records (pass 0, drop 1, incomparable 2)
+        run: |
+          set -uo pipefail
+          fixtures=../../evals/tests/fixtures/gate
+          expect() {
+            local want=$1 candidate=$2 reason=$3 rc=0 out
+            out=$(uv run --no-sync python -m intake_evals gate \
+              --baseline "$fixtures/baseline.json" --candidate "$fixtures/$candidate" 2>&1) || rc=$?
+            printf '%s\n' "$out"
+            if [ "$rc" -ne "$want" ]; then
+              echo "::error::gate on $candidate exited $rc, expected $want"
+              exit 1
+            fi
+            if ! grep -qF -- "$reason" <<<"$out"; then
+              echo "::error::gate on $candidate did not print \"$reason\""
+              exit 1
+            fi
+          }
+          expect 0 candidate-pass.json "eval gate: PASS"
+          expect 1 candidate-drop.json "eval gate: FAIL (regression in"
+          expect 2 candidate-incomparable.json "not comparable"
+      - name: Rules baseline on synthetic text, gated against its fixture baseline
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/rules-synthetic"
+          uv run --no-sync python -m intake_evals run \
+            --config ../../evals/tests/fixtures/gate/rules-synthetic.json \
+            --samples intake_evals.synthetic:samples \
+            --extractor intake_evals.synthetic:rules_extractor \
+            --out-dir "$out"
+          uv run --no-sync python -m intake_evals gate \
+            --baseline ../../evals/tests/fixtures/gate/rules-synthetic-baseline.json \
+            --candidate "$(ls "$out"/eval-*.json)"
+      # Prints "eval gate: skipped: no recorded baseline" (and a notice) until a baseline is
+      # pinned in evals/configs/gate.json; CI has no CORD snapshot, so truth is the records' own.
+      - name: Real gate over docs/runs
+        run: uv run --no-sync python -m intake_evals gate-ci
 
   frontend:
     needs: changes
@@ -172,6 +247,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # The untrusted parser (ADR 0010): its tests run inside its own image, with the restrictions
+  # compose.yaml gives it (apps/parser/compose.test.yaml extends that service, so the flags are
+  # not repeated here; follow-up 32), and networking off (which also proves the models are in
+  # the image).
+  parser:
+    needs: changes
+    if: needs.changes.outputs.parser == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker compose -f apps/parser/compose.test.yaml build parser-test
+      - run: docker compose -f apps/parser/compose.test.yaml run --rm parser-test -q -rA
+      - name: Type check (in the image, where Docling and its stubs are installed)
+        run: >-
+          docker compose -f apps/parser/compose.test.yaml run --rm --entrypoint python
+          parser-test -m mypy --cache-dir=/dev/null
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      # GHSA-rr9w-vmjp-9cg9 (Pillow ImageMath division; no fix released as of 2026-12-24): no
+      # code in the image calls ImageMath (checked by grep over site-packages). Ignored only
+      # until a fix exists, so the audit fails again as soon as an upgrade is possible.
+      - name: Dependency audit
+        working-directory: apps/parser
+        run: >-
+          uv audit --locked --preview-features audit-command
+          --ignore-until-fixed GHSA-rr9w-vmjp-9cg9
+
   ci-scripts:
     needs: changes
     if: needs.changes.outputs.ci == 'true'
@@ -207,7 +316,17 @@ jobs:
   # The only required check; the rules are in scripts/ci/gate.py.
   all-checks:
     if: always()
-    needs: [changes, backend, frontend, pre-commit, gitleaks, zizmor, ci-scripts, dependency-review]
+    needs:
+      - changes
+      - backend
+      - eval-gate
+      - frontend
+      - parser
+      - pre-commit
+      - gitleaks
+      - zizmor
+      - ci-scripts
+      - dependency-review
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:

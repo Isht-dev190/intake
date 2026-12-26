@@ -1,0 +1,20 @@
+[project]
+name = "intake-evals"
+version = "0.1.0"
+description = "Eval harness, metrics and winner rule for Intake (section 3, ADRs 0014 and 0016)"
+requires-python = ">=3.12,<3.13"
+dependencies = ["intake-schemas", "pydantic>=2.14"]
+# `intake_evals.adapters` (3.3) also imports intake_api (its importer and stores): it runs only
+# in the apps/api environment, like the tests.
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+intake-schemas = { path = "../packages/schemas", editable = true }
+
+# Tests run in the apps/api environment (ADR 0014): `uv run pytest ../../evals/tests` from apps/api.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"

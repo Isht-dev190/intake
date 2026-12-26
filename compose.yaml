@@ -1,20 +1,42 @@
 # Local development (ADR 0006). `docker compose up -d` starts the always-on services.
-# The parse services (1.4) and the object store (1.2) join this file in S1.
+# Images are pinned by digest; Dependabot's docker-compose ecosystem proposes updates.
+# The parser image carries the commit it was built from as `org.opencontainers.image.revision`
+# (follow-up 44): build with `INTAKE_GIT_REVISION=$(git rev-parse HEAD) docker compose up -d
+# --build`; without it the label reads "unknown", and scripts/parse_soak.py records that.
 name: intake
 
 services:
+  # Every TCP login needs its role's password (SCRAM), from any network: a container on the
+  # default network can't log in as the superuser or a service role without it. The superuser
+  # password is in the gitignored infra/local/postgres.env and each role's in its credentials
+  # folder (`uv run intake-dev credentials`); `uv run intake-db setup` sets the roles' passwords.
+  # Only the unix socket inside the container is trusted (infra/postgres/pg_hba.conf), for the
+  # bootstrap step in docs/runbooks/local-db-auth.md. A deployed database uses the host's
+  # secret store.
   db:
-    image: postgres:17
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    command:
+      - postgres
+      - -c
+      - hba_file=/etc/intake/pg_hba.conf
+      - -c
+      - password_encryption=scram-sha-256
     environment:
       POSTGRES_USER: intake
       POSTGRES_DB: intake
-      # Local development only: the port is published on 127.0.0.1, so no password
-      # is needed or stored. A deployed database uses the host's secret store.
-      POSTGRES_HOST_AUTH_METHOD: trust
+    env_file:
+      - path: ./infra/local/postgres.env
+        required: true
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - db-data:/var/lib/postgresql/data
+      - type: bind
+        source: ./infra/postgres/pg_hba.conf
+        target: /etc/intake/pg_hba.conf
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U intake -d intake"]
       interval: 5s
@@ -22,5 +44,252 @@ services:
       retries: 12
     restart: unless-stopped
 
+  # Object store (ADR 0013): SeaweedFS (Apache-2.0), in two services that share one network
+  # namespace. `objects` runs the storage components (master, volume, filer and their admin and
+  # gRPC ports) bound to 127.0.0.1 inside that namespace, so no other container can reach them:
+  # they need no keys. `s3` is the only listener on 0.0.0.0, the S3 gateway, which refuses any
+  # request without a configured identity. Identities and per-bucket actions come from
+  # `uv run intake-dev credentials` (the gitignored infra/local/seaweedfs/s3.json); the bind is
+  # set not to create a missing file, so Compose fails instead of starting an open store.
+  objects:
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    command:
+      - mini
+      - -dir=/data
+      - -ip=127.0.0.1
+      - -ip.bind=127.0.0.1
+      - -admin.allowInsecureBind=false
+      - -webdav.allowInsecureBind=false
+      - -master.telemetry=false
+      # mini's own S3 gateway stays on loopback; the `s3` service below is the exposed one.
+      - -s3.port=18334
+      - -s3.config=/etc/intake/s3.json
+      - -bucket=uploads,artefacts
+      - -webdav=false
+      - -admin.ui=false
+      - -mq.broker=false
+      - -vector=false
+      - -s3.port.iceberg=0
+      - -s3.port.lance=0
+    ports:
+      # Published here because `s3` shares this namespace; only the gateway listens on it.
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - s3-data:/data
+      - type: bind
+        source: ./infra/local/seaweedfs/s3.json
+        target: /etc/intake/s3.json
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8888/"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    restart: unless-stopped
+
+  s3:
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    network_mode: "service:objects"
+    depends_on:
+      objects:
+        condition: service_healthy
+    command:
+      - s3
+      - -ip.bind=0.0.0.0
+      - -port=8333
+      - -filer=127.0.0.1:8888
+      - -config=/etc/intake/s3.json
+      - -port.iceberg=0
+      - -port.lance=0
+      - -allowedOrigins=http://localhost:3000
+    volumes:
+      - type: bind
+        source: ./infra/local/seaweedfs/s3.json
+        target: /etc/intake/s3.json
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      # Up, and refusing anonymous requests (a missing identity file would leave it open).
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1:8333/healthz && ! wget -q -O /dev/null http://127.0.0.1:8333/uploads/
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    restart: unless-stopped
+
+  # The untrusted parser (ADR 0010): on the internal `parse` network only, so it can reach
+  # nothing and only the driver can reach it. No env file, no mounts but a tmpfs /tmp, no IPC
+  # namespace sharing and no /dev/shm. `init` reaps orphans; the supervisor kills them.
+  parser:
+    build:
+      context: .
+      dockerfile: apps/parser/Dockerfile
+      target: runtime
+      args:
+        GIT_REVISION: ${INTAKE_GIT_REVISION:-unknown}
+    image: intake-parser:dev
+    networks: [parse]
+    init: true
+    # Root holding only SETUID, SETGID and KILL: the supervisor starts each child as uid 10010
+    # with no capabilities and kills what it leaves. Docker gives no capabilities to a non-root
+    # user, hence root; the supervisor refuses to start with any other (ADR 0010, 2026-12-24).
+    user: "0:0"
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    ipc: none
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 3g
+    cpus: 2
+    healthcheck:
+      # Isolated (-I): it runs as root in /tmp, which children write; the supervisor's cleanup
+      # spares exactly this command, for at most the timeout (HEALTHCHECK_ARGV, follow-up 33).
+      test: ["CMD", "python", "-I", "-B", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # The trusted parse driver: the parse stage's worker, on both networks, holding only the
+  # `parse_driver` database role and object-store keys (ADR 0010, ADR 0013, ADR 0017).
+  # It listens on no port.
+  parse-driver:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: intake-api:dev
+    command: ["intake-worker", "parse"]
+    networks: [default, parse]
+    environment:
+      INTAKE_DATABASE_URL: postgresql+psycopg://parse_driver@db:5432/intake
+      INTAKE_S3_ENDPOINT_URL: http://objects:8333
+      INTAKE_PARSER_URL: http://parser:8080
+      INTAKE_CREDENTIALS_DIR: /run/intake/credentials
+      # Sentry (S7.1), opt-in from the host's environment: the container can't see
+      # infra/local/sentry.env. Empty means off (docs/runbooks/sentry.md).
+      INTAKE_SENTRY_DSN_WORKER: ${INTAKE_SENTRY_DSN_WORKER:-}
+      INTAKE_RELEASE: ${INTAKE_RELEASE:-unknown}
+    volumes:
+      - type: bind
+        source: ./infra/local/credentials/parse_driver
+        target: /run/intake/credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Bounds what an untrusted reply can make the driver hold (review 1.4, H3).
+    mem_limit: 512m
+    pids_limit: 128
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+      parser:
+        condition: service_started
+    restart: unless-stopped
+
+  # The Google Drive poller (S6.2, ADR 0024 P4; follow-up 146): the API service's second
+  # process, so it holds the API's credentials (database role `api`, the API's object-store
+  # keys and its OAuth client file, google_oauth_client.json) and no other service's. Opt-in:
+  # `docker compose --profile drive up -d drive-poller` (docs/runbooks/google-drive.md); a
+  # plain `docker compose up` doesn't start it. On the default network only: it calls Google.
+  drive-poller:
+    profiles: [drive]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: intake-api:dev
+    command: ["intake-worker", "drive"]
+    networks: [default]
+    environment:
+      INTAKE_DATABASE_URL: postgresql+psycopg://api@db:5432/intake
+      INTAKE_S3_ENDPOINT_URL: http://objects:8333
+      INTAKE_CREDENTIALS_DIR: /run/intake/credentials
+      INTAKE_SENTRY_DSN_WORKER: ${INTAKE_SENTRY_DSN_WORKER:-}
+      INTAKE_RELEASE: ${INTAKE_RELEASE:-unknown}
+    volumes:
+      - type: bind
+        source: ./infra/local/credentials/api
+        target: /run/intake/credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # A download is held in memory up to the upload cap (20 MiB): a first value, not measured.
+    mem_limit: 512m
+    pids_limit: 128
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # The Google Sheets exporter (S6.5, ADR 0025; follow-up 170): the deliver service's second
+  # process, so it holds the deliver service's credentials only (database role `deliver`, the
+  # deliver folder's copy of the OAuth client file) and no object-store keys: it reads the
+  # outbox rows and calls Google. Opt-in: `docker compose --profile sheets up -d
+  # sheets-exporter` (docs/runbooks/google-sheets.md); a plain `docker compose up` doesn't
+  # start it. On the default network only: it calls Google.
+  sheets-exporter:
+    profiles: [sheets]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: intake-api:dev
+    command: ["intake-worker", "sheets"]
+    networks: [default]
+    environment:
+      INTAKE_DATABASE_URL: postgresql+psycopg://deliver@db:5432/intake
+      INTAKE_CREDENTIALS_DIR: /run/intake/credentials
+      INTAKE_SENTRY_DSN_WORKER: ${INTAKE_SENTRY_DSN_WORKER:-}
+      INTAKE_RELEASE: ${INTAKE_RELEASE:-unknown}
+    volumes:
+      - type: bind
+        source: ./infra/local/credentials/deliver
+        target: /run/intake/credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # A batch of rows and one key-column read (capped at 8 MiB): a first value, not measured.
+    mem_limit: 256m
+    pids_limit: 64
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  # Internal: no route out, and no published ports. Exactly two members: parser, parse-driver.
+  parse:
+    internal: true
+    # The bridge itself takes no IPv4 address, so the parser has no gateway to reach the Docker
+    # host through (review 1.4, M5: with one, the host answered on every port). The parser and
+    # its driver talk directly on the bridge.
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+
 volumes:
   db-data:
+  s3-data:

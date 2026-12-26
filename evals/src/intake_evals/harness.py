@@ -1,0 +1,923 @@
+"""Run one configuration over samples with N repeats, write the run record, re-score it offline.
+
+The run record (`docs/runs/eval-<id>.json`) holds everything PROJECT.md §6 lists: the
+configuration (model requested, source and digest; input mode; thinking; prompt hash; parser
+version; split, overlay version and sha256, whether its labels are audited, sample seed), the
+served model(s) the provider reported, date, pipeline git SHA and dirty flag, the schema hash,
+the truth for every sample (CORD v2 labels mapped to the receipt schema, CC BY 4.0, with the
+attribution of docs/evals/dataset.md), every prediction of every repeat, and the
+results computed from them. `rescore` recomputes the results from the stored truth and
+predictions alone, with no model call: the basis of the 3.4 CI gate.
+
+Latency, tokens and cost carry a spread across repeats, as accuracy does (follow-up 10). A run
+that is not a test fixture needs a git SHA, and a prediction whose extraction stage recorded a
+`pipeline_version` other than that SHA (the settings default "dev" included) stops the run
+(follow-up 41).
+
+An extractor that raises `StopRun` stops the run (a spent provider quota is not a measurement):
+no run record, but a failure record (`stopped_record`, format `eval-run-stopped-v1`, written as
+`docs/runs/stopped-eval-<id>.json`) that says what stopped it and how far it got: counts and error
+classes only, never a receipt, accuracy, latency, token or cost figure. `load_record` refuses a
+failure record, and the scoring, comparison and version checks refuse one passed to them
+(`StoppedRunRecord`), so it is never scored, gated or picked by the winner rule. Any other
+exception an extractor raises is a failed prediction of that sample.
+
+Re-scoring is version-aware: a record is scored only by the metric, normalisation and schema it
+names. One recorded under a version the code lists as retired (a legitimate bump, metric.md) is not
+re-scored with the new code (`NotRescorable`); `gate-ci` skips it with a warning, and the winner
+rule and the gate refuse it. A missing, malformed or unknown version is an error
+(`UnknownVersion`), never a skip. Old records stay as written (docs/runs/README.md).
+
+A run that is not a test fixture has at least `MIN_REPEATS` repeats (CLAUDE.md §4, ADR 0014) and
+the purpose its split allows (`PURPOSE_FOR_SPLIT`, PROJECT.md §12): a dev run is selection only,
+and only a test-split run is labelled as published.
+
+Every summary number printed or stored is computed here from the record; nothing is typed in.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import secrets
+import statistics
+import subprocess
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Final
+
+from intake_evals.metrics import (
+    METRIC_VERSION,
+    fraction_from_json,
+    mean_and_spread,
+    score_repeat,
+)
+from intake_evals.normalise import NORMALISATION_VERSION
+from intake_evals.types import Prediction, Sample
+from intake_evals.winner import ModeResult
+from intake_schemas.receipt import SCHEMA_VERSION, Receipt, render_receipt_schema
+
+RECORD_FORMAT: Final = "eval-run-v1"
+# A stopped run's failure record (follow-up 175): another format, so nothing that reads run records
+# can take one for a result, and another file-name prefix, so `gate-ci` and `gate-changes` (which
+# read `docs/runs/eval-*.json`) never count one as a recorded run.
+STOPPED_FORMAT: Final = "eval-run-stopped-v1"
+STOPPED_STATUS: Final = "stopped"
+STOPPED_PREFIX: Final = "stopped-"
+STOPPED_GLOB: Final = f"{STOPPED_PREFIX}eval-*.json"
+REPO_ROOT: Final = Path(__file__).resolve().parents[3]
+RUNS_DIR: Final = REPO_ROOT / "docs" / "runs"
+# The attribution text of docs/evals/dataset.md, as written there, with the run's revision and
+# overlay filled in; the last sentence is the ADR 0016 policy for derived outputs.
+CORD_ATTRIBUTION: Final = (
+    "Receipt images and labels from CORD v2 (`naver-clova-ix/cord-v2`, revision `{revision}`) by "
+    'NAVER Clova AI: S. Park, S. Shin, B. Lee, J. Lee, J. Surh, M. Seo, H. Lee, "CORD: A '
+    'Consolidated Receipt Dataset for Post-OCR Parsing", Document Intelligence Workshop at '
+    "NeurIPS 2019. Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). "
+    "Changes: labels mapped to Intake's receipt schema; label corrections and exclusions in "
+    "overlay `{overlay}`. Recorded model outputs derived from CORD carry the same attribution "
+    "(ADR 0016)."
+)
+
+# Test fixtures (docs/evals/gate.md): hand-written data, never results, never in docs/runs/.
+SYNTHETIC_DATASET: Final = "synthetic"
+FIXTURE_PURPOSE: Final = "test fixture (not a result)"
+SYNTHETIC_ATTRIBUTION: Final = (
+    "Synthetic test fixture written for Intake's tests; no third-party content. Not a result."
+)
+
+# CLAUDE.md §4 and ADR 0014: spread (best minus worst repeat) needs at least 3 repeats. The
+# winner rule, the gate and every non-fixture run share this one constant.
+MIN_REPEATS: Final = 3
+# PROJECT.md §12 quotes only published rows as results, and ADR 0014 publishes test runs only:
+# the one purpose each split may carry outside test fixtures.
+PURPOSE_FOR_SPLIT: Final[Mapping[str, str]] = {
+    "dev": "selection only (dev)",
+    "test": "published (test)",
+}
+
+Extractor = Callable[[Sample], Prediction]
+
+
+class StopRun(Exception):
+    """Raised by an extractor when the run can no longer give a result (for example a provider
+    quota spent for the day): the run stops; it writes no run record, only a failure record
+    (`stopped_record`). Every other extractor exception is a failed prediction of that sample.
+
+    `details`: what the extractor can say about the stop without quoting anything; only the keys
+    of `STOP_DETAIL_KEYS` are recorded. `run_eval` attaches the failure record to the exception
+    it re-raises (`stopped_record`)."""
+
+    stopped_record: dict[str, Any] | None = None
+
+    def __init__(self, message: str = "", *, details: Mapping[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.details: dict[str, Any] = dict(details or {})
+
+
+class StoppedRunRecord(ValueError):
+    """A failure record (a stopped run) where a run record is needed: it holds no predictions to
+    score, so it is never re-scored, gated or compared."""
+
+
+class NotRescorable(ValueError):
+    """The record was scored under a retired metric, normalisation or schema version."""
+
+
+class UnknownVersion(ValueError):
+    """The record names a version that is neither the code's nor a retired one, or none at all."""
+
+
+# Versions the code has retired, each mapped to the last commit that scored by it (metric.md).
+# Fill these in the same PR as the bump. A record of a retired version is not re-scored (gate-ci
+# skips it with a warning); any other version that differs from the code's, or a missing or
+# malformed one, is an error: otherwise editing a record's results and its version field would
+# turn re-scoring off for it, and a cosmetic schema edit would silently stop re-scoring them all.
+RETIRED_METRIC_VERSIONS: Final[Mapping[str, str]] = {}
+RETIRED_NORMALISATION_VERSIONS: Final[Mapping[str, str]] = {}
+RETIRED_SCHEMA_SHA256S: Final[Mapping[str, str]] = {}
+# The schema version names the validator as well as the JSON schema: receipt-v2 kept the JSON
+# (and its sha256) and changed what validation accepts (intake_schemas.receipt), so a record
+# validated under receipt-v1 must not be re-scored as if under receipt-v2.
+RETIRED_SCHEMA_VERSIONS: Final[Mapping[str, str]] = {"receipt-v1": "76e848a"}
+
+
+@dataclass(frozen=True)
+class RunConfig:
+    """What was run. `name` is the configuration label the winner rule compares."""
+
+    name: str
+    purpose: str  # PURPOSE_FOR_SPLIT[split], or a test-fixture label
+    provider: str  # "rules", "ollama", "gemini"
+    input_mode: str  # "rules", "text-first", "image-first", "hybrid"
+    thinking: bool
+    split: str
+    model_requested: str | None = None
+    model_source: str | None = None  # Ollama library tag or hf.co/... path
+    model_digest_requested: str | None = None  # full digest from Ollama /api/tags
+    prompt_sha256: str | None = None
+    parser_version: str | None = None
+    dataset: str = "cord-v2"
+    dataset_revision: str | None = None
+    overlay_version: str | None = None
+    overlay_sha256: str | None = None  # `Overlay.sha256()`: catches an edit without a version bump
+    labels_audited: bool | None = None  # the overlay's `audited`; anything but True is unaudited
+    sample_seed: int | None = None
+    repeats: int = 3
+    notes: str = ""
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> RunConfig:
+        return cls(**data)
+
+
+def fill_config(config: RunConfig, *found: Mapping[str, Any]) -> RunConfig:
+    """The config with what the run found filled in (the parser version, the dataset revision).
+
+    A field the config leaves null takes the found value; a field it sets must equal it, or the
+    run stops before any call, so a record never states one thing and measure another. `notes`
+    is appended to, not compared. Found values of None are ignored.
+    """
+    values = asdict(config)
+    for fields in found:
+        for key, value in fields.items():
+            if key not in values:
+                raise ValueError(f"{key!r} is not a RunConfig field")
+            if key == "notes":
+                if value:
+                    values["notes"] = f"{values['notes']}; {value}" if values["notes"] else value
+            elif value is None:
+                continue
+            elif values[key] is None:
+                values[key] = value
+            elif values[key] != value:
+                raise ValueError(f"config sets {key}={values[key]!r}, the run found {value!r}")
+    return RunConfig(**values)
+
+
+def attribution(config: RunConfig) -> str:
+    """The CC BY 4.0 attribution the record carries (docs/evals/dataset.md, ADR 0016).
+
+    Synthetic test fixtures (`dataset` "synthetic", `intake_evals.synthetic`) carry no third-party
+    content and say so instead.
+    """
+    if config.dataset == SYNTHETIC_DATASET:
+        return SYNTHETIC_ATTRIBUTION
+    if config.dataset != "cord-v2":
+        raise ValueError(f"no attribution text for dataset {config.dataset!r}")
+    revision = config.dataset_revision[:7] if config.dataset_revision else "(not recorded)"
+    return CORD_ATTRIBUTION.format(
+        revision=revision, overlay=config.overlay_version or "(not recorded)"
+    )
+
+
+def new_run_id(started: datetime) -> str:
+    """`eval-YYYYmmdd-HHMMSS-mmm-xxxx`: milliseconds plus a random suffix, so two runs started in
+    the same second (or millisecond) do not collide on the record's file name after the calls."""
+    return f"eval-{started:%Y%m%d-%H%M%S}-{started.microsecond // 1000:03d}-{secrets.token_hex(2)}"
+
+
+GitState = Callable[[], tuple[str, bool]]
+
+
+def git_state() -> tuple[str, bool]:
+    """(short SHA, working tree dirty). 'unknown' and dirty if git cannot answer."""
+    try:
+        sha = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],  # noqa: S607
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],  # noqa: S607
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown", True
+    return sha, bool(status.strip())
+
+
+def schema_sha256() -> str:
+    return hashlib.sha256(render_receipt_schema().encode("utf-8")).hexdigest()
+
+
+def version_differences(record: Mapping[str, Any]) -> list[str]:
+    """How the record's metric, normalisation and schema differ from the code's; empty if not.
+
+    Only a retired version (the `RETIRED_*` maps) counts as a difference. Raises `UnknownVersion`
+    for a missing, malformed or unknown one: that record must fail, not be skipped.
+    """
+    refuse_stopped(record)
+    schema = record.get("schema")
+    pairs = (
+        ("metric", record.get("metric_version"), METRIC_VERSION, RETIRED_METRIC_VERSIONS),
+        (
+            "normalisation",
+            record.get("normalisation_version"),
+            NORMALISATION_VERSION,
+            RETIRED_NORMALISATION_VERSIONS,
+        ),
+        (
+            "schema sha256",
+            schema.get("sha256") if isinstance(schema, Mapping) else None,
+            schema_sha256(),
+            RETIRED_SCHEMA_SHA256S,
+        ),
+        (
+            "schema version",
+            schema.get("version") if isinstance(schema, Mapping) else None,
+            SCHEMA_VERSION,
+            RETIRED_SCHEMA_VERSIONS,
+        ),
+    )
+    differences = []
+    for name, recorded, current, retired in pairs:
+        if recorded == current:
+            continue
+        if not isinstance(recorded, str) or recorded not in retired:
+            raise UnknownVersion(
+                f"{record.get('run_id')}: {name} {recorded!r} is neither the code's ({current}) "
+                "nor a retired version (harness.RETIRED_*): the record is malformed or edited"
+            )
+        differences.append(
+            f"{name} {recorded} (retired after {retired[recorded]}; the code has {current})"
+        )
+    return differences
+
+
+def check_current_versions(record: Mapping[str, Any]) -> None:
+    """Refuse to score a record with code of another metric, normalisation or schema version."""
+    differences = version_differences(record)
+    if differences:
+        raise NotRescorable(
+            f"{record.get('run_id')}: recorded under {'; '.join(differences)}: not re-scored"
+        )
+
+
+def _prediction_json(p: Prediction, wall_s: float) -> dict[str, Any]:
+    return {
+        "sample_id": p.sample_id,
+        "receipt": None if p.receipt is None else p.receipt.model_dump(mode="json"),
+        "latency_s": p.latency_s,
+        "harness_wall_s": wall_s,
+        "cost_usd": str(p.cost_usd),
+        "error": p.error,
+        "input_tokens": p.input_tokens,
+        "output_tokens": p.output_tokens,
+        "model_served": p.model_served,
+        "repair_calls": p.repair_calls,
+        "pipeline_version": p.pipeline_version,
+    }
+
+
+def _prediction_from_json(d: Mapping[str, Any]) -> Prediction:
+    return Prediction(
+        sample_id=d["sample_id"],
+        receipt=None if d["receipt"] is None else Receipt.model_validate(d["receipt"]),
+        latency_s=float(d["latency_s"]),
+        cost_usd=Decimal(d["cost_usd"]),
+        error=d["error"],
+        input_tokens=d["input_tokens"],
+        output_tokens=d["output_tokens"],
+        model_served=d["model_served"],
+        repair_calls=int(d["repair_calls"]),
+        pipeline_version=d.get("pipeline_version"),  # absent in records written before it
+    )
+
+
+# Follow-up 41: the extract stage records `Settings.pipeline_version` on every extraction_runs
+# row, and its default is this placeholder. A record must never cite a call made with it.
+UNPINNED_PIPELINE: Final = "dev"
+_UNKNOWN_SHA: Final = "unknown"  # what `git_state` returns when git cannot answer
+_MIN_SHA_LENGTH: Final = 7  # git's default abbreviation; a shorter "SHA" matches too much
+
+
+def check_pipeline_version(reported: str | None, sha: str) -> None:
+    """Refuse a prediction whose extraction ran with another pipeline than the run's commit.
+
+    None (no extraction stage ran, as for the in-process rules baseline) passes. `"dev"` and any
+    version that is not the run's git SHA (either may be the longer abbreviation) stop the run:
+    run the extract worker with `INTAKE_PIPELINE_VERSION=$(git rev-parse --short HEAD)`.
+    """
+    if reported is None:
+        return
+    if reported == UNPINNED_PIPELINE:
+        raise ValueError(
+            "the extraction ran with pipeline_version 'dev': set INTAKE_PIPELINE_VERSION to the "
+            "commit SHA in the extract worker (follow-up 41)"
+        )
+    if (
+        sha == _UNKNOWN_SHA
+        or min(len(reported), len(sha)) < _MIN_SHA_LENGTH
+        or not (sha.startswith(reported) or reported.startswith(sha))
+    ):
+        raise ValueError(
+            f"the extraction ran with pipeline_version {reported!r}, the run is at commit {sha!r}"
+        )
+
+
+def _call(
+    extractor: Extractor, sample: Sample, clock: Callable[[], float], sha: str
+) -> dict[str, Any]:
+    start = clock()
+    try:
+        prediction = extractor(sample)
+    except StopRun:
+        raise
+    except Exception as exc:  # the extractor's failure is a measured outcome, not a crash
+        wall = clock() - start
+        # Type only: an exception message may quote document text (untrusted, CLAUDE.md §8).
+        prediction = Prediction(
+            sample.id, None, wall, Decimal(0), f"extractor raised {type(exc).__name__}"
+        )
+        return _prediction_json(prediction, wall)
+    wall = clock() - start
+    if prediction.sample_id != sample.id:
+        raise ValueError(f"extractor answered {prediction.sample_id!r} for sample {sample.id!r}")
+    check_pipeline_version(prediction.pipeline_version, sha)
+    return _prediction_json(prediction, wall)
+
+
+def run_eval(
+    config: RunConfig,
+    samples: Sequence[Sample],
+    extractor: Extractor,
+    *,
+    now: datetime | None = None,
+    git: GitState = git_state,
+    clock: Callable[[], float] = time.perf_counter,
+) -> dict[str, Any]:
+    """Run `config.repeats` repeats over `samples` and return the complete run record.
+
+    A run that is not a test fixture needs `MIN_REPEATS` repeats and its split's purpose
+    (`PURPOSE_FOR_SPLIT`); both are checked before any call.
+    """
+    if config.repeats < 1:
+        raise ValueError("repeats must be at least 1")
+    fixture = _is_fixture_config(asdict(config))
+    if not fixture and config.repeats < MIN_REPEATS:
+        raise ValueError(
+            f"repeats {config.repeats}: a run needs at least {MIN_REPEATS} to measure spread "
+            "(CLAUDE.md section 4)"
+        )
+    if not fixture and PURPOSE_FOR_SPLIT.get(config.split) != config.purpose:
+        allowed = PURPOSE_FOR_SPLIT.get(config.split)
+        raise ValueError(
+            f"purpose {config.purpose!r} on split {config.split!r}: "
+            + (f"a {config.split} run is {allowed!r}" if allowed else "no result purpose exists")
+            + " (PROJECT.md section 12, ADR 0014)"
+        )
+    if not samples:
+        raise ValueError("no samples")
+    ids = [s.id for s in samples]
+    if len(set(ids)) != len(ids):
+        raise ValueError("sample ids repeat")
+    wrong_split = sorted({s.split for s in samples} - {config.split})
+    if wrong_split:
+        raise ValueError(f"samples from split(s) {wrong_split}, config says {config.split!r}")
+    started = now or datetime.now(UTC)
+    sha, dirty = git()
+    if sha == _UNKNOWN_SHA and not fixture:
+        # Before any call: a record that names no commit can't be traced (follow-up 41).
+        raise ValueError("git could not name the commit: a run record must carry its pipeline SHA")
+    repeats: list[dict[str, Any]] = []
+    at: tuple[str, int] | None = None
+    try:
+        for r in range(1, config.repeats + 1):
+            predictions: list[dict[str, Any]] = []
+            repeats.append({"repeat": r, "predictions": predictions})
+            for s in samples:
+                at = (s.id, r)
+                predictions.append(_call(extractor, s, clock, sha))
+    except StopRun as exc:
+        exc.stopped_record = stopped_record(
+            config,
+            exc,
+            started=started,
+            git=(sha, dirty),
+            samples=len(samples),
+            repeats=repeats,
+            stopped_at=at,
+            extractor=extractor,
+        )
+        raise
+    record: dict[str, Any] = {
+        "record_format": RECORD_FORMAT,
+        "run_id": new_run_id(started),
+        "date": started.isoformat(),
+        "purpose": config.purpose,
+        "pipeline_sha": sha,
+        "working_tree_dirty": dirty,
+        "configuration": asdict(config),
+        "schema": {"version": SCHEMA_VERSION, "sha256": schema_sha256()},
+        "metric_version": METRIC_VERSION,
+        "normalisation_version": NORMALISATION_VERSION,
+        "attribution": attribution(config),
+        "samples": [{"id": s.id, "truth": s.truth.model_dump(mode="json")} for s in samples],
+        "repeats": repeats,
+    }
+    record["results"] = compute_results(record)
+    return record
+
+
+def _mean_reported(preds: Sequence[Prediction], attr: str) -> float | None:
+    """Mean of a token count over the predictions that reported it; None if none did."""
+    reported = [v for p in preds if (v := getattr(p, attr)) is not None]
+    return statistics.fmean(reported) if reported else None
+
+
+def compute_results(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Every result number, from the record's stored truth and predictions only.
+
+    Raises `NotRescorable` for a record of another metric, normalisation or schema version: the
+    current code would score it by rules it was not recorded under.
+    """
+    refuse_stopped(record)
+    check_current_versions(record)
+    truth = {s["id"]: Receipt.model_validate(s["truth"]) for s in record["samples"]}
+    per_repeat: list[dict[str, Any]] = []
+    scores = []
+    all_predictions: list[Prediction] = []
+    for rep in record["repeats"]:
+        preds = [_prediction_from_json(p) for p in rep["predictions"]]
+        if sorted(p.sample_id for p in preds) != sorted(truth):
+            raise ValueError(f"repeat {rep['repeat']} does not cover exactly the run's samples")
+        all_predictions.extend(preds)
+        score = score_repeat([(p.sample_id, truth[p.sample_id], p.receipt) for p in preds])
+        scores.append(score)
+        repeat_cost = sum((p.cost_usd for p in preds), Decimal(0))
+        per_repeat.append(
+            {
+                "repeat": rep["repeat"],
+                **score.to_json(),
+                "median_latency_s": statistics.median(p.latency_s for p in preds),
+                "input_tokens_mean_per_doc": _mean_reported(preds, "input_tokens"),
+                "output_tokens_mean_per_doc": _mean_reported(preds, "output_tokens"),
+                "cost_usd_per_doc": str(repeat_cost / len(preds)),
+                "docs": [d.to_json() for d in score.docs],
+            }
+        )
+    repeat_medians = [r["median_latency_s"] for r in per_repeat]
+    total_cost = sum((p.cost_usd for p in all_predictions), Decimal(0))
+    calls = len(all_predictions)
+    repeat_costs = [Decimal(r["cost_usd_per_doc"]) for r in per_repeat]
+
+    def tokens(attr: str) -> dict[str, Any]:
+        # Spread across repeats, as for accuracy (follow-up 10): token counts vary between
+        # repeats, most with thinking on. None when some repeat reported no count at all.
+        reported = [v for p in all_predictions if (v := getattr(p, attr)) is not None]
+        means = [r[f"{attr}_mean_per_doc"] for r in per_repeat]
+        defined = [m for m in means if m is not None]
+        return {
+            "mean_per_doc": statistics.fmean(reported) if reported else None,
+            "reported_for": len(reported),
+            "per_repeat_mean_spread": (
+                max(defined) - min(defined) if defined and len(defined) == len(means) else None
+            ),
+        }
+
+    summary = {
+        "docs": len(truth),
+        "repeats": len(per_repeat),
+        "field_accuracy": mean_and_spread([s.accuracy for s in scores]),
+        "fully_correct": mean_and_spread([s.fully_correct_rate for s in scores]),
+        "item_precision": mean_and_spread([s.item_precision for s in scores]),
+        "item_recall": mean_and_spread([s.item_recall for s in scores]),
+        "latency_s": {
+            "median_per_doc": statistics.median(p.latency_s for p in all_predictions),
+            "per_repeat_median_spread": max(repeat_medians) - min(repeat_medians),
+        },
+        "input_tokens": tokens("input_tokens"),
+        "output_tokens": tokens("output_tokens"),
+        "cost_usd": {
+            "total": str(total_cost),
+            "per_doc": str(total_cost / calls),
+            "per_repeat_per_doc_spread": str(max(repeat_costs) - min(repeat_costs)),
+        },
+        "failed_calls": sum(p.receipt is None for p in all_predictions),
+        "repair_calls": sum(p.repair_calls for p in all_predictions),
+        "model_served": sorted({p.model_served for p in all_predictions if p.model_served}),
+    }
+    return {"summary": summary, "per_repeat": per_repeat}
+
+
+def is_fixture(record: Mapping[str, Any]) -> bool:
+    """A test fixture: synthetic data or a fixture purpose. Never a result (CLAUDE.md section 4)."""
+    return _is_fixture_config(record["configuration"]) or str(record.get("purpose", "")).startswith(
+        "test fixture"
+    )
+
+
+def _is_fixture_config(config: Mapping[str, Any]) -> bool:
+    return config.get("dataset") == SYNTHETIC_DATASET or str(config.get("purpose", "")).startswith(
+        "test fixture"
+    )
+
+
+def write_record(record: Mapping[str, Any], out_dir: Path = RUNS_DIR) -> Path:
+    """Write the record as `<run_id>.json`; never overwrite an existing record, and never write a
+    test fixture into docs/runs/ (where every file is a recorded run)."""
+    if is_fixture(record) and out_dir.resolve() == RUNS_DIR.resolve():
+        raise ValueError(f"{record['run_id']} is a test fixture: it never goes in {RUNS_DIR}")
+    path = out_dir / f"{record['run_id']}.json"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8", newline="\n") as f:
+        json.dump(record, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    return path
+
+
+def load_record(path: Path) -> dict[str, Any]:
+    """A run record. Refuses a failure record (`StoppedRunRecord`) and any other format."""
+    with path.open(encoding="utf-8") as f:
+        record: dict[str, Any] = json.load(f)
+    refuse_stopped(record)
+    if record.get("record_format") != RECORD_FORMAT:
+        raise ValueError(f"{path}: not an {RECORD_FORMAT} record")
+    return record
+
+
+# --- failure records of stopped runs (follow-up 175) -------------------------------------------
+
+# What a `StopRun` may put in the record, and the type each value must have. Anything else it
+# carries is dropped: the record states the stop, never a message that could quote a reply.
+STOP_DETAIL_KEYS: Final[Mapping[str, type]] = {
+    "quota_ids": list,  # the provider's quota ids (identifiers only, `_SAFE_TOKEN`)
+    "retry_delay_s": float,  # the delay the provider asked for, when it gave one
+    "http_status": int,
+}
+# What an extractor's `stop_details()` may report about this run's calls.
+EXTRACTOR_COUNT_KEYS: Final = ("calls_attempted", "cache_hits")
+_SAFE_TOKEN: Final = re.compile(r"[A-Za-z0-9_.:/@+-]{1,200}")
+_EXTRACTED: Final = "extracted"  # the outcome class of a prediction with a receipt (not scored)
+
+
+def is_stopped(record: Mapping[str, Any]) -> bool:
+    """A failure record: its format, or a `status` of "stopped" on any record."""
+    return record.get("record_format") == STOPPED_FORMAT or record.get("status") == STOPPED_STATUS
+
+
+def refuse_stopped(record: Mapping[str, Any]) -> None:
+    """Raise `StoppedRunRecord` for a failure record: it is never scored, gated or compared."""
+    if is_stopped(record):
+        raise StoppedRunRecord(
+            f"{record.get('run_id')} is the failure record of a stopped run "
+            f"({record.get('purpose')}): not a result, never scored, gated or compared"
+        )
+
+
+def _clean_details(details: Mapping[str, Any]) -> dict[str, Any]:
+    clean: dict[str, Any] = {}
+    for key, kind in STOP_DETAIL_KEYS.items():
+        value = details.get(key)
+        if value is None:
+            continue
+        if kind is list:
+            if isinstance(value, list | tuple):
+                clean[key] = [str(v) for v in value if _SAFE_TOKEN.fullmatch(str(v))]
+        elif kind is float and isinstance(value, int | float) and not isinstance(value, bool):
+            clean[key] = float(value)
+        elif kind is int and isinstance(value, int) and not isinstance(value, bool):
+            clean[key] = value
+    return clean
+
+
+def _extractor_counts(extractor: object) -> tuple[dict[str, int | None], set[str]]:
+    """(calls attempted and cache hits, served models) from `extractor.stop_details()`, when the
+    extractor has one; counts it does not report are None."""
+    report = getattr(extractor, "stop_details", None)
+    try:
+        found: Mapping[str, Any] = report() if callable(report) else {}
+    except Exception:  # the stop and its record matter more than the counts
+        found = {}
+    if not isinstance(found, Mapping):
+        found = {}
+    counts: dict[str, int | None] = {}
+    for key in EXTRACTOR_COUNT_KEYS:
+        value = found.get(key)
+        ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        counts[key] = value if ok else None
+    served = found.get("models_served") or ()
+    models = {str(m) for m in served if _SAFE_TOKEN.fullmatch(str(m))}
+    return counts, models
+
+
+def _outcome(p: Mapping[str, Any]) -> str:
+    """The outcome class of a recorded prediction: "extracted" or its error class (our own
+    labels, never document text)."""
+    return _EXTRACTED if p["receipt"] is not None else str(p["error"] or "failed")
+
+
+def stopped_record(
+    config: RunConfig,
+    exc: StopRun,
+    *,
+    started: datetime | None = None,
+    git: tuple[str, bool] | None = None,
+    samples: int | None = None,
+    repeats: Sequence[Mapping[str, Any]] = (),
+    stopped_at: tuple[str, int] | None = None,
+    extractor: object = None,
+) -> dict[str, Any]:
+    """The failure record of a run that `exc` stopped (follow-up 175).
+
+    It carries the configuration, the commit and dirty flag, the stop's class and its clean
+    details (quota ids, retry delay), where it stopped, the calls the extractor attempted and the
+    cache hits (when it reports them), the outcome class of every prediction made so far and their
+    counts, and the served models seen. No receipt, truth, accuracy, latency, token or cost
+    figure: a stopped run is not a measurement. Format `STOPPED_FORMAT`, status "stopped", purpose
+    "failed: <class>", run ID `stopped-eval-...`.
+    """
+    started = started or datetime.now(UTC)
+    sha, dirty = git if git is not None else git_state()
+    counts, served = _extractor_counts(extractor)
+    per_repeat = []
+    outcomes: dict[str, int] = {}
+    made = 0
+    for rep in repeats:
+        rows = [{"sample_id": p["sample_id"], "outcome": _outcome(p)} for p in rep["predictions"]]
+        for row in rows:
+            outcomes[row["outcome"]] = outcomes.get(row["outcome"], 0) + 1
+        served |= {
+            str(p["model_served"])
+            for p in rep["predictions"]
+            if p.get("model_served") and _SAFE_TOKEN.fullmatch(str(p["model_served"]))
+        }
+        made += len(rows)
+        per_repeat.append({"repeat": rep["repeat"], "predictions": rows})
+    reason = type(exc).__name__
+    stop: dict[str, Any] = {
+        "reason_class": reason,
+        "during": "repeats" if stopped_at is not None else "prepare",
+        "sample_id": stopped_at[0] if stopped_at else None,
+        "repeat": stopped_at[1] if stopped_at else None,
+        **_clean_details(exc.details),
+    }
+    return {
+        "record_format": STOPPED_FORMAT,
+        "status": STOPPED_STATUS,
+        "run_id": f"{STOPPED_PREFIX}{new_run_id(started)}",
+        "date": started.isoformat(),
+        "stopped_at": datetime.now(UTC).isoformat(),
+        "purpose": f"failed: {reason}",
+        "pipeline_sha": sha,
+        "working_tree_dirty": dirty,
+        "configuration": asdict(config),
+        "schema": {"version": SCHEMA_VERSION, "sha256": schema_sha256()},
+        "stop": stop,
+        "calls_attempted": counts["calls_attempted"],
+        "cache_hits": counts["cache_hits"],
+        "progress": {
+            "samples": samples,
+            "repeats_configured": config.repeats,
+            "predictions_made": made,
+            "outcome_counts": dict(sorted(outcomes.items())),
+            "per_repeat": per_repeat,
+        },
+        "models_served": sorted(served),
+        "note": (
+            "A stopped run: not a result. It holds outcome classes and counts only (no receipt, "
+            "truth, accuracy, latency, token or cost figure); score, gate, gate-ci and winner "
+            "refuse or skip it. calls_attempted and cache_hits are null when the extractor does "
+            "not report them."
+        ),
+    }
+
+
+def load_stopped_record(path: Path) -> dict[str, Any]:
+    """A failure record; refuses anything else."""
+    with path.open(encoding="utf-8") as f:
+        record: dict[str, Any] = json.load(f)
+    if record.get("record_format") != STOPPED_FORMAT or record.get("status") != STOPPED_STATUS:
+        raise ValueError(f"{path}: not an {STOPPED_FORMAT} record")
+    if not str(record.get("run_id", "")).startswith(STOPPED_PREFIX):
+        raise ValueError(f"{path}: a failure record's run ID starts with {STOPPED_PREFIX!r}")
+    if not isinstance(record.get("configuration"), dict):
+        raise ValueError(f"{path}: a failure record carries its configuration")
+    return record
+
+
+def stopped_records(runs_dir: Path) -> list[dict[str, Any]]:
+    """Every failure record (`STOPPED_GLOB`) in `runs_dir`, by file name."""
+    return [load_stopped_record(p) for p in sorted(runs_dir.glob(STOPPED_GLOB))]
+
+
+def rescore(record: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Recompute the results offline; also say whether they equal the stored results.
+
+    Raises `NotRescorable` for a record of another metric, normalisation or schema version.
+    """
+    results = compute_results(record)
+    return results, results == record["results"]
+
+
+# Configuration fields every winner input must state (none may be null) and share.
+_SHARED_CONFIG: Final = (
+    "split",
+    "dataset",
+    "dataset_revision",
+    "overlay_version",
+    "overlay_sha256",
+    "sample_seed",
+)
+
+
+def _comparison(record: Mapping[str, Any]) -> dict[str, Any]:
+    config = record["configuration"]
+    samples = sorted(record["samples"], key=lambda s: s["id"])
+    return {
+        **{key: config.get(key) for key in _SHARED_CONFIG},
+        "metric_version": record["metric_version"],
+        "normalisation_version": record["normalisation_version"],
+        "schema sha256": record["schema"]["sha256"],
+        "sample ids": [s["id"] for s in samples],
+        "truth labels": [s["truth"] for s in samples],
+    }
+
+
+def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse winner inputs that are not one model's screening on one sample (ADR 0014).
+
+    Every record must be a dev-split run that states its dataset revision, overlay version and
+    sha256 and sample seed, with at least `MIN_REPEATS` repeats, and all of them must agree on
+    those, on the metric, normalisation and schema versions, which must be the code's (the rule
+    re-scores them), and on the samples and their truth. At most one model (provider, model
+    requested, source, digest) besides the rules baseline, which every model shares.
+    """
+    if not records:
+        raise ValueError("no records")
+    for r in records:
+        refuse_stopped(r)
+    for r in records:
+        config = r["configuration"]
+        if config.get("split") != "dev":
+            raise ValueError(
+                f"{r['run_id']}: split {config.get('split')!r}; the winner rule applies to the "
+                "dev screening (ADR 0014)"
+            )
+        if len(r["repeats"]) < MIN_REPEATS:
+            raise ValueError(
+                f"{r['run_id']}: {len(r['repeats'])} repeat(s); the winner rule needs at least "
+                f"{MIN_REPEATS} to measure spread (ADR 0014)"
+            )
+    check_same_sample(records)
+    check_current_versions(records[0])  # they all agree on the versions by now
+    models = sorted(
+        {
+            tuple(
+                str(r["configuration"].get(key))
+                for key in ("provider", "model_requested", "model_source", "model_digest_requested")
+            )
+            for r in records
+            if r["configuration"].get("provider") != "rules"
+        }
+    )
+    if len(models) > 1:
+        named = "; ".join(" ".join(m) for m in models)
+        raise ValueError(
+            f"records from more than one model ({named}): the winner rule is applied per model "
+            "(ADR 0014); pass one model's records and the rules record"
+        )
+
+
+def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse records that were not scored on one sample under one metric (any split).
+
+    Every record states its split, dataset revision and overlay version and sha256, and a dev
+    record its sample seed (a test-split run takes every document and records no seed); all
+    agree on those, on the seed, on the metric, normalisation and schema versions, and on the
+    sample ids and their truth. The winner rule (`check_comparable`) and the CI gate
+    (`intake_evals.gate`) both use it.
+    """
+    if not records:
+        raise ValueError("no records")
+    for r in records:
+        refuse_stopped(r)
+    for r in records:
+        config = r["configuration"]
+        required = [
+            k for k in _SHARED_CONFIG if k != "sample_seed" or config.get("split") != "test"
+        ]
+        missing = [key for key in required if config.get(key) is None]
+        if missing:
+            raise ValueError(f"{r['run_id']}: the record does not state {', '.join(missing)}")
+    first, base = records[0], _comparison(records[0])
+    for r in records[1:]:
+        other = _comparison(r)
+        differ = [key for key in base if base[key] != other[key]]
+        if differ:
+            raise ValueError(
+                f"{r['run_id']} and {first['run_id']} differ in {', '.join(differ)}: not comparable"
+            )
+
+
+def mode_result(record: Mapping[str, Any]) -> ModeResult:
+    """A record as input to the winner rule (recomputed, not read from the stored summary)."""
+    results = compute_results(record)
+    accuracies = [fraction_from_json(r["field_accuracy"]) for r in results["per_repeat"]]
+    if any(a is None for a in accuracies):
+        raise ValueError(f"{record['run_id']}: a repeat scored no fields")
+    return ModeResult(
+        name=record["configuration"]["name"],
+        accuracies=tuple(a for a in accuracies if a is not None),
+        median_latency_s=results["summary"]["latency_s"]["median_per_doc"],
+    )
+
+
+def summary_lines(record: Mapping[str, Any]) -> list[str]:
+    """Human-readable summary, every number read from the record's results."""
+    s = record["results"]["summary"]
+
+    def rate(key: str) -> str:
+        v = s[key]
+        if v is None:
+            return f"{key}: undefined in at least one repeat"
+        return (
+            f"{key}: mean {v['mean']['value']:.4f}, spread {v['spread']['value']:.4f} "
+            f"(best {v['best']:.4f}, worst {v['worst']:.4f})"
+        )
+
+    lat = s["latency_s"]
+    config = record["configuration"]
+    # CLAUDE.md §4: numbers from labels the audit has not covered say so wherever they appear.
+    labels = "labels audited" if config.get("labels_audited") is True else "labels unaudited"
+    return [
+        f"{record['run_id']} ({config['name']}; {record['purpose']}; split {config['split']}; "
+        f"{labels}; {s['docs']} docs x {s['repeats']} repeats)",
+        rate("field_accuracy"),
+        rate("fully_correct"),
+        rate("item_precision"),
+        rate("item_recall"),
+        f"median latency per doc {lat['median_per_doc']:.3f} s "
+        f"(per-repeat median spread {lat['per_repeat_median_spread']:.3f} s)",
+        f"failed calls {s['failed_calls']}, repair calls {s['repair_calls']}, "
+        f"cost total ${s['cost_usd']['total']}, per doc ${s['cost_usd']['per_doc']} "
+        f"(per-repeat spread ${s['cost_usd'].get('per_repeat_per_doc_spread', 'not recorded')})",
+        _tokens_line(s),
+    ]
+
+
+def _tokens_line(s: Mapping[str, Any]) -> str:
+    parts = []
+    for key in ("input_tokens", "output_tokens"):
+        t = s[key]
+        if t["mean_per_doc"] is None:
+            parts.append(f"{key}: not reported")
+            continue
+        spread = t.get("per_repeat_mean_spread")
+        spread_text = "undefined in a repeat" if spread is None else f"{spread:.1f}"
+        parts.append(
+            f"{key}: mean {t['mean_per_doc']:.1f} per doc over {t['reported_for']} calls "
+            f"(per-repeat spread {spread_text})"
+        )
+    return "; ".join(parts)

@@ -2,12 +2,18 @@ target-version = "py312"
 line-length = 100
 
 [lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF", "S"]
+# PLE1205/PLE1206: a logging format that does not match its arguments (logs.RedactFilter).
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF", "S", "PLE1205", "PLE1206"]
 
 [lint.per-file-ignores]
-"**/tests/**" = ["S101"]
+# Tests: asserts, and seeded `random` for the jitter tests.
+"**/tests/**" = ["S101", "S311"]
 # CI scripts run git with fixed arguments.
 "scripts/ci/**" = ["S603", "S607"]
+# Dev scripts: git and docker with fixed arguments; seeded `random` draws synthetic test data.
+"scripts/*.py" = ["S311", "S603", "S607"]
+# Migrations build DDL from module constants only, never from input.
+"**/migrations/**" = ["S608"]
 
 [lint.isort]
-known-first-party = ["intake_api", "intake_schemas", "tests"]
+known-first-party = ["intake_api", "intake_evals", "intake_schemas", "tests"]

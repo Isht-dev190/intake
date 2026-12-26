@@ -81,6 +81,13 @@ Option 2 is the default, and the input mode is a configuration setting:
 - **Harder:** OCR and layout errors flow into extraction unless the hybrid mode wins. Python owns the schema contract.
 - **Regret risk in 12 months:** a vision-first approach turns out clearly better. Mitigation: the input-mode setting
   and the Eval 0 comparison exist for exactly this.
+- **Note (2026-12-24), how rules-baseline runs are recorded:** the extract stage's `rules` mode
+  (`intake_api.baseline`) writes its runs to `extraction_runs` like model calls, with `input_mode = 'text'` (it reads
+  the parsed text) and `thinking = false`. Those two columns therefore don't tell it apart from a text-first model
+  run: `provider = 'rules'` does (with the baseline's version as `model_requested` and `model_served`, and its
+  `config_hash()` as `prompt_hash`). Queries and reports that compare modes group by provider as well as input mode.
+  The rules read at most 30,000 characters of the text, the text-first prompt's bound, and set `input_truncated`
+  when they read less.
 
 ## Cost
 $0 at 1x, 10x and 100x: local GPU time (electricity only) and the Gemini free tier on public samples. At 100x the

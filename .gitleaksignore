@@ -1,0 +1,3 @@
+# Findings that are not secrets, one gitleaks fingerprint per line (commit:file:rule:line).
+# The Standard Webhooks reference example secret, a public test vector for the signer test.
+c889c33b4315dd5f3872f0a25a94f0e6aaf7bb47:apps/api/tests/test_deliver.py:generic-api-key:73

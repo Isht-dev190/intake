@@ -1,0 +1,243 @@
+{
+  "name": "Intake: verify a receipt webhook and write it to a sheet",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Intake receipt webhook\nReceives Intake's `document.accepted` event, checks the Standard Webhooks signature over the raw body, and writes one CSV sheet per event.\n\n- Secret: `INTAKE_WEBHOOK_SECRET` in n8n's environment (the `whsec_...` value `POST /webhooks` returned once).\n- n8n must allow the `crypto` module in Code nodes (`NODE_FUNCTION_ALLOW_BUILTIN=crypto`).\n- A bad signature or a stale timestamp gets a 401. See examples/n8n/README.md.",
+        "height": 320,
+        "width": 440
+      },
+      "id": "8c2d4e61-3a9f-4c7b-b2e0-7f5a1d6c4b01",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -380
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "intake-receipt",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "8c2d4e61-3a9f-4c7b-b2e0-7f5a1d6c4b02",
+      "name": "Intake webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "8c2d4e61-3a9f-4c7b-b2e0-7f5a1d6c4bff"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Checks Intake's webhook signature (Standard Webhooks; Intake ADR 0018) and fails closed: a\n// missing secret, header or raw body is a rejection, never a pass.\n// - Secret: INTAKE_WEBHOOK_SECRET in n8n's environment. A Code node cannot read n8n credentials.\n// - Signed bytes: the raw request body (the Webhook node's Raw Body option), never re-serialised\n//   JSON, whose bytes can differ from what Intake signed.\n// - Replay window: a webhook-timestamp more than TOLERANCE_S seconds from this clock is refused.\n//   Inside the window a resent event has the same webhook-id, and the sink keys on it.\n// - The reason never quotes the secret, the signature or the body.\nconst crypto = require('crypto');\n\nconst TOLERANCE_S = 300;\nconst PREFIX = 'whsec_';\nconst BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;\nconst helpers = this.helpers;\nconst secret = $env.INTAKE_WEBHOOK_SECRET;\n\nfunction header(headers, name) {\n  const value = headers ? headers[name] : undefined;\n  return typeof value === 'string' && value.length > 0 ? value : null;\n}\n\nfunction signingKey() {\n  if (typeof secret !== 'string' || !secret.startsWith(PREFIX)) return null;\n  const encoded = secret.slice(PREFIX.length);\n  if (encoded.length % 4 !== 0 || !BASE64.test(encoded)) return null;\n  const key = Buffer.from(encoded, 'base64');\n  return key.length > 0 ? key : null;\n}\n\nfunction rejected(reason) {\n  return { verified: false, reason };\n}\n\nasync function verify(item, index) {\n  const key = signingKey();\n  if (key === null) return rejected('INTAKE_WEBHOOK_SECRET is not set to a whsec_ secret');\n  const headers = item.json.headers;\n  const id = header(headers, 'webhook-id');\n  const timestamp = header(headers, 'webhook-timestamp');\n  const signatures = header(headers, 'webhook-signature');\n  if (id === null || timestamp === null || signatures === null) {\n    return rejected('missing webhook-id, webhook-timestamp or webhook-signature');\n  }\n  if (!/^[0-9]{1,15}$/.test(timestamp)) return rejected('webhook-timestamp is not Unix seconds');\n  const skew = Math.floor(Date.now() / 1000) - Number(timestamp);\n  if (Math.abs(skew) > TOLERANCE_S) return rejected('webhook-timestamp outside the replay window');\n  if (!item.binary || !item.binary.data) {\n    return rejected('no raw body: turn on Raw Body in the Webhook node');\n  }\n  const body = await helpers.getBinaryDataBuffer(index, 'data');\n  const expected = crypto\n    .createHmac('sha256', key)\n    .update(`${id}.${timestamp}.`)\n    .update(body)\n    .digest();\n  // Several space-separated signatures may arrive (a rotated secret); one valid v1 is enough.\n  const matches = signatures.split(' ').some((entry) => {\n    const comma = entry.indexOf(',');\n    if (comma < 0 || entry.slice(0, comma) !== 'v1') return false;\n    const given = Buffer.from(entry.slice(comma + 1), 'base64');\n    return given.length === expected.length && crypto.timingSafeEqual(given, expected);\n  });\n  if (!matches) return rejected('signature does not match');\n  let event;\n  try {\n    event = JSON.parse(body.toString('utf8'));\n  } catch (error) {\n    return rejected('body is not JSON');\n  }\n  return { verified: true, webhook_id: id, webhook_timestamp: Number(timestamp), event };\n}\n\nconst items = $input.all();\nconst results = [];\nfor (let index = 0; index < items.length; index++) {\n  results.push({ json: await verify(items[index], index), pairedItem: { item: index } });\n}\nreturn results;\n"
+      },
+      "id": "8c2d4e61-3a9f-4c7b-b2e0-7f5a1d6c4b03",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "8c2d4e61-3a9f-4c7b-b2e0-7f5a1d6c4c01",
+              "leftValue": "={{ $json.verified }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8c2d4e61-3a9f-4c7b-b2e0-7f5a1d6c4b04",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One sheet row per accepted receipt. Every receipt value was read from a document, so it is\n// data, never a formula: a cell a spreadsheet would evaluate (starting with = + - @, a tab or a\n// carriage return, and not a plain number such as -5.00) gets a leading apostrophe.\nconst FORMULA_START = /^[=+\\-@\\t\\r]/;\nconst PLAIN_NUMBER = /^-?[0-9][0-9.,]*$/;\nconst UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;\nconst AMOUNTS = ['total', 'subtotal', 'tax', 'service_charge', 'discount', 'cash', 'change'];\n\nfunction cell(value) {\n  if (value === null || value === undefined) return '';\n  const text = String(value);\n  return FORMULA_START.test(text) && !PLAIN_NUMBER.test(text) ? `'${text}` : text;\n}\n\nfunction lineItem(entry) {\n  return [entry.quantity, entry.name, entry.price]\n    .filter((part) => part !== null && part !== undefined && part !== '')\n    .join(' ');\n}\n\nconst items = $input.all();\nconst rows = [];\nfor (let index = 0; index < items.length; index++) {\n  const { webhook_id: webhookId, event } = items[index].json;\n  const data = event && event.data;\n  if (!event || event.type !== 'document.accepted' || !data || !data.receipt) {\n    throw new Error('not a document.accepted event');\n  }\n  // The file name is built from these two, so they must be exactly what Intake sends.\n  if (!UUID.test(String(data.document_id)) || !Number.isInteger(data.generation)) {\n    throw new Error('unexpected document_id or generation');\n  }\n  const receipt = data.receipt;\n  const provenance = data.provenance || {};\n  const lineItems = Array.isArray(receipt.line_items) ? receipt.line_items : [];\n  const row = {\n    event_id: cell(webhookId),\n    document_id: data.document_id,\n    generation: data.generation,\n  };\n  for (const name of AMOUNTS) row[name] = cell(receipt[name]);\n  row.line_item_count = lineItems.length;\n  row.line_items = cell(lineItems.map(lineItem).join('; '));\n  row.source = cell(provenance.source);\n  row.model_served = cell(provenance.model_served);\n  row.rules_decision = cell(provenance.rules_decision);\n  row.event_timestamp = cell(event.timestamp);\n  rows.push({ json: row, pairedItem: { item: index } });\n}\nreturn rows;\n"
+      },
+      "id": "8c2d4e61-3a9f-4c7b-b2e0-7f5a1d6c4b05",
+      "name": "Receipt to row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "csv",
+        "options": {}
+      },
+      "id": "8c2d4e61-3a9f-4c7b-b2e0-7f5a1d6c4b06",
+      "name": "Row to CSV",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/data/intake-receipts/receipt-{{ $('Receipt to row').first().json.document_id }}-g{{ $('Receipt to row').first().json.generation }}.csv",
+        "dataPropertyName": "data",
+        "options": {
+          "append": false
+        }
+      },
+      "id": "8c2d4e61-3a9f-4c7b-b2e0-7f5a1d6c4b07",
+      "name": "Write sheet",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": 204
+        }
+      },
+      "id": "8c2d4e61-3a9f-4c7b-b2e0-7f5a1d6c4b08",
+      "name": "Accepted (204)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "rejected",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "8c2d4e61-3a9f-4c7b-b2e0-7f5a1d6c4b09",
+      "name": "Rejected (401)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        120
+      ]
+    }
+  ],
+  "connections": {
+    "Intake webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Receipt to row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rejected (401)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receipt to row": {
+      "main": [
+        [
+          {
+            "node": "Row to CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Row to CSV": {
+      "main": [
+        [
+          {
+            "node": "Write sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write sheet": {
+      "main": [
+        [
+          {
+            "node": "Accepted (204)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

@@ -4,16 +4,28 @@ version = "0.1.0"
 description = "Intake API and stage workers"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "aiobotocore>=3.10.0",
+    "alembic>=1.18",
     "fastapi>=0.168.4",
+    "httpx>=0.29.0",
     "intake-schemas",
+    "procrastinate==3.12.0",
     "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
+    "python-multipart>=0.0.37",
+    "sentry-sdk>=3.1.0",
     "sqlalchemy[asyncio]>=2.1.10",
     "uvicorn[standard]>=0.58.0",
 ]
 
 [project.scripts]
 intake-api = "intake_api:main"
+intake-db = "intake_api.dbadmin:main"
+intake-dev = "intake_api.devsetup:main"
+intake-import = "intake_api.importer:main"
+intake-keys = "intake_api.apikeys:main"
+intake-users = "intake_api.sessions:main"
+intake-worker = "intake_api.worker:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
@@ -21,13 +33,15 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 intake-schemas = { path = "../../packages/schemas", editable = true }
+intake-evals = { path = "../../evals", editable = true }
 
 [dependency-groups]
 dev = [
-    "httpx>=0.29.0",
+    "intake-evals",
     "mypy>=2.5.0",
     "pytest>=9.2.0",
     "ruff>=0.17.8",
+    "types-aiobotocore[s3]>=3.10.0",
 ]
 
 [tool.pytest.ini_options]
@@ -37,5 +51,6 @@ addopts = "-ra --strict-markers"
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-packages = ["intake_api"]
+packages = ["intake_api", "intake_evals", "intake_schemas"]
+exclude = ["migrations/"]
 mypy_path = "src"

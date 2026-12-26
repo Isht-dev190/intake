@@ -1,0 +1,242 @@
+"""CLI: `python -m intake_evals run|score|winner|gate|gate-ci|gate-changes` (from apps/api).
+
+- `run --config CONFIG.json --samples MOD:ATTR --extractor MOD:ATTR [--out-dir DIR]`:
+  CONFIG.json holds the `RunConfig` fields; `--samples` names a zero-argument callable that
+  returns the samples; `--extractor` names a zero-argument factory that returns the
+  extractor (a callable `Sample -> Prediction`). Writes `docs/runs/eval-<id>.json`.
+  If the samples object has `run_fields`, or the extractor a `prepare(samples)` method, what
+  they return fills the config's null fields and must agree with the ones it sets
+  (`harness.fill_config`); `prepare` runs once, before the timed repeats. An extractor that
+  stops the run (`harness.StopRun`, for example a spent daily quota) gets one line on stderr
+  naming the failure record written to the out dir (`stopped-eval-<id>.json`, never a result;
+  `harness.stopped_record`), no run record and exit 3.
+- `score RECORD.json ...`: re-score recorded predictions offline (no model calls); exit 1 if
+  any recomputed result differs from the stored one, 2 if a record is of another metric,
+  normalisation or schema version than the code's (not re-scored, `harness.NotRescorable`) or is
+  a stopped run's failure record (`harness.StoppedRunRecord`).
+- `winner RECORD.json ...`: apply the ADR 0014 winner rule to one model's screening records
+  (plus the rules baseline's); exit 2 without a decision if the records are not comparable
+  (`harness.check_comparable`: same dev sample, overlay, versions and schema; one model).
+- `gate --baseline RECORD.json --candidate RECORD.json [--tolerance T]`: the 3.4 eval gate
+  (`intake_evals.gate`, docs/evals/gate.md): exit 0 pass, 1 a regression or a record whose stored
+  results differ from the re-scored ones, 2 refused (not comparable, same run, too few repeats).
+- `gate-ci [--config gate.json] [--runs-dir DIR] [--require-dataset]`: the gate as CI runs it
+  over docs/runs/: re-scores every eval record, then gates the newest later run of each pinned
+  baseline's configuration; prints "skipped: no recorded baseline" when none is pinned. Failure
+  records (`stopped-eval-*.json`) are listed as skipped, never scored; exit 2 if one is malformed
+  or a test fixture.
+- `gate-changes --base REF`: warns (exit 0, a workflow warning in Actions) when the diff from
+  the merge base with REF changes extraction code (`gate.EXTRACTION_PATHS`) and adds no
+  `docs/runs/eval-*.json`; exit 2 if git cannot give the diff (follow-up 103).
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from intake_evals.gate import (
+    GATE_CONFIG,
+    GateRefused,
+    check_changes,
+    compare,
+    parse_tolerance,
+    run_ci,
+)
+from intake_evals.harness import (
+    RUNS_DIR,
+    NotRescorable,
+    RunConfig,
+    StoppedRunRecord,
+    StopRun,
+    UnknownVersion,
+    check_comparable,
+    fill_config,
+    is_fixture,
+    load_record,
+    mode_result,
+    rescore,
+    run_eval,
+    stopped_record,
+    stopped_records,
+    summary_lines,
+    write_record,
+)
+from intake_evals.winner import choose
+
+
+def _resolve(spec: str) -> Any:
+    module, sep, attr = spec.partition(":")
+    if not sep or not module or not attr:
+        raise SystemExit(f"expected MODULE:ATTRIBUTE, got {spec!r}")
+    return getattr(importlib.import_module(module), attr)
+
+
+def _run(args: argparse.Namespace) -> int:
+    config = RunConfig.from_json(json.loads(Path(args.config).read_text(encoding="utf-8")))
+    sample_set = _resolve(args.samples)()
+    samples = list(sample_set)
+    extractor = _resolve(args.extractor)()
+    # Optional hooks (intake_evals.adapters): the samples say which snapshot they came from, and
+    # `prepare` does the untimed work (parsing) before the repeats and reports what it used.
+    found = [getattr(sample_set, "run_fields", {})]
+    prepare = getattr(extractor, "prepare", None)
+    try:
+        if callable(prepare):
+            found.append(prepare(samples))
+        try:
+            config = fill_config(config, *found)
+        except ValueError as exc:
+            raise SystemExit(f"{args.config}: {exc}") from exc
+        record = run_eval(config, samples, extractor)
+    except StopRun as exc:
+        # One line, no traceback: the reason, the failure record (follow-up 175; a stop before
+        # the repeats, in `prepare`, gets one too), and how to go on when the extractor says
+        # (adapters.QuotaExhausted.resume: re-run the same command after the quota resets).
+        failure = exc.stopped_record or stopped_record(config, exc, extractor=extractor)
+        try:
+            written = f"failure record {write_record(failure, Path(args.out_dir))} (not a result)"
+        except (OSError, ValueError) as write_error:
+            written = f"failure record not written ({write_error})"
+        resume = getattr(exc, "resume", "")
+        line = f"run stopped, no run record: {exc}; {written}"
+        print(f"{line}; to resume, {resume}" if resume else line, file=sys.stderr)
+        return 3
+    path = write_record(record, Path(args.out_dir))
+    print(f"wrote {path}")
+    print("\n".join(summary_lines(record)))
+    return 0
+
+
+def _score(args: argparse.Namespace) -> int:
+    status = 0
+    for name in args.records:
+        try:
+            record = load_record(Path(name))
+            results, same = rescore(record)
+        except (NotRescorable, UnknownVersion, StoppedRunRecord) as exc:
+            print(f"score: {exc}")
+            status = 2
+            continue
+        print("\n".join(summary_lines({**record, "results": results})))
+        if same:
+            print(f"{record['run_id']}: re-scored results equal the recorded results")
+        else:
+            status = max(status, 1)
+            changed = sorted(
+                k
+                for k in results["summary"]
+                if results["summary"][k] != record["results"]["summary"].get(k)
+            )
+            where = ", ".join(changed) or "per-repeat detail"
+            print(f"{record['run_id']}: re-scored results DIFFER from the record ({where})")
+    return status
+
+
+def _winner(args: argparse.Namespace) -> int:
+    try:
+        records = [load_record(Path(name)) for name in args.records]
+        check_comparable(records)
+        modes = [mode_result(r) for r in records]
+        decision = choose(modes)
+    except ValueError as exc:  # incomparable records, or a mode name given twice
+        print(f"winner: refused: {exc}", file=sys.stderr)
+        return 2
+    # CLAUDE.md section 4: numbers before the label audit say so wherever they are printed.
+    audited = all(r["configuration"].get("labels_audited") is True for r in records)
+    marker = "labels audited" if audited else "labels unaudited"
+    for m in modes:
+        print(
+            f"{m.name}: mean {float(m.mean):.4f}, spread {float(m.spread):.4f}, "
+            f"median latency {m.median_latency_s:.3f} s ({marker})"
+        )
+    leaders = ", ".join(decision.leaders)
+    print(f"winner: {decision.winner or 'none'} ({decision.reason}); leaders: {leaders}")
+    return 0
+
+
+def _gate(args: argparse.Namespace) -> int:
+    try:
+        tolerance = parse_tolerance(args.tolerance)
+        baseline = load_record(Path(args.baseline))
+        candidate = load_record(Path(args.candidate))
+        result = compare(baseline, candidate, tolerance)
+    except (GateRefused, OSError, ValueError, KeyError) as exc:
+        print(f"eval gate: refused: {exc}", file=sys.stderr)
+        return 2
+    print("\n".join(result.lines))
+    return 0 if result.passed else 1
+
+
+def _gate_ci(args: argparse.Namespace) -> int:
+    runs_dir = Path(args.runs_dir)
+    # Failure records of stopped runs (follow-up 175) are not results: `run_ci` reads only
+    # `eval-*.json`, and they are named `stopped-eval-*.json`. Say so rather than pass silently.
+    try:
+        stopped = stopped_records(runs_dir)
+    except (OSError, ValueError) as exc:
+        print(f"eval gate: refused: {exc}")
+        return 2
+    fixtures = [r["run_id"] for r in stopped if is_fixture(r)]
+    if fixtures:
+        print(f"eval gate: refused: test fixtures in {runs_dir}: {', '.join(fixtures)}")
+        return 2
+    if stopped:
+        ids = ", ".join(r["run_id"] for r in stopped)
+        print(
+            f"eval gate: skipped {len(stopped)} failure record(s) of stopped runs in "
+            f"{runs_dir.name}/ (not results; never scored or gated): {ids}"
+        )
+    return run_ci(Path(args.config), runs_dir, require_dataset=args.require_dataset)
+
+
+def _gate_changes(args: argparse.Namespace) -> int:
+    return check_changes(args.base)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m intake_evals")
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", help="run a configuration and write its record")
+    run.add_argument("--config", required=True)
+    run.add_argument("--samples", required=True)
+    run.add_argument("--extractor", required=True)
+    run.add_argument("--out-dir", default=str(RUNS_DIR))
+    run.set_defaults(func=_run)
+    score = sub.add_parser("score", help="re-score recorded runs offline")
+    score.add_argument("records", nargs="+")
+    score.set_defaults(func=_score)
+    win = sub.add_parser("winner", help="apply the ADR 0014 winner rule to records")
+    win.add_argument("records", nargs="+")
+    win.set_defaults(func=_winner)
+    gate = sub.add_parser("gate", help="fail if a candidate record regresses against a baseline")
+    gate.add_argument("--baseline", required=True)
+    gate.add_argument("--candidate", required=True)
+    gate.add_argument("--tolerance", default="0", help='exact, e.g. "0", "0.01", "1/100"')
+    gate.set_defaults(func=_gate)
+    gate_ci = sub.add_parser("gate-ci", help="the gate over docs/runs/ (docs/evals/gate.md)")
+    gate_ci.add_argument("--config", default=str(GATE_CONFIG))
+    gate_ci.add_argument("--runs-dir", default=str(RUNS_DIR))
+    gate_ci.add_argument(
+        "--require-dataset",
+        action="store_true",
+        help="skip (printed) instead of gating on stored truth when no CORD snapshot is here",
+    )
+    gate_ci.set_defaults(func=_gate_ci)
+    changes = sub.add_parser(
+        "gate-changes", help="warn when extraction changed without a new recorded run"
+    )
+    changes.add_argument("--base", required=True, help="the ref the change is merged into")
+    changes.set_defaults(func=_gate_changes)
+    args = parser.parse_args(argv)
+    result: int = args.func(args)
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(main())

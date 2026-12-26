@@ -1,0 +1,1162 @@
+{
+  "record_format": "eval-run-v1",
+  "run_id": "fixture-rules-synthetic-baseline",
+  "date": "2026-12-25T09:00:00+00:00",
+  "purpose": "test fixture (not a result)",
+  "pipeline_sha": "fixture",
+  "working_tree_dirty": false,
+  "configuration": {
+    "name": "rules-synthetic",
+    "purpose": "test fixture (not a result)",
+    "provider": "rules",
+    "input_mode": "rules",
+    "thinking": false,
+    "split": "dev",
+    "model_requested": "rules-baseline-v1",
+    "model_source": null,
+    "model_digest_requested": null,
+    "prompt_sha256": "d7132f1bf508518b2c7a790404ed46bdc96ae8b5db0d0c17dd6012c4cc77a1ec",
+    "parser_version": "none (synthetic text, no parse)",
+    "dataset": "synthetic",
+    "dataset_revision": "sha256:e8b1128178c46191c584b1212e210a4152573954346f55df8b65e63a542732b9",
+    "overlay_version": "none",
+    "overlay_sha256": "none",
+    "labels_audited": null,
+    "sample_seed": 0,
+    "repeats": 3,
+    "notes": "CI gate fixture: the rules baseline on hand-written synthetic receipt texts (evals/tests/fixtures/gate/rules_synthetic_samples.json); not a result"
+  },
+  "schema": {
+    "version": "receipt-v2",
+    "sha256": "7fa5c741a0027af4b1d25463aaa4c5b444af4bc1fbae701186298f4e81d63a96"
+  },
+  "metric_version": "metric-v1",
+  "normalisation_version": "norm-v1",
+  "attribution": "Synthetic test fixture written for Intake's tests; no third-party content. Not a result.",
+  "samples": [
+    {
+      "id": "synthetic-dev-0001",
+      "truth": {
+        "line_items": [
+          {
+            "name": "NASI GORENG UJI",
+            "quantity": "2",
+            "unit_price": null,
+            "price": "50.000"
+          },
+          {
+            "name": "ES TEH UJI",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "8.000"
+          },
+          {
+            "name": "KERUPUK UJI",
+            "quantity": "2",
+            "unit_price": "2.500",
+            "price": "5.000"
+          }
+        ],
+        "subtotal": "63.000",
+        "tax": "6.300",
+        "service_charge": "3.150",
+        "discount": null,
+        "total": "72.450",
+        "cash": "100.000",
+        "change": "27.550"
+      }
+    },
+    {
+      "id": "synthetic-dev-0002",
+      "truth": {
+        "line_items": [
+          {
+            "name": "FLAT WHITE TEST",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "4.50"
+          },
+          {
+            "name": "MUFFIN TEST",
+            "quantity": "2",
+            "unit_price": null,
+            "price": "7.00"
+          }
+        ],
+        "subtotal": "11.50",
+        "tax": "0.92",
+        "service_charge": null,
+        "discount": null,
+        "total": "$12.42",
+        "cash": "20.00",
+        "change": "7.58"
+      }
+    },
+    {
+      "id": "synthetic-dev-0003",
+      "truth": {
+        "line_items": [
+          {
+            "name": "ROTI TAWAR UJI",
+            "quantity": null,
+            "unit_price": null,
+            "price": "15.000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": "-1.500",
+        "total": "13.500",
+        "cash": null,
+        "change": null
+      }
+    },
+    {
+      "id": "synthetic-dev-0004",
+      "truth": {
+        "line_items": [
+          {
+            "name": "MIE AYAM SAMPEL",
+            "quantity": null,
+            "unit_price": null,
+            "price": "20.000"
+          },
+          {
+            "name": "JUS SAMPEL",
+            "quantity": null,
+            "unit_price": null,
+            "price": "12.000"
+          }
+        ],
+        "subtotal": "32.000",
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "32.000",
+        "cash": "50.000",
+        "change": "18.000"
+      }
+    }
+  ],
+  "repeats": [
+    {
+      "repeat": 1,
+      "predictions": [
+        {
+          "sample_id": "synthetic-dev-0001",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "NASI GORENG UJI",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "50.000"
+              },
+              {
+                "name": "ES TEH UJI",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "8.000"
+              },
+              {
+                "name": "KERUPUK UJI",
+                "quantity": "2",
+                "unit_price": "2.500",
+                "price": "5.000"
+              }
+            ],
+            "subtotal": "63.000",
+            "tax": "6.300",
+            "service_charge": "3.150",
+            "discount": null,
+            "total": "72.450",
+            "cash": "100.000",
+            "change": "27.550"
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "synthetic-dev-0002",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "FLAT WHITE TEST",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "4.50"
+              },
+              {
+                "name": "MUFFIN TEST",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "7.00"
+              }
+            ],
+            "subtotal": "11.50",
+            "tax": "0.92",
+            "service_charge": null,
+            "discount": null,
+            "total": "$12.42",
+            "cash": "20.00",
+            "change": "7.58"
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "synthetic-dev-0003",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "ROTI TAWAR UJI",
+                "quantity": null,
+                "unit_price": null,
+                "price": "15.000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": "-1.500",
+            "total": "13.500",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "synthetic-dev-0004",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "JUS SAMPEL",
+                "quantity": null,
+                "unit_price": null,
+                "price": "12.000"
+              }
+            ],
+            "subtotal": "32.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": null,
+            "cash": "50.000",
+            "change": "18.000"
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        }
+      ]
+    },
+    {
+      "repeat": 2,
+      "predictions": [
+        {
+          "sample_id": "synthetic-dev-0001",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "NASI GORENG UJI",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "50.000"
+              },
+              {
+                "name": "ES TEH UJI",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "8.000"
+              },
+              {
+                "name": "KERUPUK UJI",
+                "quantity": "2",
+                "unit_price": "2.500",
+                "price": "5.000"
+              }
+            ],
+            "subtotal": "63.000",
+            "tax": "6.300",
+            "service_charge": "3.150",
+            "discount": null,
+            "total": "72.450",
+            "cash": "100.000",
+            "change": "27.550"
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "synthetic-dev-0002",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "FLAT WHITE TEST",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "4.50"
+              },
+              {
+                "name": "MUFFIN TEST",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "7.00"
+              }
+            ],
+            "subtotal": "11.50",
+            "tax": "0.92",
+            "service_charge": null,
+            "discount": null,
+            "total": "$12.42",
+            "cash": "20.00",
+            "change": "7.58"
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "synthetic-dev-0003",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "ROTI TAWAR UJI",
+                "quantity": null,
+                "unit_price": null,
+                "price": "15.000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": "-1.500",
+            "total": "13.500",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "synthetic-dev-0004",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "JUS SAMPEL",
+                "quantity": null,
+                "unit_price": null,
+                "price": "12.000"
+              }
+            ],
+            "subtotal": "32.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": null,
+            "cash": "50.000",
+            "change": "18.000"
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        }
+      ]
+    },
+    {
+      "repeat": 3,
+      "predictions": [
+        {
+          "sample_id": "synthetic-dev-0001",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "NASI GORENG UJI",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "50.000"
+              },
+              {
+                "name": "ES TEH UJI",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "8.000"
+              },
+              {
+                "name": "KERUPUK UJI",
+                "quantity": "2",
+                "unit_price": "2.500",
+                "price": "5.000"
+              }
+            ],
+            "subtotal": "63.000",
+            "tax": "6.300",
+            "service_charge": "3.150",
+            "discount": null,
+            "total": "72.450",
+            "cash": "100.000",
+            "change": "27.550"
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "synthetic-dev-0002",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "FLAT WHITE TEST",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "4.50"
+              },
+              {
+                "name": "MUFFIN TEST",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "7.00"
+              }
+            ],
+            "subtotal": "11.50",
+            "tax": "0.92",
+            "service_charge": null,
+            "discount": null,
+            "total": "$12.42",
+            "cash": "20.00",
+            "change": "7.58"
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "synthetic-dev-0003",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "ROTI TAWAR UJI",
+                "quantity": null,
+                "unit_price": null,
+                "price": "15.000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": "-1.500",
+            "total": "13.500",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "synthetic-dev-0004",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "JUS SAMPEL",
+                "quantity": null,
+                "unit_price": null,
+                "price": "12.000"
+              }
+            ],
+            "subtotal": "32.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": null,
+            "cash": "50.000",
+            "change": "18.000"
+          },
+          "latency_s": 1.0,
+          "harness_wall_s": 1.0,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": null,
+          "output_tokens": null,
+          "model_served": "rules-baseline-v1",
+          "repair_calls": 0,
+          "pipeline_version": null
+        }
+      ]
+    }
+  ],
+  "results": {
+    "summary": {
+      "docs": 4,
+      "repeats": 3,
+      "field_accuracy": {
+        "mean": {
+          "num": 16,
+          "den": 17,
+          "value": 0.9411764705882353
+        },
+        "spread": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "best": 0.9411764705882353,
+        "worst": 0.9411764705882353
+      },
+      "fully_correct": {
+        "mean": {
+          "num": 3,
+          "den": 4,
+          "value": 0.75
+        },
+        "spread": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "best": 0.75,
+        "worst": 0.75
+      },
+      "item_precision": {
+        "mean": {
+          "num": 1,
+          "den": 1,
+          "value": 1.0
+        },
+        "spread": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "best": 1.0,
+        "worst": 1.0
+      },
+      "item_recall": {
+        "mean": {
+          "num": 7,
+          "den": 8,
+          "value": 0.875
+        },
+        "spread": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "best": 0.875,
+        "worst": 0.875
+      },
+      "latency_s": {
+        "median_per_doc": 1.0,
+        "per_repeat_median_spread": 0.0
+      },
+      "input_tokens": {
+        "mean_per_doc": null,
+        "reported_for": 0,
+        "per_repeat_mean_spread": null
+      },
+      "output_tokens": {
+        "mean_per_doc": null,
+        "reported_for": 0,
+        "per_repeat_mean_spread": null
+      },
+      "cost_usd": {
+        "total": "0",
+        "per_doc": "0",
+        "per_repeat_per_doc_spread": "0"
+      },
+      "failed_calls": 0,
+      "repair_calls": 0,
+      "model_served": [
+        "rules-baseline-v1"
+      ]
+    },
+    "per_repeat": [
+      {
+        "repeat": 1,
+        "field_accuracy": {
+          "num": 16,
+          "den": 17,
+          "value": 0.9411764705882353
+        },
+        "fully_correct": {
+          "num": 3,
+          "den": 4,
+          "value": 0.75
+        },
+        "item_precision": {
+          "num": 1,
+          "den": 1,
+          "value": 1.0
+        },
+        "item_recall": {
+          "num": 7,
+          "den": 8,
+          "value": 0.875
+        },
+        "item_exact_precision": {
+          "num": 1,
+          "den": 1,
+          "value": 1.0
+        },
+        "item_exact_recall": {
+          "num": 7,
+          "den": 8,
+          "value": 0.875
+        },
+        "failed_calls": 0,
+        "per_field": {
+          "subtotal": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          },
+          "tax": {
+            "correct": 2,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "service_charge": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 3
+          },
+          "discount": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 3
+          },
+          "total": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 0,
+            "absent": 0
+          },
+          "cash": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          },
+          "change": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          }
+        },
+        "median_latency_s": 1.0,
+        "input_tokens_mean_per_doc": null,
+        "output_tokens_mean_per_doc": null,
+        "cost_usd_per_doc": "0",
+        "docs": [
+          {
+            "sample_id": "synthetic-dev-0001",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "synthetic-dev-0002",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "synthetic-dev-0003",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "correct",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "synthetic-dev-0004",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "missed",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          }
+        ]
+      },
+      {
+        "repeat": 2,
+        "field_accuracy": {
+          "num": 16,
+          "den": 17,
+          "value": 0.9411764705882353
+        },
+        "fully_correct": {
+          "num": 3,
+          "den": 4,
+          "value": 0.75
+        },
+        "item_precision": {
+          "num": 1,
+          "den": 1,
+          "value": 1.0
+        },
+        "item_recall": {
+          "num": 7,
+          "den": 8,
+          "value": 0.875
+        },
+        "item_exact_precision": {
+          "num": 1,
+          "den": 1,
+          "value": 1.0
+        },
+        "item_exact_recall": {
+          "num": 7,
+          "den": 8,
+          "value": 0.875
+        },
+        "failed_calls": 0,
+        "per_field": {
+          "subtotal": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          },
+          "tax": {
+            "correct": 2,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "service_charge": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 3
+          },
+          "discount": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 3
+          },
+          "total": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 0,
+            "absent": 0
+          },
+          "cash": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          },
+          "change": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          }
+        },
+        "median_latency_s": 1.0,
+        "input_tokens_mean_per_doc": null,
+        "output_tokens_mean_per_doc": null,
+        "cost_usd_per_doc": "0",
+        "docs": [
+          {
+            "sample_id": "synthetic-dev-0001",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "synthetic-dev-0002",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "synthetic-dev-0003",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "correct",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "synthetic-dev-0004",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "missed",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          }
+        ]
+      },
+      {
+        "repeat": 3,
+        "field_accuracy": {
+          "num": 16,
+          "den": 17,
+          "value": 0.9411764705882353
+        },
+        "fully_correct": {
+          "num": 3,
+          "den": 4,
+          "value": 0.75
+        },
+        "item_precision": {
+          "num": 1,
+          "den": 1,
+          "value": 1.0
+        },
+        "item_recall": {
+          "num": 7,
+          "den": 8,
+          "value": 0.875
+        },
+        "item_exact_precision": {
+          "num": 1,
+          "den": 1,
+          "value": 1.0
+        },
+        "item_exact_recall": {
+          "num": 7,
+          "den": 8,
+          "value": 0.875
+        },
+        "failed_calls": 0,
+        "per_field": {
+          "subtotal": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          },
+          "tax": {
+            "correct": 2,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 2
+          },
+          "service_charge": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 3
+          },
+          "discount": {
+            "correct": 1,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 3
+          },
+          "total": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 0,
+            "absent": 0
+          },
+          "cash": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          },
+          "change": {
+            "correct": 3,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 1
+          }
+        },
+        "median_latency_s": 1.0,
+        "input_tokens_mean_per_doc": null,
+        "output_tokens_mean_per_doc": null,
+        "cost_usd_per_doc": "0",
+        "docs": [
+          {
+            "sample_id": "synthetic-dev-0001",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "synthetic-dev-0002",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "synthetic-dev-0003",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "correct",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "synthetic-dev-0004",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "missed",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          }
+        ]
+      }
+    ]
+  }
+}

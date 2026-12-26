@@ -1,0 +1,345 @@
+/**
+ * The runs dashboard (S4.6): server-side reads of GET /runs/stages, /runs/summary and
+ * /runs/models (apps/api/src/intake_api/runs.py), its URL state, and words for run outcomes.
+ *
+ * Every figure the page shows comes from these responses, which Postgres computes from the
+ * tenant's rows. Nothing here makes up or rounds a number into a claim: durations and costs are
+ * formatted for reading only. Filenames are untrusted document data, rendered as text.
+ */
+
+import { ApiError, get, type Stage } from "@/lib/api";
+import type { Mark } from "@/lib/status";
+
+// -- API shapes (runs.py) ------------------------------------------------------------------
+
+export type StageOutcome =
+  | "running"
+  | "succeeded"
+  | "retrying"
+  | "dead"
+  | "superseded"
+  | "duplicate"
+  | "deferred";
+export type ModelOutcome = "valid" | "invalid" | "error" | "refused";
+
+export type StageRun = {
+  id: string;
+  document_id: string;
+  filename: string;
+  generation: number;
+  stage: Stage;
+  attempt: number;
+  outcome: StageOutcome;
+  error_class: string | null;
+  started_at: string;
+  finished_at: string | null;
+  duration_ms: number | null;
+};
+
+export type StageRunPage = { items: StageRun[]; next_before: string | null };
+
+export type OutcomeCount = { stage: Stage; outcome: StageOutcome; count: number };
+export type StageDuration = { stage: Stage; runs: number; p50_ms: number; p95_ms: number };
+export type ModelTotals = {
+  provider: string;
+  model_requested: string;
+  calls: number;
+  valid: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  // A decimal string (numeric(12, 6)); shown as given, never parsed into a float.
+  cost_usd: string;
+  latency_runs: number;
+  p50_latency_ms: number | null;
+  p95_latency_ms: number | null;
+};
+
+export type RunSummary = {
+  window_hours: number;
+  window_start: string;
+  window_end: string;
+  counts: OutcomeCount[];
+  durations: StageDuration[];
+  models: ModelTotals[];
+};
+
+export type ModelCall = {
+  id: string;
+  document_id: string;
+  generation: number;
+  stage_run_id: string | null;
+  provider: string;
+  model_requested: string;
+  model_served: string | null;
+  model_digest: string | null;
+  input_mode: string;
+  thinking: boolean;
+  prompt_hash: string;
+  schema_version: string;
+  pipeline_version: string;
+  max_output_tokens: number | null;
+  finish_reason: string | null;
+  input_truncated: boolean;
+  outcome: ModelOutcome;
+  repair_attempts: number;
+  error_class: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  latency_ms: number | null;
+  cost_usd: string;
+  created_at: string;
+};
+
+export type ModelCallPage = { items: ModelCall[]; next_before: string | null };
+
+/**
+ * One eval run as its record states it (evals/src/intake_evals/harness.py `compute_results`).
+ * No API serves these yet: eval records are files in docs/runs/, and the UI reads the database
+ * only, so the accuracy panel is always given an empty list for now. The shape is here so the
+ * panel is designed for real records, with spread, not for a made-up sample.
+ */
+export type RateSpread = { mean: number; spread: number; best: number; worst: number };
+export type EvalRunSummary = {
+  run_id: string;
+  date: string;
+  purpose: string;
+  labels_audited: boolean;
+  model_requested: string;
+  input_mode: string;
+  docs: number;
+  repeats: number;
+  field_accuracy: RateSpread | null;
+  fully_correct: RateSpread | null;
+};
+
+// -- reads ---------------------------------------------------------------------------------
+
+// lib/api.ts `get`, where a 404 is an error too: every runs route exists (follow-up 97).
+async function required<T>(path: string): Promise<T> {
+  const body = await get<T>(path);
+  if (body === null) throw new ApiError(`Intake API answered 404 for ${path}`, 404);
+  return body;
+}
+
+export const STAGE_PAGE_SIZE = 50;
+export const MODEL_PAGE_SIZE = 25;
+
+export function listStageRuns(query: RunsQuery): Promise<StageRunPage> {
+  const params = new URLSearchParams({ limit: String(STAGE_PAGE_SIZE) });
+  if (query.stage) params.set("stage", query.stage);
+  if (query.outcome) params.set("outcome", query.outcome);
+  if (query.stages.before) params.set("before", query.stages.before);
+  return required<StageRunPage>(`/runs/stages?${params}`);
+}
+
+export function getRunSummary(query: RunsQuery): Promise<RunSummary> {
+  return required<RunSummary>(`/runs/summary?hours=${query.hours}`);
+}
+
+export function listModelCalls(query: RunsQuery): Promise<ModelCallPage> {
+  const params = new URLSearchParams({ limit: String(MODEL_PAGE_SIZE) });
+  if (query.models.before) params.set("before", query.models.before);
+  return required<ModelCallPage>(`/runs/models?${params}`);
+}
+
+// -- URL state -----------------------------------------------------------------------------
+
+export const STAGES: readonly Stage[] = ["parse", "extract", "validate", "deliver"];
+export const STAGE_OUTCOMES: readonly StageOutcome[] = [
+  "running",
+  "succeeded",
+  "retrying",
+  "deferred",
+  "dead",
+  "superseded",
+  "duplicate",
+];
+
+/** The summary windows offered (runs.py allows 1 to 2160 hours). */
+export const WINDOWS: readonly { hours: number; label: string }[] = [
+  { hours: 1, label: "Last hour" },
+  { hours: 24, label: "Last 24 hours" },
+  { hours: 24 * 7, label: "Last 7 days" },
+  { hours: 24 * 30, label: "Last 30 days" },
+  { hours: 24 * 90, label: "Last 90 days" },
+];
+const DEFAULT_HOURS = 24;
+
+/** How many earlier cursors a Newer link remembers; older pages are reached via Newest. */
+const TRAIL_MAX = 30;
+/** The first page has no cursor; the trail names it with a word no cursor can be. */
+const FIRST_PAGE = "first";
+// runs.py `_encode_cursor`: base64url without padding of `{iso timestamp}_{uuid}`.
+const CURSOR = /^[A-Za-z0-9_-]{1,200}$/;
+
+/** A keyset position: this page's cursor (null on the newest) and the cursors before it. */
+export type Paging = { before: string | null; trail: string[] };
+
+export type RunsQuery = {
+  hours: number;
+  stage: Stage | null;
+  outcome: StageOutcome | null;
+  stages: Paging;
+  models: Paging;
+};
+
+type Params = Record<string, string | string[] | undefined>;
+
+function one(params: Params, key: string): string | null {
+  const value = params[key];
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+function member<T extends string>(values: readonly T[], value: string | null): T | null {
+  return value !== null && (values as readonly string[]).includes(value) ? (value as T) : null;
+}
+
+function paging(params: Params, beforeKey: string, trailKey: string): Paging {
+  const before = one(params, beforeKey);
+  if (before === null || !CURSOR.test(before)) return { before: null, trail: [] };
+  const trail = (one(params, trailKey) ?? "")
+    .split(".")
+    .filter((c) => c === FIRST_PAGE || CURSOR.test(c))
+    .slice(-TRAIL_MAX);
+  return { before, trail };
+}
+
+/** Query params are untrusted input: anything unknown is dropped, never passed to the API. */
+export function parseRunsQuery(params: Params): RunsQuery {
+  const hours = Number(one(params, "hours"));
+  return {
+    hours: WINDOWS.some((w) => w.hours === hours) ? hours : DEFAULT_HOURS,
+    stage: member(STAGES, one(params, "stage")),
+    outcome: member(STAGE_OUTCOMES, one(params, "outcome")),
+    stages: paging(params, "before", "trail"),
+    models: paging(params, "mbefore", "mtrail"),
+  };
+}
+
+export function isFiltered(query: RunsQuery): boolean {
+  return query.stage !== null || query.outcome !== null;
+}
+
+function href(query: RunsQuery): string {
+  const params = new URLSearchParams();
+  if (query.hours !== DEFAULT_HOURS) params.set("hours", String(query.hours));
+  if (query.stage) params.set("stage", query.stage);
+  if (query.outcome) params.set("outcome", query.outcome);
+  for (const [paging, before, trail] of [
+    [query.stages, "before", "trail"],
+    [query.models, "mbefore", "mtrail"],
+  ] as const) {
+    if (paging.before) {
+      params.set(before, paging.before);
+      if (paging.trail.length > 0) params.set(trail, paging.trail.slice(-TRAIL_MAX).join("."));
+    }
+  }
+  const search = params.toString();
+  return search === "" ? "/runs" : `/runs?${search}`;
+}
+
+const NEWEST: Paging = { before: null, trail: [] };
+
+/** The same view with other filters: both tables go back to their newest page. */
+export function filterHref(
+  query: RunsQuery,
+  change: Partial<Pick<RunsQuery, "hours" | "stage" | "outcome">>,
+): string {
+  return href({ ...query, ...change, stages: NEWEST, models: NEWEST });
+}
+
+export type Table = "stages" | "models";
+
+/** The newest page of one table; the other keeps its page. */
+export function newestHref(query: RunsQuery, table: Table): string {
+  return href({ ...query, [table]: NEWEST });
+}
+
+/** The next (older) page of one table: this page's cursor joins its trail. */
+export function olderHref(query: RunsQuery, table: Table, nextBefore: string): string {
+  const paging = query[table];
+  return href({
+    ...query,
+    [table]: { before: nextBefore, trail: [...paging.trail, paging.before ?? FIRST_PAGE] },
+  });
+}
+
+/** The previous (newer) page of one table, or null on its newest page or past the trail. */
+export function newerHref(query: RunsQuery, table: Table): string | null {
+  const paging = query[table];
+  if (paging.before === null) return null;
+  const previous = paging.trail.at(-1);
+  if (previous === undefined) return null;
+  return href({
+    ...query,
+    [table]: {
+      before: previous === FIRST_PAGE ? null : previous,
+      trail: paging.trail.slice(0, -1),
+    },
+  });
+}
+
+// -- words and formats ---------------------------------------------------------------------
+
+export const STAGE_OUTCOME_MARK: Record<StageOutcome, Mark> = {
+  running: { symbol: "▸", label: "Running", tone: "muted" },
+  succeeded: { symbol: "✓", label: "Succeeded", tone: "ok" },
+  retrying: { symbol: "↻", label: "Retried", tone: "warn" },
+  deferred: { symbol: "…", label: "Deferred", tone: "warn" },
+  dead: { symbol: "✗", label: "Failed", tone: "danger" },
+  // Replaced by a reprocess, or a second delivery of a job already done: not failures.
+  superseded: { symbol: "⤳", label: "Superseded", tone: "muted" },
+  duplicate: { symbol: "=", label: "Duplicate", tone: "muted" },
+};
+
+export const MODEL_OUTCOME_MARK: Record<ModelOutcome, Mark> = {
+  valid: { symbol: "✓", label: "Valid", tone: "ok" },
+  invalid: { symbol: "!", label: "Invalid output", tone: "warn" },
+  error: { symbol: "✗", label: "Error", tone: "danger" },
+  refused: { symbol: "⊘", label: "Refused", tone: "danger" },
+};
+
+/** An outcome as a mark; an outcome this build doesn't know shows as its own word. */
+export function outcomeMark(marks: Record<string, Mark>, outcome: string): Mark {
+  return marks[outcome] ?? { symbol: "?", label: outcome, tone: "muted" };
+}
+
+const INTEGER = new Intl.NumberFormat("en-GB");
+const DECIMAL = new Intl.NumberFormat("en-GB", { maximumSignificantDigits: 3 });
+const PERCENT = new Intl.NumberFormat("en-GB", {
+  style: "percent",
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+
+export function formatCount(n: number | null): string {
+  return n === null ? "–" : INTEGER.format(n);
+}
+
+/** Milliseconds for reading: under a second in ms, else seconds to 3 significant digits. */
+export function formatMs(ms: number | null): string {
+  if (ms === null) return "–";
+  if (ms < 1000) return `${DECIMAL.format(ms)} ms`;
+  return `${DECIMAL.format(ms / 1000)} s`;
+}
+
+/** The API's decimal string as dollars, unchanged. */
+export function formatUsd(cost: string): string {
+  return `$${cost}`;
+}
+
+export function formatRate(rate: number): string {
+  return PERCENT.format(rate);
+}
+
+export function windowLabel(hours: number): string {
+  return WINDOWS.find((w) => w.hours === hours)?.label ?? `Last ${hours} hours`;
+}
+
+/** The first characters of a hash, as git shortens commit hashes. */
+export function shortHash(hash: string): string {
+  return hash.slice(0, 12);
+}
+
+/** Below this many runs, percentile_cont puts p95 between the two slowest (0.95 * (n - 1) >= n - 2). */
+export const FEW_RUNS = 20;

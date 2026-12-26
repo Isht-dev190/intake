@@ -1,0 +1,549 @@
+# Threat model (S5.1)
+
+Status: first version, 2026-12-25. Covers the code on `s1-vertical-slice` as of that date.
+Scope: the MVP pipeline (upload → parse → extract → validate → review → deliver), its database, object store,
+queue, model providers and the web UI, on the development machine. No deployed environment exists yet (S8).
+
+How to read it: each boundary lists threats (STRIDE letters: **S**poofing, **T**ampering, **R**epudiation,
+**I**nformation disclosure, **D**enial of service, **E**levation of privilege), the controls that exist with the test
+or ADR that shows them, and what is left. "No findings under these tests" means only that: the tests named passed. It
+does not mean the boundary is secure. Test paths are relative to the repo root; `api/` stands for `apps/api/tests/`.
+Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
+
+## 1. Assets
+
+| Asset | Where it lives | Why it matters |
+|---|---|---|
+| Uploaded documents | object store `uploads`, keys `{tenant}/{sha256}` (ADR 0013) | Customer data; the reason the system exists |
+| Parse artefacts (text, layout, page images) | object store `artefacts` | Same content as the document, in readable form |
+| Extracted and reviewed receipts | `extraction_runs`, `validation_results`, `review_*` tables | The product's output; downstream systems act on it |
+| Tenant isolation | RLS on every tenant table (ADR 0017) | One tenant must never see or change another's rows |
+| API keys | `api_keys` (SHA-256 of the key only; ADR 0019) | A key is a tenant's identity |
+| Webhook signing secrets | `webhook_secrets`, readable by `deliver` only (ADR 0018) | Receivers trust what they sign |
+| Gemini API key | extract worker's secrets file only (CLAUDE.md §8) | Spend and quota on the maintainer's account |
+| Database role passwords, object-store keys | gitignored `infra/local/`, per service (ADR 0006, ADR 0013) | Each one opens a slice of the data |
+| Model-spend budget | per-run and per-day caps in code (`SpendGuard`) | The budget is $0; a cap breach costs money |
+| The GPU machine running Ollama | reached over Tailscale (ADR 0004) | An exposed port gives away the GPU and its models |
+| The development machine | Docker Desktop VM, Windows host | A parser escape lands here (follow-up 29) |
+| Integrity of eval results | run records, `public-samples` tenant | "Verified, not claimed": a skewed number misleads |
+
+## 2. Actors
+
+- **Document author**: anyone who wrote a document that reaches the system, including a third party whose receipt a
+  legitimate tenant uploads. Controls the bytes, so the parsed text, the page images and what the model reads. The
+  main attacker in this model.
+- **API key holder**: a tenant's client. Trusted with that tenant's data only.
+- **Reviewer**: a person deciding review tasks in the web UI. Signed in, they act as `user:<id>` (ADR 0021); a
+  script with an API key acts as `key:<prefix>`, the key's public identifier (ADR 0019); on the loopback dev
+  tenant the name is self-reported.
+- **Webhook receiver**: an endpoint a tenant registers. Can be hostile, or can be an internal address (SSRF).
+- **Compromised component**: the parser after an exploit, a malicious dependency, or a stolen service credential.
+- **Model provider**: Gemini (free tier allows human review of content; ADR 0004) and Ollama on our own GPU machine.
+- **Tailnet device**: any device on the tailnet, allowed or not by the ACL.
+- **Operator**: the maintainer, holding `migrator` and the admin login. Trusted; out of scope as an attacker.
+
+## 3. Boundaries, threats and controls
+
+### 3.1 Upload and API keys (client → API)
+- **S**: forged or guessed key. Keys are 256-bit random, stored as SHA-256, compared in constant time; every bad key
+  gets one identical 401 and never falls back to the dev tenant (ADR 0019;
+  `api/test_apikeys.py::test_every_bad_key_gets_the_same_401`, `::test_a_bad_key_never_falls_back_to_the_dev_tenant`,
+  `::test_the_stored_hash_is_not_the_key`, `::test_a_revoked_key_is_refused`). The dev tenant needs the setting, a
+  loopback bind and a loopback client, and an allowed `Origin` (`::test_dev_tenant_needs_the_setting_and_a_loopback_client`,
+  `api/test_documents.py::test_dev_tenant_only_for_local_same_origin_callers`).
+- **E**: the API minting or re-scoping keys. `api` has `SELECT` and `UPDATE (last_used_at)` only
+  (`api/test_apikeys.py::test_api_cannot_create_or_revoke_keys`, `api/test_catalog.py::test_grants_match_the_committed_list`).
+- **T**: a file lying about its type. The type comes from the bytes, never the client (`intake_api/uploads.py`;
+  `api/test_documents.py::test_rejected_uploads_create_nothing`, `::test_sniff_content_type`); the filename is a
+  display string only (`::test_clean_filename`).
+- **D**: large or many uploads. 20 MB cap checked before and after the body is read (ADR 0013;
+  `api/test_documents.py::test_upload_cap`).
+- **I**: key material in logs (`api/test_apikeys.py::test_keys_never_reach_the_logs`).
+- **D (retries)**: a retried upload creating a second document and a second model call. An `Idempotency-Key`
+  header replays the first document, refuses the key with other bytes, and settles concurrent retries on a unique
+  index (migration 0010; `api/test_upload_idempotency.py::test_same_key_and_bytes_replay_the_original_document`,
+  `::test_same_key_with_other_bytes_is_refused`, `::test_concurrent_same_key_uploads_create_one_document_and_one_job`,
+  `::test_a_racing_upload_is_settled_by_the_unique_index`).
+- **D (volume)**: one caller or tenant flooding writes. Fixed-window limits per caller and per tenant in Postgres,
+  429 with `Retry-After`, and a per-process cap on concurrent writes (`intake_api/ratelimit.py`;
+  `api/test_ratelimit.py::test_a_caller_over_its_limit_gets_429_with_retry_after_on_every_write_route`,
+  `::test_a_write_over_the_process_cap_is_refused_before_its_body_is_read`). Retry and reprocess count as writes too
+  (`api/test_documents.py::test_retry_and_reprocess_count_against_the_write_limit`). The limits are first values, not
+  measured.
+- **Residual**: the limiter fails open on a database error (`::test_the_limiter_fails_open_with_a_log_line`);
+  sign-in attempts are not rate-limited (follow-up 110); an `Idempotency-Key` replays for 24 h after its document was
+  created (`IDEMPOTENCY_TTL_S`, a first value, not measured;
+  `api/test_idempotency_expiry.py::test_an_expired_key_creates_a_new_document`) and is scoped to the tenant, not the
+  client; an orphan object after a failed insert, the losing upload of an idempotency race included (follow-up 18).
+  `intake-db setup` creates the dev tenant only for a database on a loopback host unless `--dev-tenant` says otherwise
+  (`api/test_dbadmin_dev_tenant.py::test_the_dev_tenant_is_wanted_only_for_a_loopback_database`).
+
+### 3.2 Database and tenancy (every service → Postgres)
+- **I/T**: one tenant reading or changing another's rows. RLS enabled and forced on every tenant table, one role per
+  service, none owning a table or bypassing RLS, tenant set per transaction as a bound parameter (ADR 0017;
+  `api/test_rls_matrix.py` (every table × role × verb), `api/test_catalog.py::test_every_tenant_table_has_forced_rls`,
+  `::test_no_service_role_owns_a_table_or_bypasses_rls`, `api/test_tenancy.py::test_tenant_setting_does_not_survive_into_the_next_transaction`).
+  No tenant set means no rows, not an error (`api/test_rls_matrix.py::test_no_tenant_fails_closed`).
+- **E**: definer functions abused or shadowed (`api/test_catalog.py::test_definer_functions_cannot_be_shadowed`,
+  `::test_function_execute_rights`, `api/test_rls_matrix.py::test_definer_functions_refuse_or_scope_cross_tenant_input`).
+- **T**: links between tenants through foreign keys. Composite tenant foreign keys
+  (`api/test_rls_matrix.py::test_every_foreign_key_between_tenant_tables_includes_the_tenant`,
+  `::test_the_database_refuses_a_link_to_another_tenants_row`; migration 0011).
+- **S**: logging in as a service role. Generated per-role passwords, SCRAM, no trust auth
+  (`api/test_db_auth.py::test_login_without_the_right_password_is_refused`; runbook `docs/runbooks/local-db-auth.md`).
+- **D**: runaway queries. Per-role `statement_timeout` and `idle_in_transaction_session_timeout` (ADR 0015, migration 0001).
+- **Residual, accepted in ADR 0017**: any process that can run SQL as a service role can set `app.tenant_id` to any
+  ordinary tenant (`api/test_rls_matrix.py::test_known_limit_a_role_can_set_any_tenant_and_reach_its_rows`;
+  follow-up 65). RLS limits a bug; it does not contain a stolen service credential.
+
+### 3.3 Parse sandbox (parse driver → untrusted parser)
+- **E/I**: a parser exploit (Docling, Tesseract, PDF and image libraries) reading other data or reaching the network.
+  The parser has no credentials, no network peer but the driver, a read-only root, no capabilities, `no-new-privileges`,
+  limits, one fresh child per document under its own user ID, and a scrubbed `/tmp` between documents (ADR 0010;
+  `api/test_parse_sandbox.py::test_the_parser_can_reach_nothing`, `::test_the_parser_cannot_resolve_outside_names`,
+  `::test_the_parser_runs_locked_down`, `::test_the_parser_environment_is_the_committed_allowlist`;
+  `apps/parser/tests/test_supervisor.py::test_a_child_cannot_trace_the_supervisor`, `::test_a_child_cannot_signal_the_supervisor`,
+  `::test_nothing_a_child_writes_survives_into_the_next`, `::test_a_child_runs_as_its_own_user_with_no_capabilities`).
+- **T**: a hostile reply from a compromised parser. The driver reads it as untrusted: bounded size, no compression,
+  no redirects, schema-checked, PNG checked (`api/test_parse.py::test_a_reply_that_fails_the_schema_goes_dead_after_one_attempt`,
+  `::test_an_oversized_reply_is_cut_off_without_reading_it_all`, `::test_a_compressed_reply_is_refused_without_decoding_it`,
+  `::test_the_driver_never_follows_a_redirect`, `::test_a_page_image_that_is_not_a_png_goes_dead`). The upload's hash is
+  checked before parsing (`::test_an_upload_that_does_not_match_its_hash_goes_dead_without_parsing`).
+- **D**: a document that hangs or floods. Per-request time limit, killed child groups, output cap
+  (`apps/parser/tests/test_supervisor.py::test_a_hung_child_is_killed_and_its_group_with_it`, `::test_huge_child_output_is_refused_without_holding_it`).
+- **E (the root healthcheck)**: Docker runs the Compose healthcheck as root in `/tmp`, which children write, and the
+  cleanup spares it. It runs `python -I -B`, so a module a child plants in `/tmp` is never imported as
+  root, and it is spared only while younger than its 5 s timeout, so a process keeping its command line can't stay
+  across documents (`apps/parser/tests/test_supervisor.py::test_a_module_planted_in_tmp_does_not_run_in_the_root_healthcheck`,
+  `::test_a_healthcheck_older_than_its_timeout_is_not_spared`; compose and code kept equal by
+  `api/test_compose_config.py::test_the_parser_healthcheck_runs_isolated_and_is_spared_only_for_its_timeout`).
+- **Residual**: a container escape reaches the Docker Desktop VM, which mounts C: read-write (follow-up 29; the VMM
+  switch, runbook `docs/runbooks/docker-vmm.md`) and possibly other WSL distros (follow-up 50). The Compose-level
+  sandbox tests don't run in CI (follow-up 25), among them the recycle test
+  (`api/test_parse_sandbox.py::test_a_recycled_parser_comes_back_even_after_an_exit_in_its_first_10_s`), which runs
+  only where the parser stack is up; the parser needs Yama on the host
+  (follow-up 48); the parser's bounds are first values (follow-up 30). A compromised parser can still return any text
+  for the document it was given, which is the same power the document author already has (section 4).
+
+### 3.4 Object store (services → SeaweedFS)
+- **I/E**: a service reading or writing buckets it shouldn't. Per-service keys with per-bucket actions; no listing,
+  no bucket creation, anonymous calls refused (ADR 0013; `api/test_blobstore.py::test_each_service_reaches_only_its_buckets`,
+  `::test_listing_creating_buckets_and_anonymous_calls_are_refused`, `::test_internal_ports_are_closed_to_other_containers`).
+- **T**: a replaced object. Keys are tenant-prefixed content hashes and reads check the hash
+  (`::test_read_detects_content_that_does_not_match_its_key`, `::test_replaced_upload_is_caught_on_read`).
+- **Residual**: the API's `Write:uploads` includes overwrite and delete (follow-up 14; strict xfail
+  `::test_api_cannot_delete_uploads`); presigned URL expiry is still a proposal (ADR 0013, S4).
+
+### 3.5 Queue (API and workers → Procrastinate tables)
+- **T/I**: jobs pointing a worker at another tenant's document. Jobs carry IDs and a generation only; enqueueing goes
+  through a definer function that checks the tenant; the stage re-reads the document under the job's tenant and changes
+  nothing if it isn't visible (ADR 0011, ADR 0017; `api/test_queue.py::test_enqueue_refuses_other_tenants_stale_generations_and_no_tenant`,
+  `::test_wrong_tenant_or_impossible_state_changes_nothing`, `::test_api_and_importer_cannot_read_or_change_jobs`,
+  `::test_a_callers_temp_table_cannot_stand_in_for_documents`).
+- **T**: duplicate or stale runs writing twice. Guarded transitions and the stage-run fence
+  (`api/test_queue.py::test_a_stale_run_of_a_job_run_twice_writes_nothing`, `api/test_idempotency.py`,
+  `api/test_hold_run_log.py`).
+- **Residual, accepted in ADR 0017**: worker roles can read and update every tenant's jobs, so a stolen worker
+  credential can delay or drop any tenant's processing (availability, not content).
+
+### 3.6 Model providers (extract worker → Ollama over Tailscale, Gemini)
+- **I**: private documents sent to a provider that allows human review. The router refuses a flagged provider for
+  any document that is not a public sample; `is_public_sample` is a generated column only the `importer` can make true
+  (ADR 0004; `api/test_providers.py::test_router_skips_a_flagged_provider_for_a_non_public_document`,
+  `::test_router_refuses_a_flagged_preferred_provider_for_a_non_public_document`,
+  `api/test_extract.py::test_a_human_review_provider_is_never_sent_a_private_document`,
+  `api/test_tenancy.py::test_is_public_sample_cannot_be_written`, `api/test_rls_matrix.py::test_api_never_reaches_public_samples`).
+- **I**: the Gemini key leaking. It lives in the extract worker only and never reaches a URL, log, error or traceback
+  frame of the provider module (`api/test_providers.py::test_gemini_key_never_appears_in_errors_or_logs`,
+  `::test_gemini_key_absent_from_every_traceback_frame`, `::test_settings_repr_hides_the_key`); HTTPS is required
+  (`::test_gemini_needs_https`).
+- **T/D**: a hostile or broken reply. Streamed, size-capped, deadline-bound, no redirects, validated
+  (`::test_oversized_reply_is_cut_off_while_streaming`, `::test_overall_deadline_stops_a_slow_reply`,
+  `::test_redirect_is_not_followed`, `::test_ollama_reply_without_the_documented_envelope_is_permanent`).
+- **D (spend)**: caps checked before each call (`::test_per_run_cap`, `::test_per_day_cap`,
+  `api/test_extract.py::test_a_call_over_the_spend_cap_is_never_made_and_the_document_waits_a_day`).
+- **S/T (model swap)**: models must be pinned and each Ollama call records the digest
+  (`api/test_providers.py::test_unpinned_models_and_plain_http_gemini_are_rejected`, `::test_ollama_fetches_the_digest_on_every_call`).
+- **Residual**: the Ollama exposure controls in ADR 0004 (Tailscale-IP bind, tags-only ACL committed to the repo,
+  host firewall, a probe from outside the tailnet) are not built or verified yet (follow-up 88). Ollama itself has no
+  authentication: any device the ACL lets through can use or replace models. The spend check isn't atomic
+  (follow-up 38); a missing digest weakens provenance (follow-up 36); Gemini's temperature behaviour is unchecked
+  (follow-up 37); the eval reader holds the extract role's credential (follow-up 61); imports queue extract for every
+  CORD document (follow-up 64).
+
+### 3.7 Validate and review (validate worker, reviewers → API)
+- **T**: a wrong value accepted without a person seeing it. A field is trusted only if it passes the rules and appears
+  in the parsed text; a receipt is accepted only with a total and no untrusted value (D36; `intake_api/rules.py`;
+  `api/test_rules.py::test_a_value_not_in_the_parsed_text_is_untrusted`, `::test_grounding_matches_whole_tokens_only`,
+  `::test_no_total_is_never_accepted`). Validate checks the parse artefact's hash (`api/test_validate.py::test_a_tampered_parse_artefact_goes_dead`).
+- **R**: an untraceable reviewer change. Edits are audited and the model output is kept
+  (`api/test_review.py::test_an_edit_is_audited_and_the_model_output_is_kept`); decisions are final
+  (`::test_a_decided_task_cannot_be_decided_or_edited_again`); cross-tenant access refused
+  (`::test_another_tenant_cannot_see_or_act_on_the_task`).
+- **T (stale decisions)**: a decision on a task whose document was reprocessed. A reprocess closes the old
+  generation's open task as `superseded` in its own transaction, and nothing acts on it again
+  (`api/test_reprocess_review.py::test_a_reprocess_closes_the_open_task_as_superseded`); a decision racing the
+  reprocess waits on the document row, never deadlocks (`::test_every_path_locks_the_document_before_the_task`,
+  `::test_a_decision_racing_a_reprocess_never_deadlocks`).
+- **Residual**: grounding finds a value anywhere in the text, not next to its label (follow-up 47); on the loopback dev
+  tenant the reviewer name is self-reported (no credential to tie it to); with a credential it is the account
+  or the key (`api/test_review.py::test_with_a_session_the_reviewer_is_the_account`,
+  `::test_a_session_cannot_name_another_reviewer_or_act_on_their_task`). Every reviewer in a tenant sees the
+  others' `claimed_by`, which for a key is its prefix: 40 of the key's 256 bits, already shown by `intake-keys list`
+  and accepted as an identifier by ADR 0019.
+
+### 3.8 Webhooks (deliver worker → receivers)
+- **S**: receivers trusting forged events. Standard Webhooks signatures with a per-endpoint secret
+  (ADR 0018; `api/test_deliver.py::test_signer_matches_the_spec_example`).
+- **I**: secrets read back. Returned once; only `deliver` can read them
+  (`::test_endpoints_api_returns_the_secret_once_and_never_lists_it`, `::test_the_api_cannot_read_secrets_and_deliver_can`,
+  `::test_no_secret_or_url_reaches_the_logs`); events go only to the document's tenant
+  (`::test_another_tenants_endpoints_never_receive`). The body has no document bytes, filename or parsed text (ADR 0018).
+- **E (SSRF)**: an endpoint aimed at an internal address. Every attempt checks the URL and connects only to the
+  addresses it checked, never following redirects (`intake_api/deliver.py` `check_url`, `address_allowed`;
+  `::test_refused_urls_are_never_requested`, `::test_ipv6_addresses_are_judged_by_the_ipv4_address_they_carry`,
+  `::test_the_sender_connects_to_the_checked_address_and_keeps_the_name`, `::test_a_redirect_is_not_followed_and_is_permanent`).
+- **D**: unbounded endpoints per tenant. The cap holds under concurrent creates
+  (`::test_concurrent_creates_never_pass_the_endpoint_cap`). The dev-only loopback switch admits only the ports
+  listed in `INTAKE_WEBHOOK_LOOPBACK_PORTS` (`::test_an_unlisted_loopback_port_is_refused`,
+  `::test_endpoints_api_refuses_an_unlisted_loopback_port`).
+- **Residual**: secrets are plaintext at rest (follow-up 72, D34); no network egress limit on the deliver worker
+  (follow-up 78). The loopback switch without a port list stops the API at start-up
+  (`::test_the_api_refuses_to_start_without_the_loopback_port_list`); an IDN host is sent by its ASCII name
+  (`::test_an_idn_endpoint_is_sent_with_its_ascii_name_and_the_others_still_receive`).
+
+### 3.9 Web UI (browser → Next.js → API)
+- **I/S**: the UI holds no credentials: it reads the API server-side (`INTAKE_API_URL`) and gets data only through it
+  (CLAUDE.md §5); the object store is reached only by presigned URLs (ADR 0013).
+- **T (stored XSS)**: extracted strings are document-author text. They are rendered by React, which escapes text;
+  the only `dangerouslySetInnerHTML` in `apps/web/src` is the theme script in `src/app/layout.tsx`, a constant
+  that carries no document data. ESLint's `react/no-danger` fails CI's `pnpm lint` on any other use
+  (`apps/web/eslint.config.mjs`).
+- **Residual**: people sign in with ADR 0021's sessions (`api/test_sessions.py`), but unless
+  `INTAKE_WEB_REQUIRE_SIGN_IN=1` a request without a session acts as the dev tenant. `pnpm dev`/`pnpm start` bind to
+  127.0.0.1, and without a session the web server answers 403 to a `Host` outside `INTAKE_WEB_ALLOWED_HOSTS` (default
+  `localhost`, `127.0.0.1`, `[::1]`; `apps/web/scripts/auth.test.mjs`), which stops DNS rebinding; it does not stop a
+  local process or, if Next.js is started on another interface, a peer that sends `Host: localhost` (follow-up 131).
+  Sign-in is checked
+  in a browser only after follow-ups 112 and 114, and attempts are not rate-limited (follow-up 110). Cross-site
+  request protection for the review server actions relies on Next.js's own Origin check (not verified here). No web
+  unit tests (follow-up 49).
+
+### 3.10 Repository and supply chain
+- Secret scan (gitleaks over history in CI, `.gitleaksignore`), dependency audit (`uv audit`, `pnpm audit`), CodeQL,
+  pinned image digests (`.github/workflows/ci.yml`, `.github/workflows/codeql.yml`; ADR 0008).
+- CI takes its Postgres and object-store images from `compose.yaml` only, so its digests can't drift from Compose's
+  (`scripts/ci/tests/test_ci_scripts.py::test_ci_takes_its_service_images_from_compose_only`).
+- **Residual**: audit thresholds differ (follow-up 13); follow-up 44 is partly closed: the parser image carries its git
+  SHA as a label, the `intake-api` image does not.
+
+### 3.11 Email intake (client → API, S6.3, ADR 0022)
+Boundary: client → API, `POST /emails` with a raw `.eml` (`apps/api/src/intake_api/email_intake.py`). The message is
+untrusted data from an outside sender, relayed by a tenant's own client. IMAP is not built (no test mailbox).
+- **S**: a spoofed or reused Message-ID. Keys are per tenant and include the attachment's hash, so it can neither
+  hide a different attachment nor reach another tenant; client upload keys may not use the `email:` prefix
+  (`api/test_email_intake.py::test_same_message_id_with_other_attachment_bytes_is_a_new_document`,
+  `::test_each_tenant_gets_its_own_documents`, `::test_uploads_may_not_use_the_email_key_prefix`).
+- **T**: an attachment lying about its type, or a filename carrying CRLF, a bidi override or a path. The type comes
+  from the bytes; the filename is cleaned and is a display string only, never a path or storage key
+  (`::test_disallowed_attachments_are_skipped_and_reported`, `::test_hostile_filenames_are_neutralised`).
+- **I**: the body, sender and subject are personal data. None is stored, logged or echoed; only a hash of the
+  Message-ID is kept (`::test_receipt_email_with_a_jpeg_and_a_pdf_gives_two_documents`).
+- **E (injection)**: instructions in the body have no reader: the body is never stored, rendered, executed or sent
+  to a model. Instructions inside an attachment are the existing case of §4.
+- **D**: huge messages, many tiny parts, deep nesting, oversized headers or base64. A size cap before reading,
+  structural pre-checks before parsing, exact limits before decoding, the per-file cap before each attachment is
+  decoded; no archive is opened (`::test_an_oversize_email_is_refused_before_it_is_read`,
+  `::test_structural_limits_refuse_the_whole_message`, `::test_an_attachment_over_the_upload_cap_is_skipped`).
+- **D (retries)**: a resent or re-delivered message creating duplicate documents and model calls
+  (`::test_a_resubmission_creates_no_new_documents`, `::test_concurrent_submissions_create_each_document_once`).
+- **Not handled:** S/MIME and PGP parts are skipped, never decrypted or verified (signatures are not checked, so a
+  "signed" email proves nothing here). A message counts as one write against the rate limits before it is read and
+  one more for each further attachment that will create a new document, charged in one transaction, all or nothing,
+  so ten new attachments cost what ten uploads would, a refused email is not charged for its attachments, and a
+  resubmission pays only for what it creates
+  (`api/test_email_intake.py::test_each_accepted_attachment_counts_as_one_write`,
+  `::test_a_resubmitted_email_is_charged_only_for_attachments_it_creates`). The stdlib parser is checked on worst-case
+  shapes inside these limits
+  (`api/test_email_parse_bounds.py::test_worst_shapes_inside_the_limits_cost_about_an_ordinary_message`,
+  `::test_a_message_of_short_lines_is_refused_before_parsing`); no fuzzing has been run against it.
+
+### 3.12 Showcase export (local database → API → snapshot → public static site, S8.1, ADR 0023 proposed)
+Boundary: `scripts/export_recorded.py` reads one tenant through the API and writes a JSON snapshot;
+`apps/web` (`pnpm build:showcase`) turns it into a static site meant for a public host. Everything in the snapshot is
+published.
+- **I (private document content)**: a non-dataset document's extraction (merchant, items, totals), verdict, filename
+  and sha256 published. Every document must be a file of the fetched dataset by sha256 and filename, or the whole
+  export is refused, naming document IDs only; with no dataset files fetched every export is refused
+  (`api/test_export_recorded.py::test_one_document_that_is_not_a_dataset_file_refuses_the_whole_export`,
+  `::test_no_dataset_manifest_refuses_every_export`).
+- **I (operational data)**: reviewer notes and identities, webhook URLs and bodies, endpoint and event IDs, tenant IDs,
+  credentials. Records are copied through an allowlist and the schema check refuses any of these keys outside a
+  receipt or verdict, or a credential-shaped string (`::test_the_export_strips_urls_and_reasons_and_matches_the_schema`,
+  `::test_the_schema_check_refuses_a_bad_snapshot`). The API key is read from the environment only and sent only over
+  https or to loopback; the key's tenant must be the one named (`::test_the_public_data_guard_refuses_before_any_request`).
+- **T (a hand-edited snapshot)**: the build re-checks the envelope, refuses the synthetic fixture without `--fixture`,
+  and refuses a snapshot whose ID or registry runs are not rows of the results registry
+  (`api/test_showcase_registry.py::test_the_showcase_build_refuses_the_fixture_and_unregistered_snapshots`). It does
+  not re-check the dataset hashes: a snapshot edited after export is trusted as written.
+- **R/I (untraceable numbers)**: durations, latencies and costs on the pages trace to the snapshot's registry row
+  (`::test_an_exported_snapshot_needs_its_registry_runs_and_checked_dataset_files`); the landing page quotes no
+  figure from a measurement row (`api/test_showcase_registry.py::test_the_landing_page_quotes_no_figure_from_a_measurement_row`).
+- **I (the fixture deployed by mistake)**: `build:showcase` refuses `test_fixture: true` unless `--fixture`, which only
+  `build:showcase:fixture` passes; every fixture page says "Test fixture". Exported snapshots go to the gitignored
+  `apps/web/snapshots/`.
+- **Residual**: `public-samples` itself can't be exported (follow-up 123); without a key the exporter asks `GET /whoami`
+  before any other read and refuses unless the API acts for `--tenant`
+  (`api/test_sweep_followups.py::test_the_export_refuses_an_api_serving_another_dev_tenant_before_reading_it`); no deploy workflow exists yet, so nothing in CI refuses a fixture
+  deploy (8.0); no page has been opened in a browser (follow-up 126). CORD's CC-BY credit is on every page of a snapshot built from CORD
+  (`apps/web/src/lib/attribution.ts`; `web/scripts/attribution.test.mjs`).
+
+### 3.13 Google Drive intake (browser → API → Google; poller → Google, S6.2, ADR 0024 proposed)
+Boundary: the connect and callback routes and the Drive poller (`apps/api/src/intake_api/drive.py`, run as the `api`
+role with the API's object-store keys), Google's OAuth and Drive endpoints, and the files a person puts in the folder.
+Assets: the OAuth client secret (the API's credentials folder only), each connection's refresh token (`drive_tokens`,
+readable by `api` alone; migration 0019), short-lived access tokens (memory only), and the files. Never run against
+Google (follow-up 147).
+- **S (login CSRF / connecting someone else's Drive)**: an attacker starts a flow and gets a victim to consent, or
+  replays a callback. The state is random, stored as a hash, one use (marked used before anything else), 10 minutes,
+  and bound to the browser that started it by a hashed HttpOnly SameSite=Lax cookie on the callback path; PKCE S256
+  binds the code to the verifier (`api/test_drive.py::test_a_replayed_state_is_refused_and_google_is_called_once`,
+  `::test_a_state_from_another_browser_or_a_tampered_one_is_refused`, `::test_an_expired_state_is_refused`).
+- **S/T (a tampered client file)**: a client JSON naming another token endpoint would send the secret there. Only
+  Google's endpoints, a Web-application client and the registered redirect URI are accepted; errors name no value
+  (`::test_the_client_file_must_be_a_google_web_client_with_the_redirect_registered`).
+- **T (query injection)**: the folder ID goes into a files.list query and file IDs into URLs. Both must match
+  `[A-Za-z0-9_-]{1,128}`, in the route and again before each call
+  (`::test_a_folder_id_that_could_alter_the_drive_query_is_refused`).
+- **T (a file lying about itself)**: Drive's MIME type, size and name are Google's word about a file a person
+  uploaded. The type comes from the downloaded bytes, the size is enforced while reading, the md5 is checked, the
+  name is cleaned and is a display string only
+  (`::test_oversized_and_wrong_type_files_are_refused_and_not_downloaded_again`).
+- **S/D (a state-changing GET)**: `GET .../connect` inserts a pending state so a browser can start with a plain link.
+  With the loopback dev tenant any page the maintainer visits can trigger it by top-level navigation and fill the 10
+  pending slots for 10 minutes: a nuisance (a 429 on connect), not a takeover, since the binding cookie stops a flow
+  being completed in another browser. Accepted for the local build; `POST .../connect` is the same without the GET.
+- **I (the authorization code in logs)**: Google's redirect carries the code and the state in the query string.
+  uvicorn's access line is logged without its query string (`logs.AccessQueryFilter`) and `code=`/`state=` are in
+  the redaction patterns as a backstop (`api/test_logs.py::test_the_access_line_never_carries_a_query_string`).
+- **I (tokens)**: tokens are never logged, returned or put in an error; access tokens are never stored; the refresh
+  token is in its own table so reading a connection never reads it, and tenants can't see each other's
+  (`::test_connect_and_callback_store_an_active_connection_and_its_refresh_token`,
+  `::test_connections_are_isolated_between_tenants`; `api/test_rls_matrix.py`). Stored in plaintext in Postgres: a
+  database dump holds them (ADR 0024, T3 not built).
+- **I (scope)**: `drive.readonly` lets the API read every file in the connected account, far more than the one folder
+  it uses (ADR 0024: the only scope under which a watched folder works; revisit with a Picker and `drive.file`).
+- **E (injection)**: file contents are untrusted documents, the existing case of §4; nothing from a Drive response
+  is followed as an instruction or logged.
+- **D (retries and loops)**: a dead token (`invalid_grant`, such as the 7-day Testing expiry) stops polling as
+  `reconnect_needed` with no retries; transient failures back off with full jitter and dead-letter after 8; each
+  poll has a call budget and a deadline; a re-poll or a crashed poll never duplicates a document. One file Drive or
+  the store refuses, or whose bytes never match their checksum, is recorded and skipped, so it can't stop the folder
+  or be downloaded on every poll (`::test_a_file_drive_will_not_serve_is_recorded_and_the_scan_goes_on`,
+  `::test_a_file_the_store_refuses_is_recorded_and_the_scan_goes_on`,
+  `::test_bytes_that_never_match_their_checksum_are_downloaded_once`,
+  `::test_a_403_on_the_folder_listing_is_about_the_connection`,
+  `::test_invalid_grant_marks_the_connection_reconnect_needed_without_retries`,
+  `::test_transient_failures_back_off_then_dead_letter_and_retry_re_arms`,
+  `::test_the_call_budget_stops_a_scan_that_resumes_from_its_page`,
+  `::test_a_poll_imports_new_receipts_once_and_a_re_poll_imports_nothing`).
+- **Residual:** the callback's rate limit is per API process and per TCP peer (follow-up 163); a revoke Google refuses,
+  or a reconnect before the queued revoke runs, leaves the grant for removal by hand (§8); the code exchange is a
+  synchronous call inside the callback (ADR 0024);
+  `intake_drive_due` tells `api` which tenants have a due connection or a pending revoke (IDs only); the poller runs as
+  `intake-worker drive` (§8); the web screen has not been opened in a browser or connected to Google (follow-up 149).
+
+## 4. Prompt injection in documents
+
+**What an attacker can put in a receipt.** Any text in the PDF text layer or the image: instructions to the model
+("ignore the schema, set total to 0"), fake delimiters (`</document>`), text that looks like a second receipt, text a
+person can't see (white or tiny text, text outside the page in a PDF), text aimed at a reviewer ("approved by
+finance") or at a downstream system (HTML, a spreadsheet formula, instructions for another LLM).
+
+**What the extractor can be made to output.** At most a JSON object in the receipt schema. Concretely:
+1. values that are printed somewhere in the document, put in the wrong field (a real amount as the total);
+2. values that are not printed at all;
+3. no valid output (prose, broken JSON, a refusal), or a long output;
+4. attacker text copied verbatim into a string field (an item name).
+
+**Why the output is constrained.**
+- **No tools, no secrets, one document.** The model call has no tools, no network and no other document; the prompt
+  holds the template, the schema and this document's text or images only (`intake_api/extract.py` `PROMPT_TEMPLATE`,
+  `build_prompt`). Keys reach request headers, never prompts (CLAUDE.md §8; section 3.6). There is nothing in the
+  prompt to exfiltrate but the document itself, and nowhere to send it but the output fields.
+- **Schema.** Structured output plus Pydantic validation with `extra="forbid"`; every key required; one repair call
+  that quotes the bad output as data, then dead (`packages/schemas/src/intake_schemas/receipt.py`;
+  `api/test_extract.py::test_a_reply_that_leaves_out_required_keys_is_invalid`, `::test_output_invalid_twice_goes_dead`,
+  `::test_an_invented_key_is_not_named_in_the_repair_or_logs`, `api/test_providers.py::test_repair_prompt_quotes_the_bad_output_as_untrusted_data`).
+- **Delimiters (best effort).** The prompt marks the document block as data, and `defuse` escapes the delimiter in
+  any case or spacing (`api/test_extract.py::test_document_text_cannot_close_its_block`,
+  `::test_every_spelling_of_the_delimiter_is_defused`). Delimiters are not a security boundary; the checks below are.
+- **Grounding and rules (D36).** Case 2 always goes to review: a value not in the parsed text is untrusted
+  (`api/test_rules.py::test_a_value_not_in_the_parsed_text_is_untrusted`). Case 1 goes to review when it breaks the
+  arithmetic (items sum to subtotal, subtotal plus extras give the total, cash minus total gives change;
+  `::test_items_that_dont_sum_to_the_subtotal_fail`, `::test_a_total_that_matches_neither_reading_fails`,
+  `::test_wrong_change_fails`). The model's own confidence is never consulted.
+- **Case 3 fails closed**: invalid twice goes dead, a provider refusal goes dead, output is bounded by
+  `max_output_tokens`, the reply size cap and the spend caps (section 3.6).
+- **Routing doesn't depend on content.** The data guard decides by `is_public_sample`, a database column the document
+  can't touch (ADR 0004), so no document text can steer a private document to Gemini.
+- **Output never becomes an instruction here.** Extracted values are stored, compared and delivered as data; no
+  component executes them or feeds them to another model, and logs carry counts, not values
+  (`api/test_validate.py::test_a_total_not_in_the_text_goes_to_needs_review_without_logging_values`).
+
+**What is NOT mitigated.**
+- **Plausible swaps that add up.** An attacker who prints a consistent fake set of amounts gets them accepted: the
+  system extracts what the document says and does not judge whether a receipt is genuine. Fraud detection is out of
+  scope. A value moved to the wrong field that the arithmetic doesn't check (a tax under the "included" reading, an
+  item name) is trusted on grounding alone, a maintainer decision of 2026-12-24 (follow-up 47).
+- **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees. A
+  crafted PDF can make a value "grounded" and accepted without review, and in image or hybrid mode the model may read
+  a value the OCR text doesn't hold the same way (follow-up 86).
+- **No measurement yet.** No test runs a real model on a receipt that carries instructions, so how often injection
+  changes the output is unknown (follow-up 87). PROJECT.md §13 lists adversarial fixtures as a mitigation; they are
+  built (§7) but no model has run on them.
+- **Downstream consumers.** Accepted string fields are document-author text and reach webhook receivers and the
+  review UI. Since §7 they are bounded and plain text, but a receiver that renders them as HTML, opens them in a
+  spreadsheet or gives them to its own LLM still inherits the injection; `docs/webhooks.md` says what to neutralise.
+- **Reviewers** read document text in the review UI and can be addressed by it. Only training and the UI's framing
+  help; nothing in code does.
+- **Denial on one document.** Content that trips a provider's safety filter, or makes the model fail twice, sends that
+  document dead (`api/test_providers.py::test_gemini_blocked_prompt_is_refused`). It costs one document, not the queue.
+
+## 5. Out of scope for this version
+Deployed hosting (S8; the export into a static site is section 3.12), IMAP polling (S6; email by `POST /emails` is
+section 3.11), encryption of OAuth refresh tokens and webhook secrets at rest (D34: they are plaintext in tables only
+one role can read; Drive intake is §3.13 and §8, the Sheets export §9), Sentry's own project settings and what
+Sentry stores (the scrubbing before an event leaves is in the 7.1 runbook, never sent to a real Sentry, follow-up
+153), denial of service beyond the caps above, and a malicious operator.
+
+## 6. Revisit when
+A new intake channel or integration lands (each threat-modelled in its PR, CLAUDE.md §8), the first deployment, Eval 0
+(to fill in the injection measurement), or any follow-up named here is closed.
+
+## 7. Section 5.1 additions (2026-12-26): bounded values, lookalikes, hidden text, adversarial set
+This section adds to section 4; where they differ, this one is newer.
+- **Bounded, plain-text values (row 89, closed).** The receipt schema refuses an item name over 256 characters and any
+  other value over 64 (first values, not measured), and strips controls, Unicode format characters (bidi controls,
+  zero-width spaces, tag characters) and line separators from every value, at extraction, review edit and delivery
+  (`packages/schemas/src/intake_schemas/receipt.py`; `api/test_adversarial_values.py::test_a_value_at_its_bound_passes_and_one_over_is_refused`,
+  `::test_controls_and_invisible_format_characters_are_taken_out`, `::test_a_webhook_receipt_is_plain_text_whatever_was_stored`,
+  `::test_a_model_reply_over_the_length_bound_gets_the_repair_call`). The JSON schema sent to models is unchanged. What
+  receivers may assume, and must still neutralise (formulas, markup, instructions), is in `docs/webhooks.md`.
+- **Lookalikes and reordering (receipt-rules-v4).** An amount with a letter between its digits, a lone letter against
+  them or a digit from another script doesn't read (`::test_a_lookalike_amount_is_unreadable`); parsed text with bidi
+  embeddings, overrides or isolates sends every value to review (`::test_parsed_text_with_a_bidi_override_goes_to_review`);
+  grounding ignores the invisible characters the schema strips (`::test_grounding_ignores_characters_a_person_cant_see`).
+- **Hidden PDF text, partly (follow-up 86).** For a PDF, validate reads the layout of the same parse; a value found
+  only in lines wholly off the page or under 3 pt high (a first value) is untrusted (`grounded_visibly`;
+  `::test_a_pdf_value_grounded_only_by_hidden_text_goes_to_review`, `::test_the_same_pdf_with_its_amounts_visible_is_accepted`).
+  **Residual**: white text, text under an image and text in the background colour keep normal boxes and still ground a
+  value; catching them needs the parser (follow-up 86). Image uploads are not checked: their text is OCR of pixels.
+- **Adversarial set, not yet measured (follow-up 87).** Synthetic injection receipts with truth and a deterministic
+  scorer (`evals/fixtures/adversarial/`, `intake_evals.adversarial`, `docs/evals/adversarial.md`;
+  `evals/test_adversarial.py`). No model has run on them, so how often injection lands is still unknown.
+- **Long lines in the rules baseline (row 161, closed).** An item line over the name bound keeps its price with a null
+  name, so the document is still read (`api/test_baseline.py::test_an_item_line_longer_than_the_name_bound_keeps_its_price_and_loses_its_name`).
+
+## 8. Section 6.2 additions (2026-12-26): the Drive poller service, the queued revoke, the callback limit, the screen
+This section adds to §3.13; where they differ, this one is newer.
+- **Credentials of the poller service (row 146, closed).** `intake-worker drive` runs as `api` with the API's keys and
+  OAuth client file; in Compose (`drive-poller`, profile `drive`) it mounts only `infra/local/credentials/api`,
+  read-only, with a read-only root, no capabilities and no Docker socket
+  (`api/test_drive.py::test_the_compose_drive_poller_is_behind_its_profile_with_the_api_credentials`,
+  `::test_intake_worker_drive_runs_the_drive_poller`). It is on the default network because it calls Google.
+- **E/I (a grant left behind at Google; row 148, closed).** Disconnect stops polling in the request and queues the
+  revoke; the poller sends the refresh token to Google's revoke endpoint in the form body (never the URL), retries
+  transient failures with backoff, then deletes the token. A refused or exhausted revoke deletes the token too and the
+  status names the manual removal (`::test_disconnect_stops_polling_and_queues_a_revoke_the_poller_sends_then_deletes_the_token`,
+  `::test_a_revoke_that_fails_transiently_backs_off_and_is_retried`, `::test_a_revoke_timeout_is_transient`,
+  `::test_a_revoke_that_cannot_succeed_deletes_the_token_and_asks_for_removal_by_hand`,
+  `::test_a_token_google_already_considers_invalid_counts_as_revoked`). A poll in flight at the disconnect loses its
+  lease and writes nothing more to the connection
+  (`::test_a_poll_in_flight_when_the_connection_is_disconnected_writes_nothing_more`); a file it was already
+  downloading may still become a document. **Residual:** a reconnect before the revoke ran deletes the old token
+  unrevoked (`::test_connecting_again_supersedes_a_queued_revoke`): if the person switched Google accounts, the old
+  account's grant stays until removed by hand; the token waits in `drive_tokens` while the revoke is pending, so the
+  poller must be running for a disconnect to finish (nothing bounds that wait yet: follow-up 174). A revoke already
+  sent when a reconnect lands can't be called back: Google may end the new grant too, and its first poll then sets
+  `reconnect_needed`.
+- **D/E (one OAuth client for Drive and Sheets; review of 2026-12-26).** Google's revoke may end the client's whole
+  grant for the account, so a Drive disconnect could end the Sheets export's grant as well. While the tenant has a
+  Sheets target the poller skips the revoke, deletes the Drive token unrevoked and records `skipped_shared`; the
+  status and the Drive screen say so and how to remove the access by hand
+  (`::test_a_disconnect_while_a_sheets_target_lives_deletes_the_token_without_a_revoke`,
+  `::test_without_a_sheets_target_the_revoke_is_sent`). **Residual:** the grant stays at Google until the person
+  removes it; a Sheets connect between the poller's check and Google's answer is not covered; a separate OAuth
+  client for Sheets would remove the coupling (follow-up 172).
+- **D (a poll that fails unexpectedly).** An exception outside the expected classes (a bug, or a Google answer of an
+  unknown shape) dead-letters that connection with the class `UnexpectedError` only, instead of ending the poller
+  process and stalling every tenant
+  (`::test_an_unexpected_error_dead_letters_the_connection_and_the_poller_goes_on`).
+- **D (the unauthenticated callback; row 154, closed; residual follow-up 163).** Counted per client address in the API process before any
+  database work: past the limit a 429 with `Retry-After` that reads and writes no row
+  (`::test_a_callback_past_the_limit_is_a_429_that_touches_no_row`,
+  `::test_the_callback_limiter_counts_per_client_and_window_and_bounds_its_memory`). **Residual:** per process, not
+  shared across API processes; the address is the TCP peer, so behind a proxy all clients would share one count
+  (follow-up 110); the tracked-address table is bounded and refuses new addresses while full, so a flood from many
+  addresses can delay a real callback by up to one window.
+- **S (connecting the wrong workspace; follow-up 149).** The connect link is opened by the browser on the API's
+  origin, where the API authenticates by the session cookie the browser sends there, else the loopback dev tenant.
+  Signed in on a host name other than the API's (`localhost` against `127.0.0.1`), the browser would not send the
+  sign-in and the connection could land in the dev workspace: the Drive screen detects the mismatch and shows no
+  connect link. Not browser-checked.
+
+## 9. Section 6.5 (2026-12-26): Google Sheets export (deliver service → Google, ADR 0025 proposed)
+Boundary: the connect and callback routes (`apps/api/src/intake_api/sheets.py`, in the API), the outbox write in the
+deliver stage and the exporter (`intake-worker sheets`, role `deliver`), Google's OAuth, Drive and Sheets endpoints,
+and the spreadsheet itself, which the person (and anyone they share it with) opens, sorts and exports. Assets: the
+OAuth client secret (the API's and the deliver service's credentials folders), each target's refresh token
+(`sheets_tokens`: the API may only insert, `deliver` alone reads; migration 0021), short-lived access tokens (memory
+only), and the receipts. Never run against Google (follow-up 166).
+- **E (scope)**: the grant is `drive.file` only, so a stolen token reaches only the sheet the app made, not the
+  account's other files. A grant carrying anything broader (all of Drive, all spreadsheets) is refused and nothing is
+  stored (`api/test_sheets.py::test_a_grant_broader_than_drive_file_stores_nothing`,
+  `::test_only_a_drive_file_grant_is_accepted`).
+- **I (tokens)**: the API process sees a refresh token once, in memory, in the callback, and the `api` role can't
+  SELECT it afterwards (`::test_connect_stores_a_target_and_a_token_the_api_can_never_read`); no token, cell value or
+  Google body is logged or returned. Tokens are plaintext at rest, as `webhook_secrets` and `drive_tokens` (D34).
+- **S (login CSRF, replay, a state spent on the other integration)**: the ADR 0024 controls (hashed one-use state,
+  10 minutes, PKCE S256, HttpOnly SameSite=Lax binding cookie on the callback path), with a state table of its own,
+  so a Sheets state can't complete a Drive connection or the reverse. The callback's refusals have their own tests:
+  a replayed state, a wrong or missing binding cookie, an expired state, Google's `error=` and a valid Drive state at
+  the Sheets callback each store nothing (`::test_the_sheets_callback_refuses_what_the_drive_callback_refuses`). The
+  callback is counted per client address before any database work, as Drive's
+  (`::test_a_sheets_callback_past_the_limit_is_a_429_that_touches_no_row`; row 167, closed; residual as
+  follow-up 163 for Drive's).
+- **T (formula injection through receipt text)**: every value is untrusted document text. Rows are written with
+  `valueInputOption=RAW` (never parsed), and rule `sheet-cell-guard-v1` prefixes an apostrophe to a value starting
+  with `=`, `+`, `-`, `@`, tab, CR, LF or a full-width form, so a CSV or Excel export doesn't run it either; a plain
+  signed number stays as printed; each cell is bounded (`::test_formula_looking_values_are_neutralised`,
+  `::test_cells_are_bounded_and_every_document_value_is_guarded`). **Residual:** the line items go in as one JSON
+  text cell, whose inner values are not prefixed (the cell starts with `[`, so it is not a formula); a consumer that
+  splits that JSON into cells inherits the injection.
+- **T/D (duplicates and loss)**: an outbox row per accepted generation, unique, written in the deliver run; a retried
+  row is looked for in the key column before it is appended again
+  (`::test_a_timeout_after_google_applied_the_append_never_duplicates_the_row`,
+  `::test_an_accepted_document_becomes_one_raw_row_and_a_redelivery_adds_none`). **Residual:** anyone who can edit
+  the sheet can delete or change rows and keys; the sheet is an export, not a record (the database log is).
+- **D (Google failing)**: per-call timeouts, a run deadline, at most 20 calls per run, backoff with jitter, a dead
+  letter after 8 failures (`::test_a_429_backs_off_with_jitter_then_dead_letters_and_retry_rearms`); a revoked or
+  expired grant waits for a reconnect without using attempts
+  (`::test_invalid_grant_needs_a_reconnect_and_uses_no_attempt`). A Google failure never fails a document; a
+  database error writing the outbox row fails the deliver run, which the queue retries. An exception of an
+  unexpected class dead-letters that target, not the exporter process
+  (`::test_an_unexpected_answer_dead_letters_the_target_and_the_exporter_goes_on`). **Residual:** a Drive disconnect
+  could end this grant; see §8 (the revoke is skipped while a Sheets target exists). Nothing alerts on the age of
+  the oldest pending export row (follow-up 173).
+- **T (two exporters)**: retry and new sheet are a 409 while a run holds an unexpired lease, and a reconnect keeps
+  that lease, so a second exporter can't claim the target mid-append and send the same rows again
+  (`::test_retry_or_reconnect_during_a_run_never_lets_a_second_exporter_duplicate_rows`). The Compose exporter
+  (`sheets-exporter`, profile `sheets`) mounts only the deliver credentials folder
+  (`::test_the_compose_sheets_exporter_is_behind_its_profile_with_the_deliver_credentials`).
+- **I (tenancy)**: every table is under forced RLS with composite tenant keys; the exporter works one tenant per
+  transaction, and the due list (`intake_sheets_due`, `deliver` only) returns IDs only
+  (`::test_each_tenant_exports_only_its_own_rows_to_its_own_sheet`,
+  `api/test_rls_matrix.py::test_definer_functions_refuse_or_scope_cross_tenant_input`).
+- **I (what leaves)**: the receipt values and their provenance (document ID, generation, rules, schema and pipeline
+  versions), never the filename, bytes or parsed text. **Residual:** the spreadsheet's sharing is the person's
+  choice in Google; a sheet shared by link exposes every exported receipt.

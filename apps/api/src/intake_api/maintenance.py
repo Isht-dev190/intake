@@ -1,0 +1,533 @@
+"""Periodic upkeep, run by the `maintenance` role (ADR 0011, ADR 0017).
+
+- `sweep`: tenant by tenant, finds documents waiting at a stage with no live job. An `ok` stage is
+  re-enqueued while it has attempts left, or marked dead (`sweep_decision`; review 1.3, H2 and
+  the re-review's M-a; follow-up 4). Normal handoffs don't need it: enqueue is transactional.
+  A `waiting` document (a deferred stage) has a job scheduled for later, which counts as live,
+  so it is left alone; if that job vanished, it is requeued now. Deferred stage runs are not
+  attempts, so they never make the sweeper mark a stage dead.
+- `handle_stalled`: a job whose worker died is retried, which uses an attempt; once attempts are
+  used up the job fails and the stage goes dead, so a document that kills its worker every time
+  can't loop forever. Attempts are the stage's runs (`stages.attempts_used`), as the runner and
+  the sweeper count them, not the Procrastinate job's own: a deferral starts a new job at
+  attempt 0, which would otherwise give a worker-killing document a fresh set each time. A
+  stalled job whose stage job is already waiting again (the worker died after a deferral
+  committed) is only ended: the waiting job does the work, and the document is never marked
+  dead for it. Each job is handled on its own: one that fails is logged and left
+  for the next pass, and never stops the others (review H1). Maintenance's own periodic jobs
+  left `doing` by a dead maintenance worker are ended as failed (follow-up 21): they hold no
+  document, and the next cron tick runs them again.
+- `cleanup`: deletes finished jobs after a retention period.
+- `sweep_orphans` (follow-up 18): objects in `uploads` with no document row, and in `artefacts`
+  with no artefact row, once older than a grace period: an upload whose insert failed, the
+  losing upload of an Idempotency-Key race, a parse whose finishing transaction never landed.
+  Listed page by page from a cursor the caller keeps, so each run is bounded; reported, or
+  deleted in `delete` mode. Not scheduled yet: ADR 0013 gives no service list rights and the
+  maintenance role no object-store keys at all, so the worker can't run it until the maintainer
+  grants them (the `ObjectInventory` it needs is the interface to build on `BlobStore`).
+"""
+
+import json
+import logging
+import re
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Final, Literal, Protocol
+from uuid import UUID
+
+import procrastinate
+from sqlalchemy import column, exists, func, literal_column, not_, select, table, text, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.sql.expression import Exists
+
+from intake_api import logs, observability, queue
+from intake_api.blobstore import ARTEFACTS, UPLOADS, BlobStoreError
+from intake_api.schema import artefacts, documents, stage_runs, tenants
+from intake_api.stages import ACTIVE_STAGES, STAGE_AT, TRANSITIONS, attempts_used
+from intake_api.tenancy import tenant_session
+
+log = logging.getLogger(__name__)
+
+# Retention (ADR 0011, set in 1.3): first values, not measured.
+SUCCEEDED_RETENTION_H = 24 * 7
+FAILED_RETENTION_H = 24 * 30
+
+
+class SweptDead(Exception):
+    """Reported when the sweeper ends a stage dead: it waited with no live job and its last job
+    had failed, or its attempts were used up (follow-up 151)."""
+
+
+class WorkerLost(Exception):
+    """Reported when the stalled-job handler ends a stage dead: its worker stopped on the last
+    attempt (follow-up 151). Also the dead stage run's `error_class`."""
+
+
+def _report_dead(exc: Exception, document_id: UUID, stage: str) -> None:
+    """Report a stage this module ended dead, once, after its transaction committed. Sentry off
+    is a no-op; a reporting failure is logged and never stops the pass."""
+    try:
+        with logs.bound(document_id=document_id, stage=stage):
+            observability.capture_dead(exc)
+    except Exception as error:
+        log.warning("dead-stage report failed (%s)", type(error).__name__)
+
+
+def _report_task_failure(exc: Exception, task: str, **ids: object) -> None:
+    try:
+        with logs.bound(**ids):
+            observability.capture_task_failure(exc, task)
+    except Exception as error:
+        log.warning("task-failure report failed (%s)", type(error).__name__)
+
+
+@dataclass(frozen=True)
+class SweepReport:
+    requeued: int = 0
+    marked_dead: int = 0
+
+
+# Per document waiting at an active stage with no live job: the latest job of that stage for
+# this generation (by id, so a manual retry's job counts, not the failed one before it; by task
+# name, so per-provider extract queues don't change it) and the stage runs it has had so far.
+_WAITING_WITHOUT_JOB = text("""
+    WITH waiting AS (
+      SELECT d.id, d.position, d.generation, d.stage_status, d.updated_at,
+             CAST(:stage_at AS jsonb) ->> d.position AS stage
+      FROM documents d
+      WHERE d.position = ANY(:positions)
+        AND d.stage_status IN ('ok', 'retrying', 'waiting')
+        AND d.updated_at < now() - make_interval(secs => :grace_s)
+        AND NOT EXISTS (
+          SELECT 1 FROM procrastinate_jobs j
+          WHERE j.args->>'document_id' = d.id::text
+            AND j.status IN ('todo', 'doing')
+        )
+    )
+    SELECT w.id, w.position, w.generation, w.stage_status,
+      (SELECT j.status::text FROM procrastinate_jobs j
+        WHERE j.args->>'document_id' = w.id::text
+          AND j.args->>'generation' = w.generation::text
+          AND j.task_name = 'intake.' || w.stage
+        ORDER BY j.id DESC LIMIT 1) AS latest_job,
+      (SELECT count(*) FROM stage_runs r
+        WHERE r.document_id = w.id AND r.generation = w.generation AND r.stage = w.stage
+          AND r.outcome <> 'deferred'
+          -- Counted from the stage's last dead run, as `stages.attempts_used` does: a manual
+          -- retry of a dead stage starts its attempts again.
+          AND r.attempt > COALESCE((SELECT max(x.attempt) FROM stage_runs x
+            WHERE x.document_id = w.id AND x.generation = w.generation AND x.stage = w.stage
+              AND x.outcome = 'dead'), 0)) AS runs
+    FROM waiting w
+    ORDER BY w.updated_at
+    LIMIT :limit
+""")
+
+_ENDED: Final = frozenset({"failed", "cancelled", "aborted"})
+
+
+def sweep_decision(latest_job: str | None, runs: int, max_attempts: int) -> str:
+    """`requeue` or `dead` for a document waiting at a stage with no live job.
+
+    - The stage's latest job ended failed: the failure was never recorded on the document (a
+      crash between the two, or a failing finish): dead, or its attempts would restart forever.
+    - Otherwise the job is gone (deleted by hand, never created) or was marked succeeded by a
+      stale run that a newer run had fenced (delivery is at least once): requeue while the
+      stage has attempts left, counted in stage runs, which a requeue never resets.
+    """
+    if latest_job in _ENDED or runs >= max_attempts:
+        return "dead"
+    return "requeue"
+
+
+async def sweep(
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    grace_s: float = 120,
+    limit: int = 500,
+    max_attempts: int = queue.RetryPolicy().max_attempts,
+) -> SweepReport:
+    """The grace period leaves a just-committed state change time to be picked up."""
+    async with sessions() as session:
+        tenant_ids = list((await session.execute(select(tenants.c.id))).scalars())
+    positions = [pos for pos, stage in STAGE_AT.items() if stage in ACTIVE_STAGES]
+    stage_at = json.dumps({pos: STAGE_AT[pos] for pos in positions})
+    requeued = dead = 0
+    for tenant_id in tenant_ids:
+        killed: list[tuple[UUID, str]] = []
+        async with tenant_session(sessions, tenant_id) as session, session.begin():
+            rows = (
+                await session.execute(
+                    _WAITING_WITHOUT_JOB,
+                    {
+                        "positions": positions,
+                        "stage_at": stage_at,
+                        "grace_s": grace_s,
+                        "limit": limit,
+                    },
+                )
+            ).all()
+            for doc_id, position, generation, stage_status, latest_job, runs in rows:
+                if sweep_decision(latest_job, runs, max_attempts) == "requeue":
+                    await queue.enqueue(session, STAGE_AT[position], doc_id, generation)
+                    requeued += 1
+                else:
+                    # Stage runs, then documents: the lock order of a stage's finish and of the
+                    # stalled-job handler, so a stale runner holding its run can't deadlock this.
+                    stage = STAGE_AT[position]
+                    last_run = await _lock_last_run(session, doc_id, generation, stage)
+                    if await _mark_dead(session, doc_id, position, generation, stage_status):
+                        if last_run is not None:
+                            await _close_run_dead(session, last_run)
+                        dead += 1
+                        killed.append((doc_id, stage))
+        for doc_id, stage in killed:  # committed: report each once
+            _report_dead(SweptDead("stage waited with no live job"), doc_id, stage)
+    if requeued or dead:
+        log.warning("sweep: requeued %d, marked dead %d", requeued, dead)
+    return SweepReport(requeued=requeued, marked_dead=dead)
+
+
+_jobs = table("procrastinate_jobs", column("queueing_lock"), column("status"))
+
+
+def _waiting_job(stage: str, doc_id: UUID, generation: int) -> Exists:
+    """The stage job of one document generation waiting in the queue, found by the queueing lock
+    `intake_enqueue_stage` gives it (at most one job holds it)."""
+    return exists().where(
+        _jobs.c.queueing_lock == f"{stage}:{doc_id}:{generation}",
+        _jobs.c.status == literal_column("'todo'"),
+    )
+
+
+async def _mark_dead(
+    session: AsyncSession, doc_id: UUID, position: str, generation: int, from_status: str | None
+) -> bool:
+    """Never marks dead a `waiting` document whose stage job is scheduled: that job is live, and
+    it resumes the stage (review H1)."""
+    stage = STAGE_AT[position]
+    guard = [
+        documents.c.id == doc_id,
+        documents.c.position == position,
+        documents.c.generation == generation,
+        not_((documents.c.stage_status == "waiting") & _waiting_job(stage, doc_id, generation)),
+    ]
+    if from_status is not None:
+        guard.append(documents.c.stage_status == from_status)
+    changed = (
+        await session.execute(
+            update(documents)
+            .where(*guard)
+            .values(stage_status="dead", failed_stage=stage, updated_at=func.now())
+            .returning(documents.c.id)
+        )
+    ).one_or_none()
+    if changed is not None:
+        log.warning("stage marked dead", extra={"document_id": str(doc_id), "stage": stage})
+    return changed is not None
+
+
+async def _lock_last_run(
+    session: AsyncSession, doc_id: UUID, generation: int, stage: str
+) -> UUID | None:
+    """The id of the stage's last attempt (deferrals aside), locked before the document row is
+    (`sweep`); None if the stage has none."""
+    run_id: UUID | None = await session.scalar(
+        select(stage_runs.c.id)
+        .where(
+            stage_runs.c.document_id == doc_id,
+            stage_runs.c.generation == generation,
+            stage_runs.c.stage == stage,
+            stage_runs.c.outcome != "deferred",
+        )
+        .order_by(stage_runs.c.attempt.desc())
+        .limit(1)
+        .with_for_update()
+    )
+    return run_id
+
+
+async def _close_run_dead(session: AsyncSession, run_id: UUID) -> None:
+    """The sweeper decided the stage is dead: its last attempt (a `retrying` run whose retry
+    never came, or a `running` one whose worker is gone) is closed `dead`, the mark from which
+    `stages.attempts_used` counts again after a manual retry. A last attempt that already
+    ended otherwise is left as it is; a stage with no attempt since it last went dead has
+    nothing to mark."""
+    await session.execute(
+        update(stage_runs)
+        .where(stage_runs.c.id == run_id, stage_runs.c.outcome.in_(["retrying", "running"]))
+        .values(
+            outcome="dead",
+            error_class=func.coalesce(stage_runs.c.error_class, "WorkerLost"),
+            finished_at=func.coalesce(stage_runs.c.finished_at, func.now()),
+        )
+    )
+
+
+async def handle_stalled(
+    app: procrastinate.App,
+    sessions: async_sessionmaker[AsyncSession],
+    policy: queue.RetryPolicy,
+    *,
+    seconds_since_heartbeat: float = queue.STALLED_AFTER_S,
+) -> int:
+    """Returns the number of stalled jobs handled, maintenance's own included. A job whose
+    handling fails is logged and left `doing` for the next pass; the jobs after it are still
+    handled."""
+    handled = 0
+    for job_id in await queue.stalled_maintenance_jobs(app, seconds_since_heartbeat):
+        try:
+            await queue.fail_stalled(app, job_id)
+        except Exception as exc:
+            log.exception("stalled maintenance job not ended; left for the next pass")
+            _report_task_failure(exc, "stalled", job_id=job_id)
+        else:
+            log.warning("stalled maintenance job ended: its worker is gone")
+            handled += 1
+    for job in await queue.stalled_jobs(app, seconds_since_heartbeat):
+        try:
+            await _handle_stalled_job(app, sessions, policy, job)
+        except Exception as exc:
+            log.exception(
+                "stalled job not handled; left for the next pass",
+                extra={"document_id": str(job.document_id), "stage": job.stage},
+            )
+            _report_task_failure(exc, "stalled", document_id=job.document_id, stage=job.stage)
+        else:
+            handled += 1
+    return handled
+
+
+async def _handle_stalled_job(
+    app: procrastinate.App,
+    sessions: async_sessionmaker[AsyncSession],
+    policy: queue.RetryPolicy,
+    job: queue.StalledJob,
+) -> None:
+    ctx = {"document_id": str(job.document_id), "stage": job.stage}
+    async with tenant_session(sessions, job.tenant_id) as session, session.begin():
+        superseded = await session.scalar(
+            select(_waiting_job(job.stage, job.document_id, job.generation))
+        )
+    if superseded:
+        # The same stage job is waiting again: the worker died after a deferral (or a manual
+        # retry) committed. A retry would collide with its queueing lock, and this job, left
+        # `doing`, would hold the document's lock so the waiting one could never start. It is
+        # only ended; the waiting job does the work, so the document's state is left as it is.
+        # (Procrastinate's retry does the same if the waiting job appears after this check.)
+        await queue.fail_stalled(app, job.job_id)
+        log.warning("stalled job ended: its stage job is already waiting again", extra=ctx)
+        return
+    # The stage's attempts, as the runner counts them: this job's stalled run is still `running`
+    # and counts. Procrastinate's count for this job alone is never more, unless runs were lost.
+    async with tenant_session(sessions, job.tenant_id) as session, session.begin():
+        runs = await attempts_used(session, job.document_id, job.generation, job.stage)
+    attempt = max(job.attempts + 1, runs)
+    if attempt < policy.max_attempts:
+        at = datetime.now(UTC) + timedelta(seconds=policy.wait_s(attempt))
+        status = await queue.retry_stalled(app, job.job_id, at)
+        if status == "failed":
+            # Its stage job started waiting again after the check above (the queueing lock is
+            # taken), so Procrastinate ended this one instead; the waiting job does the work.
+            log.warning(
+                "stalled job not retried: its stage job is already waiting again; ended as %s",
+                status,
+                extra=ctx,
+            )
+        else:
+            # Retried. `todo` as a rule; with a short jittered wait a worker can take the job
+            # before its status is read, so `doing` or `succeeded` also mean retried (review L1).
+            log.warning("stalled job retried", extra=ctx)
+        return
+    await queue.fail_stalled(app, job.job_id)
+    expects = TRANSITIONS[job.stage][0]
+    async with tenant_session(sessions, job.tenant_id) as session, session.begin():
+        # The attempt that died never closed its stage run. Closed first: stage runs, then
+        # documents, the same lock order as a stage's finish.
+        await session.execute(
+            update(stage_runs)
+            .where(
+                stage_runs.c.document_id == job.document_id,
+                stage_runs.c.generation == job.generation,
+                stage_runs.c.stage == job.stage,
+                stage_runs.c.outcome == "running",
+            )
+            .values(outcome="dead", error_class="WorkerLost", finished_at=func.now())
+        )
+        dead = await _mark_dead(session, job.document_id, expects, job.generation, None)
+    if dead:
+        log.error("stalled job out of attempts; stage dead", extra=ctx)
+        _report_dead(WorkerLost("worker lost on the last attempt"), job.document_id, job.stage)
+    else:
+        log.warning("stalled job out of attempts; document already moved on", extra=ctx)
+
+
+async def cleanup(app: procrastinate.App) -> None:
+    await queue.delete_finished_jobs(
+        app, succeeded_after_h=SUCCEEDED_RETENTION_H, failed_after_h=FAILED_RETENTION_H
+    )
+
+
+# -- orphan objects (follow-up 18) -------------------------------------------------------------
+
+# First values, not measured. The artefacts grace outlasts a parse that stores its artefacts
+# and then retries before its finishing transaction (attempts with backoff); uploads insert
+# their row right after the put, so an hour is generous.
+ORPHAN_GRACE_S: Final = {UPLOADS: 3600.0, ARTEFACTS: 24 * 3600.0}
+ORPHAN_SCAN_LIMIT: Final = 1000
+ORPHAN_DELETE_LIMIT: Final = 100
+
+_KEY = re.compile(r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[0-9a-f]{64}$")
+_OWNERS = {UPLOADS: documents, ARTEFACTS: artefacts}
+
+
+@dataclass(frozen=True)
+class StoredObject:
+    key: str
+    last_modified: datetime
+
+
+class ObjectInventory(Protocol):
+    """What the orphan sweep needs from the object store: a listing in key order, a fresh look
+    at one object, and a delete (of a missing key: no error, as S3 does)."""
+
+    async def list_objects(
+        self, bucket: str, *, start_after: str | None, limit: int
+    ) -> Sequence[StoredObject]: ...
+
+    async def last_modified(self, bucket: str, key: str) -> datetime | None: ...
+
+    async def delete(self, bucket: str, key: str) -> None: ...
+
+
+@dataclass
+class OrphanReport:
+    bucket: str
+    scanned: int = 0
+    # Old enough and held by no row when listed.
+    orphans: int = 0
+    deleted: int = 0
+    # Younger than the grace period when listed or looked at again.
+    recent: int = 0
+    # A row appeared, or the object was written again, between the listing and the delete.
+    spared: int = 0
+    # Not `{tenant}/{sha256}`: never the sweep's to judge, left alone.
+    unrecognised: int = 0
+    failed: int = 0
+    # Pass as `start_after` next run; None once the listing reached the end (start over).
+    next_start_after: str | None = None
+    orphan_keys: list[str] = field(default_factory=list, repr=False)
+
+
+async def _held(
+    sessions: async_sessionmaker[AsyncSession], bucket: str, tenant_id: UUID, keys: list[str]
+) -> set[str]:
+    owner = _OWNERS[bucket]
+    async with tenant_session(sessions, tenant_id) as session:
+        rows = await session.execute(
+            select(owner.c.object_key).where(owner.c.object_key.in_(keys)).distinct()
+        )
+        return set(rows.scalars())
+
+
+async def sweep_orphans(
+    sessions: async_sessionmaker[AsyncSession],
+    inventory: ObjectInventory,
+    bucket: str,
+    *,
+    mode: Literal["report", "delete"] = "report",
+    start_after: str | None = None,
+    grace_s: float | None = None,
+    scan_limit: int = ORPHAN_SCAN_LIMIT,
+    delete_limit: int = ORPHAN_DELETE_LIMIT,
+    now: datetime | None = None,
+) -> OrphanReport:
+    """One bounded pass over `bucket`: at most `scan_limit` objects listed after `start_after`
+    and at most `delete_limit` deleted. Runs as `maintenance`, tenant by tenant (RLS): the
+    tenant comes from the key's prefix, and a key's row is looked up under that tenant only.
+
+    Idempotent: a second pass finds nothing more to delete. A live object is never deleted on
+    purpose: each candidate is checked again right before its delete (the object's age, then
+    its row). What is left is a window from that age check, through the row query, to the
+    delete (a store round trip, a database round trip and the delete): an upload of the same
+    bytes (same key) whose put lands after the age check and whose row commits after the row
+    query has its object deleted, and its row then points at a missing object. The test
+    `test_a_put_and_row_landing_after_the_last_checks_lose_their_object` (strict xfail) shows
+    it; follow-up 18 in docs/review-followups.md holds the fix, needed before the sweep is
+    scheduled. Logs counts, never keys or contents."""
+    if bucket not in _OWNERS:
+        raise ValueError(f"no orphan sweep for bucket {bucket!r}")
+    grace = timedelta(seconds=ORPHAN_GRACE_S[bucket] if grace_s is None else grace_s)
+    cutoff = (now or datetime.now(UTC)) - grace
+    report = OrphanReport(bucket)
+    listed = await inventory.list_objects(bucket, start_after=start_after, limit=scan_limit)
+    report.scanned = len(listed)
+    report.next_start_after = listed[-1].key if len(listed) >= scan_limit else None
+
+    old: dict[UUID, list[str]] = defaultdict(list)
+    for obj in listed:
+        match = _KEY.fullmatch(obj.key)
+        if match is None:
+            report.unrecognised += 1
+        elif obj.last_modified > cutoff:
+            report.recent += 1
+        else:
+            old[UUID(match.group(1))].append(obj.key)
+
+    for tenant_id, keys in old.items():
+        held = await _held(sessions, bucket, tenant_id, keys)
+        for key in keys:
+            if key in held:
+                continue
+            report.orphans += 1
+            report.orphan_keys.append(key)
+            if mode != "delete" or report.deleted >= delete_limit:
+                continue
+            try:
+                await _delete_if_still_orphan(
+                    sessions, inventory, bucket, tenant_id, key, cutoff, report
+                )
+            except BlobStoreError as exc:
+                report.failed += 1
+                log.warning("orphan sweep: delete failed in %s: %s", bucket, type(exc).__name__)
+
+    if report.orphans or report.unrecognised or report.failed:
+        log.warning(
+            "orphan sweep %s (%s): scanned %d, orphans %d, deleted %d, spared %d,"
+            " unrecognised %d, failed %d",
+            bucket,
+            mode,
+            report.scanned,
+            report.orphans,
+            report.deleted,
+            report.spared,
+            report.unrecognised,
+            report.failed,
+        )
+    return report
+
+
+async def _delete_if_still_orphan(
+    sessions: async_sessionmaker[AsyncSession],
+    inventory: ObjectInventory,
+    bucket: str,
+    tenant_id: UUID,
+    key: str,
+    cutoff: datetime,
+    report: OrphanReport,
+) -> None:
+    # The object first, then its row: a put that refreshed it after the listing is seen here,
+    # and a row its upload committed after that put is seen next.
+    modified = await inventory.last_modified(bucket, key)
+    if modified is None:
+        return  # already gone (another pass, or deleted by hand)
+    if modified > cutoff:
+        report.spared += 1
+        return
+    if await _held(sessions, bucket, tenant_id, [key]):
+        report.spared += 1
+        return
+    await inventory.delete(bucket, key)
+    report.deleted += 1

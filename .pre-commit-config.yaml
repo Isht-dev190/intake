@@ -6,7 +6,7 @@ repos:
         name: block private and secret paths
         language: fail
         entry: "These paths must never be committed:"
-        files: '^docs/private/|^\.claude/agents/(?!reviewer\.md$)|(^|/)\.env(\.(?!example$).*)?$|(^|/)secrets/'
+        files: '^docs/private/|^infra/local/|^\.claude/agents/(?!reviewer\.md$)|(^|/)\.env(\.(?!example$).*)?$|(^|/)secrets/'
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
@@ -14,7 +14,9 @@ repos:
       - id: end-of-file-fixer
       - id: check-json
       - id: check-yaml
-        exclude: pnpm-lock\.yaml$
+        # compose.test.yaml uses Compose's `!reset` tag, which PyYAML can't construct;
+        # Compose itself parses it in CI's parser job (`docker compose -f apps/parser/compose.test.yaml`).
+        exclude: (pnpm-lock\.yaml|apps/parser/compose\.test\.yaml)$
       - id: check-toml
       - id: check-merge-conflict
         args: ["--assume-in-merge"] # otherwise a no-op outside a merge, as in CI

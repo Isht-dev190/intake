@@ -1,19 +1,99 @@
-"""Validated configuration from INTAKE_* environment variables."""
+"""Validated configuration from INTAKE_* environment variables.
 
+Credentials are never in the environment examples or the repo. Locally they are files under the
+gitignored `infra/local/credentials/<service>/` (written by `intake-dev credentials`), read as
+pydantic-settings secret files; a deployed service sets the variables from its host's secret store.
+"""
+
+import ipaddress
+import os
 from functools import lru_cache
+from pathlib import Path
+from typing import Any, Literal, Self
+from uuid import UUID
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+
+from intake_api.devsetup import credentials_dir
+from intake_api.tenancy import LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="INTAKE_", extra="ignore")
 
-    # Local default: Compose Postgres on 127.0.0.1 with trust auth (compose.yaml).
-    database_url: str = "postgresql+psycopg://intake@127.0.0.1:5432/intake"
+    # Local default: the `api` role on the Compose Postgres (compose.yaml, ADR 0017). The role's
+    # password comes from `database_password` (locally its credentials file) and is put into the
+    # URL unless the URL already has one; the URL is kept out of the repr either way.
+    database_url: str = Field(default="postgresql+psycopg://api@127.0.0.1:5432/intake", repr=False)
+    database_password: SecretStr | None = None
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     ready_timeout_s: float = Field(default=2.0, gt=0, le=30)
+
+    # Object store (ADR 0013).
+    s3_endpoint_url: str = "http://127.0.0.1:8333"
+    s3_region: str = "us-east-1"
+    s3_access_key_id: SecretStr | None = None
+    s3_secret_access_key: SecretStr | None = None
+    s3_timeout_s: float = Field(default=5.0, gt=0, le=60)
+
+    # The untrusted parser, reached only by the parse driver over the internal network (ADR 0010).
+    parser_url: str = "http://127.0.0.1:8080"
+    # At most 175 s: with the driver's 120 s ready-wait it stays under the stage's 300 s timeout.
+    parser_timeout_s: float = Field(default=150.0, gt=0, le=175)
+
+    # The extract stage (ADR 0014): input mode, thinking, an optional preferred provider (the
+    # router still applies the data guard), and the version recorded with every model call.
+    # `rules` is the rules baseline (ADR 0014, option 1): no model, no provider keys loaded.
+    extract_mode: Literal["text", "image", "hybrid", "rules"] = "text"
+    extract_thinking: bool = False
+    extract_provider: str | None = None
+    pipeline_version: str = Field(default="dev", min_length=1, max_length=64)
+
+    upload_max_bytes: int = Field(default=20 * 1024 * 1024, gt=0, le=100 * 1024 * 1024)
+
+    # Until API keys land (S5.4), every request acts for this one tenant. Allowed only while the
+    # API is configured for a loopback address; each request must also come from a loopback
+    # client, name an allowed Host (against DNS rebinding) and, if it carries an Origin, an
+    # allowed one (against other web pages posting to 127.0.0.1). Empty turns it off.
+    dev_tenant_id: UUID | None = LOCAL_DEV_TENANT_ID
+    allowed_hosts: list[str] = ["127.0.0.1", "localhost"]
+    allowed_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+    # Email intake (S6.3, `intake_api.email_intake`): the cap on a whole .eml, checked before the
+    # body is read. Base64 makes an attachment a third larger, so the default leaves room for one
+    # attachment at the upload cap; each decoded attachment is still held to `upload_max_bytes`.
+    email_max_bytes: int = Field(default=30 * 1024 * 1024, gt=0, le=150 * 1024 * 1024)
+
+    # People sign-in (S5.2, `intake_api.sessions`, ADR 0021): a web session's absolute lifetime
+    # and its idle timeout (both chosen defaults, not measurements), and whether the session
+    # cookie the API sets is `Secure` (off only for plain-http local development).
+    session_ttl_s: int = Field(default=12 * 3600, ge=300, le=30 * 24 * 3600)
+    session_idle_s: int = Field(default=2 * 3600, ge=60, le=30 * 24 * 3600)
+    session_cookie_secure: bool = True
+
+    # Failure containment (S2.3, `intake_api.containment`): whether a single HTTP 429 pauses its
+    # provider at once for the quota's Retry-After. Off by default, so the provider pauses only
+    # after N consecutive failures, as ADR 0015 decides; the single-429 trigger is a proposed
+    # deviation awaiting the maintainer (ADR 0015 outcome 2026-12-25).
+    extract_pause_on_quota: bool = False
+
+    # Structured logs (S7.2, `intake_api.logs`, docs/runbooks/logs.md): one JSON object per line
+    # by default; `text` is plain lines for reading in a local terminal.
+    log_format: Literal["json", "text"] = "json"
+
+    # Write rate limits (follow-ups 17, 66; `intake_api.ratelimit`): uploads and emails counted
+    # per caller (API key, signed-in account or the dev tenant) and per tenant, in fixed windows
+    # of `rate_limit_window_s`; over a limit is a 429 with Retry-After. 0 turns a limit off.
+    # First values, not measured.
+    rate_limit_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_caller_writes: int = Field(default=60, ge=0, le=100_000)
+    rate_limit_tenant_writes: int = Field(default=300, ge=0, le=1_000_000)
+    # Writes in progress at once per API process (each may hold a file of up to the upload or
+    # email cap in memory); one more is a 503 with Retry-After. First value, not measured.
+    write_concurrency: int = Field(default=8, ge=1, le=256)
 
     @field_validator("database_url")
     @classmethod
@@ -22,7 +102,59 @@ class Settings(BaseSettings):
             raise ValueError("database_url must use the postgresql+psycopg:// driver")
         return value
 
+    @field_validator("dev_tenant_id", mode="before")
+    @classmethod
+    def _empty_means_off(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @model_validator(mode="after")
+    def _password_into_url(self) -> Self:
+        if self.database_password is not None:
+            self.database_url = with_password(self.database_url, self.database_password)
+        return self
+
+    @model_validator(mode="after")
+    def _dev_tenant_only_on_loopback(self) -> Self:
+        if self.dev_tenant_id is not None and not is_loopback(self.host):
+            raise ValueError("dev_tenant_id is allowed only when host is a loopback address")
+        if self.dev_tenant_id == PUBLIC_SAMPLES_TENANT_ID:
+            # Only `importer` may create public samples (ADR 0017); the API never acts for them.
+            raise ValueError("dev_tenant_id must not be the public-samples tenant")
+        return self
+
+
+def with_password(url: str, password: SecretStr | None) -> str:
+    """The URL with the password added, unless it has one already or there is none to add."""
+    parsed = make_url(url)
+    if password is None or parsed.password is not None:
+        return url
+    return parsed.set(password=password.get_secret_value()).render_as_string(hide_password=False)
+
+
+def is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def load_settings(service: str = "api") -> Settings:
+    """Settings for one service: its local credential files if they exist, and, unless
+    INTAKE_DATABASE_URL is set, the local database as the service's own role (ADR 0017)."""
+    overrides: dict[str, Any] = {}
+    if "INTAKE_DATABASE_URL" not in os.environ:
+        default = Settings.model_fields["database_url"].default
+        overrides["database_url"] = (
+            make_url(default).set(username=service).render_as_string(hide_password=False)
+        )
+    secrets_dir = Path(os.environ.get("INTAKE_CREDENTIALS_DIR") or credentials_dir(service))
+    if secrets_dir.is_dir():
+        return Settings(_secrets_dir=secrets_dir, **overrides)
+    return Settings(**overrides)
+
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    return load_settings("api")

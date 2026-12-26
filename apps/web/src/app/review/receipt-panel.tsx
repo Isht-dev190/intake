@@ -1,0 +1,304 @@
+"use client";
+
+import type { Ref } from "react";
+
+import { buttonClass, panelInputClass } from "@/components/controls";
+import { StatusMark } from "@/components/status-mark";
+import type { Validation } from "@/lib/api";
+import {
+  HEADER_FIELDS,
+  ITEM_FIELDS,
+  editPath,
+  verdictPath,
+  type HeaderField,
+  type ItemField,
+  type LineItem,
+  type Receipt,
+} from "@/lib/receipt";
+import type { FieldProblem } from "@/lib/review";
+import { EDITED_MARK, FIELD_MARK, NOT_VALIDATED_MARK, type Mark } from "@/lib/status";
+
+/** Field values while editing, as typed. An empty input means "not printed" (null). */
+export type Draft = { header: Record<HeaderField, string>; items: Record<ItemField, string>[] };
+
+export function toDraft(receipt: Receipt): Draft {
+  const header = {} as Record<HeaderField, string>;
+  for (const [key] of HEADER_FIELDS) header[key] = receipt[key] ?? "";
+  return {
+    header,
+    items: receipt.line_items.map(
+      (item) =>
+        Object.fromEntries(ITEM_FIELDS.map(([key]) => [key, item[key] ?? ""])) as Record<
+          ItemField,
+          string
+        >,
+    ),
+  };
+}
+
+/** Typed text as stored: blank means not printed; anything else is kept exactly as typed. */
+function stored(value: string): string | null {
+  return value.trim() === "" ? null : value;
+}
+
+export function draftItems(draft: Draft): LineItem[] {
+  return draft.items.map(
+    (item) => Object.fromEntries(ITEM_FIELDS.map(([key]) => [key, stored(item[key])])) as LineItem,
+  );
+}
+
+export function draftHeader(draft: Draft, key: HeaderField): string | null {
+  return stored(draft.header[key]);
+}
+
+type Props = {
+  receipt: Receipt;
+  validation: Validation | null;
+  // Edit paths a reviewer changed in this task (`total`, `line_items/0/price`, `line_items`).
+  editedPaths: ReadonlySet<string>;
+  // Per-line validation marks line up only while the line list is the extraction's.
+  linesMatchExtraction: boolean;
+  draft: Draft | null;
+  onDraft: (draft: Draft) => void;
+  problems: readonly FieldProblem[];
+  firstInput: Ref<HTMLInputElement>;
+  disabled: boolean;
+};
+
+function Value({ value }: { value: string | null }) {
+  return value === null ? (
+    <span className="text-muted italic">not printed</span>
+  ) : (
+    <span className="font-mono whitespace-pre-wrap break-all">{value}</span>
+  );
+}
+
+function Problems({ id, problems }: { id: string; problems: readonly FieldProblem[] }) {
+  if (problems.length === 0) return null;
+  return (
+    <span id={id} className="text-small text-danger">
+      <span aria-hidden="true">✗ </span>
+      {problems.map((p) => p.message).join("; ")}
+    </span>
+  );
+}
+
+function Marks({ marks }: { marks: Mark[] }) {
+  return (
+    <span className="flex flex-wrap gap-x-3 text-small">
+      {marks.map((mark) => (
+        <StatusMark key={mark.label} mark={mark} />
+      ))}
+    </span>
+  );
+}
+
+export function ReceiptPanel({
+  receipt,
+  validation,
+  editedPaths,
+  linesMatchExtraction,
+  draft,
+  onDraft,
+  problems,
+  firstInput,
+  disabled,
+}: Props) {
+  const fieldMark = (path: string): Mark => {
+    const state = validation?.verdict.fields[path];
+    return state ? FIELD_MARK[state] : NOT_VALIDATED_MARK;
+  };
+  const problemsAt = (path: string) => problems.filter((p) => p.path === path);
+  const listEdited = editedPaths.has("line_items");
+  const rows = draft ? draft.items : receipt.line_items;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+        <table className="w-full border-collapse text-left align-top">
+          <caption className="sr-only">Receipt fields with their validation state</caption>
+          <thead className="text-muted">
+            <tr className="border-b border-border">
+              <th scope="col" className="px-3 py-2 font-medium">
+                Field
+              </th>
+              <th scope="col" className="px-3 py-2 font-medium">
+                Value
+              </th>
+              <th scope="col" className="px-3 py-2 font-medium">
+                State
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {HEADER_FIELDS.map(([key, label], index) => {
+              const path = editPath(key);
+              const id = `field-${key}`;
+              const here = problemsAt(path);
+              const marks = [fieldMark(verdictPath(key))];
+              if (editedPaths.has(path)) marks.push(EDITED_MARK);
+              return (
+                <tr key={key} className="border-b border-border align-top last:border-b-0">
+                  <th scope="row" className="px-3 py-2 font-normal text-muted">
+                    {draft ? <label htmlFor={id}>{label}</label> : label}
+                  </th>
+                  <td className="px-3 py-2">
+                    {draft ? (
+                      <span className="flex flex-col gap-1">
+                        <input
+                          id={id}
+                          ref={index === 0 ? firstInput : undefined}
+                          value={draft.header[key]}
+                          disabled={disabled}
+                          aria-invalid={here.length > 0 || undefined}
+                          aria-describedby={here.length > 0 ? `${id}-problem` : undefined}
+                          onChange={(e) =>
+                            onDraft({ ...draft, header: { ...draft.header, [key]: e.target.value } })
+                          }
+                          className={`w-full font-mono ${panelInputClass}`}
+                        />
+                        <Problems id={`${id}-problem`} problems={here} />
+                      </span>
+                    ) : (
+                      <Value value={receipt[key]} />
+                    )}
+                  </td>
+                  <td className="px-3 py-2">
+                    <Marks marks={marks} />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <h3 className="font-semibold">Line items</h3>
+        {listEdited || !linesMatchExtraction ? (
+          <p className="text-small text-muted">
+            <StatusMark mark={EDITED_MARK} /> The line list was changed in review, so per-line
+            validation marks are hidden: they refer to the extraction’s lines.
+          </p>
+        ) : null}
+        {rows.length === 0 ? (
+          <p className="text-muted">
+            {draft ? "No line items. Add one below." : "The receipt lists no line items."}
+          </p>
+        ) : (
+          <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+            <table className="w-full border-collapse text-left align-top">
+              <caption className="sr-only">Line items, in printed order</caption>
+              <thead className="text-muted">
+                <tr className="border-b border-border">
+                  <th scope="col" className="px-3 py-2 text-right font-medium">
+                    <span aria-hidden="true">#</span>
+                    <span className="sr-only">Line</span>
+                  </th>
+                  {ITEM_FIELDS.map(([key, label]) => (
+                    <th key={key} scope="col" className="px-3 py-2 font-medium">
+                      {label}
+                    </th>
+                  ))}
+                  {draft ? (
+                    <th scope="col" className="px-3 py-2 font-medium">
+                      <span className="sr-only">Remove</span>
+                    </th>
+                  ) : null}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((_, i) => (
+                  <tr key={i} className="border-b border-border align-top last:border-b-0">
+                    <th scope="row" className="px-3 py-2 text-right font-normal tabular-nums">
+                      {i + 1}
+                    </th>
+                    {ITEM_FIELDS.map(([key, label]) => {
+                      const path = editPath(key, i);
+                      const id = `line-${i}-${key}`;
+                      const here = problemsAt(path);
+                      const marks: Mark[] = [];
+                      if (linesMatchExtraction && !listEdited) {
+                        marks.push(fieldMark(verdictPath(key, i)));
+                      }
+                      if (editedPaths.has(path) || editedPaths.has(`line_items/${i}`)) {
+                        marks.push(EDITED_MARK);
+                      }
+                      return (
+                        <td key={key} className="px-3 py-2">
+                          {draft ? (
+                            <span className="flex flex-col gap-1">
+                              <label htmlFor={id} className="sr-only">
+                                Line {i + 1} {label.toLowerCase()}
+                              </label>
+                              <input
+                                id={id}
+                                value={draft.items[i][key]}
+                                disabled={disabled}
+                                aria-invalid={here.length > 0 || undefined}
+                                aria-describedby={here.length > 0 ? `${id}-problem` : undefined}
+                                onChange={(e) =>
+                                  onDraft({
+                                    ...draft,
+                                    items: draft.items.map((row, j) =>
+                                      j === i ? { ...row, [key]: e.target.value } : row,
+                                    ),
+                                  })
+                                }
+                                className={`w-full min-w-24 font-mono ${panelInputClass}`}
+                              />
+                              <Problems id={`${id}-problem`} problems={here} />
+                            </span>
+                          ) : (
+                            <span className="flex flex-col gap-1">
+                              <Value value={receipt.line_items[i][key]} />
+                              {marks.length > 0 ? <Marks marks={marks} /> : null}
+                            </span>
+                          )}
+                        </td>
+                      );
+                    })}
+                    {draft ? (
+                      <td className="px-3 py-2">
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() =>
+                            onDraft({ ...draft, items: draft.items.filter((_, j) => j !== i) })
+                          }
+                          className={`${buttonClass} whitespace-nowrap`}
+                        >
+                          Remove<span className="sr-only"> line {i + 1}</span>
+                        </button>
+                      </td>
+                    ) : null}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {draft ? (
+          <div>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() =>
+                onDraft({
+                  ...draft,
+                  items: [
+                    ...draft.items,
+                    { name: "", quantity: "", unit_price: "", price: "" },
+                  ],
+                })
+              }
+              className={buttonClass}
+            >
+              Add line item
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
