@@ -21,6 +21,10 @@ it (migration 0009; API keys and sign-in refuse it too) and no read-only export 
 - without it the API serves its loopback dev tenant, which is refused unless
   `--allow-local-dev-tenant` is passed too: it holds whatever was uploaded while developing.
 
+Either way, before any other read the export asks the API which tenant it acts for
+(`GET /whoami`) and refuses unless it is `--tenant`: the API's dev tenant is a setting, so the
+local-dev ID alone does not say which tenant answers.
+
 Which numbers. Every snapshot names at least one results-registry run (`--registry-run-id`,
 required) and gets its own id (`snapshot_id`, `showcase-<UTC date>-<time>`), which must be a row
 of the registry (PROJECT.md §12) before `pnpm build:showcase` builds from it: the durations,
@@ -471,6 +475,15 @@ async def export_snapshot(client: httpx.AsyncClient, opts: Options) -> dict[str,
         headers["authorization"] = f"Bearer {opts.api_key}"
     pattern = re.compile(opts.dataset_id_pattern)
     out = _Stripped()
+
+    # Before any other read: the API must act for the tenant named (follow-up 128). Without a
+    # key it serves its configured dev tenant, which need not be the local-dev one.
+    served = UUID((await _get(client, "/whoami", headers))["tenant_id"])
+    if served != opts.tenant:
+        raise ExportRefusedError(
+            "refused: the API acts for another tenant than --tenant; check the API's dev "
+            "tenant setting or the key"
+        )
 
     docs = await _pages(client, "/documents", headers, opts.max_documents, "documents")
     check_dataset_documents(docs, opts.dataset_files, pattern)

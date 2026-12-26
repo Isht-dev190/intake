@@ -575,6 +575,10 @@ class Drill:
                 "PYTHONUNBUFFERED": "1",
                 "INTAKE_DATABASE_URL": f"postgresql+psycopg://{role}@127.0.0.1:5432/{self.scratch}",
                 "INTAKE_PIPELINE_VERSION": "fault-drill",
+                # Empty DSNs turn Sentry off (they win over infra/local/sentry.env): the drill's
+                # deliberate dead stages are not issues and don't use the monthly error quota.
+                "INTAKE_SENTRY_DSN_API": "",
+                "INTAKE_SENTRY_DSN_WORKER": "",
             }
         )
         env.update(extra or {})

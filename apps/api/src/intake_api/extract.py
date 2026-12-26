@@ -174,6 +174,31 @@ def build_prompt(mode: InputMode, text: str) -> str:
     return PROMPT_TEMPLATE.format(schema=json.dumps(receipt_json_schema(), indent=2), inputs=inputs)
 
 
+def model_request(
+    mode: InputMode, text: str, images: tuple[bytes, ...] = (), *, thinking: bool = False
+) -> ModelRequest:
+    """The first model call's request for one document: the prompt for `mode` over `text`, the
+    receipt schema as the structured-output format, and the page images (PNG bytes). The extract
+    stage and the eval harness's model adapters (`intake_evals.adapters`) both build it here."""
+    return ModelRequest(
+        prompt=build_prompt(mode, text),
+        schema=receipt_json_schema(),
+        images=images,
+        thinking=thinking,
+    )
+
+
+def repair_request(request: ModelRequest, bad_output: str, problem: str) -> ModelRequest:
+    """The single schema-repair call after an invalid first output (ADR 0015): the same schema,
+    images and thinking setting, with the failed output quoted as untrusted data."""
+    return ModelRequest(
+        prompt=repair_prompt(request.prompt, bad_output, problem),
+        schema=request.schema,
+        images=request.images,
+        thinking=request.thinking,
+    )
+
+
 @dataclass(frozen=True)
 class _Inputs:
     text: str
@@ -221,13 +246,7 @@ class ExtractStage:
         ticket = await self.pauses.admit(provider.config.name) if self.pauses is not None else None
         try:
             inputs = await self._inputs(job)
-            prompt = build_prompt(mode, inputs.text)
-            request = ModelRequest(
-                prompt=prompt,
-                schema=receipt_json_schema(),
-                images=inputs.images,
-                thinking=self.thinking,
-            )
+            request = model_request(mode, inputs.text, inputs.images, thinking=self.thinking)
             # One slot for the first call and its repair: a repair never queues behind others.
             async with self.bulkhead.slot(provider.config):
                 receipt, bad_output, problem = await self._call(
@@ -235,12 +254,7 @@ class ExtractStage:
                 )
                 if receipt is not None:
                     return StageResult("extracted", [])
-                retry = ModelRequest(
-                    prompt=repair_prompt(request.prompt, bad_output, problem),
-                    schema=request.schema,
-                    images=request.images,
-                    thinking=request.thinking,
-                )
+                retry = repair_request(request, bad_output, problem)
                 receipt, _, _ = await self._call(
                     job, provider, retry, inputs, repair=1, ticket=ticket
                 )
@@ -301,7 +315,7 @@ class ExtractStage:
         classifies them). The outcome is reported to the provider pause: a transient error as a
         failure, any answer (a refusal too) as health."""
         cfg = provider.config
-        await self.spend.check(_estimate_usd(cfg, request))
+        await self.spend.check(estimate_usd(cfg, request))
         record: dict[str, Any] = {
             "provider": cfg.name,
             "model_requested": cfg.model,
@@ -338,7 +352,7 @@ class ExtractStage:
             await self._contain(ticket, lambda p: p.answered(ticket))
         await self.spend.record(completion.cost_usd)
         record |= _provenance(completion)
-        receipt, problem = _validate(completion)
+        receipt, problem = validate_completion(completion)
         if receipt is None:
             await self._record(
                 job, record | {"outcome": "invalid", "error_class": "SchemaValidation"}
@@ -450,7 +464,9 @@ def _location(loc: tuple[int | str, ...]) -> str:
     return ".".join(str(p) if isinstance(p, int) or p in known else "<unknown key>" for p in loc)
 
 
-def _validate(completion: Completion) -> tuple[Receipt | None, str]:
+def validate_completion(completion: Completion) -> tuple[Receipt | None, str]:
+    """The receipt in a model reply, or None with a summary of what was wrong (field paths and
+    error types only, never the model's values): every schema key stated, then the schema."""
     if completion.data is None:
         return None, "output is not a JSON object"
     missing = _missing_keys(completion.data)
@@ -503,7 +519,7 @@ def deferral_for(exc: Exception, now: datetime, rng: random.Random) -> Deferred 
     return None
 
 
-def _estimate_usd(cfg: ProviderConfig, request: ModelRequest) -> Decimal:
+def estimate_usd(cfg: ProviderConfig, request: ModelRequest) -> Decimal:
     """A rough estimate for the spend guard, not a recorded cost and not a bound: about 4
     characters per input token, 1000 tokens per image (a first value), the full output
     allowance, then doubled for margin. The caps are only as good as the configured prices."""

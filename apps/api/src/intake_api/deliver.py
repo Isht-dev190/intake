@@ -696,4 +696,10 @@ def _receipt_json(receipt: dict[str, Any]) -> dict[str, Any]:
         return Receipt.model_validate(receipt).model_dump(mode="json")
     except ValidationError as exc:
         # Extract and review both stored it only after this same check: a schema change.
-        raise PermanentError("accepted receipt does not match the receipt schema") from exc
+        count = exc.error_count()
+        types = ", ".join(sorted({e["type"] for e in exc.errors(include_input=False)}))
+    # Error types only, raised after the `except`, so nothing is chained, not even as context:
+    # Pydantic's errors quote the input (receipt values), which the logged traceback would print.
+    raise PermanentError(
+        f"accepted receipt does not match the receipt schema: {count} errors ({types})"
+    )

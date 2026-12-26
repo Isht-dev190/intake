@@ -172,6 +172,10 @@ services:
       INTAKE_S3_ENDPOINT_URL: http://objects:8333
       INTAKE_PARSER_URL: http://parser:8080
       INTAKE_CREDENTIALS_DIR: /run/intake/credentials
+      # Sentry (S7.1), opt-in from the host's environment: the container can't see
+      # infra/local/sentry.env. Empty means off (docs/runbooks/sentry.md).
+      INTAKE_SENTRY_DSN_WORKER: ${INTAKE_SENTRY_DSN_WORKER:-}
+      INTAKE_RELEASE: ${INTAKE_RELEASE:-unknown}
     volumes:
       - type: bind
         source: ./infra/local/credentials/parse_driver

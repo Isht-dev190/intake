@@ -1,7 +1,8 @@
 # Runbook: reading the logs
 
-The API and every worker write their logs to stderr, one record per line (S7.2, `intake_api.logs`). Errors to Sentry
-(D24) are not set up yet; when they are, they hook into `logs.configure` and use the same correlation fields.
+The API and every worker write their logs to stderr, one record per line (S7.2, `intake_api.logs`). Errors and traces
+also go to Sentry when a DSN is set (S7.1, D24, `intake_api.observability`): scrubbed, tagged with the same
+correlation fields, and never the log lines themselves; see [sentry.md](sentry.md).
 
 ## Format
 
@@ -55,10 +56,16 @@ quote it when reporting a failed request.
 
 Code must not log secrets. As a backstop, every line is passed through `logs.redact` before it is written, which
 replaces these shapes with `[redacted]` (the prefix stays, so the line still shows what kind of value nearly leaked):
-webhook signing secrets (`whsec_`), API keys (`intk_`), web session tokens (`ises_`), `Bearer` tokens, Google API keys,
-the password in a `scheme://user:password@host` URL, and the value of credential-named query parameters (`token`,
-`access_token`, `api_key`, `key`, `secret`, `password`, `sig`). If a redacted value shows up in the logs, treat it as a
-bug in the line that logged it: find it by `logger` and fix the call; do not widen the patterns instead.
+webhook signing secrets (`whsec_`), API keys (`intk_`), web session tokens (`ises_`), `Bearer` tokens, Google API keys
+(`AIza...` and the `AQ.` form), Google OAuth access (`ya29.`) and refresh (`1//`) tokens, the password in a
+`scheme://user:password@host` URL, and the value of credential-named query parameters (`token`, `access_token`,
+`refresh_token`, `api_key`, `key`, `secret`, `password`, `sig`, `code`, `state`). If a redacted value shows up in the
+logs, treat it as a bug in the line that logged it: find it by `logger` and fix the call; do not widen the patterns
+instead.
+
+uvicorn's access line (`logger` `uvicorn.access`) keeps the client, method, path and status but never the query
+string (`logs.AccessQueryFilter`): the Google Drive callback's carries an authorization code and its state, and
+`GET /documents?q=` a person's search text.
 
 Document contents and extracted values are never logged on purpose either (CLAUDE.md §8); redaction does not look for
 them.

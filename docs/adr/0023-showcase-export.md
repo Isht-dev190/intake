@@ -62,7 +62,8 @@ Option 3 now; option 4 (or 5) when follow-up 123 is decided.
 - The build reads `docs/PROJECT.md` for registry rows: a renamed registry section breaks the build, loudly.
 - Not covered: a snapshot hand-edited after export (the build re-checks the envelope, the registry rows and the
   fixture flag, not the dataset hashes); the exporter reading a different dev tenant than `LOCAL_DEV_TENANT_ID`
-  without a key (follow-up 128; the hash check still bounds what can be published).
+  without a key (follow-up 128, closed 2026-12-26: the exporter now asks `GET /whoami` before any other read
+  and refuses an API acting for another tenant; the hash check still bounds what can be published).
 
 ## Revisit when
 - Follow-up 123 is decided (an exporter role or an importer export mode): then only `is_public_sample` documents are

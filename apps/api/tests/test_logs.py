@@ -141,6 +141,14 @@ SECRETS = {
         "postgresql+psycopg://api:[redacted]@127.0.0.1:5432/intake"
     ),
     "https://hooks.example/in?token=t0ps3cret&x=1": "https://hooks.example/in?token=[redacted]&x=1",
+    # Google OAuth tokens and the `AQ.` key form (review of 2026-12-26), and an authorization
+    # code and state in a callback URL.
+    "ya29." + "a0AfB_synthetic-access.token": "ya29.[redacted]",
+    "1//" + "0gSyntheticRefresh-token_value": "1//[redacted]",
+    "AQ." + "Zq4WsyntheticKeyValue_0123456789": "AQ.[redacted]",
+    "/cb?state=" + "aa.bb&code=" + "4/0Asynthcode&scope=x": (
+        "/cb?state=[redacted]&code=[redacted]&scope=x"
+    ),
 }
 SECRET_PARTS = (
     "c2VjcmV0",
@@ -428,3 +436,50 @@ async def test_a_stage_job_logs_carry_the_document_and_run(
         assert line["run_id"] == str(run_id), message
     # Negative: the job's fields end with it.
     assert not set(logs.CONTEXT_FIELDS) & set(got["after the job"])
+
+
+# -- uvicorn's access line (review of 2026-12-26) ---------------------------------------------
+
+
+def _access_line(path: str, query: bytes) -> None:
+    """The record uvicorn's HTTP protocol logs for a request, with its own arguments."""
+    from uvicorn.protocols.utils import get_client_addr, get_path_with_query_string
+
+    client = ("127.0.0.1", 50000)
+    scope: Any = {"raw_path": path.encode(), "query_string": query, "client": client}
+    logging.getLogger(logs.ACCESS_LOGGER).info(
+        '%s - "%s %s HTTP/%s" %d',
+        get_client_addr(scope),
+        "GET",
+        get_path_with_query_string(scope),
+        "1.1",
+        200,
+    )
+
+
+@pytest.mark.parametrize("fmt", ["json", "text"])
+def test_the_access_line_never_carries_a_query_string(fmt: logs.LogFormat) -> None:
+    """The Drive callback's query carries the authorization code and the state (which names the
+    tenant); `GET /documents?q=` carries search text. The path and status stay."""
+    code, state = "4/0Asynthetic-auth-code", "0d0c" + "0" * 28 + ".synthetic-state-value"
+    logs.quiet_third_party()
+    with captured(fmt) as out:
+        _access_line(
+            "/integrations/google-drive/callback",
+            f"state={state}&code={code}&scope=drive".encode(),
+        )
+        _access_line("/documents", b"q=a+person%27s+search")
+    text = out.getvalue()
+    for part in (code, "synthetic-auth-code", state, "synthetic-state", "search", "?"):
+        assert part not in text, part
+    assert "GET /integrations/google-drive/callback HTTP/1.1" in text
+    assert "GET /documents HTTP/1.1" in text
+
+
+def test_the_access_filter_leaves_other_records_alone() -> None:
+    record = logging.LogRecord("x", logging.INFO, __file__, 1, "a %s?b", ("c?d",), None)
+    assert logs.AccessQueryFilter().filter(record) and record.args == ("c?d",)
+    logs.quiet_third_party()
+    logs.quiet_third_party()  # once only, however often it is called
+    access = logging.getLogger(logs.ACCESS_LOGGER)
+    assert sum(isinstance(f, logs.AccessQueryFilter) for f in access.filters) == 1

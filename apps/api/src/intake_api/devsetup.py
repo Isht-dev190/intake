@@ -43,6 +43,13 @@ def credentials_dir(service: str, root: Path = LOCAL_DIR) -> Path:
     return root / "credentials" / service
 
 
+def sentry_env_file(root: Path = LOCAL_DIR) -> Path:
+    """The maintainer's Sentry DSNs (S7.1; `INTAKE_SENTRY_DSN_API`, `_WEB`, `_WORKER` as
+    KEY=value lines), written by hand, never by `intake-dev`. Read by `intake_api.observability`
+    and `apps/web/next.config.ts` only if it exists; the real environment takes precedence."""
+    return root / "sentry.env"
+
+
 def _write_private(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

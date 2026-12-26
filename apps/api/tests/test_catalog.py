@@ -162,6 +162,37 @@ EXPECTED_UPDATE_COLUMNS[("api", "rate_limits")] = {"window_start", "hits"}
 FORCED_RLS_TABLES |= {"rate_limits"}
 EXPECTED_SELECT_COLUMNS = {("maintenance", "artefacts"): {"tenant_id", "object_key"}}
 
+# Migration 0019: Google Drive intake (S6.2, ADR 0024). Only `api` (the callback and its poller)
+# has any right on these; the refresh tokens are in their own table.
+EXPECTED_TABLE |= {
+    ("api", "drive_connections", "SELECT"),
+    ("api", "drive_connections", "INSERT"),
+    *(("api", "drive_tokens", p) for p in ("SELECT", "INSERT", "DELETE")),
+    *(("api", "drive_oauth_states", p) for p in ("SELECT", "INSERT", "DELETE")),
+    # DELETE: `POST .../retry` forgets the download and store refusals (review of 2026-12-26).
+    *(("api", "drive_skipped_files", p) for p in ("SELECT", "INSERT", "DELETE")),
+}
+EXPECTED_UPDATE_COLUMNS[("api", "drive_connections")] = {
+    "status",
+    "scope",
+    "folder_id",
+    "page_token",
+    "next_poll_at",
+    "poll_lease",
+    "consecutive_failures",
+    "last_error_class",
+    "connected_by",
+    "documents_created",
+    "updated_at",
+    "last_polled_at",
+    "last_success_at",
+    "disconnected_at",
+}
+EXPECTED_UPDATE_COLUMNS[("api", "drive_tokens")] = {"refresh_token", "updated_at"}
+EXPECTED_UPDATE_COLUMNS[("api", "drive_oauth_states")] = {"used_at"}
+FORCED_RLS_TABLES |= {"drive_connections", "drive_tokens", "drive_oauth_states"}
+FORCED_RLS_TABLES |= {"drive_skipped_files"}
+
 
 @pytest.fixture
 def admin(db: Db) -> Iterator[psycopg.Connection]:
@@ -283,6 +314,7 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
     ).fetchall()
     assert sorted(d[0] for d in definers) == [
         "intake_cancel_superseded_jobs(uuid,integer)",  # migration 0017 (follow-up 22)
+        "intake_drive_due(integer)",  # migration 0019 (Drive poller)
         "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
         "intake_model_spend_today()",
         "intake_release_idempotency_key(text)",  # migration 0017 (follow-up 90)

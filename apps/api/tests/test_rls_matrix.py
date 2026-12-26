@@ -976,12 +976,54 @@ def _check_release_key(world: World, function: str) -> list[str]:
     return problems
 
 
+def _check_drive_due(world: World, function: str) -> list[str]:
+    """Migration 0019 (ADR 0024): the Drive poller's list of due connections, across tenants by
+    design (as the spend total is). Only `api` may call it; it returns tenant and connection IDs
+    and nothing else (no token, no folder), and the tenant set changes nothing."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["api"]:
+        problems.append(f"callers: {callers}")
+    rows = [world.rows.row("drive_connections", t) for t in (world.a, world.b)]
+    ids = [r["id"] for r in rows]
+    before = world.admin.execute(
+        "SELECT id, status, folder_id, next_poll_at FROM drive_connections WHERE id = ANY(%s)",
+        (ids,),
+    ).fetchall()
+    world.admin.execute(
+        "UPDATE drive_connections SET status = 'active', folder_id = 'matrixfolder',"
+        " next_poll_at = now() - interval '1 minute' WHERE id = ANY(%s)",
+        (ids,),
+    )
+    try:
+        seen = set()
+        for tenant in (world.a, world.b, NO_TENANT):
+            with as_tenant(world.conns["api"], tenant) as conn:
+                cursor = conn.execute("SELECT * FROM intake_drive_due(1000)")
+                names = [c.name for c in cursor.description or []]
+                if names != ["tenant_id", "connection_id"]:
+                    problems.append(f"returns columns {names}")
+                found = {(r[0], r[1]) for r in cursor.fetchall()}
+                seen.add(frozenset(f for f in found if f[1] in ids))
+        if seen != {frozenset({(world.a, ids[0]), (world.b, ids[1])})}:
+            problems.append(f"due list depends on the tenant set or misses rows: {seen}")
+    finally:
+        for row in before:
+            world.admin.execute(
+                "UPDATE drive_connections SET status = %s, folder_id = %s, next_poll_at = %s"
+                " WHERE id = %s",
+                (row["status"], row["folder_id"], row["next_poll_at"], row["id"]),
+            )
+    return problems
+
+
 DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_enqueue_stage": _check_enqueue,
     "intake_model_spend_today": _check_spend,
     "intake_retry_public_sample": _check_retry_public_sample,  # migration 0016
     "intake_cancel_superseded_jobs": _check_cancel_superseded,  # migration 0017
     "intake_release_idempotency_key": _check_release_key,  # migration 0017
+    "intake_drive_due": _check_drive_due,  # migration 0019
 }
 
 

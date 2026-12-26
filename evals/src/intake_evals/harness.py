@@ -14,6 +14,9 @@ that is not a test fixture needs a git SHA, and a prediction whose extraction st
 `pipeline_version` other than that SHA (the settings default "dev" included) stops the run
 (follow-up 41).
 
+An extractor that raises `StopRun` stops the run with no record (a spent provider quota is not
+a measurement); any other exception it raises is a failed prediction of that sample.
+
 Re-scoring is version-aware: a record is scored only by the metric, normalisation and schema it
 names. One recorded under a version the code lists as retired (a legitimate bump, metric.md) is not
 re-scored with the new code (`NotRescorable`); `gate-ci` skips it with a warning, and the winner
@@ -86,6 +89,12 @@ PURPOSE_FOR_SPLIT: Final[Mapping[str, str]] = {
 }
 
 Extractor = Callable[[Sample], Prediction]
+
+
+class StopRun(Exception):
+    """Raised by an extractor when the run can no longer give a result (for example a provider
+    quota spent for the day): the run stops and writes no record. Every other extractor
+    exception is a failed prediction of that one sample."""
 
 
 class NotRescorable(ValueError):
@@ -324,6 +333,8 @@ def _call(
     start = clock()
     try:
         prediction = extractor(sample)
+    except StopRun:
+        raise
     except Exception as exc:  # the extractor's failure is a measured outcome, not a crash
         wall = clock() - start
         # Type only: an exception message may quote document text (untrusted, CLAUDE.md §8).

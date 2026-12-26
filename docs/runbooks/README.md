@@ -13,6 +13,7 @@ from; when the code changes, the runbook changes in the same PR. Incidents and d
 | [provider-pause.md](provider-pause.md) | a paused model provider: what started it, how to inspect it, when and how to clear it |
 | [parse-sandbox.md](parse-sandbox.md) | the parser and its driver: health, lockdown checks, fixes |
 | [logs.md](logs.md) | reading the logs |
+| [sentry.md](sentry.md) | where the Sentry DSNs live, sending one test event by hand, what is and isn't sent |
 
 ## Security and access
 
@@ -35,3 +36,4 @@ from; when the code changes, the runbook changes in the same PR. Incidents and d
 | [fault-drill.md](fault-drill.md) | running the fault drill (ADR 0015 2.4) and recording it |
 | [docker-vmm.md](docker-vmm.md) | Docker Desktop on Docker VMM, sharing only `infra/` (follow-up 29) |
 | [github-bootstrap.md](github-bootstrap.md) | creating the repo and applying its settings from `infra/github/` |
+| [google-drive.md](google-drive.md) | the Google OAuth client and its JSON, connecting a Drive folder, failed polls, disconnecting |

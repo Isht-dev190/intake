@@ -143,6 +143,19 @@ signature.
 The signature proves where an event came from, not that its values are safe: every receipt value was read from a
 document and is untrusted text for the receiver.
 
+### Google Drive
+
+A tenant can connect one Google account and watch one folder (S6.2, ADR 0024, proposed): every receipt file in it
+becomes a document with `source = drive`. Create the OAuth client and save its JSON as
+`infra/local/credentials/api/google_oauth_client.json` ([`docs/runbooks/google-drive.md`](docs/runbooks/google-drive.md)),
+open `http://127.0.0.1:8000/integrations/google-drive/connect` in the browser that will consent, then
+`PUT /integrations/google-drive/folder` with `{"folder_id": "..."}` and run the poller from `apps/api` with
+`uv run python -m intake_api.drive poll`. `GET /integrations/google-drive` shows the connection's state and what to do
+next (`reconnect_needed` after Google refuses the token, such as the 7-day expiry of a Testing app; `failed` after
+repeated failures, re-armed with `POST .../retry`); `DELETE /integrations/google-drive` disconnects. A file is imported
+once per version (`drive:<file id>:<md5>`), within the upload cap and type allow-list; the poll interval (300 s) and
+the per-poll call budget (40 Google calls) are first values, not measured.
+
 ## Tests and checks
 
 From `apps/api`, with the Compose `db` and `s3` services running:

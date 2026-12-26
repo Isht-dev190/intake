@@ -86,8 +86,15 @@ function StatusSection({ result, recorded }: { result: DocumentResult; recorded:
               </span>
               {result.waiting_since ? (
                 <span className="text-muted">
-                  Deferred <Timestamp iso={result.waiting_since} />. If it is still waiting after 7
-                  days, it stops and needs a manual retry.
+                  Last deferred <Timestamp iso={result.waiting_since} />.
+                  {result.waiting_streak_since && result.stops_waiting_after ? (
+                    <>
+                      {" "}
+                      Waiting since <Timestamp iso={result.waiting_streak_since} />; if it is
+                      still waiting after <Timestamp iso={result.stops_waiting_after} />, its next
+                      try stops it and it needs a manual retry.
+                    </>
+                  ) : null}
                 </span>
               ) : null}
             </dd>

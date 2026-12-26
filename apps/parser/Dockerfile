@@ -25,15 +25,19 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_
 WORKDIR /src
 COPY apps/parser/pyproject.toml apps/parser/uv.lock apps/parser/.python-version ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
-COPY apps/parser/src ./src
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-editable
-# Models: fetched once, at build time, from their published sources.
-RUN HF_HUB_OFFLINE=0 TRANSFORMERS_OFFLINE=0 python -m intake_parser.models /opt/models
+# Models: fetched once, at build time, from their published sources. Before the source COPY, with
+# only the fetch script (it imports nothing from the package, only Docling, installed above), so a
+# change to the rest of the parser's source reuses this layer and downloads nothing (follow-up
+# 121). A change to the lock file or to models.py still fetches again, as it should.
+COPY apps/parser/src/intake_parser/models.py /build/fetch_models.py
+RUN HF_HUB_OFFLINE=0 TRANSFORMERS_OFFLINE=0 python /build/fetch_models.py /opt/models
 # The models must be exactly the committed ones (review 1.4, M9). After a Docling upgrade, copy
 # the new manifest out of the build (`/opt/models/MANIFEST.sha256`) and review the change.
 COPY apps/parser/models.sha256 /src/models.sha256
 RUN cmp /src/models.sha256 /opt/models/MANIFEST.sha256 \
  || { diff /src/models.sha256 /opt/models/MANIFEST.sha256; exit 1; }
+COPY apps/parser/src ./src
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-editable
 
 FROM base AS runtime
 COPY --from=build /opt/venv /opt/venv

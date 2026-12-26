@@ -91,6 +91,12 @@ export type DocumentResult = {
   waiting_reason: string | null;
   waiting_since: string | null;
   resumes_after: string | null;
+  // While waiting: when the current streak of deferrals began (the limit counts from it), the
+  // limit (ISO 8601 duration) and the time after which the stage's next try stops it (dead).
+  // Absent in showcase snapshots: the exporter's allowlist doesn't carry them.
+  waiting_streak_since?: string | null;
+  waiting_limit?: string;
+  stops_waiting_after?: string | null;
   extraction: Extraction | null;
   validation: Validation | null;
 };

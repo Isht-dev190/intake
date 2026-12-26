@@ -70,7 +70,9 @@ flowchart LR
   style models stroke-dasharray: 5 5
 ```
 
-Not drawn: the eval harness (`evals/`), which runs outside the request path, and Sentry, which is not built yet (S7).
+Not drawn: the eval harness (`evals/`), which runs outside the request path, and Sentry (S7.1; errors and sampled traces from the API, the workers and the web app,
+scrubbed; `docs/runbooks/sentry.md`), which nothing in the pipeline waits on. Nor the Google Drive poller (S6.2,
+ADR 0024 proposed; `docs/runbooks/google-drive.md`), which runs as the API and uploads as a client would.
 
 ## Components
 

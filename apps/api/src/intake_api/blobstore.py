@@ -55,6 +55,16 @@ def blob_key(tenant_id: UUID, sha256: str) -> str:
     return f"{UUID(str(tenant_id))}/{sha256}"
 
 
+def key_matches(object_key: str, tenant_id: UUID, sha256: str) -> bool:
+    """Whether a row's object key is the one its tenant and hash name (`blob_key`). Readers check
+    it before reading (follow-up 141), a second layer behind migration 0018's CHECK: a row naming
+    another tenant's object is never read, even if that object's bytes would match the hash."""
+    try:
+        return object_key == blob_key(tenant_id, sha256)
+    except ValueError:  # not a sha256: no key matches it
+        return False
+
+
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

@@ -28,6 +28,9 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, computed_field
 from sqlalchemy import Select, func, select, text, true, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
@@ -55,6 +58,8 @@ from intake_api.uploads import ACCEPTED_TYPES, clean_filename, sniff_content_typ
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents", tags=["documents"])
+# `GET /whoami` (follow-up 128): which tenant the caller's credential acts for.
+identity_router = APIRouter(tags=["identity"])
 
 # Room for multipart boundaries and headers on top of the file itself.
 _MULTIPART_OVERHEAD = 64 * 1024
@@ -245,6 +250,19 @@ def _db_error(exc: DBAPIError, action: str) -> HTTPException:
     return HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "server configuration error")
 
 
+async def request_validation_error(_: Request, exc: Exception) -> JSONResponse:
+    """FastAPI's 422 for a request that fails validation, without each error's `input`: the
+    input is the caller's untrusted text (a document value, an email body), and a lone surrogate
+    in it can't be encoded, which made the default handler's 422 a 500 (follow-up 138)."""
+    if not isinstance(exc, RequestValidationError):  # registered for it only (app.py)
+        raise exc
+    errors = [{k: v for k, v in e.items() if k != "input"} for e in exc.errors()]
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={"detail": jsonable_encoder(errors)},
+    )
+
+
 class IntakeError(Exception):
     """`store_document` created nothing (follow-up 100): a domain error, so a caller that is not
     an HTTP route (a drop-folder or IMAP poller) handles it its own way. `transient` (the object
@@ -285,9 +303,11 @@ REPLAYED = "Idempotent-Replayed"
 # How long a client's key replays its document; the same interval is in migration 0017's
 # `intake_release_idempotency_key`, which is what enforces it.
 IDEMPOTENCY_TTL_S = 24 * 3600
-# Keys the API derives itself (email intake, `intake_api.email_intake`). A client key with this
-# prefix is refused, so a client can't occupy the slot of an email attachment.
+# Keys the API derives itself: email intake (`intake_api.email_intake`) and Drive intake
+# (`intake_api.drive.file_key`). A client key with either prefix is refused, so a client can't
+# occupy the slot of an email attachment or a Drive file version; neither kind expires.
 RESERVED_KEY_PREFIX = "email:"
+RESERVED_KEY_PREFIXES: tuple[str, ...] = (RESERVED_KEY_PREFIX, "drive:")
 
 IdempotencyKey = Annotated[
     str | None,
@@ -319,7 +339,7 @@ def _replay(document: DocumentOut, sha256: str, response: Response) -> DocumentO
 
 
 def _expires(key: str) -> bool:
-    return not key.startswith(RESERVED_KEY_PREFIX)
+    return not key.startswith(RESERVED_KEY_PREFIXES)
 
 
 async def _keyed(session: AsyncSession, key: str, *, live: bool = False) -> DocumentOut | None:
@@ -387,10 +407,11 @@ async def upload(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, f"send one {IDEMPOTENCY_KEY} header"
         )
-    if idempotency_key is not None and idempotency_key.startswith(RESERVED_KEY_PREFIX):
+    if idempotency_key is not None and idempotency_key.startswith(RESERVED_KEY_PREFIXES):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            f"{IDEMPOTENCY_KEY} may not start with {RESERVED_KEY_PREFIX!r}",
+            f"{IDEMPOTENCY_KEY} may not start with "
+            + " or ".join(repr(p) for p in RESERVED_KEY_PREFIXES),
         )
     settings: Settings = request.app.state.settings
     data, filename = await _read_single_file(request, settings.upload_max_bytes)
@@ -561,6 +582,18 @@ def list_query(
     if before is not None:
         query = query.where(tuple_(documents.c.created_at, documents.c.id) < before)
     return query
+
+
+class WhoAmI(BaseModel):
+    tenant_id: UUID
+
+
+@identity_router.get("/whoami", responses={401: {}, 403: {}, 503: {}})
+async def whoami(tenant_id: Tenant) -> WhoAmI:
+    """The tenant this request's credential acts for (an API key's, a session's, or the loopback
+    dev tenant), so a client can check it is reading the tenant it means to before any other
+    read (the showcase exporter does). Reads nothing else."""
+    return WhoAmI(tenant_id=tenant_id)
 
 
 @router.get("", responses={503: {"description": "Database unavailable"}})

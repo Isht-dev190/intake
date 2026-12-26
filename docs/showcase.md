@@ -29,6 +29,8 @@ names, holding dataset files uploaded through the API:
 - Without a key the API serves its loopback dev tenant. That tenant is **refused by default**: it holds whatever was
   uploaded while developing. `--allow-local-dev-tenant` lifts that; the dataset check still applies.
 - `--tenant` naming `public-samples` is refused with the reason above.
+- Before any other read the export asks the API which tenant it acts for (`GET /whoami`) and refuses unless it is
+  `--tenant`: the API's dev tenant is a setting, so the local-dev ID alone does not say which tenant answers.
 
 ## Every number traces to the registry
 

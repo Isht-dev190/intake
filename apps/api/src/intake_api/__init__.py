@@ -12,11 +12,13 @@ def main() -> None:
 
     import uvicorn
 
-    from intake_api import logs
+    from intake_api import logs, observability
     from intake_api.settings import get_settings
 
     settings = get_settings()
     logs.configure(logging.INFO, settings.log_format)
+    # Before the app is built: the SDK patches Starlette and FastAPI as it starts (S7.1).
+    observability.init("api")
     server = uvicorn.Server(
         uvicorn.Config(
             "intake_api.app:create_app",
@@ -24,6 +26,7 @@ def main() -> None:
             host=settings.host,
             port=settings.port,
             # No logging config of uvicorn's own: its loggers reach the root handler `logs` set.
+            # Its access line loses the query string there (`logs.AccessQueryFilter`).
             log_config=None,
         )
     )

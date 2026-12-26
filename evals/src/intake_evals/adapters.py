@@ -8,6 +8,10 @@ For the CLI (`python -m intake_evals run`, docs/evals/running.md):
   revision, overlay version and seed, so the run config cannot claim another snapshot.
 - `--extractor intake_evals.adapters:rules_extractor`: the rules baseline
   (`intake_api.baseline.extract_receipt`) over the Docling text our parse stage produced.
+- `--extractor intake_evals.adapters:gemini_image_extractor`: Gemini in the extract stage's
+  `image` mode (`GeminiImageExtractor`): the CORD image straight to the model with the
+  production prompt, validation and repair call, no parse step and no stack. Paced for the free
+  tier; see the class docstring for retries, the request-size limit and the data guard.
 
 Getting the Docling text (`ParseCache`): each image is imported in-process by the dataset
 importer (`intake_api.importer`, ADR 0017): as the `importer` role, into the `public-samples`
@@ -32,8 +36,8 @@ database or object store unreachable, a parse that never finishes) stops the run
 record is written, so a broken stack never shows up as a score.
 
 Public samples: these documents are flagged `is_public_sample` by the schema, so the provider
-data guard (ADR 0004) treats them as public. The rules baseline calls no model; the flag
-matters once a model mode runs through the extract worker.
+data guard (ADR 0004) treats them as public. The rules baseline calls no model. The Gemini
+adapter calls the model in-process, so it passes the flag to the router itself.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ import asyncio
 import hashlib
 import json
 import os
+import random
 import statistics
 import sys
 import time
@@ -56,8 +61,24 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import UUID
 
 from intake_api import baseline
+from intake_api.extract import (
+    estimate_usd,
+    model_request,
+    prompt_hash,
+    repair_request,
+    validate_completion,
+)
+from intake_api.providers import (
+    Completion,
+    ModelRequest,
+    Provider,
+    ProviderRouter,
+    ProviderUnavailableError,
+    SpendGuard,
+)
 from intake_evals.cord import (
     DATA_DIR,
+    DATASET,
     DEV_SAMPLE_SEED,
     RAW_DIR,
     REVISION,
@@ -66,7 +87,9 @@ from intake_evals.cord import (
     dev_sample_ids,
     load_split,
 )
+from intake_evals.harness import StopRun
 from intake_evals.types import Prediction, Sample
+from intake_schemas.receipt import Receipt
 
 if TYPE_CHECKING:
     from intake_api.importer import Importer
@@ -591,3 +614,358 @@ def parse_cache() -> ParseCache:
 def rules_extractor() -> RulesExtractor:
     """Factory for `--extractor intake_evals.adapters:rules_extractor`."""
     return RulesExtractor(parse_cache())
+
+
+# --- Gemini, image mode ---------------------------------------------------------------------
+
+ENV_MIN_CALL_INTERVAL: Final = "INTAKE_EVALS_MIN_CALL_INTERVAL_S"
+# The free tier's rate limits are not published per model: a first value, not measured.
+DEFAULT_MIN_CALL_INTERVAL_S: Final = 7.0
+# Transient errors (HTTP 429, 408, 5xx, timeouts) per call: retries on top of the first attempt,
+# the backoff without a Retry-After (BACKOFF_BASE_S, doubled per retry, plus up to 10 % jitter),
+# and the longest Retry-After honoured; a longer one fails the sample at once. First values.
+MAX_TRANSIENT_RETRIES: Final = 3
+BACKOFF_BASE_S: Final = 10.0
+MAX_RETRY_WAIT_S: Final = 300.0
+# This many samples in a row still rate-limited (HTTP 429) after their retries stop the run with
+# no record (`QuotaExhausted`): a spent daily quota is not a measurement. A first value.
+QUOTA_STOP_AFTER: Final = 3
+# Gemini inline data: "Inline image data limits your total request size (text prompts, system
+# instructions, and inline bytes) to 20MB" (aistudio.google.com/docs/image-understanding,
+# accessed 2026-12-26). Checked against the JSON body estimate below, base64 included.
+GEMINI_MAX_REQUEST_BYTES: Final = 20_000_000
+_REQUEST_ENVELOPE_BYTES: Final = 4096  # contents/parts/generationConfig keys, a generous bound
+# The RunConfig label of the extract stage's `image` mode (harness.RunConfig.input_mode).
+IMAGE_INPUT_MODE: Final = "image-first"
+_PNG_MAGIC: Final = b"\x89PNG\r\n\x1a\n"
+
+
+class QuotaExhausted(StopRun):
+    """`QUOTA_STOP_AFTER` samples in a row were still rate-limited after their retries."""
+
+
+def request_bytes(request: ModelRequest) -> int:
+    """An upper estimate of the Gemini JSON body for `request`: base64 images, prompt, schema."""
+    images = sum(4 * ((len(image) + 2) // 3) for image in request.images)
+    schema = len(json.dumps(request.schema).encode("utf-8"))
+    return images + len(request.prompt.encode("utf-8")) + schema + _REQUEST_ENVELOPE_BYTES
+
+
+def min_call_interval_s() -> float:
+    raw = os.environ.get(ENV_MIN_CALL_INTERVAL)
+    if raw is None or raw == "":
+        return DEFAULT_MIN_CALL_INTERVAL_S
+    value = float(raw)
+    if not 0 <= value <= 3600:
+        raise ValueError(f"{ENV_MIN_CALL_INTERVAL} must be between 0 and 3600 seconds")
+    return value
+
+
+def _error_class(exc: BaseException) -> str:
+    """The class name, plus the HTTP status when the provider gave one: never a message, which
+    can quote the reply."""
+    status = getattr(exc, "status", None)
+    return f"{type(exc).__name__} HTTP {status}" if isinstance(status, int) else type(exc).__name__
+
+
+def _total(values: Sequence[int | None]) -> int | None:
+    """The sum over the calls made; None when there was no call or one call reported none."""
+    if not values or any(v is None for v in values):
+        return None
+    return sum(v for v in values if v is not None)
+
+
+@dataclass
+class _Calls:
+    """What one sample's model calls added up to (first call, repair, retried attempts)."""
+
+    completions: list[Completion] = field(default_factory=list)
+    latency_s: float = 0.0
+    repairs: int = 0
+
+    def prediction(self, sample_id: str, receipt: Receipt | None, error: str | None) -> Prediction:
+        done = self.completions
+        return Prediction(
+            sample_id,
+            receipt,
+            self.latency_s,
+            sum((c.cost_usd for c in done), Decimal(0)),
+            error,
+            input_tokens=_total([c.input_tokens for c in done]),
+            output_tokens=_total([c.output_tokens for c in done]),
+            model_served=done[-1].model_served if done else None,
+            repair_calls=self.repairs,
+        )
+
+
+@dataclass
+class GeminiImageExtractor:
+    """`Sample -> Prediction` in the extract stage's `image` mode, calling the model directly:
+    the sample's image (the CORD PNG as stored, original resolution; no parse step, so not the
+    parse stage's page images) with the production prompt and schema
+    (`intake_api.extract.model_request("image", ...)`), the production reply validation
+    (`validate_completion`) and its one repair call (`repair_request`, ADR 0015).
+
+    - The data guard (ADR 0004): every sample goes through `ProviderRouter.choose` before
+      anything is sent. With `public_sha256` (sample id -> sha256), a sample is public only if
+      `is_public_sample` is set AND its image bytes hash to the listed value; anything else
+      (a replaced parquet, a person's own receipt, a wrong directory) is passed as not public.
+      The Gemini free tier allows human review, so a non-public input raises `DataGuardRefusal`
+      and no request is made. The factory passes the committed per-image list for the pinned
+      CORD v2 revision (`evals/data/cord-v2/images-sha256.json`).
+    - Spend (CLAUDE.md §5): `SpendGuard.check` before every call with the stage's estimate. The
+      eval's calls are not written to `extraction_runs`, so the factory refuses a provider with
+      non-zero prices (a per-day cap it could not enforce across runs, follow-up 157); on the
+      free tier every price is 0.
+    - Pacing: at least `min_interval_s` between call starts. A transient error is retried up to
+      `max_retries` times: the Retry-After when the provider sends one (up to
+      `MAX_RETRY_WAIT_S`; longer fails the sample), else `BACKOFF_BASE_S` doubled per retry with
+      jitter. Still failing: a failed prediction with the error class. `QUOTA_STOP_AFTER`
+      samples in a row still at HTTP 429 raise `QuotaExhausted`: the run stops, no record.
+    - Latency is the time inside the model calls only (every attempt, the repair included);
+      pacing and backoff waits are not in it. Tokens and cost add up over the calls that
+      answered; `model_served` is the last answer's `modelVersion`.
+    - A PNG whose request would pass `max_request_bytes` is a failed prediction
+      (`ImageTooLarge`, no call; nothing is downscaled); an image that is not PNG is
+      `UnsupportedImageType` (the provider sends `image/png`).
+    """
+
+    router: ProviderRouter
+    spend: SpendGuard
+    is_public_sample: bool
+    public_sha256: Mapping[str, str] | None = None
+    provider_name: str = "gemini"
+    thinking: bool = False
+    min_interval_s: float = DEFAULT_MIN_CALL_INTERVAL_S
+    max_retries: int = MAX_TRANSIENT_RETRIES
+    max_request_bytes: int = GEMINI_MAX_REQUEST_BYTES
+    quota_stop_after: int = QUOTA_STOP_AFTER
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.perf_counter
+    rng: random.Random = field(default_factory=random.Random)
+    report: Callable[[str], None] = field(
+        default=lambda line: print(line, file=sys.stderr, flush=True)
+    )
+    _last_start: float | None = field(default=None, init=False)
+    _quota_failures: int = field(default=0, init=False)
+
+    def _public(self, sample: Sample, image: bytes) -> bool:
+        if not self.is_public_sample:
+            return False
+        if self.public_sha256 is None:
+            return True
+        return self.public_sha256.get(sample.id) == hashlib.sha256(image).hexdigest()
+
+    def _provider(self, sample: Sample | None = None, image: bytes = b"") -> Provider:
+        """The data guard (ADR 0004): per sample, on its bytes, before anything is sent. Without
+        a sample (the config lookup in `prepare`) only `is_public_sample` counts."""
+        public = self.is_public_sample if sample is None else self._public(sample, image)
+        return self.router.choose(is_public_sample=public, preferred=self.provider_name)
+
+    def prepare(self, samples: Sequence[Sample]) -> dict[str, Any]:
+        cfg = self._provider().config
+        unsupported, too_large, unlisted = [], [], []
+        for sample in samples:
+            image = sample.image_path.read_bytes()
+            if not self._public(sample, image):
+                unlisted.append(sample.id)
+            if not image.startswith(_PNG_MAGIC):
+                unsupported.append(sample.id)
+            elif request_bytes(self._request(image)) > self.max_request_bytes:
+                too_large.append(sample.id)
+        notes = [
+            f"{cfg.name} image mode, called in-process from the eval (not through the extract"
+            " worker; nothing written to extraction_runs): each CORD PNG sent as stored, no"
+            " parse step, with intake_api.extract's image-mode prompt, schema, validation and"
+            " one repair call",
+            "thinking: false = no thinking config sent, so the model's default thinking applies;"
+            " thought tokens count as output tokens",
+            f"data guard: {cfg.name} allows human review; a sample is passed as public only if"
+            f" is_public_sample={self.is_public_sample} and"
+            + (
+                " its image sha256 matches the committed list for the pinned revision"
+                if self.public_sha256 is not None
+                else " (no per-image hash list given)"
+            )
+            + f" ({DATASET_LABEL})",
+            f"pacing: {self.min_interval_s:g} s minimum between calls; transient errors retried"
+            f" up to {self.max_retries} times (Retry-After up to {MAX_RETRY_WAIT_S:g} s, else"
+            f" {BACKOFF_BASE_S:g} s doubling with jitter); latency is the model calls' time only",
+            f"cost from configured prices: ${cfg.cost_per_1k_input_usd} per 1k input,"
+            f" ${cfg.cost_per_1k_output_usd} per 1k output tokens",
+        ]
+        if too_large:
+            notes.append(
+                f"over the {self.max_request_bytes} byte request limit (failed predictions"
+                f" ImageTooLarge, never sent): {', '.join(too_large)}"
+            )
+        if unlisted:
+            notes.append(
+                "image bytes not on the public list (refused by the data guard, never sent):"
+                f" {', '.join(unlisted)}"
+            )
+        if unsupported:
+            notes.append(
+                f"not PNG (failed predictions UnsupportedImageType): {', '.join(unsupported)}"
+            )
+        return {
+            "provider": cfg.name,
+            "input_mode": IMAGE_INPUT_MODE,
+            "thinking": self.thinking,
+            "model_requested": cfg.model,
+            "prompt_sha256": prompt_hash("image"),
+            "notes": "; ".join(notes),
+        }
+
+    def _request(self, image: bytes) -> ModelRequest:
+        return model_request("image", "", (image,), thinking=self.thinking)
+
+    def __call__(self, sample: Sample) -> Prediction:
+        image = sample.image_path.read_bytes()
+        provider = self._provider(sample, image)
+        calls = _Calls()
+        if not image.startswith(_PNG_MAGIC):
+            return calls.prediction(sample.id, None, "UnsupportedImageType")
+        request = self._request(image)
+        if request_bytes(request) > self.max_request_bytes:
+            return calls.prediction(sample.id, None, "ImageTooLarge")
+        try:
+            receipt, bad_output, problem = self._attempt(sample, provider, request, calls)
+            if receipt is None:
+                calls.repairs = 1
+                retry = repair_request(request, bad_output, problem)
+                receipt, _, _ = self._attempt(sample, provider, retry, calls)
+        except QuotaExhausted:
+            raise
+        except Exception as exc:
+            return calls.prediction(sample.id, None, _error_class(exc))
+        if receipt is None:
+            return calls.prediction(sample.id, None, "SchemaValidation")
+        return calls.prediction(sample.id, receipt, None)
+
+    def _attempt(
+        self, sample: Sample, provider: Provider, request: ModelRequest, calls: _Calls
+    ) -> tuple[Receipt | None, str, str]:
+        """One call with its retries: the receipt, or None with the raw output and the problem.
+        A provider error left after the retries is raised."""
+        for retry in range(self.max_retries + 1):
+            self._pace()
+            outcome, elapsed = asyncio.run(self._timed(provider, request))
+            calls.latency_s += elapsed
+            if isinstance(outcome, Completion):
+                self._quota_failures = 0
+                calls.completions.append(outcome)
+                receipt, problem = validate_completion(outcome)
+                return receipt, outcome.text, problem
+            wait = self._retry_wait(outcome, retry)
+            if wait is None:
+                self._count_quota(sample, outcome)
+                raise outcome
+            self.report(
+                f"{sample.id}: {_error_class(outcome)}; retry {retry + 1} of"
+                f" {self.max_retries} in {wait:.1f} s"
+            )
+            self.sleep(wait)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    async def _timed(
+        self, provider: Provider, request: ModelRequest
+    ) -> tuple[Completion | Exception, float]:
+        await self.spend.check(estimate_usd(provider.config, request))
+        started = self.clock()
+        try:
+            completion = await provider.complete(request)
+        except Exception as exc:  # classified by the provider; the caller decides
+            return exc, self.clock() - started
+        elapsed = self.clock() - started
+        await self.spend.record(completion.cost_usd)
+        return completion, elapsed
+
+    def _pace(self) -> None:
+        if self._last_start is not None:
+            wait = self.min_interval_s - (self.clock() - self._last_start)
+            if wait > 0:
+                self.sleep(wait)
+        self._last_start = self.clock()
+
+    def _retry_wait(self, exc: Exception, retry: int) -> float | None:
+        """Seconds before the next attempt, or None: not transient, retries used up, or a
+        Retry-After longer than `MAX_RETRY_WAIT_S`."""
+        if not isinstance(exc, ProviderUnavailableError) or retry >= self.max_retries:
+            return None
+        if exc.retry_after_s is not None:
+            return exc.retry_after_s if exc.retry_after_s <= MAX_RETRY_WAIT_S else None
+        wait = BACKOFF_BASE_S * 2**retry
+        return min(wait * (1 + self.rng.uniform(0, 0.1)), MAX_RETRY_WAIT_S)
+
+    def _count_quota(self, sample: Sample, exc: Exception) -> None:
+        if not (isinstance(exc, ProviderUnavailableError) and exc.status == 429):
+            self._quota_failures = 0
+            return
+        self._quota_failures += 1
+        if self.quota_stop_after and self._quota_failures >= self.quota_stop_after:
+            raise QuotaExhausted(
+                f"{self._quota_failures} samples in a row (the last {sample.id}) still at HTTP"
+                " 429 after their retries: the quota looks spent; the run stops with no record"
+            )
+
+
+def gemini_image_extractor() -> GeminiImageExtractor:
+    """Factory for `--extractor intake_evals.adapters:gemini_image_extractor`: the extract
+    service's provider settings (`load_provider_settings("extract")`: the key from the gitignored
+    credentials folder or the environment, never printed; `INTAKE_GEMINI_MODEL`), its spend
+    caps, and `$INTAKE_EVALS_MIN_CALL_INTERVAL_S`. A sample counts as public only if its image
+    bytes match the committed per-image sha256 list for the pinned CORD v2 revision
+    (`$INTAKE_EVALS_IMAGE_HASHES` overrides the path, for tests). A provider with non-zero prices
+    is refused: the eval's spend is not in `extraction_runs`, so a per-day cap here would see
+    only this run (follow-up 157)."""
+    from intake_api.providers import load_provider_settings, load_providers, spend_guard
+
+    settings = load_provider_settings("extract")
+    providers = load_providers(settings)
+    if not any(p.config.name == "gemini" for p in providers):
+        raise SystemExit(
+            "no Gemini provider configured: put the key in the extract service's credentials"
+            " folder (intake_gemini_api_key) and set INTAKE_GEMINI_MODEL"
+        )
+    for p in providers:
+        if p.config.name == "gemini" and (
+            p.config.cost_per_1k_input_usd > 0 or p.config.cost_per_1k_output_usd > 0
+        ):
+            raise SystemExit(
+                "the eval refuses a priced Gemini provider: its calls are not recorded in"
+                " extraction_runs, so the per-day spend cap could not count other runs"
+                " (follow-up 157); run on the free tier (prices 0)"
+            )
+    public = load_public_image_hashes()
+    guard: SpendGuard
+
+    async def run_spend() -> Decimal:
+        # The eval's calls are not in extraction_runs: the day total here is this run's.
+        return guard.run_spent_usd
+
+    guard = spend_guard(settings, run_spend)
+    return GeminiImageExtractor(
+        ProviderRouter(providers),
+        guard,
+        is_public_sample=True,
+        public_sha256=public,
+        min_interval_s=min_call_interval_s(),
+    )
+
+
+ENV_IMAGE_HASHES: Final = "INTAKE_EVALS_IMAGE_HASHES"
+IMAGE_HASHES_FILE: Final = DATA_DIR / "images-sha256.json"
+
+
+def load_public_image_hashes(path: Path | None = None) -> dict[str, str]:
+    """Sample id -> sha256 of the image bytes in the pinned CORD v2 parquet files (computed from
+    files whose own sha256 matched `manifest.json`). Refuses a list for another revision."""
+    path = path or Path(os.environ.get(ENV_IMAGE_HASHES) or IMAGE_HASHES_FILE)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if doc.get("dataset") != DATASET or doc.get("revision") != REVISION:
+        raise SystemExit(f"{path.name} is not the image list for {DATASET}@{REVISION}")
+    images = doc.get("images")
+    if not isinstance(images, dict) or not images:
+        raise SystemExit(f"{path.name} lists no images")
+    return {str(k): str(v) for k, v in images.items()}

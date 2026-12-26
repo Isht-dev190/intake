@@ -27,12 +27,13 @@
 """
 
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Final
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, status
-from pydantic import BaseModel, Field, JsonValue, ValidationError, computed_field
+from pydantic import BaseModel, Field, JsonValue, ValidationError, computed_field, field_validator
 from sqlalchemy import Row, Select, func, insert, literal, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -100,8 +101,20 @@ class DecideRequest(BaseModel):
     reviewer: Reviewer | None = None
 
 
+# Characters Postgres refuses in `text` (the receipt schema's `_UNSTORABLE`, follow-up 138): a
+# reason carrying one is a 422, not a database error after the task was locked.
+_UNSTORABLE: Final = re.compile(r"[\x00\ud800-\udfff]")
+
+
 class RejectRequest(DecideRequest):
     reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _storable(cls, value: str) -> str:
+        if _UNSTORABLE.search(value):
+            raise ValueError("reason contains a NUL or surrogate character")
+        return value
 
 
 class TaskOut(BaseModel):
@@ -165,7 +178,24 @@ async def _extraction_output(session: AsyncSession, validation_result_id: UUID) 
             .where(validation_results.c.id == validation_result_id)
         )
     ).scalar_one()
-    return Receipt.model_validate(output).model_dump(mode="json")
+    return _valid_receipt(output)
+
+
+def _valid_receipt(stored: dict[str, Any]) -> dict[str, Any]:
+    """A stored receipt (the model's or the reviewer's), normalised. Extract and edit stored it
+    only after this same check, so a failure is a schema change or a bad row: a 500 that names
+    the error count and types only (follow-up 138)."""
+    try:
+        return Receipt.model_validate(stored).model_dump(mode="json")
+    except ValidationError as exc:
+        count = exc.error_count()
+        types = ", ".join(sorted({e["type"] for e in exc.errors(include_input=False)}))
+    # Raised after the `except`, so nothing is chained: Pydantic's errors quote the input
+    # (receipt values), which a logged traceback would print.
+    log.error("stored receipt does not match the receipt schema: %d errors (%s)", count, types)
+    raise HTTPException(
+        status.HTTP_500_INTERNAL_SERVER_ERROR, "stored receipt does not match the receipt schema"
+    )
 
 
 async def _receipt(session: AsyncSession, task: Row[Any]) -> dict[str, Any]:
@@ -478,7 +508,7 @@ async def edit_task(
         ):
             task = await _lock_open_task(session, task_id, body.generation, reviewer)
             before = await _receipt(session, task)
-            draft = Receipt.model_validate(before).model_dump(mode="json")  # a deep copy
+            draft = _valid_receipt(before)  # a deep copy
             try:
                 for edit in body.edits:
                     _apply(draft, edit.path, edit.value)

@@ -8,11 +8,12 @@ import sys
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from decimal import Decimal
+from uuid import UUID
 
 import procrastinate
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from intake_api import containment, logs, maintenance, queue
+from intake_api import containment, logs, maintenance, observability, queue
 from intake_api.blobstore import open_s3
 from intake_api.db import create_engine
 from intake_api.dbadmin import libpq_dsn
@@ -27,7 +28,7 @@ from intake_api.providers import (
     spend_guard,
 )
 from intake_api.settings import Settings, load_settings
-from intake_api.stages import StageRunner, StageWork
+from intake_api.stages import Outcome, StageJob, StageRunner, StageWork
 from intake_api.tenancy import session_factory
 from intake_api.validate import ValidateStage
 
@@ -40,6 +41,32 @@ STAGE_ROLES: Mapping[str, str] = {
     "validate": "validate",
     "deliver": "deliver",
 }
+
+
+class ReportingStageRunner(StageRunner):
+    """The stage runner, reporting to Sentry (S7.1; a no-op while it is off): each job is a
+    trace of its own, and a stage that goes dead is reported once, when the runner records it
+    dead. A failure the queue will retry is not reported, so a stage with three attempts costs
+    one event, not three, of the plan's 5,000 a month. Paths that mark a stage dead without a
+    failing attempt (the stalled-job handler, an operator) are not reported."""
+
+    async def run(
+        self, job: queue.JobInfo, tenant_id: UUID, document_id: UUID, generation: int
+    ) -> Outcome:
+        with observability.stage_span(self.stage, document_id, job.attempt):
+            return await super().run(job, tenant_id, document_id, generation)
+
+    async def _record_failure(
+        self, job: StageJob, run_id: UUID, exc: BaseException
+    ) -> Outcome | None:
+        # The same decision the runner makes inside (`job_will_retry` is a pure function of the
+        # job and the error); `None` back means this call wrote the failure, so the document
+        # went dead here and not in a superseded, duplicate or fenced job.
+        dead = not self.job_will_retry(job, exc)
+        outcome = await super()._record_failure(job, run_id, exc)
+        if dead and outcome is None:
+            observability.capture_dead(exc)
+        return outcome
 
 
 @asynccontextmanager
@@ -141,6 +168,7 @@ async def run(name: str, concurrency: int) -> None:
     role = STAGE_ROLES.get(name, "maintenance")
     settings = load_settings(role)
     logs.configure(logging.INFO, settings.log_format)
+    observability.init("worker", queue=name)
     engine = create_engine(settings.database_url)
     sessions = session_factory(engine)
     app = queue.create_app(libpq_dsn(settings.database_url), pool_max=concurrency + 2)
@@ -151,7 +179,7 @@ async def run(name: str, concurrency: int) -> None:
         stack.push_async_callback(engine.dispose)
         if name != "maintenance":
             work = await stack.enter_async_context(stage_work(name, settings, sessions, policy))
-            runner = StageRunner(name, work, sessions, policy)
+            runner = ReportingStageRunner(name, work, sessions, policy)
             # One policy for the handler's retrying/dead decision and the queue's retry (L6).
             queue.register_stage(app, name, runner, runner.policy)
         log.info("worker starting", extra={"queue": name, "role": role})

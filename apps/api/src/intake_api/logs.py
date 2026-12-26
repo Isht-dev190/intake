@@ -11,8 +11,11 @@
 - `QUIET` holds third-party loggers that would log what must stay out of the logs: httpx logs
   every request's URL at INFO, and a webhook URL can carry a token (ADR 0018); httpcore logs
   hosts and ports at DEBUG. They are held at WARNING.
-- Error reporting (Sentry, D24) is not installed: it will attach in `configure`, next to the
-  handler, and read the same context through `current`.
+- uvicorn's access line (`uvicorn.access`) keeps the method, path and status but loses the query
+  string (`AccessQueryFilter`): the Drive callback's carries an OAuth authorization code and its
+  state, and `GET /documents?q=` a person's search text.
+- Error reporting (Sentry, D24) lives in `intake_api.observability`: it tags events with the
+  same context through `current` and sends no log records (runbook `docs/runbooks/sentry.md`).
 """
 
 import copy
@@ -50,6 +53,11 @@ SECRET_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"ises_[A-Za-z0-9_-]+"), "ises_" + REDACTED),  # web session tokens
     (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE), "Bearer " + REDACTED),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{35}"), REDACTED),  # Google API keys (Gemini)
+    (re.compile(r"\bya29\.[A-Za-z0-9._-]+"), "ya29." + REDACTED),  # Google OAuth access tokens
+    (re.compile(r"\b1//[A-Za-z0-9._-]{20,}"), "1//" + REDACTED),  # Google OAuth refresh tokens
+    # Google API keys in the `AQ.` form (seen once; its exact shape is not confirmed, so this
+    # is broad: a backstop that over-matches only redacts more).
+    (re.compile(r"\bAQ\.[A-Za-z0-9._-]{20,}"), "AQ." + REDACTED),
     # A URL's password: `scheme://user:password@host`.
     (
         re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^\s:/@\"\\]*):[^\s/@\"\\]*@"),
@@ -58,7 +66,8 @@ SECRET_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     # Credential-named query parameters.
     (
         re.compile(
-            r"([?&](?:token|access_token|api_key|apikey|key|secret|password|sig)=)[^&\s\"\\]+",
+            r"([?&](?:token|access_token|refresh_token|api_key|apikey|key|secret|password|sig"
+            r"|code|state)=)[^&\s\"\\]+",
             re.IGNORECASE,
         ),
         r"\1" + REDACTED,
@@ -262,10 +271,29 @@ def handler(fmt: LogFormat = "json", stream: Any = None) -> logging.Handler:
 # -- setup ----------------------------------------------------------------------------------
 
 
+ACCESS_LOGGER: Final = "uvicorn.access"
+
+
+class AccessQueryFilter(logging.Filter):
+    """Cuts the query string from uvicorn's access line. Its arguments are (client, method,
+    path with query string, HTTP version, status); anything else passes as it is, to the
+    redaction filter that still runs on every line."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            record.args = (*args[:2], args[2].split("?", 1)[0], *args[3:])
+        return True
+
+
 def quiet_third_party() -> None:
-    """Hold the `QUIET` loggers at their level, whatever the root logger's level."""
+    """Hold the `QUIET` loggers at their level, whatever the root logger's level, and cut the
+    query string from uvicorn's access line."""
     for name, level in QUIET.items():
         logging.getLogger(name).setLevel(level)
+    access = logging.getLogger(ACCESS_LOGGER)
+    if not any(isinstance(f, AccessQueryFilter) for f in access.filters):
+        access.addFilter(AccessQueryFilter())
 
 
 def configure(level: int = logging.INFO, fmt: LogFormat = "json") -> None:

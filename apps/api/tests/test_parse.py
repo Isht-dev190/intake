@@ -170,13 +170,19 @@ def _artefacts(admin: psycopg.Connection, doc_id: UUID) -> list[tuple[Any, ...]]
 
 
 async def _expect_dead(
-    runner: StageRunner, admin: psycopg.Connection, doc_id: UUID, match: str | None = None
+    runner: StageRunner,
+    admin: psycopg.Connection,
+    doc_id: UUID,
+    match: str | None = None,
+    *,
+    error_class: str,
 ) -> None:
-    """One attempt, recorded as permanent: the document is Failed and nothing was stored."""
+    """One attempt, recorded as permanent with its diagnosed class (follow-up 144): the document
+    is Failed and nothing was stored."""
     with pytest.raises(PermanentError, match=match):
         await runner.run(JobInfo(None, 1), TENANT_A, doc_id, 1)
     assert _doc(admin, doc_id) == ("received", "dead", "parse", 1)
-    assert _runs(admin, doc_id) == [(1, "parse", 1, "dead", "PermanentError")]
+    assert _runs(admin, doc_id) == [(1, "parse", 1, "dead", error_class)]
     assert _artefacts(admin, doc_id) == []
     assert [j[0] for j in _jobs(admin, doc_id)] == ["parse"]  # no extract job
 
@@ -274,9 +280,13 @@ async def test_a_busy_parser_is_waited_for_and_the_wait_is_not_an_attempt(
 # -- transient failures ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("status", [500, 502, 504])
+@pytest.mark.parametrize(
+    "status,error_class",
+    [(500, "ParserHttpError"), (502, "ParserHttpError"), (504, "ParseTimedOut")],
+)
 async def test_a_parser_error_or_timeout_is_retried(
     status: int,
+    error_class: str,
     new_upload: NewUpload,
     runner_for: Callable[[FakeParser], StageRunner],
     admin_sql: psycopg.Connection,
@@ -287,7 +297,7 @@ async def test_a_parser_error_or_timeout_is_retried(
             JobInfo(None, 1), TENANT_A, doc_id, 1
         )
     assert _doc(admin_sql, doc_id) == ("received", "retrying", "parse", 1)
-    assert _runs(admin_sql, doc_id) == [(1, "parse", 1, "retrying", "RuntimeError")]
+    assert _runs(admin_sql, doc_id) == [(1, "parse", 1, "retrying", error_class)]
     assert _artefacts(admin_sql, doc_id) == []
 
 
@@ -357,16 +367,24 @@ async def test_a_slow_drip_reply_is_cut_off_by_the_overall_timeout() -> None:
 # -- permanent failures ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("status", [413, 415, 422])
+@pytest.mark.parametrize(
+    "status,error_class",
+    [(413, "ParseInputTooLarge"), (415, "ParseUnsupportedType"), (422, "ParseRefused")],
+)
 async def test_a_document_the_parser_refuses_goes_dead(
     status: int,
+    error_class: str,
     new_upload: NewUpload,
     runner_for: Callable[[FakeParser], StageRunner],
     admin_sql: psycopg.Connection,
 ) -> None:
     doc_id, _ = await new_upload()
     await _expect_dead(
-        runner_for(FakeParser(httpx.Response(status))), admin_sql, doc_id, match="refused"
+        runner_for(FakeParser(httpx.Response(status))),
+        admin_sql,
+        doc_id,
+        match="refused",
+        error_class=error_class,
     )
 
 
@@ -420,7 +438,13 @@ async def test_a_reply_that_fails_the_schema_goes_dead_after_one_attempt(
 ) -> None:
     doc_id, _ = await new_upload()
     fake = FakeParser(httpx.Response(200, content=raw))
-    await _expect_dead(runner_for(fake), admin_sql, doc_id, match="failed validation")
+    await _expect_dead(
+        runner_for(fake),
+        admin_sql,
+        doc_id,
+        match="failed validation",
+        error_class="ParseOutputInvalid",
+    )
 
 
 BAD_IMAGES: dict[str, str] = {
@@ -442,7 +466,9 @@ async def test_a_page_image_that_is_not_a_png_goes_dead(
     fake = FakeParser(
         httpx.Response(200, content=_with(_set(["pages", 1, "image_png_b64"], image)))
     )
-    await _expect_dead(runner_for(fake), admin_sql, doc_id, match="page image")
+    await _expect_dead(
+        runner_for(fake), admin_sql, doc_id, match="page image", error_class="ParsePageImageInvalid"
+    )
 
 
 async def test_an_oversized_reply_is_cut_off_without_reading_it_all(
@@ -499,7 +525,7 @@ async def _refused_within(limit_bytes: int, reply: httpx.Response, match: str) -
     finally:
         tracemalloc.stop()
     assert peak < limit_bytes, f"peak allocation {peak} bytes"
-    assert caught.type is PermanentError and caught.match(match)
+    assert issubclass(caught.type, PermanentError) and caught.match(match)
     return fake
 
 
@@ -574,7 +600,13 @@ async def test_an_upload_that_does_not_match_its_hash_goes_dead_without_parsing(
     # ...and bytes that don't match the row's hash don't match their key: the store refuses them.
     corrupt_id, _ = await new_upload(doc_sha256=other, key_sha256=other)
     fake = FakeParser(_ok())
-    await _expect_dead(runner_for(fake), admin_sql, corrupt_id, match="BlobCorruptError")
+    await _expect_dead(
+        runner_for(fake),
+        admin_sql,
+        corrupt_id,
+        match="BlobCorruptError",
+        error_class="UploadUnreadable",
+    )
     assert fake.requests == []
 
 
@@ -585,7 +617,13 @@ async def test_a_missing_upload_goes_dead_without_parsing(
 ) -> None:
     doc_id, _ = await new_upload(put=False)
     fake = FakeParser(_ok())
-    await _expect_dead(runner_for(fake), admin_sql, doc_id, match="BlobNotFoundError")
+    await _expect_dead(
+        runner_for(fake),
+        admin_sql,
+        doc_id,
+        match="BlobNotFoundError",
+        error_class="UploadUnreadable",
+    )
     assert fake.requests == []
 
 
@@ -605,7 +643,13 @@ async def test_the_driver_never_follows_a_redirect(
     )
     doc_id, _ = await new_upload()
     with caplog.at_level(logging.ERROR, logger="intake_api.parse"):
-        await _expect_dead(runner_for(fake), admin_sql, doc_id, match="redirect \\(307\\)")
+        await _expect_dead(
+            runner_for(fake),
+            admin_sql,
+            doc_id,
+            match="redirect \\(307\\)",
+            error_class="ParserRedirected",
+        )
     # A redirect from /ready is just "not ready"; one from /parse is permanent (follow-up 26:
     # the parser never redirects) and logged as an error. Neither is followed: every request
     # went to the parser.

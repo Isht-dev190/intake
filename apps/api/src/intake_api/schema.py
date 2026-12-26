@@ -321,3 +321,66 @@ rate_limits = Table(
     Column("window_start", DateTime(timezone=True), nullable=False),
     Column("hits", Integer, nullable=False),
 )
+
+# -- migration 0019 (Google Drive intake, S6.2; ADR 0024) -----------------------------------
+# A tenant's Drive connection and its poll schedule (`intake_api.drive`). No token here.
+drive_connections = Table(
+    "drive_connections",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, ForeignKey("tenants.id"), nullable=False),
+    Column("status", Text, nullable=False, server_default=FetchedValue()),
+    Column("scope", Text, nullable=False),
+    Column("folder_id", Text),
+    Column("page_token", Text),
+    Column("next_poll_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("poll_lease", Uuid),
+    Column("consecutive_failures", Integer, nullable=False, server_default=FetchedValue()),
+    Column("last_error_class", Text),
+    Column("connected_by", Text, nullable=False),
+    Column("documents_created", Integer, nullable=False, server_default=FetchedValue()),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("last_polled_at", DateTime(timezone=True)),
+    Column("last_success_at", DateTime(timezone=True)),
+    Column("disconnected_at", DateTime(timezone=True)),
+)
+
+# The refresh token of each connection; only `api` has any right on it (migration 0019).
+drive_tokens = Table(
+    "drive_tokens",
+    metadata,
+    Column("connection_id", Uuid, primary_key=True),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("refresh_token", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    ForeignKeyConstraint(
+        ["tenant_id", "connection_id"], ["drive_connections.tenant_id", "drive_connections.id"]
+    ),
+)
+
+# One started OAuth authorization: hashes of its state and browser binding, its PKCE verifier.
+drive_oauth_states = Table(
+    "drive_oauth_states",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, ForeignKey("tenants.id"), nullable=False),
+    Column("state_hash", BYTEA, nullable=False),
+    Column("binding_hash", BYTEA, nullable=False),
+    Column("code_verifier", Text, nullable=False),
+    Column("caller", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("used_at", DateTime(timezone=True)),
+)
+
+# File versions a poll downloaded and refused, so a later scan doesn't download them again.
+drive_skipped_files = Table(
+    "drive_skipped_files",
+    metadata,
+    Column("tenant_id", Uuid, ForeignKey("tenants.id"), primary_key=True),
+    Column("file_key", Text, primary_key=True),
+    Column("reason", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+)

@@ -49,6 +49,15 @@ class SecretUrl(str):
         return repr(make_url(str(self)).render_as_string(hide_password=True))
 
 
+def pytest_assertrepr_compare(op: str, left: object, right: object) -> list[str] | None:
+    """A failed comparison with a `SecretUrl` on either side is explained by reprs only: pytest's
+    own explanation diffs two strings by their text, not their reprs, which would print the
+    password (follow-up 82)."""
+    if isinstance(left, SecretUrl) or isinstance(right, SecretUrl):
+        return [f"{left!r} {op} {right!r}"]
+    return None
+
+
 class Db:
     """URLs for the test database: one per role (ADR 0017), with the role's local password if it
     has one (`uv run intake-dev credentials`), plus the admin login."""
@@ -111,6 +120,21 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if isinstance(item, pytest.Function) and inspect.iscoroutinefunction(item.obj):
             item.add_marker(pytest.mark.anyio)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_pycollect_makeitem(collector: pytest.Collector, name: str, obj: object) -> None:
+    """Mark async test functions `anyio` before they are collected (follow-up 27): the anyio
+    plugin parametrizes by `anyio_backend` only for marked functions, and a mark added after
+    collection (the hook above) comes too late for a parametrized test, which then errors with
+    `'SubRequest' object has no attribute 'param'`. Collection itself is left to pytest."""
+    if (
+        isinstance(collector, pytest.Class | pytest.Module)
+        and collector.istestfunction(obj, name)
+        and inspect.iscoroutinefunction(obj)
+        and not any(m.name == "anyio" for m in getattr(obj, "pytestmark", []))
+    ):
+        pytest.mark.anyio(obj)
 
 
 def service_settings(service: str = "api", **overrides: Any) -> Settings:

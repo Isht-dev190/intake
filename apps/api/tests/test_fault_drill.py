@@ -3,14 +3,15 @@ synthetic receipt, its fake Ollama (through the real provider client), its webho
 its latency summary. The drill itself runs by hand (docs/runbooks/fault-drill.md)."""
 
 import importlib.util
+import secrets
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import httpx
 import pytest
 
-from intake_api import rules
+from intake_api import observability, rules
 from intake_api.deliver import new_secret, sign
 from intake_api.providers import (
     ModelRequest,
@@ -143,3 +144,23 @@ def test_latency_summary_counts_slow_and_failed_reads_as_not_answered() -> None:
     assert drill.latency_summary([])["p95_ms"] is None
     assert drill.percentile([1.0, 2.0, 3.0, 4.0], 50) == 2.0
     assert drill.percentile([1.0, 2.0, 3.0, 4.0], 95) == 4.0
+
+
+def test_the_drills_processes_run_with_sentry_off_whatever_the_dsn_file_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Follow-up 150: a drill's deliberate dead stages must not become Sentry issues."""
+    dsn = f"https://{secrets.token_hex(16)}@127.0.0.1:9/1"  # never dialled
+    file = tmp_path / "sentry.env"
+    file.write_text(f"INTAKE_SENTRY_DSN_API={dsn}\nINTAKE_SENTRY_DSN_WORKER={dsn}\n", "utf-8")
+    for name in ("INTAKE_SENTRY_DSN_API", "INTAKE_SENTRY_DSN_WORKER"):
+        monkeypatch.delenv(name, raising=False)
+    # Negative: without the drill's environment the file turns Sentry on.
+    assert observability.load_settings(file).dsn("worker") == dsn
+
+    env = drill.Drill._env(SimpleNamespace(scratch="drill_scratch"), "extract")
+    for name in ("INTAKE_SENTRY_DSN_API", "INTAKE_SENTRY_DSN_WORKER"):
+        assert env[name] == ""
+        monkeypatch.setenv(name, env[name])
+    settings = observability.load_settings(file)
+    assert (settings.dsn("api"), settings.dsn("worker")) == (None, None)

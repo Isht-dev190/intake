@@ -292,9 +292,65 @@ published.
 - **I (the fixture deployed by mistake)**: `build:showcase` refuses `test_fixture: true` unless `--fixture`, which only
   `build:showcase:fixture` passes; every fixture page says "Test fixture". Exported snapshots go to the gitignored
   `apps/web/snapshots/`.
-- **Residual**: `public-samples` itself can't be exported (follow-up 123); without a key the exporter assumes the API
-  serves `LOCAL_DEV_TENANT_ID` (follow-up 128); no deploy workflow exists yet, so nothing in CI refuses a fixture
+- **Residual**: `public-samples` itself can't be exported (follow-up 123); without a key the exporter asks `GET /whoami`
+  before any other read and refuses unless the API acts for `--tenant`
+  (`api/test_sweep_followups.py::test_the_export_refuses_an_api_serving_another_dev_tenant_before_reading_it`); no deploy workflow exists yet, so nothing in CI refuses a fixture
   deploy (8.0); no page has been opened in a browser (follow-up 126); CORD's CC-BY credit is missing (follow-up 124).
+
+### 3.13 Google Drive intake (browser → API → Google; poller → Google, S6.2, ADR 0024 proposed)
+Boundary: the connect and callback routes and the Drive poller (`apps/api/src/intake_api/drive.py`, run as the `api`
+role with the API's object-store keys), Google's OAuth and Drive endpoints, and the files a person puts in the folder.
+Assets: the OAuth client secret (the API's credentials folder only), each connection's refresh token (`drive_tokens`,
+readable by `api` alone; migration 0019), short-lived access tokens (memory only), and the files. Never run against
+Google (follow-up 147).
+- **S (login CSRF / connecting someone else's Drive)**: an attacker starts a flow and gets a victim to consent, or
+  replays a callback. The state is random, stored as a hash, one use (marked used before anything else), 10 minutes,
+  and bound to the browser that started it by a hashed HttpOnly SameSite=Lax cookie on the callback path; PKCE S256
+  binds the code to the verifier (`api/test_drive.py::test_a_replayed_state_is_refused_and_google_is_called_once`,
+  `::test_a_state_from_another_browser_or_a_tampered_one_is_refused`, `::test_an_expired_state_is_refused`).
+- **S/T (a tampered client file)**: a client JSON naming another token endpoint would send the secret there. Only
+  Google's endpoints, a Web-application client and the registered redirect URI are accepted; errors name no value
+  (`::test_the_client_file_must_be_a_google_web_client_with_the_redirect_registered`).
+- **T (query injection)**: the folder ID goes into a files.list query and file IDs into URLs. Both must match
+  `[A-Za-z0-9_-]{1,128}`, in the route and again before each call
+  (`::test_a_folder_id_that_could_alter_the_drive_query_is_refused`).
+- **T (a file lying about itself)**: Drive's MIME type, size and name are Google's word about a file a person
+  uploaded. The type comes from the downloaded bytes, the size is enforced while reading, the md5 is checked, the
+  name is cleaned and is a display string only
+  (`::test_oversized_and_wrong_type_files_are_refused_and_not_downloaded_again`).
+- **S/D (a state-changing GET)**: `GET .../connect` inserts a pending state so a browser can start with a plain link.
+  With the loopback dev tenant any page the maintainer visits can trigger it by top-level navigation and fill the 10
+  pending slots for 10 minutes: a nuisance (a 429 on connect), not a takeover, since the binding cookie stops a flow
+  being completed in another browser. Accepted for the local build; `POST .../connect` is the same without the GET.
+- **I (the authorization code in logs)**: Google's redirect carries the code and the state in the query string.
+  uvicorn's access line is logged without its query string (`logs.AccessQueryFilter`) and `code=`/`state=` are in
+  the redaction patterns as a backstop (`api/test_logs.py::test_the_access_line_never_carries_a_query_string`).
+- **I (tokens)**: tokens are never logged, returned or put in an error; access tokens are never stored; the refresh
+  token is in its own table so reading a connection never reads it, and tenants can't see each other's
+  (`::test_connect_and_callback_store_an_active_connection_and_its_refresh_token`,
+  `::test_connections_are_isolated_between_tenants`; `api/test_rls_matrix.py`). Stored in plaintext in Postgres: a
+  database dump holds them (ADR 0024, T3 not built).
+- **I (scope)**: `drive.readonly` lets the API read every file in the connected account, far more than the one folder
+  it uses (ADR 0024: the only scope under which a watched folder works; revisit with a Picker and `drive.file`).
+- **E (injection)**: file contents are untrusted documents, the existing case of §4; nothing from a Drive response
+  is followed as an instruction or logged.
+- **D (retries and loops)**: a dead token (`invalid_grant`, such as the 7-day Testing expiry) stops polling as
+  `reconnect_needed` with no retries; transient failures back off with full jitter and dead-letter after 8; each
+  poll has a call budget and a deadline; a re-poll or a crashed poll never duplicates a document. One file Drive or
+  the store refuses, or whose bytes never match their checksum, is recorded and skipped, so it can't stop the folder
+  or be downloaded on every poll (`::test_a_file_drive_will_not_serve_is_recorded_and_the_scan_goes_on`,
+  `::test_a_file_the_store_refuses_is_recorded_and_the_scan_goes_on`,
+  `::test_bytes_that_never_match_their_checksum_are_downloaded_once`,
+  `::test_a_403_on_the_folder_listing_is_about_the_connection`,
+  `::test_invalid_grant_marks_the_connection_reconnect_needed_without_retries`,
+  `::test_transient_failures_back_off_then_dead_letter_and_retry_re_arms`,
+  `::test_the_call_budget_stops_a_scan_that_resumes_from_its_page`,
+  `::test_a_poll_imports_new_receipts_once_and_a_re_poll_imports_nothing`).
+- **Residual:** the unauthenticated callback has no rate limit: each hit with any binding cookie costs one indexed
+  `UPDATE` (follow-up 154); disconnect does not revoke the grant at Google (follow-up 148); the code exchange is a
+  synchronous call inside the callback (ADR 0024);
+  `intake_drive_due` tells `api` which tenants have a due connection (IDs only); the poller is not yet a managed
+  worker (follow-up 146); there is no web screen (follow-up 149).
 
 ## 4. Prompt injection in documents
 

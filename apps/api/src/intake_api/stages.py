@@ -28,7 +28,7 @@ from enum import StrEnum
 from typing import Any, Final
 from uuid import UUID
 
-from sqlalchemy import Interval, func, insert, select, type_coerce, update
+from sqlalchemy import Interval, ScalarSelect, func, insert, select, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import logs
@@ -144,6 +144,42 @@ _DOC_COLUMNS = [documents.c[f] for f in Document.__dataclass_fields__]
 
 class StageStateError(PermanentError):
     """The document is in a state this job can't explain: a bug, never retried."""
+
+
+def deferral_streak_start(
+    document_id: Any, generation: Any, stage: Any, *, exclude_run: UUID | None = None
+) -> ScalarSelect[Any]:
+    """When the stage's current streak of deferrals began: the start of the first deferred run
+    after its last other run of this generation (`exclude_run`, the run asking, left out); NULL
+    when there is none. The deferral limit (`StageRunner.max_wait`) counts from it, and the
+    result read shows it (follow-up 58). The arguments may be values or the outer query's
+    columns (a correlated subquery).
+
+    The inner "last other run" query matches the streak row's own columns, not the arguments:
+    SQLAlchemy correlates a subquery only to the select directly around it, so outer columns
+    there would add the outer table to the inner FROM and take every document's runs."""
+    streak = stage_runs.alias("streak")
+    other = stage_runs.alias("other")
+    others = [
+        other.c.document_id == streak.c.document_id,
+        other.c.generation == streak.c.generation,
+        other.c.stage == streak.c.stage,
+        other.c.outcome != "deferred",
+    ]
+    if exclude_run is not None:
+        others.append(other.c.id != exclude_run)
+    last_other = select(func.coalesce(func.max(other.c.attempt), 0)).where(*others)
+    return (
+        select(func.min(streak.c.started_at))
+        .where(
+            streak.c.document_id == document_id,
+            streak.c.generation == generation,
+            streak.c.stage == stage,
+            streak.c.outcome == "deferred",
+            streak.c.attempt > last_other.scalar_subquery(),
+        )
+        .scalar_subquery()
+    )
 
 
 @dataclass
@@ -425,29 +461,9 @@ class StageRunner:
         first deferred run after its last other closed run (this generation) to now. None if
         this is the first deferral of the streak. A failed attempt in between ends the streak;
         attempts bound those."""
-        other = stage_runs.alias("other")
-        same = [
-            stage_runs.c.document_id == doc.id,
-            stage_runs.c.generation == doc.generation,
-            stage_runs.c.stage == self.stage,
-        ]
-        last_other = (
-            select(func.coalesce(func.max(other.c.attempt), 0))
-            .where(
-                other.c.document_id == doc.id,
-                other.c.generation == doc.generation,
-                other.c.stage == self.stage,
-                other.c.outcome != "deferred",
-                other.c.id != run_id,
-            )
-            .scalar_subquery()
-        )
+        start = deferral_streak_start(doc.id, doc.generation, self.stage, exclude_run=run_id)
         waited: timedelta | None = (
-            await session.execute(
-                select(type_coerce(func.now() - func.min(stage_runs.c.started_at), Interval)).where(
-                    *same, stage_runs.c.outcome == "deferred", stage_runs.c.attempt > last_other
-                )
-            )
+            await session.execute(select(type_coerce(func.now() - start, Interval)))
         ).scalar_one()
         return waited
 

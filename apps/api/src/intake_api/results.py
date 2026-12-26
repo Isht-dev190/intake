@@ -6,7 +6,7 @@ Extracted values are untrusted data. The API returns them as JSON strings; the w
 them as text, never as HTML.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -17,7 +17,9 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from intake_api.documents import _LATEST_DEFERRAL, Tenant, _db_error, resumes_after
+from intake_api.queue import MAX_DEFERRED_WAIT
 from intake_api.schema import documents, extraction_runs, stage_runs, validation_results
+from intake_api.stages import deferral_streak_start
 from intake_api.tenancy import tenant_session
 
 router = APIRouter(prefix="/documents", tags=["results"])
@@ -50,6 +52,9 @@ class ResultOut(BaseModel):
     # Why a waiting document waits (the deferred stage run's error class) and since when.
     waiting_reason: str | None
     waiting_since: datetime | None
+    # While waiting: when the current streak of deferrals began, which the limit counts from
+    # (`waiting_since` is the latest deferral; follow-up 58).
+    waiting_streak_since: datetime | None = None
     extraction: ExtractionOut | None
     validation: ValidationOut | None
 
@@ -57,6 +62,22 @@ class ResultOut(BaseModel):
     @property
     def resumes_after(self) -> datetime | None:
         return resumes_after(self.waiting_reason, self.waiting_since)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def waiting_limit(self) -> timedelta:
+        """How long a stage may keep deferring (`queue.MAX_DEFERRED_WAIT`), as ISO 8601."""
+        return MAX_DEFERRED_WAIT
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def stops_waiting_after(self) -> datetime | None:
+        """After this the stage's next deferral is a permanent failure (dead, needs a manual
+        retry). It is checked only when the stage tries again, so a document can go dead up to
+        one deferral interval later (about a day for a spend cap)."""
+        if self.waiting_streak_since is None:
+            return None
+        return self.waiting_streak_since + MAX_DEFERRED_WAIT
 
 
 @router.get(
@@ -87,6 +108,9 @@ async def load_result(session: AsyncSession, document_id: UUID) -> ResultOut | N
                 documents.c.failed_stage,
                 _LATEST_DEFERRAL.c.error_class.label("waiting_reason"),
                 _LATEST_DEFERRAL.c.finished_at.label("waiting_since"),
+                deferral_streak_start(
+                    documents.c.id, documents.c.generation, documents.c.failed_stage
+                ).label("waiting_streak_since"),
             )
             .select_from(documents.outerjoin(_LATEST_DEFERRAL, true()))
             .where(documents.c.id == document_id)
@@ -150,6 +174,7 @@ async def load_result(session: AsyncSession, document_id: UUID) -> ResultOut | N
         failed_stage=doc.failed_stage,
         waiting_reason=doc.waiting_reason,
         waiting_since=doc.waiting_since,
+        waiting_streak_since=doc.waiting_streak_since if doc.stage_status == "waiting" else None,
         extraction=ExtractionOut.model_validate(extraction._asdict()) if extraction else None,
         validation=ValidationOut.model_validate(validation._asdict()) if validation else None,
     )

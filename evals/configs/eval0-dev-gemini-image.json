@@ -1,0 +1,19 @@
+{
+  "name": "gemini/image-first",
+  "purpose": "selection only (dev)",
+  "provider": "gemini",
+  "input_mode": "image-first",
+  "thinking": false,
+  "split": "dev",
+  "model_requested": "gemini-3.6-flash",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": null,
+  "parser_version": null,
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": 20261221,
+  "repeats": 3,
+  "notes": "Eval 0 dev screening, Gemini in the extract stage's image mode (ADR 0014): the CORD image straight to the model, no parse step; model_requested must equal INTAKE_GEMINI_MODEL; prompt_sha256 (extract.prompt_hash('image')) is filled at run time; parser_version stays null (no parse)"
+}

@@ -28,7 +28,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import baseline, rules
-from intake_api.blobstore import ARTEFACTS, BlobStore, sha256_hex
+from intake_api.blobstore import ARTEFACTS, BlobStore, key_matches, sha256_hex
 from intake_api.queue import PermanentError
 from intake_api.schema import (
     artefacts,
@@ -178,6 +178,8 @@ class ValidateStage:
         return None if row is None else dict(row._mapping)
 
     async def _text(self, artefact: dict[str, Any]) -> str:
+        if not key_matches(artefact["object_key"], artefact["tenant_id"], artefact["sha256"]):
+            raise PermanentError("parse artefact's object key is not its tenant's and hash's")
         data = await self.store.get(ARTEFACTS, artefact["object_key"])
         if sha256_hex(data) != artefact["sha256"]:
             raise PermanentError("parse artefact does not match its hash")
