@@ -70,7 +70,7 @@ EMAIL_MAX = 254
 # A policy choice (ADR 0021), not a measurement. The upper bound caps the work a request causes.
 PASSWORD_MIN = 12
 PASSWORD_MAX = 1024
-# `last_seen_at` is stamped at most this often per session.
+# `last_seen_at` is stamped at most this often per session (`stamp_interval_s`).
 LAST_SEEN_RESOLUTION_S = 60
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -300,6 +300,21 @@ async def sign_in(
     return token, WebSession(created.id, tenant_id, row.id, email, created.expires_at)
 
 
+def stamp_interval_s(idle_s: int) -> int:
+    """How stale `last_seen_at` may get before a request stamps it again: the resolution, or
+    half the idle timeout if that is shorter, so a short timeout is not mostly stamp lag."""
+    return min(LAST_SEEN_RESOLUTION_S, idle_s // 2)
+
+
+def is_idle(now: datetime, last_seen_at: datetime, idle_s: int) -> bool:
+    """Whether a session has had no request for `idle_s`. `last_seen_at` lags the last request by
+    up to the stamp interval (a request on a fresh stamp doesn't move it), so the check allows
+    that much on top: a session ends between `idle_s` and `idle_s` plus the stamp interval after
+    its last request, never sooner. Without it, a timeout near the interval signed out people
+    still using the app (a request at 59 s left the stamp at 0, and one at 61 s was refused)."""
+    return now >= last_seen_at + timedelta(seconds=idle_s + stamp_interval_s(idle_s))
+
+
 async def verify_session(
     sessions: async_sessionmaker[AsyncSession], settings: Settings, token: str
 ) -> WebSession:
@@ -339,13 +354,15 @@ async def verify_session(
             raise InvalidSessionError("revoked")
         if row.now >= row.expires_at:
             raise InvalidSessionError("expired")
-        if row.now >= row.last_seen_at + timedelta(seconds=settings.session_idle_s):
+        if is_idle(row.now, row.last_seen_at, settings.session_idle_s):
             raise InvalidSessionError("idle")
         if row.disabled_at is not None:
             raise InvalidSessionError("account disabled")
         if row.password_changed_at != row.session_password_changed_at:
             raise InvalidSessionError("password changed since sign-in")
-        if row.now - row.last_seen_at >= timedelta(seconds=LAST_SEEN_RESOLUTION_S):
+        if row.now - row.last_seen_at >= timedelta(
+            seconds=stamp_interval_s(settings.session_idle_s)
+        ):
             await session.execute(
                 update(web_sessions).where(s.id == row.id).values(last_seen_at=func.now())
             )

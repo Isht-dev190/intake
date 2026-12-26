@@ -35,7 +35,10 @@ Status = Literal["pass", "fail", "not_applicable"]
 FieldState = Literal["trusted", "untrusted", "absent"]
 Decision = Literal["accepted", "needs_review"]
 
-RULES_VERSION: Final = "receipt-rules-v2"
+# v3 (2026-12-26): a text-mode extraction is grounded only in the whole lines within the
+# extraction's text bound (`validate.grounding_text`), so a long document can get another
+# verdict than under v2. Any change to what a verdict can be is a new version.
+RULES_VERSION: Final = "receipt-rules-v3"
 MAX_AMOUNT_CHARS: Final = 32  # longer is not a receipt amount, and keeps int() bounded
 AMOUNT_FIELDS: Final = ("subtotal", "tax", "service_charge", "discount", "total", "cash", "change")
 

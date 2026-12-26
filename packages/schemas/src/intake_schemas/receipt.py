@@ -16,6 +16,7 @@ CI; regenerate it with `uv run python -m intake_schemas` (from `apps/api`).
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -60,10 +61,21 @@ CORD_V2_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
+# Never printed text, and refused by Postgres in `jsonb` and `text`: U+0000 and the surrogate
+# code points (a lone one can come from a JSON `\ud800` escape). Refused here, at the schema
+# boundary, so a model reply carrying one is recorded `invalid` and a review edit gets a 422,
+# instead of a database error after the (possibly billed) call that produced it.
+_UNSTORABLE: Final = re.compile(r"[\x00\ud800-\udfff]")
+
+
 def _blank_to_none(value: object) -> object:
-    """An empty or whitespace-only string is not printed text: treat it as absent."""
-    if isinstance(value, str) and not value.strip():
-        return None
+    """An empty or whitespace-only string is not printed text: treat it as absent. A string with
+    a character Postgres can't store is refused."""
+    if isinstance(value, str):
+        if _UNSTORABLE.search(value):
+            raise ValueError("value contains a NUL or surrogate character")
+        if not value.strip():
+            return None
     return value
 
 

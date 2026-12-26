@@ -21,8 +21,12 @@ NEW_DOC: dict[str, Any] = {
     "content_type": "application/pdf",
     "size_bytes": 1,
     "sha256": "1" * 64,
-    "object_key": "k/n",
 }
+
+
+def _new_doc(tenant: UUID, **extra: Any) -> dict[str, Any]:
+    """NEW_DOC for `tenant`, with the object key its tenant and hash give (migration 0018)."""
+    return {"tenant_id": tenant, **NEW_DOC, "object_key": f"{tenant}/{NEW_DOC['sha256']}", **extra}
 
 
 @pytest.fixture
@@ -88,7 +92,7 @@ async def test_cross_tenant_insert_is_rejected(engine_for: Any) -> None:
     async with engine_for("api").begin() as conn:
         await conn.execute(SET_TENANT, {"t": str(TENANT_A)})
         with pytest.raises(DBAPIError, match="row-level security"):
-            await conn.execute(documents.insert().values(tenant_id=TENANT_B, **NEW_DOC))
+            await conn.execute(documents.insert().values(**_new_doc(TENANT_B)))
 
 
 async def test_cross_tenant_update_changes_nothing(engine_for: Any) -> None:
@@ -107,7 +111,7 @@ async def test_insert_returning_works_with_the_api_grants(engine_for: Any) -> No
         row = (
             await conn.execute(
                 documents.insert()
-                .values(tenant_id=TENANT_A, **NEW_DOC)
+                .values(**_new_doc(TENANT_A))
                 .returning(documents.c.id, documents.c.position, documents.c.is_public_sample)
             )
         ).one()
@@ -119,9 +123,7 @@ async def test_api_cannot_create_public_sample_documents(engine_for: Any) -> Non
     async with engine_for("api").begin() as conn:
         await conn.execute(SET_TENANT, {"t": str(PUBLIC_SAMPLES_TENANT_ID)})
         with pytest.raises(DBAPIError, match="row-level security"):
-            await conn.execute(
-                documents.insert().values(tenant_id=PUBLIC_SAMPLES_TENANT_ID, **NEW_DOC)
-            )
+            await conn.execute(documents.insert().values(**_new_doc(PUBLIC_SAMPLES_TENANT_ID)))
 
 
 async def test_importer_creates_public_samples_flagged_by_the_schema(engine_for: Any) -> None:
@@ -129,7 +131,7 @@ async def test_importer_creates_public_samples_flagged_by_the_schema(engine_for:
         await conn.execute(SET_TENANT, {"t": str(PUBLIC_SAMPLES_TENANT_ID)})
         flag = await conn.execute(
             documents.insert()
-            .values(tenant_id=PUBLIC_SAMPLES_TENANT_ID, **{**NEW_DOC, "source": "dataset"})
+            .values(**_new_doc(PUBLIC_SAMPLES_TENANT_ID, source="dataset"))
             .returning(documents.c.is_public_sample)
         )
         assert flag.scalar_one() is True
@@ -141,7 +143,7 @@ async def test_is_public_sample_cannot_be_written(engine_for: Any) -> None:
         await conn.execute(SET_TENANT, {"t": str(TENANT_A)})
         with pytest.raises(DBAPIError, match="generated column"):
             await conn.execute(
-                documents.insert().values(tenant_id=TENANT_A, is_public_sample=True, **NEW_DOC)
+                documents.insert().values(is_public_sample=True, **_new_doc(TENANT_A))
             )
 
 

@@ -75,6 +75,17 @@ def test_the_landing_page_quotes_no_figure_from_a_measurement_row() -> None:
         assert "published (test)" not in rows[run_id].split("|")[3]
 
 
+def test_the_readme_quotes_no_figure_from_a_measurement_row() -> None:
+    """Follow-ups 129 and 134 (review of 2026-12-26): the README names the fault-drill and
+    parse-soak runs by ID and quotes no figure from them ("5 of 5", "25 of 25"), as the landing
+    page and docs/evals/running.md do, until §12 allows measurement rows to be quoted."""
+    text = (REPO / "README.md").read_text(encoding="utf-8")
+    start = text.index("Two scripts measure the running stack")
+    paragraph = text[start : text.index("\n\n", start)]
+    assert "fault-drill-20261225-062043" in paragraph and "parse-soak-20261224-103349" in paragraph
+    assert not re.search(r"\d+ of \d+", paragraph), paragraph
+
+
 def _build(*args: str) -> subprocess.CompletedProcess[str]:
     node = shutil.which("node")
     if node is None:

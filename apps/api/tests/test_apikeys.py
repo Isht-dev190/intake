@@ -36,7 +36,7 @@ def _document(admin_sql: psycopg.Connection, tenant_id: UUID) -> str:
     row = admin_sql.execute(
         "INSERT INTO documents (tenant_id, source, filename, content_type, size_bytes, sha256,"
         " object_key) VALUES (%s, 'upload', 'k.pdf', 'application/pdf', 1, %s, %s) RETURNING id",
-        (tenant_id, "0" * 64, f"{tenant_id}/k"),
+        (tenant_id, "0" * 64, f"{tenant_id}/{'0' * 64}"),
     ).fetchone()
     assert row is not None
     return str(row[0])

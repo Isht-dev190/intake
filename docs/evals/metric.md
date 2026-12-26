@@ -7,6 +7,11 @@ Fixed in 3.2, before the first real run (ADR 0016). The code is the reference:
 `winner.py` (ADR 0014). Every run record stores both version strings, so a change to any rule
 here means a new version and a re-score, never a silent edit.
 
+`norm-v1` is defined by the rules below. On 2026-12-26, before any recorded run, the code was
+brought into line with A2 (it did not strip `rp.` at the end, so `"15.000 Rp."` was not 15000);
+no version changed because no record had used the old behaviour. `evals/tests/test_normalise.py`
+pins the normaliser's output table to its version, so a later change without a bump fails.
+
 ## What is scored
 
 - **Scalar fields:** the receipt-level paths in `intake_schemas.receipt.CORD_V2_FIELDS`:

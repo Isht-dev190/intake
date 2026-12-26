@@ -304,3 +304,27 @@ async def test_a_write_over_the_process_cap_is_refused_before_its_body_is_read(
         second_result = await second
         assert second_result.status_code == 415
         assert reads == 2
+
+
+async def test_a_charge_of_several_writes_is_all_or_nothing(
+    sessions_for: SessionsFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Review of 2026-12-26 (Low): several writes are counted in one transaction, and a refused
+    charge is rolled back whole; one refused write still counts, as before."""
+    tenant = new_tenant()
+    sessions = sessions_for("api")
+    limits: dict[str, Any] = {"window_s": 3600, "caller_limit": 5, "tenant_limit": 6}
+    assert (await check_write(sessions, tenant, DEV_SCOPE, **limits, writes=4)).allowed
+    assert _hits(admin_sql, tenant, DEV_SCOPE) == 4
+    assert _hits(admin_sql, tenant, TENANT_SCOPE) == 4
+    over = await check_write(sessions, tenant, DEV_SCOPE, **limits, writes=2)
+    assert not over.allowed and over.limit == "caller"
+    assert _hits(admin_sql, tenant, DEV_SCOPE) == 4  # rolled back, not 6
+    assert _hits(admin_sql, tenant, TENANT_SCOPE) == 4
+    # Over the tenant's limit: the caller's part of the same charge is rolled back too.
+    other = await check_write(sessions, tenant, "key:abcdefgh", **limits, writes=3)
+    assert not other.allowed and other.limit == "tenant"
+    assert _hits(admin_sql, tenant, "key:abcdefgh") is None
+    assert _hits(admin_sql, tenant, TENANT_SCOPE) == 4
+    assert (await check_write(sessions, tenant, DEV_SCOPE, **limits, writes=0)).allowed
+    assert _hits(admin_sql, tenant, DEV_SCOPE) == 4

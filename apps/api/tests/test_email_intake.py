@@ -18,8 +18,10 @@ import pytest
 from intake_api.blobstore import UPLOADS, S3BlobStore, sha256_hex
 from intake_api.email_intake import MAX_ATTACHMENTS, MAX_DEPTH, MAX_PARTS, plan_message
 from intake_api.email_intake import idempotency_key as email_key
+from intake_api.ratelimit import DEV_SCOPE, TENANT_SCOPE
 from tests.conftest import ClientFor, api_settings
 from tests.test_queue import _jobs
+from tests.test_ratelimit import _hits
 
 pytestmark = pytest.mark.anyio
 
@@ -139,6 +141,67 @@ async def test_a_resubmission_creates_no_new_documents(
     assert len(rows) == 2
     for row in rows:
         assert len(_jobs(admin_sql, row[0])) == 1
+
+
+async def test_each_accepted_attachment_counts_as_one_write(
+    client_for: ClientFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """An email of ten attachments costs ten writes, as ten uploads would; one that would take
+    its caller over the limit is a 429 before any of its documents is created."""
+    tenant = new_tenant()
+    ten = _message(*(_attachment(PNG + bytes([n])) for n in range(MAX_ATTACHMENTS)))
+    settings = api_settings(
+        dev_tenant_id=tenant, rate_limit_caller_writes=14, rate_limit_tenant_writes=1000
+    )
+    async with client_for(settings) as client:
+        accepted = await _send(client, ten)
+        assert accepted.status_code == 201, accepted.text
+        assert len(accepted.json()["documents"]) == MAX_ATTACHMENTS
+        assert _hits(admin_sql, tenant, DEV_SCOPE) == MAX_ATTACHMENTS
+        assert _hits(admin_sql, tenant, TENANT_SCOPE) == MAX_ATTACHMENTS
+        # Four writes left: the next ten-attachment email is refused before any of its documents.
+        other = _message(
+            *(_attachment(PNG + bytes([n, n])) for n in range(MAX_ATTACHMENTS)),
+            message_id="<m-2@example.com>",
+        )
+        refused = await _send(client, other)
+    assert refused.status_code == 429, refused.text
+    assert "retry-after" in refused.headers
+    assert len(_documents(admin_sql, tenant)) == MAX_ATTACHMENTS  # none of the second email's
+    # All or nothing (review of 2026-12-26, Low): only the request's own write stays counted,
+    # not the four further attachments charged before the refusal, one transaction each.
+    assert _hits(admin_sql, tenant, DEV_SCOPE) == MAX_ATTACHMENTS + 1
+    assert _hits(admin_sql, tenant, TENANT_SCOPE) == MAX_ATTACHMENTS + 1
+
+
+async def test_a_resubmitted_email_is_charged_only_for_attachments_it_creates(
+    client_for: ClientFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Negative (review of 2026-12-26, Low): a resubmission whose attachments are all documents
+    already was charged one write per attachment again, so a client retrying a partly delivered
+    mailbox could lock itself out. Now it costs the request's own write only, and an email that
+    adds new attachments to delivered ones pays for the new ones only."""
+    tenant = new_tenant()
+    five = [_attachment(PNG + bytes([n])) for n in range(5)]
+    settings = api_settings(
+        dev_tenant_id=tenant, rate_limit_caller_writes=12, rate_limit_tenant_writes=1000
+    )
+    async with client_for(settings) as client:
+        first = await _send(client, _message(*five))
+        assert first.status_code == 201, first.text
+        assert _hits(admin_sql, tenant, DEV_SCOPE) == 5
+        # The same Message-ID with five more: 1 for the request plus 4, not 1 plus 9 (over 12).
+        more = [_attachment(PNG + bytes([n, 1])) for n in range(5)]
+        second = await _send(client, _message(*five, *more))
+        assert second.status_code == 201, second.text
+        assert [d["created"] for d in second.json()["documents"]] == [False] * 5 + [True] * 5
+        assert _hits(admin_sql, tenant, DEV_SCOPE) == 10
+        # A full resubmission creates nothing and costs its one write: 200, not a 429.
+        again = await _send(client, _message(*five, *more))
+        assert again.status_code == 200, again.text
+        assert not any(d["created"] for d in again.json()["documents"])
+    assert _hits(admin_sql, tenant, DEV_SCOPE) == 11
+    assert len(_documents(admin_sql, tenant)) == 10
 
 
 async def test_same_message_id_with_other_attachment_bytes_is_a_new_document(

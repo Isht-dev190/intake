@@ -87,8 +87,11 @@ InputMode = Literal["text", "image", "hybrid"]
 ExtractMode = Literal["text", "image", "hybrid", "rules"]
 SpentToday = Callable[[], Awaitable[Decimal]]
 
-# Bounds on what goes into one prompt (a first value; receipts are short).
+# Bounds on what goes into one prompt (a first value; receipts are short). The text is cut back
+# to its last whole line within the bound (`baseline.bounded_text`), the text validate grounds a
+# text-mode extraction in: a line cut in two is neither shown to the model nor grounded.
 MAX_TEXT_CHARS: Final = 30_000
+TEXT_CUT: Final = "whole-lines-v1"
 MAX_PAGE_IMAGES: Final = 4
 
 # How long a quota or rate limit (HTTP 429) defers a document: `containment.quota_wait_s`, the
@@ -144,7 +147,7 @@ def prompt_hash(mode: InputMode) -> str:
     layout, schema, mode, the defusing rule and every truncation limit. A first call and its
     repair share it; `repair_attempts` tells them apart (review 1.5, M4)."""
     layout = {"text": TEXT_INPUT, "image": IMAGE_INPUT, "hybrid": HYBRID_INPUT}[mode]
-    limits = f"text={MAX_TEXT_CHARS};pages={MAX_PAGE_IMAGES}"
+    limits = f"text={MAX_TEXT_CHARS};text_cut={TEXT_CUT};pages={MAX_PAGE_IMAGES}"
     limits += f";repair_quote={MAX_REPAIR_QUOTE_CHARS};repair_errors={MAX_REPAIR_ERROR_CHARS}"
     material = "\x1f".join(
         [
@@ -162,7 +165,7 @@ def prompt_hash(mode: InputMode) -> str:
 
 
 def build_prompt(mode: InputMode, text: str) -> str:
-    safe = defuse(text[:MAX_TEXT_CHARS])
+    safe = defuse(baseline.bounded_text(text))
     inputs = {
         "text": TEXT_INPUT.format(text=safe),
         "image": IMAGE_INPUT,

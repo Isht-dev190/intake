@@ -211,6 +211,18 @@ async def write_tenant(request: Request, tenant_id: Tenant) -> AsyncIterator[UUI
 WriteTenant = Annotated[UUID, Depends(write_tenant)]
 
 
+async def run_tenant(request: Request, tenant_id: Tenant) -> UUID:
+    """The caller's tenant, for a request that queues pipeline work on an existing document
+    (retry, reprocess): counted against the same caller and tenant write limits as an upload (a
+    429 once over), since each one queues a parse or an extract as an upload does. It holds no
+    write slot: its body is a few bytes, and the slots bound memory, not work."""
+    await enforce_write_limit(request, tenant_id)
+    return tenant_id
+
+
+RunTenant = Annotated[UUID, Depends(run_tenant)]
+
+
 def _unavailable(what: str) -> HTTPException:
     return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"{what} unavailable, retry later")
 
@@ -318,6 +330,25 @@ async def _keyed(session: AsyncSession, key: str, *, live: bool = False) -> Docu
         query = query.where(documents.c.created_at >= func.now() - ttl)
     row = (await session.execute(query)).one_or_none()
     return None if row is None else DocumentOut.model_validate(row._asdict())
+
+
+async def held_keys(
+    sessions: async_sessionmaker[AsyncSession], tenant_id: UUID, keys: list[str], *, source: str
+) -> set[str]:
+    """Which of these API-derived (reserved, never expiring) keys a document already holds: the
+    writes `store_document` would replay rather than create. Raises IntakeError, as it does."""
+    if any(_expires(k) for k in keys):
+        raise ValueError("held_keys reads reserved keys only")
+    if not keys:
+        return set()
+    try:
+        async with tenant_session(sessions, tenant_id) as session:
+            rows = await session.execute(
+                select(documents.c.idempotency_key).where(documents.c.idempotency_key.in_(keys))
+            )
+    except DBAPIError as exc:
+        raise IntakeError("database", transient=_db_transient(exc, source)) from exc
+    return {key for (key,) in rows}
 
 
 # Clears an expired client key from the document holding it (migration 0017).
@@ -600,9 +631,9 @@ async def _conflict_or_missing(session: AsyncSession, document_id: UUID, why: st
     return HTTPException(status.HTTP_409_CONFLICT, why)
 
 
-@router.post("/{document_id}/retry", responses={404: {}, 409: {}, 503: {}})
+@router.post("/{document_id}/retry", responses={404: {}, 409: {}, 429: {}, 503: {}})
 async def retry_stage(
-    request: Request, tenant_id: Tenant, document_id: UUID, body: RetryRequest
+    request: Request, tenant_id: RunTenant, document_id: UUID, body: RetryRequest
 ) -> DocumentOut:
     """Run a dead stage again (ADR 0012: only a manual retry moves a dead stage). A `waiting`
     stage is refused (409): it already has a job scheduled and resumes on its own, and running
@@ -647,9 +678,9 @@ async def retry_stage(
     return DocumentOut.model_validate(row._asdict())
 
 
-@router.post("/{document_id}/reprocess", responses={404: {}, 409: {}, 503: {}})
+@router.post("/{document_id}/reprocess", responses={404: {}, 409: {}, 429: {}, 503: {}})
 async def reprocess(
-    request: Request, tenant_id: Tenant, document_id: UUID, body: ReprocessRequest
+    request: Request, tenant_id: RunTenant, document_id: UUID, body: ReprocessRequest
 ) -> DocumentOut:
     """Send a document back to `received` or `parsed` as a new generation (ADR 0012): jobs of
     the old generation become superseded and store nothing, and an open review task of an older

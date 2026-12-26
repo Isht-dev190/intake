@@ -8,9 +8,12 @@
   attempts, so they never make the sweeper mark a stage dead.
 - `handle_stalled`: a job whose worker died is retried, which uses an attempt; once attempts are
   used up the job fails and the stage goes dead, so a document that kills its worker every time
-  can't loop forever. A stalled job whose stage job is already waiting again (the worker died
-  after a deferral committed) is only ended: the waiting job does the work, and the document is
-  never marked dead for it. Each job is handled on its own: one that fails is logged and left
+  can't loop forever. Attempts are the stage's runs (`stages.attempts_used`), as the runner and
+  the sweeper count them, not the Procrastinate job's own: a deferral starts a new job at
+  attempt 0, which would otherwise give a worker-killing document a fresh set each time. A
+  stalled job whose stage job is already waiting again (the worker died after a deferral
+  committed) is only ended: the waiting job does the work, and the document is never marked
+  dead for it. Each job is handled on its own: one that fails is logged and left
   for the next pass, and never stops the others (review H1). Maintenance's own periodic jobs
   left `doing` by a dead maintenance worker are ended as failed (follow-up 21): they hold no
   document, and the next cron tick runs them again.
@@ -42,7 +45,7 @@ from sqlalchemy.sql.expression import Exists
 from intake_api import queue
 from intake_api.blobstore import ARTEFACTS, UPLOADS, BlobStoreError
 from intake_api.schema import artefacts, documents, stage_runs, tenants
-from intake_api.stages import ACTIVE_STAGES, STAGE_AT, TRANSITIONS
+from intake_api.stages import ACTIVE_STAGES, STAGE_AT, TRANSITIONS, attempts_used
 from intake_api.tenancy import tenant_session
 
 log = logging.getLogger(__name__)
@@ -83,7 +86,12 @@ _WAITING_WITHOUT_JOB = text("""
         ORDER BY j.id DESC LIMIT 1) AS latest_job,
       (SELECT count(*) FROM stage_runs r
         WHERE r.document_id = w.id AND r.generation = w.generation AND r.stage = w.stage
-          AND r.outcome <> 'deferred') AS runs
+          AND r.outcome <> 'deferred'
+          -- Counted from the stage's last dead run, as `stages.attempts_used` does: a manual
+          -- retry of a dead stage starts its attempts again.
+          AND r.attempt > COALESCE((SELECT max(x.attempt) FROM stage_runs x
+            WHERE x.document_id = w.id AND x.generation = w.generation AND x.stage = w.stage
+              AND x.outcome = 'dead'), 0)) AS runs
     FROM waiting w
     ORDER BY w.updated_at
     LIMIT :limit
@@ -136,8 +144,15 @@ async def sweep(
                 if sweep_decision(latest_job, runs, max_attempts) == "requeue":
                     await queue.enqueue(session, STAGE_AT[position], doc_id, generation)
                     requeued += 1
-                elif await _mark_dead(session, doc_id, position, generation, stage_status):
-                    dead += 1
+                else:
+                    # Stage runs, then documents: the lock order of a stage's finish and of the
+                    # stalled-job handler, so a stale runner holding its run can't deadlock this.
+                    stage = STAGE_AT[position]
+                    last_run = await _lock_last_run(session, doc_id, generation, stage)
+                    if await _mark_dead(session, doc_id, position, generation, stage_status):
+                        if last_run is not None:
+                            await _close_run_dead(session, last_run)
+                        dead += 1
     if requeued or dead:
         log.warning("sweep: requeued %d, marked dead %d", requeued, dead)
     return SweepReport(requeued=requeued, marked_dead=dead)
@@ -180,6 +195,43 @@ async def _mark_dead(
     if changed is not None:
         log.warning("stage marked dead", extra={"document_id": str(doc_id), "stage": stage})
     return changed is not None
+
+
+async def _lock_last_run(
+    session: AsyncSession, doc_id: UUID, generation: int, stage: str
+) -> UUID | None:
+    """The id of the stage's last attempt (deferrals aside), locked before the document row is
+    (`sweep`); None if the stage has none."""
+    run_id: UUID | None = await session.scalar(
+        select(stage_runs.c.id)
+        .where(
+            stage_runs.c.document_id == doc_id,
+            stage_runs.c.generation == generation,
+            stage_runs.c.stage == stage,
+            stage_runs.c.outcome != "deferred",
+        )
+        .order_by(stage_runs.c.attempt.desc())
+        .limit(1)
+        .with_for_update()
+    )
+    return run_id
+
+
+async def _close_run_dead(session: AsyncSession, run_id: UUID) -> None:
+    """The sweeper decided the stage is dead: its last attempt (a `retrying` run whose retry
+    never came, or a `running` one whose worker is gone) is closed `dead`, the mark from which
+    `stages.attempts_used` counts again after a manual retry. A last attempt that already
+    ended otherwise is left as it is; a stage with no attempt since it last went dead has
+    nothing to mark."""
+    await session.execute(
+        update(stage_runs)
+        .where(stage_runs.c.id == run_id, stage_runs.c.outcome.in_(["retrying", "running"]))
+        .values(
+            outcome="dead",
+            error_class=func.coalesce(stage_runs.c.error_class, "WorkerLost"),
+            finished_at=func.coalesce(stage_runs.c.finished_at, func.now()),
+        )
+    )
 
 
 async def handle_stalled(
@@ -234,7 +286,11 @@ async def _handle_stalled_job(
         await queue.fail_stalled(app, job.job_id)
         log.warning("stalled job ended: its stage job is already waiting again", extra=ctx)
         return
-    attempt = job.attempts + 1
+    # The stage's attempts, as the runner counts them: this job's stalled run is still `running`
+    # and counts. Procrastinate's count for this job alone is never more, unless runs were lost.
+    async with tenant_session(sessions, job.tenant_id) as session, session.begin():
+        runs = await attempts_used(session, job.document_id, job.generation, job.stage)
+    attempt = max(job.attempts + 1, runs)
     if attempt < policy.max_attempts:
         at = datetime.now(UTC) + timedelta(seconds=policy.wait_s(attempt))
         status = await queue.retry_stalled(app, job.job_id, at)

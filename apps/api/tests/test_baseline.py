@@ -93,6 +93,15 @@ def test_every_value_is_copied_as_printed_so_it_is_grounded() -> None:
         assert verdict.decision == "accepted", verdict.as_json()
 
 
+def test_a_character_the_schema_refuses_is_dropped_from_the_text_not_fatal() -> None:
+    # Follow-up 137 (closed): the receipt schema refuses U+0000 and lone surrogates, so a parse that
+    # carries one must not make every rules run fail (five `error` rows, then dead).
+    for bad in ("\x00", "\ud800"):
+        receipt = extract_receipt(f"KO{bad}PI 41.000\nTOTAL 4{bad}1.000")
+        assert receipt.line_items == [LineItem(name="KOPI", price="41.000")], repr(bad)
+        assert receipt.total == "41.000", repr(bad)
+
+
 def test_subtotal_is_never_taken_as_the_total() -> None:
     for label in ("SUBTOTAL", "Sub Total", "Sub-Total", "SUBTTL"):
         receipt = extract_receipt(f"KOPI 41.000\n{label} 41.000\nPB1 10% 4.100")

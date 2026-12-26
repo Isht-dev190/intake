@@ -22,7 +22,7 @@ def _document(sql: psycopg.Connection, tenant: UUID, name: str = "runs.pdf") -> 
     row = sql.execute(
         "INSERT INTO documents (tenant_id, source, filename, content_type, size_bytes, sha256,"
         " object_key) VALUES (%s, 'upload', %s, 'application/pdf', 10, %s, %s) RETURNING id",
-        (tenant, name, "1" * 64, f"k/{name}"),
+        (tenant, name, "1" * 64, f"{tenant}/{'1' * 64}"),
     ).fetchone()
     assert row is not None
     return UUID(str(row[0]))

@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
-from intake_api.blobstore import ARTEFACTS, S3BlobStore, sha256_hex
+from intake_api.blobstore import ARTEFACTS, BlobCorruptError, S3BlobStore, sha256_hex
 from intake_api.queue import JobInfo, PermanentError
 from intake_api.rules import RULES_VERSION, check
 from intake_api.schema import validation_results
@@ -188,12 +188,24 @@ async def test_no_valid_extraction_goes_dead(
 
 
 async def test_a_tampered_parse_artefact_goes_dead(
-    extracted: Extracted, validator: StageRunner, admin_sql: psycopg.Connection
+    extracted: Extracted,
+    validator: StageRunner,
+    store_for: Callable[[str], S3BlobStore],
+    admin_sql: psycopg.Connection,
 ) -> None:
     doc_id = await extracted(GROUNDED)
     _, artefact_id = _valid_extraction(admin_sql, doc_id)
-    admin_sql.execute("UPDATE artefacts SET sha256 = %s WHERE id = %s", ("0" * 64, artefact_id))
-    with pytest.raises(PermanentError, match="does not match its hash"):
+    fake = "0" * 64
+    # A recorded hash other than the key's is refused by the database (migration 0018)...
+    with pytest.raises(psycopg.errors.CheckViolation, match="artefacts_object_key_check"):
+        admin_sql.execute("UPDATE artefacts SET sha256 = %s WHERE id = %s", (fake, artefact_id))
+    # ...so a tampered artefact is bytes that don't match their key, which the store refuses.
+    key = f"{TENANT_A}/{fake}"
+    await store_for("parse_driver").put(ARTEFACTS, key, b"TOTAL 4.50", "text/plain")
+    admin_sql.execute(
+        "UPDATE artefacts SET object_key = %s, sha256 = %s WHERE id = %s", (key, fake, artefact_id)
+    )
+    with pytest.raises(BlobCorruptError):  # permanent: the run is recorded dead
         await _run(validator, doc_id)
     assert _doc(admin_sql, doc_id) == ("extracted", "dead", "validate", 1)
     assert _results(admin_sql, doc_id) == []

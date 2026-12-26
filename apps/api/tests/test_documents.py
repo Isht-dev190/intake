@@ -226,3 +226,29 @@ def test_clean_filename(raw: str | None, clean: str) -> None:
 )
 def test_sniff_content_type(head: bytes, ctype: str | None) -> None:
     assert sniff_content_type(head) == ctype
+
+
+async def test_retry_and_reprocess_count_against_the_write_limit(
+    client_for: ClientFor, new_tenant: Callable[[], UUID]
+) -> None:
+    """Each one queues a parse or an extract, as an upload does: a caller over its write limit
+    gets a 429 from them too, and they share the upload's counter (an unknown document still
+    counts, as a refused upload does)."""
+    tenant = new_tenant()
+    settings = api_settings(
+        dev_tenant_id=tenant, rate_limit_caller_writes=2, rate_limit_tenant_writes=0
+    )
+    reprocess = {"from_position": "received", "generation": 1}
+    async with client_for(settings) as client:
+        assert (
+            await client.post(f"/documents/{uuid4()}/reprocess", json=reprocess)
+        ).status_code == 404
+        assert (
+            await client.post(f"/documents/{uuid4()}/retry", json={"generation": 1})
+        ).status_code == 404
+        for path, body in (("reprocess", reprocess), ("retry", {"generation": 1})):
+            refused = await client.post(f"/documents/{uuid4()}/{path}", json=body)
+            assert refused.status_code == 429, refused.text
+            assert "retry-after" in refused.headers
+        assert (await _upload(client, _png())).status_code == 429  # the same counter
+        assert (await client.get("/documents")).status_code == 200  # reads are not limited

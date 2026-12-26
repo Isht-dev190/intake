@@ -36,5 +36,7 @@ export async function signInAction(_previous: SignInState, form: FormData): Prom
 
 export async function signOutAction(): Promise<void> {
   const told = await signOut();
-  redirect(told ? "/sign-in?signed-out=1" : "/sign-in?signed-out=local");
+  // Failed: the cookie is kept (see `signOut`), so the page still shows the session and the
+  // button, and the person can retry.
+  redirect(told ? "/sign-in?signed-out=1" : "/sign-in?signed-out=failed");
 }

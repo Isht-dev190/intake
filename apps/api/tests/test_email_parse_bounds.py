@@ -15,8 +15,11 @@ from intake_api import email_intake
 from intake_api.email_intake import (
     LINE_ALLOWANCE,
     MAX_HEADER_BYTES,
+    MAX_PARTS,
     MIN_BYTES_PER_LINE,
     _Refused,
+    boundary_lines,
+    container_lines,
     line_count,
     max_lines,
     plan_message,
@@ -110,7 +113,61 @@ def test_line_counting_matches_the_parsers_line_endings() -> None:
         plan_message(small, UPLOAD_CAP)
 
 
-@pytest.mark.parametrize("eol", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+_PAD = b"X-Pad: " + b"p" * 60  # one long header line per part keeps the line check passing
+
+
+def _bare_cr_parts(parts: int) -> bytes:
+    """An LF top-level header over a body of bare-CR lines: the parser splits on CR too and
+    builds every part; a precheck that only looked after LF saw one boundary line."""
+    part = b"--b\rContent-Type: text/plain\r" + _PAD + b"\r\r" + b"t" * 60 + b"\r"
+    return (
+        b'From: s@example.com\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary="b"\n\n'
+        + part * parts
+        + b"--b--\r"
+    )
+
+
+def _bare_cr_nesting(levels: int) -> bytes:
+    """Nested message/rfc822 parts with bare-CR headers: no boundary lines at all."""
+    level = b"Content-Type: message/rfc822\r" + _PAD + b"\r\r"
+    return b"From: s@example.com\nContent-Type: message/rfc822\n\n" + level * levels + b"x\r"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [_bare_cr_parts(4 * MAX_PARTS), _bare_cr_nesting(2 * MAX_PARTS)],
+    ids=["parts", "nesting"],
+)
+def test_bare_cr_lines_cannot_hide_parts_from_the_precheck(
+    monkeypatch: pytest.MonkeyPatch, raw: bytes
+) -> None:
+    """The prechecks split lines as the parser does: a bare-CR body of hundreds of parts is
+    refused before the parser builds its tree, not after (`_leaves`)."""
+    assert line_count(raw) <= max_lines(len(raw))  # the line check alone would let it through
+
+    def never(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the parser ran")
+
+    monkeypatch.setattr(email_intake, "BytesParser", never)
+    with pytest.raises(_Refused) as refused:
+        plan_message(raw, UPLOAD_CAP)
+    assert refused.value.status_code == 422
+    assert refused.value.detail == f"more than {MAX_PARTS} MIME parts"
+
+
+def test_boundary_and_container_lines_count_every_line_ending() -> None:
+    assert boundary_lines(b"--a\r\n--b\r--c\n--d") == 4
+    assert boundary_lines(b"a--b\r\n-x") == 0
+    raw = (
+        b"Content-Type: multipart/mixed\rCONTENT-TYPE:\r\n\tmessage/rfc822\n"
+        b"content-type: \r multipart/x\r\nX-Content-Type: multipart/x\n"
+    )
+    assert container_lines(raw) == 3  # not the X- header: not at the start of a line
+    many = b"Content-Type: multipart/x\r" * (MAX_PARTS * 10)
+    assert container_lines(many) == MAX_PARTS + 1  # stops counting once past the limit
+
+
+@pytest.mark.parametrize("eol", [b"\n", b"\r\n", b"\r"], ids=["lf", "crlf", "cr"])
 def test_an_ordinary_base64_attachment_passes_the_line_check(eol: bytes) -> None:
     raw = _ordinary(eol=eol)
     assert line_count(raw) <= max_lines(len(raw))

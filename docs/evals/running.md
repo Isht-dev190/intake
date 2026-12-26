@@ -28,6 +28,9 @@ PROJECT.md registry.
   any call when git cannot give the SHA. A model mode that extracts through the extract worker must start it with
   `INTAKE_PIPELINE_VERSION=$(git rev-parse --short HEAD)`: a prediction whose `extraction_runs` row carries the
   default `dev`, or another commit's SHA, stops the run at its first call and writes no record (follow-up 41).
+- A run that is not a test fixture needs at least 3 repeats and the purpose its split allows: `"selection only
+  (dev)"` on dev, `"published (test)"` on test (`harness.PURPOSE_FOR_SPLIT`; PROJECT.md §12, ADR 0014). Anything else
+  stops the run before any call.
 - Tokens and cost are recorded per repeat with their spread (best minus worst repeat), as accuracy and latency are;
   the registry's token and cost columns take the mean and that spread.
 - A document dead at parse is a failed prediction (error `DocumentDeadError`), with the measured time the
@@ -70,13 +73,19 @@ PROJECT.md registry.
      --samples intake_evals.adapters:dev_sample \
      --extractor intake_evals.adapters:rules_extractor
    ```
-   Parsing is one document at a time (the latest parse soak, run `parse-soak-20261224-103349`, measured a median
-   of 6.94 s per synthetic document, upload to parsed); a second run reads the cache. To pin the parser, set `INTAKE_EVALS_PARSER_VERSION` to the
-   `parser_version` of an earlier record.
+   Parsing is one document at a time; the parse-soak records in `docs/runs/` (for example
+   `parse-soak-20261224-103349`) hold the measured time per synthetic document, a measurement, not a result. A
+   second run reads the cache. To pin the parser, set `INTAKE_EVALS_PARSER_VERSION` to the `parser_version` of an
+   earlier record.
 4. Re-score the record offline (no stack needed) and check it matches:
    ```sh
    uv run python -m intake_evals score ../../docs/runs/eval-<id>.json
    ```
+   A record of a retired metric, normalisation or schema version (`harness.RETIRED_*`) is not re-scored
+   (`NotRescorable`, "recorded under ...: not re-scored"): check out the commit it names (`pipeline_sha`) to re-score
+   it. A version that is neither the code's nor retired is an error (`UnknownVersion`, exit 2). A PR that bumps a
+   version, or edits `receipt.py` so the schema sha256 changes, adds the old value to the `RETIRED_*` map with its
+   last commit.
 5. Add the run ID to the PROJECT.md results registry, marked "dev, selection only" (ADR 0014).
 6. Gate the new record against its baseline (`docs/evals/gate.md`): exit 0 pass, 1 regression, 2 not comparable.
    ```sh

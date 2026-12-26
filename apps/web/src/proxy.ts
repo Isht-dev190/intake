@@ -6,17 +6,27 @@
  * any other cookie value is never forwarded: `sessionHeaders()` fails closed in this mode too, so
  * no API call is made without a token. Off by default, so local development keeps the API's
  * loopback dev tenant.
+ *
+ * Without a session token the API serves the dev tenant to this server's own loopback call, so
+ * the dev-tenant fallback is only for a browser that reached this server under a local hostname
+ * (`isLocalHost`): any other Host (a DNS-rebinding page, a LAN or tailnet address) gets a 403.
+ * `sessionHeaders()` applies the same rule, for any request this matcher leaves out.
  */
 
 import { NextResponse, type NextRequest } from "next/server";
 
-import { SESSION_COOKIE, isSessionToken, signInRequired } from "@/lib/auth-cookie";
+import { SESSION_COOKIE, isLocalHost, isSessionToken, signInRequired } from "@/lib/auth-cookie";
 
 export function proxy(request: NextRequest) {
-  if (!signInRequired() || isSessionToken(request.cookies.get(SESSION_COOKIE)?.value)) {
-    return NextResponse.next();
+  if (isSessionToken(request.cookies.get(SESSION_COOKIE)?.value)) return NextResponse.next();
+  if (signInRequired()) return NextResponse.redirect(new URL("/sign-in", request.url));
+  if (!isLocalHost(request.headers.get("host"))) {
+    return new NextResponse(
+      "Forbidden: without a session this server serves only a local hostname. Sign in at /sign-in.",
+      { status: 403, headers: { "content-type": "text/plain; charset=utf-8" } },
+    );
   }
-  return NextResponse.redirect(new URL("/sign-in", request.url));
+  return NextResponse.next();
 }
 
 export const config = {

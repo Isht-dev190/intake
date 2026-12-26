@@ -8,7 +8,8 @@
   they return fills the config's null fields and must agree with the ones it sets
   (`harness.fill_config`); `prepare` runs once, before the timed repeats.
 - `score RECORD.json ...`: re-score recorded predictions offline (no model calls); exit 1 if
-  any recomputed result differs from the stored one.
+  any recomputed result differs from the stored one, 2 if a record is of another metric,
+  normalisation or schema version than the code's (not re-scored, `harness.NotRescorable`).
 - `winner RECORD.json ...`: apply the ADR 0014 winner rule to one model's screening records
   (plus the rules baseline's); exit 2 without a decision if the records are not comparable
   (`harness.check_comparable`: same dev sample, overlay, versions and schema; one model).
@@ -43,7 +44,9 @@ from intake_evals.gate import (
 )
 from intake_evals.harness import (
     RUNS_DIR,
+    NotRescorable,
     RunConfig,
+    UnknownVersion,
     check_comparable,
     fill_config,
     load_record,
@@ -89,12 +92,17 @@ def _score(args: argparse.Namespace) -> int:
     status = 0
     for name in args.records:
         record = load_record(Path(name))
-        results, same = rescore(record)
+        try:
+            results, same = rescore(record)
+        except (NotRescorable, UnknownVersion) as exc:
+            print(f"score: {exc}")
+            status = 2
+            continue
         print("\n".join(summary_lines({**record, "results": results})))
         if same:
             print(f"{record['run_id']}: re-scored results equal the recorded results")
         else:
-            status = 1
+            status = max(status, 1)
             changed = sorted(
                 k
                 for k in results["summary"]

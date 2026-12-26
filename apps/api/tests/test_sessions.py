@@ -13,7 +13,7 @@ import secrets
 import threading
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -67,7 +67,7 @@ def _document(admin_sql: psycopg.Connection, tenant_id: UUID) -> str:
     row = admin_sql.execute(
         "INSERT INTO documents (tenant_id, source, filename, content_type, size_bytes, sha256,"
         " object_key) VALUES (%s, 'upload', 's.pdf', 'application/pdf', 1, %s, %s) RETURNING id",
-        (tenant_id, "0" * 64, f"{tenant_id}/s"),
+        (tenant_id, "0" * 64, f"{tenant_id}/{'0' * 64}"),
     ).fetchone()
     assert row is not None
     return str(row[0])
@@ -240,7 +240,8 @@ async def test_expired_idle_revoked_and_disabled_sessions_get_401(
         expired, idle, signed_out = [await _token(client, tenant, email, password) for _ in "abc"]
         assert all([await works(expired), await works(idle), await works(signed_out)])
         backdate(expired, "expires_at", timedelta(seconds=1))
-        backdate(idle, "last_seen_at", timedelta(seconds=api_settings().session_idle_s + 1))
+        idle_s = api_settings().session_idle_s
+        backdate(idle, "last_seen_at", timedelta(seconds=idle_s + web.stamp_interval_s(idle_s) + 1))
         assert not await works(expired)
         assert not await works(idle)
 
@@ -268,6 +269,66 @@ async def test_expired_idle_revoked_and_disabled_sessions_get_401(
         assert disable_user(migrator, tenant, email)
         assert not await works(after)
         assert await _answer(client, tenant, email, new_password) == REFUSED
+
+
+def test_the_idle_check_allows_for_the_stamp_lag_and_no_more() -> None:
+    assert web.stamp_interval_s(2 * 3600) == web.LAST_SEEN_RESOLUTION_S
+    assert web.stamp_interval_s(60) == 30  # half a short timeout, not the full resolution
+    now = datetime(2026, 12, 26, tzinfo=UTC)
+
+    def ago(seconds: int) -> datetime:
+        return now - timedelta(seconds=seconds)
+
+    # Stamped 61 s ago, with an unstamped request 29 s after it: 32 s since the last request.
+    assert not web.is_idle(now, ago(61), 60)
+    assert not web.is_idle(now, ago(89), 60)
+    assert web.is_idle(now, ago(90), 60)  # the timeout plus the most the stamp can lag
+    assert not web.is_idle(now, ago(7200), 7200)
+    assert web.is_idle(now, ago(7260), 7200)
+
+
+async def test_a_short_idle_timeout_never_signs_out_someone_still_using_the_app(
+    client_for: ClientFor,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    migrator: str,
+) -> None:
+    """INTAKE_SESSION_IDLE_S=60 (its lower bound) and a request every 29 to 32 s: never a 401.
+    Before the fix the stamp lagged up to 60 s, so a request at 61 s after the stamp (32 s
+    after the last request, which hadn't moved it) was refused as idle."""
+    tenant = new_tenant()
+    email, password = _account(migrator, tenant)
+    settings = api_settings(dev_tenant_id=None, session_idle_s=60)
+    async with client_for(settings, client=REMOTE) as client:
+        token = await _token(client, tenant, email, password)
+        digest = hashlib.sha256(token.encode()).digest()
+
+        def seen(seconds_ago: int) -> None:
+            admin_sql.execute(
+                "UPDATE web_sessions SET last_seen_at = now() - %s WHERE token_hash = %s",
+                (timedelta(seconds=seconds_ago), digest),
+            )
+
+        def seen_ago() -> float:
+            row = admin_sql.execute(
+                "SELECT extract(epoch FROM now() - last_seen_at)::float8 FROM web_sessions"
+                " WHERE token_hash = %s",
+                (digest,),
+            ).fetchone()
+            assert row is not None
+            return float(row[0])
+
+        async def status_code() -> int:
+            return (await client.get("/documents", headers=_bearer(token))).status_code
+
+        seen(29)  # a request 29 s after the stamp: inside the stamp interval, not stamped
+        assert await status_code() == 200
+        assert seen_ago() >= 29
+        seen(61)  # the next one, 32 s later: still in use, and this one is stamped
+        assert await status_code() == 200
+        assert seen_ago() < 10
+        seen(60 + web.stamp_interval_s(60) + 1)  # no request since: idle
+        assert await status_code() == 401
 
 
 async def test_the_cookie_needs_an_allowed_origin_to_change_state(

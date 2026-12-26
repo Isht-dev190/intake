@@ -68,6 +68,14 @@ def test_parser_and_dependency_lock_changes_warn() -> None:
         assert unrecorded_extraction_changes([("M", path)]) == [path]
 
 
+@pytest.mark.parametrize("path", ["apps/parser/Dockerfile", "apps/parser/models.sha256"])
+def test_parser_image_changes_warn(path: str) -> None:
+    """Review of 2026-12-26 (Low): Dependabot moves the parser's base-image digest weekly, and
+    tesseract-ocr comes from that image's apt; the model manifest pins Docling's models. Either
+    can change the OCR text every recorded mode reads."""
+    assert unrecorded_extraction_changes([("M", path)]) == [path]
+
+
 def test_changes_outside_extraction_never_warn() -> None:
     changes = [("M", "apps/api/src/intake_api/review.py"), ("A", "evals/src/intake_evals/x.py")]
     assert unrecorded_extraction_changes(changes) == []

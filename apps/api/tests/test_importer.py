@@ -11,7 +11,7 @@ import httpx
 import psycopg
 import pytest
 from sqlalchemy import insert, select, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from intake_api.blobstore import ARTEFACTS, UPLOADS, S3BlobStore, blob_key, sha256_hex
 from intake_api.importer import ImportRefusedError, document_state, import_file, retry_dead
@@ -196,7 +196,7 @@ async def test_only_a_public_sample_can_carry_a_dataset_label(sessions_for: Sess
                         content_type="image/png",
                         size_bytes=1,
                         sha256="2" * 64,
-                        object_key="k",
+                        object_key=f"{TENANT_A}/{'2' * 64}",
                         source_label="cord-v2@1",
                     )
                 )
@@ -313,7 +313,7 @@ async def test_importer_cannot_create_a_document_in_another_tenant(
                         content_type="image/png",
                         size_bytes=1,
                         sha256="1" * 64,
-                        object_key="k",
+                        object_key=f"{TENANT_A}/{'1' * 64}",
                     )
                 )
 
@@ -418,17 +418,19 @@ async def test_extract_role_reader_reads_public_samples_only(
     with pytest.raises(ParseCacheError, match="no parsed_text in public-samples"):
         await reader.read(private_id)
 
-    # A row whose recorded hash doesn't match the stored bytes is refused.
+    # A row whose recorded hash doesn't match its key (so not the stored bytes) can't be stored
+    # (migration 0018).
     tampered = await import_file(sessions, store, _png(), "t.png", max_bytes=MAX)
-    await _add_parsed_text(
-        sessions_for,
-        store_for,
-        PUBLIC_SAMPLES_TENANT_ID,
-        tampered.document_id,
-        f"TOTAL 1.000 {uuid4()}",
-        recorded_sha256="0" * 64,
-    )
-    with pytest.raises(ParseCacheError, match="does not match its hash"):
+    with pytest.raises(IntegrityError, match="artefacts_object_key_check"):
+        await _add_parsed_text(
+            sessions_for,
+            store_for,
+            PUBLIC_SAMPLES_TENANT_ID,
+            tampered.document_id,
+            f"TOTAL 1.000 {uuid4()}",
+            recorded_sha256="0" * 64,
+        )
+    with pytest.raises(ParseCacheError, match="no parsed_text in public-samples"):
         await reader.read(tampered.document_id)
 
 

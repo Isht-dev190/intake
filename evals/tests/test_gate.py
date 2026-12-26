@@ -26,6 +26,7 @@ from gate_fixtures import (
     ticking,
 )
 
+from intake_evals import harness
 from intake_evals.__main__ import main
 from intake_evals.cord import REVISION, load_split, split_dir, write_split
 from intake_evals.gate import (
@@ -440,3 +441,147 @@ def test_ci_checks_stored_truth_against_the_snapshot(
 def run_eval_results(record: Mapping[str, Any]) -> dict[str, Any]:
     results, _ = rescore(record)
     return results
+
+
+# --- a version bump never fails old records (review of 2026-12-26, Medium) --------------------
+
+
+@pytest.fixture
+def retired(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The versions `_recorded_under_an_old_metric` writes, listed as retired by a bump."""
+    monkeypatch.setattr(harness, "RETIRED_METRIC_VERSIONS", {"metric-v0": "abc1234"})
+    monkeypatch.setattr(harness, "RETIRED_NORMALISATION_VERSIONS", {"norm-v0": "abc1234"})
+    monkeypatch.setattr(harness, "RETIRED_SCHEMA_SHA256S", {"c" * 64: "abc1234"})
+
+
+def _recorded_under_an_old_metric(record: dict[str, Any], change: str) -> dict[str, Any]:
+    """The record as an older metric, normaliser or schema wrote it: other versions, and stored
+    results (or truth) that today's code would score or read differently."""
+    old = copy.deepcopy(record)
+    if change == "metric":
+        old["metric_version"] = "metric-v0"
+        old["results"]["summary"]["failed_calls"] = 7  # the old metric's numbers
+    elif change == "normalisation":
+        old["normalisation_version"] = "norm-v0"
+        old["results"]["per_repeat"][0]["field_accuracy"]["value"] = 0.5
+    else:  # an old schema: its truth has a field the current Receipt no longer accepts
+        old["schema"]["sha256"] = "c" * 64
+        old["samples"][0]["truth"]["retired_field"] = "1"
+    return old
+
+
+@pytest.mark.parametrize("change", ["metric", "normalisation", "schema"])
+@pytest.mark.usefixtures("retired")
+def test_ci_skips_a_record_of_another_version_instead_of_failing_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: str
+) -> None:
+    """Negative: before this, every later PR failed (or was refused) once a version moved, and
+    the only way out was editing recorded runs, which docs/runs/README.md forbids."""
+    runs = tmp_path / "runs"
+    old = _recorded_under_an_old_metric(_real("eval-old", BASELINE), change)
+    _write(runs, old, _real("eval-current", {}, hours=1))
+    assert run_ci(_config(tmp_path), runs, dataset_root=_no_dataset) == 0
+    out = capsys.readouterr().out
+    assert f"eval-old: recorded under {change}" in out and "not re-scored" in out
+    assert "re-scored 1 eval record(s) in runs/; 1 of another version not re-scored" in out
+    assert "DIFFER" not in out
+
+
+@pytest.mark.usefixtures("retired")
+def test_ci_warns_on_a_skipped_record_in_a_workflow(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A skipped record is a workflow warning annotation, not only a plain line in the log."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    runs = tmp_path / "runs"
+    _write(runs, _recorded_under_an_old_metric(_real("eval-old", BASELINE), "metric"))
+    assert run_ci(_config(tmp_path), runs, dataset_root=_no_dataset) == 0
+    assert "::warning title=eval gate::eval-old: recorded under metric" in capsys.readouterr().out
+
+
+def _unknown_version(record: dict[str, Any], change: str) -> dict[str, Any]:
+    """An edited record: results changed, and a version field removed or set to one that never
+    existed, so that a skip would hide the edit."""
+    edited = copy.deepcopy(record)
+    edited["results"]["summary"]["failed_calls"] = 7
+    if change == "no metric_version":
+        del edited["metric_version"]
+    elif change == "metric-v9":
+        edited["metric_version"] = "metric-v9"
+    elif change == "no normalisation_version":
+        edited["normalisation_version"] = None
+    elif change == "random schema sha256":
+        edited["schema"]["sha256"] = "9f" * 32
+    else:  # a malformed schema block
+        edited["schema"] = "receipt"
+    return edited
+
+
+@pytest.mark.usefixtures("retired")
+@pytest.mark.parametrize(
+    "change",
+    [
+        "no metric_version",
+        "metric-v9",
+        "no normalisation_version",
+        "random schema sha256",
+        "malformed schema",
+    ],
+)
+def test_ci_refuses_a_record_of_a_missing_or_unknown_version(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: str
+) -> None:
+    """Negative (review of 2026-12-26, Medium): only a retired version is skipped. Before, any
+    version that differed from the code's was skipped with exit 0, so editing the results and the
+    version field turned CI green, and a cosmetic schema edit stopped re-scoring every record."""
+    runs = tmp_path / "runs"
+    _write(runs, _unknown_version(_real("eval-edited", {}), change))
+    assert run_ci(_config(tmp_path), runs, dataset_root=_no_dataset) == 2
+    out = capsys.readouterr().out
+    assert "eval gate: FAIL: refused: eval-edited:" in out
+    assert "neither the code's" in out and "not re-scored" not in out
+
+
+def test_compare_refuses_a_record_of_an_unknown_version() -> None:
+    """Negative: the gate's own comparison refuses (exit 2), it does not raise past the CLI."""
+    base = scripted_record("b", BASELINE)
+    cand = scripted_record("c", {})
+    for r in (base, cand):
+        r["metric_version"] = "metric-v9"
+    with pytest.raises(GateRefused, match="neither the code's"):
+        compare(base, cand)
+
+
+@pytest.mark.usefixtures("retired")
+def test_ci_still_fails_a_current_version_record_that_no_longer_rescores(tmp_path: Path) -> None:
+    """Negative: the skip is for another version only; an edit under the same version fails."""
+    runs = tmp_path / "runs"
+    edited = _real("eval-edited", {})
+    edited["results"]["summary"]["failed_calls"] = 7
+    _write(runs, _recorded_under_an_old_metric(_real("eval-old", BASELINE), "metric"), edited)
+    assert run_ci(_config(tmp_path), runs, dataset_root=_no_dataset) == 1
+
+
+@pytest.mark.usefixtures("retired")
+def test_ci_refuses_an_old_version_baseline_with_a_later_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """gate.md: a new metric version makes old baselines incomparable (exit 2): re-pin."""
+    runs = tmp_path / "runs"
+    base = _recorded_under_an_old_metric(_real("eval-base", BASELINE), "metric")
+    _write(runs, base, _real("eval-new", {}, hours=1))
+    assert run_ci(_config(tmp_path, "eval-base"), runs, dataset_root=_no_dataset) == 2
+    assert "record a new baseline" in capsys.readouterr().out
+    # With no later run the old baseline is only listed, and says it was not re-scored.
+    (runs / "eval-new.json").unlink()
+    assert run_ci(_config(tmp_path, "eval-base"), runs, dataset_root=_no_dataset) == 0
+    assert "no later run of this configuration; not re-scored" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("retired")
+def test_compare_refuses_two_records_of_another_version() -> None:
+    """Negative: two old records agree with each other, but not with the code that scores them."""
+    base = _recorded_under_an_old_metric(scripted_record("b", BASELINE), "metric")
+    cand = _recorded_under_an_old_metric(scripted_record("c", {}), "metric")
+    with pytest.raises(GateRefused, match="recorded under metric metric-v0"):
+        compare(base, cand)

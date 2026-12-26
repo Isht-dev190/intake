@@ -25,7 +25,9 @@ Threat model (also docs/security/threat-model.md, addendum "email intake"):
 - **Resource exhaustion.** Before the body is read: `Content-Length` against
   `email_max_bytes` (413). Before parsing: the top-level header block, and a count of boundary
   lines and of `multipart/` or `message/` Content-Type lines, so a message of thousands of tiny
-  parts or deeply nested messages is refused without building its tree; and the line count
+  parts or deeply nested messages is refused without building its tree. Every precheck splits
+  lines as the parser does, on LF, CR and CRLF, so a body of bare-CR lines can't hide its parts
+  from them; and the line count
   against the size (`MIN_BYTES_PER_LINE`), since the parser's memory grows with the lines: a
   message of short or empty lines is refused before it is parsed (follow-up 101). After
   parsing, before any decoding: the exact part count, nesting depth, attachment count and each
@@ -39,8 +41,10 @@ Threat model (also docs/security/threat-model.md, addendum "email intake"):
   the tenant and include the attachment's hash, so a reused ID can neither hide a different
   attachment nor reach another tenant. A client upload may not use the `email:` key prefix
   (`documents.RESERVED_KEY_PREFIX`), so it can't take an attachment's slot either.
-- **Limits:** an email counts as one write against its caller's and tenant's rate limits and
-  holds one write slot, however many attachments it carries (`intake_api.ratelimit`).
+- **Limits:** an email holds one write slot and counts as one write against its caller's and
+  tenant's rate limits before its body is read, then, once it is parsed, as one more write for
+  each accepted attachment after the first, before any document is created: ten attachments
+  cost ten writes, as ten uploads would (`intake_api.ratelimit`).
 - **Residual:** inline images of an HTML body
   (inside multipart/related without an attachment disposition) are skipped, so a photo some
   clients send that way is reported, not processed (ADR 0022, revisit).
@@ -68,9 +72,11 @@ from intake_api.documents import (
     DocumentOut,
     IntakeError,
     WriteTenant,
+    held_keys,
     intake_http_error,
     store_document,
 )
+from intake_api.ratelimit import enforce_write_limit
 from intake_api.settings import Settings
 from intake_api.uploads import clean_filename, sniff_content_type
 
@@ -96,8 +102,15 @@ MIN_BYTES_PER_LINE: Final = 32
 LINE_ALLOWANCE: Final = 10_000
 _MAX_MESSAGE_ID_CHARS: Final = 998  # RFC 5322 line limit
 
-_CONTAINER_LINE = re.compile(rb"(?im)^content-type:[ \t]*(?:\r?\n[ \t]+)?(?:multipart|message)/")
-_HEADER_END = re.compile(rb"\r?\n\r?\n")
+# A line ending as the stdlib parser splits lines (its NLCRE is `\r\n|\r|\n`): a bare CR ends a
+# line too, so a precheck that only looked for LF would miss boundaries and Content-Type lines
+# the parser still finds. A CR before an LF is part of that CRLF, never a line of its own.
+_EOL: Final = rb"(?:\r\n|\r(?!\n)|\n)"
+# Matched anywhere; `_precheck` keeps the matches at the start of a line. (`(?m)^` only knows LF.)
+_CONTAINER_LINE = re.compile(
+    rb"(?i)content-type:[ \t]*(?:" + _EOL + rb"[ \t]+)*(?:multipart|message)/"
+)
+_HEADER_END = re.compile(_EOL + _EOL)
 
 _ENCRYPTED: Final = frozenset(
     {
@@ -172,6 +185,24 @@ def max_lines(size: int) -> int:
     return LINE_ALLOWANCE + size // MIN_BYTES_PER_LINE
 
 
+def boundary_lines(raw: bytes) -> int:
+    """Lines starting `--`, the parser's line endings counted: an upper bound on its boundaries.
+    A CRLF holds `\n--` and no `\r--`, so it is counted once."""
+    return raw.count(b"\n--") + raw.count(b"\r--") + raw.startswith(b"--")
+
+
+def container_lines(raw: bytes) -> int:
+    """`Content-Type: multipart/...` or `message/...` lines, counted only up to past the limit."""
+    count = 0
+    for match in _CONTAINER_LINE.finditer(raw):
+        start = match.start()
+        if start == 0 or raw[start - 1] in b"\r\n":
+            count += 1
+            if count > MAX_PARTS:
+                break
+    return count
+
+
 def _precheck(raw: bytes) -> None:
     """Refuse shapes that would make the parser build a huge tree, before it runs."""
     end = _HEADER_END.search(raw, 0, MAX_HEADER_BYTES + 4)
@@ -179,11 +210,8 @@ def _precheck(raw: bytes) -> None:
         raise _Refused(422, f"header block larger than {MAX_HEADER_BYTES} bytes")
     if line_count(raw) > max_lines(len(raw)):
         raise _Refused(422, f"lines shorter than {MIN_BYTES_PER_LINE} bytes on average")
-    if raw.count(b"\n--") > _MAX_BOUNDARY_LINES:
+    if boundary_lines(raw) > _MAX_BOUNDARY_LINES or container_lines(raw) > MAX_PARTS:
         raise _Refused(422, f"more than {MAX_PARTS} MIME parts")
-    for containers, _ in enumerate(_CONTAINER_LINE.finditer(raw), 1):
-        if containers > MAX_PARTS:
-            raise _Refused(422, f"more than {MAX_PARTS} MIME parts")
 
 
 def _check_headers(part: Message) -> None:
@@ -384,7 +412,10 @@ _EMAIL_BODY: dict[str, Any] = {
             "description": "No attachments, none of an accepted type, unparseable, or over a"
             " structural limit (parts, depth, attachments, header size); nothing was created"
         },
-        429: {"description": "Over the caller's or the tenant's write limit; see Retry-After"},
+        429: {
+            "description": "Over the caller's or the tenant's write limit (each attachment"
+            " that creates a document is one write); see Retry-After"
+        },
         503: {
             "description": "Object store or database unavailable, or every write slot busy"
             " (Retry-After); resubmit to finish"
@@ -402,6 +433,17 @@ async def submit_email(
     except _Refused as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
     del raw
+    # `WriteTenant` counted one write before the body was read; each further attachment that
+    # will create a new document is one more, so an email can't create more documents per window
+    # than uploads could. One that replays an existing document (a resubmission) costs nothing
+    # more. The charge is one transaction, all or nothing, and a 429 comes before any document
+    # is created, so a client that retries after Retry-After is not charged twice.
+    keys = {idempotency_key(plan, a) for a in plan.attachments}
+    try:
+        held = await held_keys(request.app.state.sessions, tenant_id, sorted(keys), source=SOURCE)
+    except IntakeError as exc:
+        raise intake_http_error(exc) from exc
+    await enforce_write_limit(request, tenant_id, writes=len(keys - held) - 1)
 
     results: list[EmailDocument] = []
     for attachment in plan.attachments:

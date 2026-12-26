@@ -183,6 +183,6 @@ def test_the_database_refuses_an_invalid_key(
         admin_sql.execute(
             "INSERT INTO documents (tenant_id, source, filename, content_type, size_bytes,"
             " sha256, object_key, idempotency_key) VALUES (%s, 'upload', 'r.png', 'image/png',"
-            " 1, %s, 'k', %s)",
-            (tenant, "0" * 64, "line\nbreak"),
+            " 1, %s, %s, %s)",
+            (tenant, "0" * 64, f"{tenant}/{'0' * 64}", "line\nbreak"),
         )

@@ -359,6 +359,8 @@ class Rows:
         for _ in range(200):
             values = {c: candidates[c][index[c]] for c in candidates}
             values = {c: v for c, v in values.items() if v is not None}
+            if "object_key" in values:  # migration 0018's CHECK: the key its tenant and hash give
+                values["object_key"] = f"{values['tenant_id']}/{values['sha256']}"
             statement = sql.SQL("INSERT INTO {} ({}) VALUES ({}) RETURNING *").format(
                 _q(table.name),
                 sql.SQL(", ").join(map(_q, values)),

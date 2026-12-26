@@ -1,14 +1,19 @@
 """Write rate limits (follow-ups 17 and 66; ADR 0019 deferred them to here).
 
-Requests that create documents (`POST /documents`, `POST /emails`) are counted twice, in fixed
-windows held in Postgres (`rate_limits`, migration 0015), so a limit holds across API processes:
+Writes are counted twice, in fixed windows held in Postgres (`rate_limits`, migration 0015), so a
+limit holds across API processes. A write is a request that creates documents (`POST /documents`,
+`POST /emails`, one more write for each further attachment that will create a new document) or
+queues pipeline work on an existing one (retry, reprocess). The counters are:
 - per caller: the API key (by its prefix), the signed-in account (all its sessions together), or
   the loopback dev tenant;
 - per tenant, a coarser limit over all its callers.
 The caller's counter is taken first; a caller over its own limit is refused without touching the
 tenant's counter, so one noisy key can't use up its tenant's budget for the other keys. Refused
-requests still count against the caller. A refusal is a 429 with `Retry-After`, the seconds left
-in the window. The limits are settings (`rate_limit_*`), first values, not measured.
+requests still count against the caller. A charge of several writes at once (an email's further
+attachments) is all or nothing: a refused one is rolled back, so a client that retries after
+`Retry-After` is not charged twice for documents it never got. A refusal is a 429 with
+`Retry-After`, the seconds left in the window. The limits are settings (`rate_limit_*`), first
+values, not measured.
 
 Work per request is constant: one transaction of at most two single-row UPSERTs on a primary
 key. Each counter is one row rolled over in place (a newer window resets it), so there is no
@@ -59,9 +64,9 @@ _HIT = text("""
     VALUES (
       CAST(:tenant_id AS uuid), :scope,
       to_timestamp(floor(extract(epoch FROM statement_timestamp()) / :window_s) * :window_s),
-      1)
+      :n)
     ON CONFLICT (tenant_id, scope) DO UPDATE SET
-      hits = CASE WHEN EXCLUDED.window_start > r.window_start THEN 1 ELSE r.hits + 1 END,
+      hits = CASE WHEN EXCLUDED.window_start > r.window_start THEN :n ELSE r.hits + :n END,
       window_start = GREATEST(r.window_start, EXCLUDED.window_start)
     RETURNING hits,
       extract(epoch FROM r.window_start + make_interval(secs => :window_s)
@@ -81,6 +86,13 @@ class Decision:
 ALLOWED = Decision(allowed=True)
 
 
+class _Refused(Exception):
+    """Rolls a refused charge of several writes back (`check_write`)."""
+
+    def __init__(self, decision: Decision) -> None:
+        self.decision = decision
+
+
 def caller_scope(request: Request) -> str:
     """The counter of whoever authenticated this request (`apikeys.authenticate` records it)."""
     prefix = getattr(request.state, "api_key_prefix", None)
@@ -93,11 +105,11 @@ def caller_scope(request: Request) -> str:
 
 
 async def _hit(
-    session: AsyncSession, tenant_id: UUID, scope: str, window_s: int
+    session: AsyncSession, tenant_id: UUID, scope: str, window_s: int, n: int
 ) -> tuple[int, int]:
     row = (
         await session.execute(
-            _HIT, {"tenant_id": str(tenant_id), "scope": scope, "window_s": window_s}
+            _HIT, {"tenant_id": str(tenant_id), "scope": scope, "window_s": window_s, "n": n}
         )
     ).one()
     return int(row.hits), max(1, math.ceil(row.left_s))
@@ -111,21 +123,30 @@ async def check_write(
     window_s: int,
     caller_limit: int,
     tenant_limit: int,
+    writes: int = 1,
 ) -> Decision:
-    """Count one write for the caller and, if the caller is within its limit, for the tenant.
-    A limit of 0 is off. Never raises for a database error: fails open (module docstring)."""
-    if caller_limit <= 0 and tenant_limit <= 0:
+    """Count `writes` writes for the caller and, if the caller is within its limit, for the
+    tenant, in one transaction. One refused write still counts; a refused charge of several is
+    rolled back whole. A limit of 0 is off, and so is a charge of 0. Never raises for a database
+    error: fails open (module docstring)."""
+    if (caller_limit <= 0 and tenant_limit <= 0) or writes <= 0:
         return ALLOWED
     try:
         async with tenant_session(sessions, tenant_id) as session, session.begin():
-            if caller_limit > 0:
-                hits, left_s = await _hit(session, tenant_id, scope, window_s)
-                if hits > caller_limit:
-                    return Decision(False, "caller", left_s)
-            if tenant_limit > 0:
-                hits, left_s = await _hit(session, tenant_id, TENANT_SCOPE, window_s)
-                if hits > tenant_limit:
-                    return Decision(False, "tenant", left_s)
+            for limit, which, counter in (
+                (caller_limit, "caller", scope),
+                (tenant_limit, "tenant", TENANT_SCOPE),
+            ):
+                if limit <= 0:
+                    continue
+                hits, left_s = await _hit(session, tenant_id, counter, window_s, writes)
+                if hits > limit:
+                    refused = Decision(False, which, left_s)
+                    if writes > 1:
+                        raise _Refused(refused)
+                    return refused
+    except _Refused as exc:
+        return exc.decision
     except (OperationalError, InterfaceError) as exc:
         log.warning("rate limit not checked (database unavailable): %s", type(exc.orig).__name__)
         return ALLOWED
@@ -138,8 +159,9 @@ async def check_write(
     return ALLOWED
 
 
-async def enforce_write_limit(request: Request, tenant_id: UUID) -> None:
-    """Raise a 429 with Retry-After if this write is over its caller's or its tenant's limit."""
+async def enforce_write_limit(request: Request, tenant_id: UUID, writes: int = 1) -> None:
+    """Raise a 429 with Retry-After if these writes are over the caller's or the tenant's limit
+    (all of them counted, or none: `check_write`)."""
     settings: Settings = request.app.state.settings
     decision = await check_write(
         request.app.state.sessions,
@@ -148,6 +170,7 @@ async def enforce_write_limit(request: Request, tenant_id: UUID) -> None:
         window_s=settings.rate_limit_window_s,
         caller_limit=settings.rate_limit_caller_writes,
         tenant_limit=settings.rate_limit_tenant_writes,
+        writes=writes,
     )
     if decision.allowed:
         return

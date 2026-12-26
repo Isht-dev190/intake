@@ -198,7 +198,7 @@ def _seed_superseded_task(conn: psycopg.Connection) -> tuple[object, object]:
         "INSERT INTO documents (tenant_id, source, filename, content_type, size_bytes, sha256,"
         " object_key, idempotency_key) VALUES (%s, 'upload', 'r.pdf', 'application/pdf', 1,"
         " %s, %s, 'upload-1') RETURNING id",
-        (tenant, "0" * 64, f"k/{tenant}"),
+        (tenant, "0" * 64, f"{tenant}/{'0' * 64}"),
     ).fetchone()
     assert doc is not None
     run = conn.execute(

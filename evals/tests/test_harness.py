@@ -10,9 +10,12 @@ from typing import Any
 
 import pytest
 
+from intake_evals import harness
 from intake_evals.__main__ import main
 from intake_evals.harness import (
+    NotRescorable,
     RunConfig,
+    UnknownVersion,
     check_comparable,
     compute_results,
     load_record,
@@ -391,3 +394,142 @@ def test_winner_cli_marks_unaudited_labels_and_refuses_a_name_given_twice(
     assert main(["winner", paths[0], twice]) == 2
     captured = capsys.readouterr()
     assert "refused" in captured.err and "winner:" not in captured.out
+
+
+# --- re-scoring is version-aware (review of 2026-12-26, Medium) -------------------------------
+
+
+def _bump(monkeypatch: pytest.MonkeyPatch, what: str) -> None:
+    """The code moves to a new version of `what`, as a legitimate metric.md change would, and
+    lists the old one as retired in the same change."""
+    if what == "metric":
+        monkeypatch.setattr(harness, "RETIRED_METRIC_VERSIONS", {harness.METRIC_VERSION: "abc"})
+        monkeypatch.setattr(harness, "METRIC_VERSION", "metric-v999")
+    elif what == "normalisation":
+        old = harness.NORMALISATION_VERSION
+        monkeypatch.setattr(harness, "RETIRED_NORMALISATION_VERSIONS", {old: "abc"})
+        monkeypatch.setattr(harness, "NORMALISATION_VERSION", "norm-v999")
+    else:
+        monkeypatch.setattr(harness, "RETIRED_SCHEMA_SHA256S", {harness.schema_sha256(): "abc"})
+        monkeypatch.setattr(harness, "schema_sha256", lambda: "d" * 64)
+
+
+@pytest.mark.parametrize("what", ["metric", "normalisation", "schema"])
+def test_a_record_of_another_version_is_not_rescored_with_the_new_code(
+    monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """Negative: a record says which metric, normaliser and schema scored it; newer code must not
+    score it by rules it was not recorded under (metric.md: a new version, never a silent edit)."""
+    rec = record()
+    _bump(monkeypatch, what)
+    for score in (rescore, compute_results, mode_result):
+        with pytest.raises(NotRescorable, match=f"recorded under {what}.*not re-scored"):
+            score(rec)
+
+
+@pytest.mark.parametrize("what", ["metric", "normalisation", "schema"])
+def test_a_bump_without_retiring_the_old_version_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], what: str
+) -> None:
+    """Negative (review of 2026-12-26, Medium): a version the code neither uses nor lists as
+    retired is an error, not a skip, so a bump (or a cosmetic schema edit) that forgets the
+    retired list cannot quietly stop re-scoring every existing record."""
+    rec = record()
+    _bump(monkeypatch, what)
+    for name in ("RETIRED_METRIC_VERSIONS", "RETIRED_NORMALISATION_VERSIONS"):
+        monkeypatch.setattr(harness, name, {})
+    monkeypatch.setattr(harness, "RETIRED_SCHEMA_SHA256S", {})
+    for score in (rescore, compute_results, mode_result):
+        with pytest.raises(UnknownVersion, match="neither the code's"):
+            score(rec)
+    path = write_record(rec, tmp_path)
+    assert main(["score", str(path)]) == 2
+    assert "neither the code's" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("what", ["metric", "normalisation", "schema"])
+def test_winner_refuses_records_of_another_version(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    what: str,
+) -> None:
+    """Negative: records that agree with each other but not with the code get no decision: the
+    printed decision would carry their version while being computed with the code's."""
+    rules, model, _ = screening_set()
+    paths = [str(write_record(r, tmp_path)) for r in (rules, model)]
+    _bump(monkeypatch, what)
+    with pytest.raises(ValueError, match=f"recorded under {what}"):
+        check_comparable([rules, model])
+    assert main(["winner", *paths]) == 2
+    captured = capsys.readouterr()
+    assert "refused" in captured.err and "winner:" not in captured.out
+    # `score` says it did not re-score the record, rather than crashing or comparing.
+    assert main(["score", paths[1]]) == 2
+    assert "not re-scored" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("repeats", [1, 2])
+def test_winner_refuses_fewer_than_three_repeats(repeats: int) -> None:
+    """Negative (CLAUDE.md §4, ADR 0014): with 1 repeat the spread is 0 and any lead wins."""
+    records = screening_set()
+    few = screening("fake/one-shot", "fake", "fake-model", repeats=repeats)
+    with pytest.raises(ValueError, match="at least 3"):
+        check_comparable([records[0], few])
+
+
+def _counting() -> tuple[list[str], Callable[[Sample], Prediction]]:
+    called: list[str] = []
+
+    def extract(sample: Sample) -> Prediction:
+        called.append(sample.id)
+        return Prediction(sample.id, sample.truth, 0.1, Decimal(0), None)
+
+    return called, extract
+
+
+RESULT_RUN = {**CONFIG.__dict__, **SCREENING, "purpose": "selection only (dev)"}
+
+
+@pytest.mark.parametrize("repeats", [1, 2])
+def test_a_result_run_with_fewer_than_three_repeats_is_refused_before_any_call(
+    repeats: int,
+) -> None:
+    called, extract = _counting()
+    config = RunConfig(**{**RESULT_RUN, "repeats": repeats})
+    with pytest.raises(ValueError, match="at least 3"):
+        run_eval(config, SAMPLES, extract, now=NOW, git=lambda: ("abc1234", False))
+    assert called == []
+    # Test fixtures may use fewer (the gate's own refusal is tested with one).
+    fixture = RunConfig(**{**CONFIG.__dict__, "repeats": 1})
+    assert run_eval(fixture, SAMPLES, extract, now=NOW, git=lambda: ("abc1234", False))
+
+
+@pytest.mark.parametrize(
+    ("split", "purpose"),
+    [
+        ("dev", "published (test)"),  # a 30-document selection run labelled quotable
+        ("test", "selection only (dev)"),
+        ("dev", "smoke run"),
+        ("train", "published (test)"),
+    ],
+)
+def test_a_purpose_its_split_does_not_allow_is_refused_before_any_call(
+    split: str, purpose: str
+) -> None:
+    """Negative (PROJECT.md §12, ADR 0014): only a test-split run is labelled published."""
+    called, extract = _counting()
+    config = RunConfig(**{**RESULT_RUN, "split": split, "purpose": purpose})
+    samples = [Sample(s.id, split, s.image_path, s.truth) for s in SAMPLES]
+    with pytest.raises(ValueError, match="purpose"):
+        run_eval(config, samples, extract, now=NOW, git=lambda: ("abc1234", False))
+    assert called == []
+
+
+@pytest.mark.parametrize(("split", "purpose"), sorted(harness.PURPOSE_FOR_SPLIT.items()))
+def test_each_split_runs_with_its_own_purpose(split: str, purpose: str) -> None:
+    _, extract = _counting()
+    config = RunConfig(**{**RESULT_RUN, "split": split, "purpose": purpose})
+    samples = [Sample(s.id, split, s.image_path, s.truth) for s in SAMPLES]
+    rec = run_eval(config, samples, extract, now=NOW, git=lambda: ("abc1234", False))
+    assert rec["purpose"] == purpose

@@ -16,10 +16,13 @@ spurious value still counts against, is always compared.
 
 Outcomes: `PASS`, `FAIL` (a regression, or a record whose stored results differ from the
 re-scored ones), or a refusal (`GateRefused`): the records are not comparable
-(`harness.check_same_sample`), are the same run, have fewer than `MIN_REPEATS` repeats, or score
-no field. Line items and the fully-correct rate are printed, not gated (ADR 0014: they do not
-decide). Arithmetic is exact (`Fraction`), so a drop equal to the allowance never fails by
-float rounding.
+(`harness.check_same_sample`), were recorded under another metric, normalisation or schema
+version than the code's (`harness.version_differences`), are the same run, have fewer than
+`MIN_REPEATS` repeats, or score no field. `gate-ci` skips re-scoring a record of a retired
+version (`harness.RETIRED_*`), with a warning, instead of failing it: a version bump never forces
+an edit of a recorded run. A missing or unknown version is refused (exit 2), never skipped.
+Line items and the fully-correct rate are printed, not gated (ADR 0014: they do not decide).
+Arithmetic is exact (`Fraction`), so a drop equal to the allowance never fails by float rounding.
 """
 
 from __future__ import annotations
@@ -35,18 +38,19 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 from intake_evals.harness import (
+    MIN_REPEATS,
     REPO_ROOT,
     RUNS_DIR,
+    UnknownVersion,
     check_same_sample,
     compute_results,
     is_fixture,
     load_record,
+    version_differences,
 )
 from intake_evals.metrics import SCALAR_FIELDS, fraction_from_json
 from intake_schemas.receipt import Receipt
 
-# CLAUDE.md section 4: spread needs at least 3 repeats per configuration.
-MIN_REPEATS: Final = 3
 OVERALL: Final = "field_accuracy"
 GATE_CONFIG: Final = REPO_ROOT / "evals" / "configs" / "gate.json"
 SKIP_NO_BASELINE: Final = "eval gate: skipped: no recorded baseline"
@@ -183,6 +187,20 @@ class GateResult:
     lines: tuple[str, ...]
 
 
+def check_current(records: Iterable[Mapping[str, Any]]) -> None:
+    """Refuse records of another metric, normalisation or schema version than the code's."""
+    for record in records:
+        try:
+            differences = version_differences(record)
+        except UnknownVersion as exc:
+            raise GateRefused(str(exc)) from exc
+        if differences:
+            raise GateRefused(
+                f"{record['run_id']}: recorded under {'; '.join(differences)}; a new version makes "
+                "old records incomparable: record a new baseline (docs/evals/gate.md)"
+            )
+
+
 def compare(
     baseline: Mapping[str, Any], candidate: Mapping[str, Any], tolerance: Fraction = Fraction(0)
 ) -> GateResult:
@@ -193,6 +211,7 @@ def compare(
         check_same_sample([baseline, candidate])
     except ValueError as exc:
         raise GateRefused(str(exc)) from exc
+    check_current([baseline, candidate])
     lines: list[str] = []
     recomputed = []
     stale = []
@@ -333,6 +352,12 @@ def _notice(message: str) -> None:
         print(f"::notice title=eval gate::{message}")
 
 
+def _warning(message: str) -> None:
+    """A warning annotation: a record the gate did not re-score must stand out on the run."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::warning title=eval gate::{message}")
+
+
 def run_ci(
     config_path: Path = GATE_CONFIG,
     runs_dir: Path = RUNS_DIR,
@@ -354,8 +379,24 @@ def run_ci(
         return 2
 
     status = 0
-    # Every recorded run re-scores to its stored results, baseline or not (PROJECT.md 3.4).
+    # Every recorded run of the code's metric, normalisation and schema versions re-scores to its
+    # stored results, baseline or not (PROJECT.md 3.4). One of a retired version is skipped, with
+    # a warning: the code can't score it by its own rules, and records are never edited. A
+    # missing or unknown version is refused, never skipped: else an edit of the results plus the
+    # version field would pass.
+    other_version: set[str] = set()
     for record in records.values():
+        try:
+            differences = version_differences(record)
+        except UnknownVersion as exc:
+            print(f"eval gate: FAIL: refused: {exc}")
+            return 2
+        if differences:
+            other_version.add(record["run_id"])
+            message = f"{record['run_id']}: recorded under {'; '.join(differences)}: not re-scored"
+            print(message)
+            _warning(message)
+            continue
         try:
             same = compute_results(record) == record["results"]
         except (ValueError, KeyError) as exc:
@@ -365,7 +406,13 @@ def run_ci(
             status = 1
             print(f"{record['run_id']}: re-scored results DIFFER from the stored results")
     if records:
-        print(f"eval gate: re-scored {len(records)} eval record(s) in {runs_dir.name}/")
+        skipped = (
+            f"; {len(other_version)} of another version not re-scored" if other_version else ""
+        )
+        print(
+            f"eval gate: re-scored {len(records) - len(other_version)} eval record(s) in "
+            f"{runs_dir.name}/{skipped}"
+        )
 
     if not config.baselines:
         message = (
@@ -406,13 +453,20 @@ def run_ci(
             if _key(r) == _key(base) and r["run_id"] != base["run_id"] and _date(r) > _date(base)
         ]
         if not later:
+            done = "not re-scored" if base["run_id"] in other_version else "re-scored only"
             print(
                 f"eval gate: baseline {base['run_id']} ({base['configuration']['name']}, "
-                f"{base['configuration']['split']}): no later run of this configuration; "
-                "re-scored only"
+                f"{base['configuration']['split']}): no later run of this configuration; {done}"
             )
             continue
         candidate = max(later, key=lambda r: (_date(r), r["run_id"]))
+        try:
+            # Before the truth check, which reads stored truth with the current schema.
+            check_current([base, candidate])
+        except GateRefused as exc:
+            refused = True
+            print(f"eval gate: refused: {exc}")
+            continue
         if root is not None:
             for problem in _truth_problems([base, candidate], root):
                 status = 1
@@ -432,8 +486,10 @@ def run_ci(
 # --- extraction changes without a recorded run (follow-up 103) ------------------------------
 
 # Files whose change can move a recorded score: the prompt and provider calls, the rules
-# baseline, the receipt schema, and the code that turns Docling's document into parsed text.
-# The metric and normaliser are left out: `gate-ci` re-scores every record with them already.
+# baseline, the receipt schema, the code that turns Docling's document into parsed text, and
+# the parser image (its base image and apt-installed tesseract-ocr, and the model manifest),
+# which changes OCR text. The metric and normaliser are left out: `gate-ci` re-scores every
+# record of their version with them already, and a version bump comes with a new run.
 EXTRACTION_PATHS: Final = (
     "apps/api/src/intake_api/extract.py",
     "apps/api/src/intake_api/providers.py",
@@ -441,6 +497,10 @@ EXTRACTION_PATHS: Final = (
     "apps/api/src/intake_api/rules.py",  # the baseline uses its amount parsing
     "apps/api/src/intake_api/parse.py",
     "apps/parser/src/intake_parser/child.py",
+    # The parser image: Dependabot moves its base-image digest weekly (tesseract-ocr comes from
+    # that image's apt), and the manifest pins the models Docling's OCR and layout use.
+    "apps/parser/Dockerfile",
+    "apps/parser/models.sha256",
     "packages/schemas/src/intake_schemas/receipt.py",
     # Locked dependencies: a Docling bump changes parsed text, a provider SDK bump model calls.
     "apps/parser/uv.lock",

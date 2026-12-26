@@ -33,42 +33,42 @@ async function SignInState({ searchParams }: { searchParams: Promise<Search> }) 
   }
   if (session !== null) {
     return (
-      <section
-        aria-labelledby="signed-in"
-        className="flex flex-col gap-3 rounded-panel border border-border bg-surface px-4 py-4"
-      >
-        <h2 id="signed-in" className="text-heading font-semibold">
-          Signed in
-        </h2>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-          <dt className="text-muted">Email</dt>
-          <dd>{session.email}</dd>
-          <dt className="text-muted">Workspace</dt>
-          <dd className="font-mono">{session.tenant_id}</dd>
-          <dt className="text-muted">Session ends</dt>
-          <dd>
-            <Timestamp iso={session.expires_at} />
-          </dd>
-        </dl>
-        <form action={signOutAction}>
-          <button type="submit" className={buttonClass}>
-            Sign out
-          </button>
-        </form>
-      </section>
+      <>
+        {signedOut === "failed" ? (
+          <p role="alert">
+            Sign-out failed: the Intake API couldn’t be told, so you’re still signed in. Try again.
+          </p>
+        ) : null}
+        <section
+          aria-labelledby="signed-in"
+          className="flex flex-col gap-3 rounded-panel border border-border bg-surface px-4 py-4"
+        >
+          <h2 id="signed-in" className="text-heading font-semibold">
+            Signed in
+          </h2>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+            <dt className="text-muted">Email</dt>
+            <dd>{session.email}</dd>
+            <dt className="text-muted">Workspace</dt>
+            <dd className="font-mono">{session.tenant_id}</dd>
+            <dt className="text-muted">Session ends</dt>
+            <dd>
+              <Timestamp iso={session.expires_at} />
+            </dd>
+          </dl>
+          <form action={signOutAction}>
+            <button type="submit" className={buttonClass}>
+              Sign out
+            </button>
+          </form>
+        </section>
+      </>
     );
   }
   const workspace = one(search.workspace) ?? "";
   return (
     <>
-      {signedOut === "1" ? (
-        <p role="status">You’re signed out.</p>
-      ) : signedOut === "local" ? (
-        <p role="alert">
-          You’re signed out in this browser, but the Intake API couldn’t be told, so the session
-          stays valid on the server until it expires.
-        </p>
-      ) : null}
+      {signedOut === "1" ? <p role="status">You’re signed out.</p> : null}
       <SignInForm workspace={UUID.test(workspace) ? workspace : ""} />
     </>
   );

@@ -67,11 +67,16 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
 - **D (volume)**: one caller or tenant flooding writes. Fixed-window limits per caller and per tenant in Postgres,
   429 with `Retry-After`, and a per-process cap on concurrent writes (`intake_api/ratelimit.py`;
   `api/test_ratelimit.py::test_a_caller_over_its_limit_gets_429_with_retry_after_on_every_write_route`,
-  `::test_a_write_over_the_process_cap_is_refused_before_its_body_is_read`). The limits are first values, not measured.
+  `::test_a_write_over_the_process_cap_is_refused_before_its_body_is_read`). Retry and reprocess count as writes too
+  (`api/test_documents.py::test_retry_and_reprocess_count_against_the_write_limit`). The limits are first values, not
+  measured.
 - **Residual**: the limiter fails open on a database error (`::test_the_limiter_fails_open_with_a_log_line`);
-  sign-in attempts are not rate-limited (follow-up 110); `Idempotency-Key`s never expire and are
-  scoped to the tenant, not the client (follow-up 90); an orphan object after a failed insert, the losing upload of an
-  idempotency race included (follow-up 18); `intake-db setup` creates the dev tenant in every environment (follow-up 16).
+  sign-in attempts are not rate-limited (follow-up 110); an `Idempotency-Key` replays for 24 h after its document was
+  created (`IDEMPOTENCY_TTL_S`, a first value, not measured;
+  `api/test_idempotency_expiry.py::test_an_expired_key_creates_a_new_document`) and is scoped to the tenant, not the
+  client; an orphan object after a failed insert, the losing upload of an idempotency race included (follow-up 18).
+  `intake-db setup` creates the dev tenant only for a database on a loopback host unless `--dev-tenant` says otherwise
+  (`api/test_dbadmin_dev_tenant.py::test_the_dev_tenant_is_wanted_only_for_a_loopback_database`).
 
 ### 3.2 Database and tenancy (every service → Postgres)
 - **I/T**: one tenant reading or changing another's rows. RLS enabled and forced on every tenant table, one role per
@@ -107,14 +112,16 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
 - **D**: a document that hangs or floods. Per-request time limit, killed child groups, output cap
   (`apps/parser/tests/test_supervisor.py::test_a_hung_child_is_killed_and_its_group_with_it`, `::test_huge_child_output_is_refused_without_holding_it`).
 - **E (the root healthcheck)**: Docker runs the Compose healthcheck as root in `/tmp`, which children write, and the
-  cleanup spares it (follow-up 33). It runs `python -I -B`, so a module a child plants in `/tmp` is never imported as
+  cleanup spares it. It runs `python -I -B`, so a module a child plants in `/tmp` is never imported as
   root, and it is spared only while younger than its 5 s timeout, so a process keeping its command line can't stay
   across documents (`apps/parser/tests/test_supervisor.py::test_a_module_planted_in_tmp_does_not_run_in_the_root_healthcheck`,
   `::test_a_healthcheck_older_than_its_timeout_is_not_spared`; compose and code kept equal by
   `api/test_compose_config.py::test_the_parser_healthcheck_runs_isolated_and_is_spared_only_for_its_timeout`).
 - **Residual**: a container escape reaches the Docker Desktop VM, which mounts C: read-write (follow-up 29; the VMM
   switch, runbook `docs/runbooks/docker-vmm.md`) and possibly other WSL distros (follow-up 50). The Compose-level
-  sandbox tests don't run in CI (follow-up 25); recycling is untested (follow-up 7); the parser needs Yama on the host
+  sandbox tests don't run in CI (follow-up 25), among them the recycle test
+  (`api/test_parse_sandbox.py::test_a_recycled_parser_comes_back_even_after_an_exit_in_its_first_10_s`), which runs
+  only where the parser stack is up; the parser needs Yama on the host
   (follow-up 48); the parser's bounds are first values (follow-up 30). A compromised parser can still return any text
   for the document it was given, which is the same power the document author already has (section 4).
 
@@ -213,7 +220,11 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   that carries no document data. ESLint's `react/no-danger` fails CI's `pnpm lint` on any other use
   (`apps/web/eslint.config.mjs`).
 - **Residual**: people sign in with ADR 0021's sessions (`api/test_sessions.py`), but unless
-  `INTAKE_WEB_REQUIRE_SIGN_IN=1` anyone who can reach the loopback UI still acts as the dev tenant; sign-in is checked
+  `INTAKE_WEB_REQUIRE_SIGN_IN=1` a request without a session acts as the dev tenant. `pnpm dev`/`pnpm start` bind to
+  127.0.0.1, and without a session the web server answers 403 to a `Host` outside `INTAKE_WEB_ALLOWED_HOSTS` (default
+  `localhost`, `127.0.0.1`, `[::1]`; `apps/web/scripts/auth.test.mjs`), which stops DNS rebinding; it does not stop a
+  local process or, if Next.js is started on another interface, a peer that sends `Host: localhost` (follow-up 131).
+  Sign-in is checked
   in a browser only after follow-ups 112 and 114, and attempts are not rate-limited (follow-up 110). Cross-site
   request protection for the review server actions relies on Next.js's own Origin check (not verified here). No web
   unit tests (follow-up 49).
@@ -221,8 +232,10 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
 ### 3.10 Repository and supply chain
 - Secret scan (gitleaks over history in CI, `.gitleaksignore`), dependency audit (`uv audit`, `pnpm audit`), CodeQL,
   pinned image digests (`.github/workflows/ci.yml`, `.github/workflows/codeql.yml`; ADR 0008).
-- **Residual**: audit thresholds differ (follow-up 13); CI's Postgres digest can drift from Compose's (follow-up 20);
-  images carry no git SHA (follow-up 44).
+- CI takes its Postgres and object-store images from `compose.yaml` only, so its digests can't drift from Compose's
+  (`scripts/ci/tests/test_ci_scripts.py::test_ci_takes_its_service_images_from_compose_only`).
+- **Residual**: audit thresholds differ (follow-up 13); follow-up 44 is partly closed: the parser image carries its git
+  SHA as a label, the `intake-api` image does not.
 
 ### 3.11 Email intake (client → API, S6.3, ADR 0022)
 Boundary: client → API, `POST /emails` with a raw `.eml` (`apps/api/src/intake_api/email_intake.py`). The message is
@@ -245,8 +258,13 @@ untrusted data from an outside sender, relayed by a tenant's own client. IMAP is
 - **D (retries)**: a resent or re-delivered message creating duplicate documents and model calls
   (`::test_a_resubmission_creates_no_new_documents`, `::test_concurrent_submissions_create_each_document_once`).
 - **Not handled:** S/MIME and PGP parts are skipped, never decrypted or verified (signatures are not checked, so a
-  "signed" email proves nothing here). One message counts as one write against the rate limits, however many
-  attachments it has. The stdlib parser is checked on worst-case shapes inside these limits
+  "signed" email proves nothing here). A message counts as one write against the rate limits before it is read and
+  one more for each further attachment that will create a new document, charged in one transaction, all or nothing,
+  so ten new attachments cost what ten uploads would, a refused email is not charged for its attachments, and a
+  resubmission pays only for what it creates
+  (`api/test_email_intake.py::test_each_accepted_attachment_counts_as_one_write`,
+  `::test_a_resubmitted_email_is_charged_only_for_attachments_it_creates`). The stdlib parser is checked on worst-case
+  shapes inside these limits
   (`api/test_email_parse_bounds.py::test_worst_shapes_inside_the_limits_cost_about_an_ordinary_message`,
   `::test_a_message_of_short_lines_is_refused_before_parsing`); no fuzzing has been run against it.
 

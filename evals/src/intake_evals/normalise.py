@@ -55,7 +55,8 @@ from typing import Final
 NORMALISATION_VERSION: Final = "norm-v1"
 
 _PREFIXES: Final = ("rp.", "rp", "idr", "@", "x", "\u00d7")  # U+00D7 multiplication sign
-_SUFFIXES: Final = (",-", ".-", "rp", "idr", "x", "\u00d7")
+# "rp." before "rp", as in _PREFIXES: A2 strips `rp.` at either end ("15.000 Rp.").
+_SUFFIXES: Final = (",-", ".-", "rp.", "rp", "idr", "x", "\u00d7")
 _DIGITS_AND_SEPARATORS: Final = re.compile(r"[0-9](?:[0-9.,]*[0-9])?")
 _DIGITS: Final = re.compile(r"[0-9]+")
 

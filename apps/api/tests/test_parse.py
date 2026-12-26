@@ -17,6 +17,7 @@ import httpx
 import psycopg
 import pytest
 from sqlalchemy import insert
+from sqlalchemy.exc import IntegrityError
 
 from intake_api import parse
 from intake_api.blobstore import ARTEFACTS, UPLOADS, S3BlobStore, blob_key, sha256_hex
@@ -566,12 +567,13 @@ async def test_an_upload_that_does_not_match_its_hash_goes_dead_without_parsing(
     admin_sql: psycopg.Connection,
 ) -> None:
     other = sha256_hex(uuid4().bytes)
-    # The object is intact under its own key, but it isn't the document's file.
-    doc_id, _ = await new_upload(doc_sha256=other)
-    fake = FakeParser(_ok())
-    await _expect_dead(runner_for(fake), admin_sql, doc_id, match="does not match")
-    # The key names a hash the stored bytes don't have: the store itself refuses them.
+    # A row whose hash isn't its key's is refused by the database (migration 0018), so an intact
+    # object under its own key can't stand in for another file...
+    with pytest.raises(IntegrityError, match="documents_object_key_check"):
+        await new_upload(doc_sha256=other)
+    # ...and bytes that don't match the row's hash don't match their key: the store refuses them.
     corrupt_id, _ = await new_upload(doc_sha256=other, key_sha256=other)
+    fake = FakeParser(_ok())
     await _expect_dead(runner_for(fake), admin_sql, corrupt_id, match="BlobCorruptError")
     assert fake.requests == []
 

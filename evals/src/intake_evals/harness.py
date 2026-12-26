@@ -14,6 +14,16 @@ that is not a test fixture needs a git SHA, and a prediction whose extraction st
 `pipeline_version` other than that SHA (the settings default "dev" included) stops the run
 (follow-up 41).
 
+Re-scoring is version-aware: a record is scored only by the metric, normalisation and schema it
+names. One recorded under a version the code lists as retired (a legitimate bump, metric.md) is not
+re-scored with the new code (`NotRescorable`); `gate-ci` skips it with a warning, and the winner
+rule and the gate refuse it. A missing, malformed or unknown version is an error
+(`UnknownVersion`), never a skip. Old records stay as written (docs/runs/README.md).
+
+A run that is not a test fixture has at least `MIN_REPEATS` repeats (CLAUDE.md §4, ADR 0014) and
+the purpose its split allows (`PURPOSE_FOR_SPLIT`, PROJECT.md §12): a dev run is selection only,
+and only a test-split run is labelled as published.
+
 Every summary number printed or stored is computed here from the record; nothing is typed in.
 """
 
@@ -65,7 +75,35 @@ SYNTHETIC_ATTRIBUTION: Final = (
     "Synthetic test fixture written for Intake's tests; no third-party content. Not a result."
 )
 
+# CLAUDE.md §4 and ADR 0014: spread (best minus worst repeat) needs at least 3 repeats. The
+# winner rule, the gate and every non-fixture run share this one constant.
+MIN_REPEATS: Final = 3
+# PROJECT.md §12 quotes only published rows as results, and ADR 0014 publishes test runs only:
+# the one purpose each split may carry outside test fixtures.
+PURPOSE_FOR_SPLIT: Final[Mapping[str, str]] = {
+    "dev": "selection only (dev)",
+    "test": "published (test)",
+}
+
 Extractor = Callable[[Sample], Prediction]
+
+
+class NotRescorable(ValueError):
+    """The record was scored under a retired metric, normalisation or schema version."""
+
+
+class UnknownVersion(ValueError):
+    """The record names a version that is neither the code's nor a retired one, or none at all."""
+
+
+# Versions the code has retired, each mapped to the last commit that scored by it (metric.md).
+# Fill these in the same PR as the bump. A record of a retired version is not re-scored (gate-ci
+# skips it with a warning); any other version that differs from the code's, or a missing or
+# malformed one, is an error: otherwise editing a record's results and its version field would
+# turn re-scoring off for it, and a cosmetic schema edit would silently stop re-scoring them all.
+RETIRED_METRIC_VERSIONS: Final[Mapping[str, str]] = {}
+RETIRED_NORMALISATION_VERSIONS: Final[Mapping[str, str]] = {}
+RETIRED_SCHEMA_SHA256S: Final[Mapping[str, str]] = {}
 
 
 @dataclass(frozen=True)
@@ -73,7 +111,7 @@ class RunConfig:
     """What was run. `name` is the configuration label the winner rule compares."""
 
     name: str
-    purpose: str  # "selection only (dev)", "published (test)", or a non-result label
+    purpose: str  # PURPOSE_FOR_SPLIT[split], or a test-fixture label
     provider: str  # "rules", "ollama", "gemini"
     input_mode: str  # "rules", "text-first", "image-first", "hybrid"
     thinking: bool
@@ -172,6 +210,52 @@ def schema_sha256() -> str:
     return hashlib.sha256(render_receipt_schema().encode("utf-8")).hexdigest()
 
 
+def version_differences(record: Mapping[str, Any]) -> list[str]:
+    """How the record's metric, normalisation and schema differ from the code's; empty if not.
+
+    Only a retired version (the `RETIRED_*` maps) counts as a difference. Raises `UnknownVersion`
+    for a missing, malformed or unknown one: that record must fail, not be skipped.
+    """
+    schema = record.get("schema")
+    pairs = (
+        ("metric", record.get("metric_version"), METRIC_VERSION, RETIRED_METRIC_VERSIONS),
+        (
+            "normalisation",
+            record.get("normalisation_version"),
+            NORMALISATION_VERSION,
+            RETIRED_NORMALISATION_VERSIONS,
+        ),
+        (
+            "schema sha256",
+            schema.get("sha256") if isinstance(schema, Mapping) else None,
+            schema_sha256(),
+            RETIRED_SCHEMA_SHA256S,
+        ),
+    )
+    differences = []
+    for name, recorded, current, retired in pairs:
+        if recorded == current:
+            continue
+        if not isinstance(recorded, str) or recorded not in retired:
+            raise UnknownVersion(
+                f"{record.get('run_id')}: {name} {recorded!r} is neither the code's ({current}) "
+                "nor a retired version (harness.RETIRED_*): the record is malformed or edited"
+            )
+        differences.append(
+            f"{name} {recorded} (retired after {retired[recorded]}; the code has {current})"
+        )
+    return differences
+
+
+def check_current_versions(record: Mapping[str, Any]) -> None:
+    """Refuse to score a record with code of another metric, normalisation or schema version."""
+    differences = version_differences(record)
+    if differences:
+        raise NotRescorable(
+            f"{record.get('run_id')}: recorded under {'; '.join(differences)}: not re-scored"
+        )
+
+
 def _prediction_json(p: Prediction, wall_s: float) -> dict[str, Any]:
     return {
         "sample_id": p.sample_id,
@@ -263,9 +347,26 @@ def run_eval(
     git: GitState = git_state,
     clock: Callable[[], float] = time.perf_counter,
 ) -> dict[str, Any]:
-    """Run `config.repeats` repeats over `samples` and return the complete run record."""
+    """Run `config.repeats` repeats over `samples` and return the complete run record.
+
+    A run that is not a test fixture needs `MIN_REPEATS` repeats and its split's purpose
+    (`PURPOSE_FOR_SPLIT`); both are checked before any call.
+    """
     if config.repeats < 1:
         raise ValueError("repeats must be at least 1")
+    fixture = _is_fixture_config(asdict(config))
+    if not fixture and config.repeats < MIN_REPEATS:
+        raise ValueError(
+            f"repeats {config.repeats}: a run needs at least {MIN_REPEATS} to measure spread "
+            "(CLAUDE.md section 4)"
+        )
+    if not fixture and PURPOSE_FOR_SPLIT.get(config.split) != config.purpose:
+        allowed = PURPOSE_FOR_SPLIT.get(config.split)
+        raise ValueError(
+            f"purpose {config.purpose!r} on split {config.split!r}: "
+            + (f"a {config.split} run is {allowed!r}" if allowed else "no result purpose exists")
+            + " (PROJECT.md section 12, ADR 0014)"
+        )
     if not samples:
         raise ValueError("no samples")
     ids = [s.id for s in samples]
@@ -276,7 +377,7 @@ def run_eval(
         raise ValueError(f"samples from split(s) {wrong_split}, config says {config.split!r}")
     started = now or datetime.now(UTC)
     sha, dirty = git()
-    if sha == _UNKNOWN_SHA and not _is_fixture_config(asdict(config)):
+    if sha == _UNKNOWN_SHA and not fixture:
         # Before any call: a record that names no commit can't be traced (follow-up 41).
         raise ValueError("git could not name the commit: a run record must carry its pipeline SHA")
     repeats = [
@@ -309,7 +410,12 @@ def _mean_reported(preds: Sequence[Prediction], attr: str) -> float | None:
 
 
 def compute_results(record: Mapping[str, Any]) -> dict[str, Any]:
-    """Every result number, from the record's stored truth and predictions only."""
+    """Every result number, from the record's stored truth and predictions only.
+
+    Raises `NotRescorable` for a record of another metric, normalisation or schema version: the
+    current code would score it by rules it was not recorded under.
+    """
+    check_current_versions(record)
     truth = {s["id"]: Receipt.model_validate(s["truth"]) for s in record["samples"]}
     per_repeat: list[dict[str, Any]] = []
     scores = []
@@ -412,7 +518,10 @@ def load_record(path: Path) -> dict[str, Any]:
 
 
 def rescore(record: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Recompute the results offline; also say whether they equal the stored results."""
+    """Recompute the results offline; also say whether they equal the stored results.
+
+    Raises `NotRescorable` for a record of another metric, normalisation or schema version.
+    """
     results = compute_results(record)
     return results, results == record["results"]
 
@@ -445,9 +554,10 @@ def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
     """Refuse winner inputs that are not one model's screening on one sample (ADR 0014).
 
     Every record must be a dev-split run that states its dataset revision, overlay version and
-    sha256 and sample seed, and all of them must agree on those, on the metric, normalisation
-    and schema versions, and on the samples and their truth. At most one model (provider,
-    model requested, source, digest) besides the rules baseline, which every model shares.
+    sha256 and sample seed, with at least `MIN_REPEATS` repeats, and all of them must agree on
+    those, on the metric, normalisation and schema versions, which must be the code's (the rule
+    re-scores them), and on the samples and their truth. At most one model (provider, model
+    requested, source, digest) besides the rules baseline, which every model shares.
     """
     if not records:
         raise ValueError("no records")
@@ -458,7 +568,13 @@ def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
                 f"{r['run_id']}: split {config.get('split')!r}; the winner rule applies to the "
                 "dev screening (ADR 0014)"
             )
+        if len(r["repeats"]) < MIN_REPEATS:
+            raise ValueError(
+                f"{r['run_id']}: {len(r['repeats'])} repeat(s); the winner rule needs at least "
+                f"{MIN_REPEATS} to measure spread (ADR 0014)"
+            )
     check_same_sample(records)
+    check_current_versions(records[0])  # they all agree on the versions by now
     models = sorted(
         {
             tuple(

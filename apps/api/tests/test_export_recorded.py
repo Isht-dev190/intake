@@ -94,7 +94,7 @@ def _document(
         "INSERT INTO documents (tenant_id, source, filename, content_type, size_bytes, sha256,"
         " object_key, position, rejected_reason) VALUES (%s, 'upload', %s, 'image/png', 10, %s,"
         " %s, %s, %s) RETURNING id",
-        (tenant, name, sha, f"k/{uuid4()}", position, reason),
+        (tenant, name, sha, f"{tenant}/{sha}", position, reason),
     )
 
 

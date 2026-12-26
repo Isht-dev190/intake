@@ -10,7 +10,9 @@ A stage job runs in three steps, and never holds a transaction across its work:
    `retrying` or `dead` with the same guard. Work that raises `Deferred` (a spend cap, a
    provider quota) instead closes the run as `deferred`, sets the document `waiting` and
    schedules the same job for later. Deferred runs are not attempts: a stage's attempt count
-   (`StageJob.run_attempt`) is its stage runs for the generation, deferred ones left out.
+   (`StageJob.run_attempt`) is its stage runs for the generation, deferred ones left out, since
+   the stage last went dead (`attempts_used`): an operator's retry of a dead stage gives it a
+   full set of attempts again, with queue retries and backoff, whatever its history.
 
 When a guarded update changes no rows, the job re-reads the document: a newer generation means
 it was superseded by a reprocess, a position already past the expected one means it is a
@@ -129,7 +131,8 @@ class StageJob:
     document: Document
     job: JobInfo
     # This stage's attempt for this generation, across jobs: its stage runs so far, deferred ones
-    # left out, plus this one. Retry decisions use it, so a new job never resets the count.
+    # left out, plus this one, counted from its last dead run (`attempts_used`). Retry decisions
+    # use it, so a new job never resets the count; only a manual retry of a dead stage does.
     run_attempt: int
     run_id: UUID | None = None  # this attempt's `stage_runs` row, for records that cite it
 
@@ -251,19 +254,18 @@ class StageRunner:
                     .values(stage_status="ok", failed_stage=None, updated_at=func.now())
                 )
                 doc = replace(doc, stage_status="ok", failed_stage=None)
-            # `attempt` numbers the rows; `counted` is the stage's attempt, deferrals left out.
-            attempt, counted = (
+            # `attempt` numbers the rows; `counted` is the stage's attempt, deferrals left out,
+            # counted from the stage's last dead run (`attempts_used`).
+            attempt = (
                 await session.execute(
-                    select(
-                        func.coalesce(func.max(stage_runs.c.attempt), 0) + 1,
-                        func.count().filter(stage_runs.c.outcome != "deferred") + 1,
-                    ).where(
+                    select(func.coalesce(func.max(stage_runs.c.attempt), 0) + 1).where(
                         stage_runs.c.document_id == document_id,
                         stage_runs.c.generation == generation,
                         stage_runs.c.stage == self.stage,
                     )
                 )
-            ).one()
+            ).scalar_one()
+            counted = await attempts_used(session, document_id, generation, self.stage) + 1
             run_id = (
                 await session.execute(
                     insert(stage_runs)
@@ -518,6 +520,42 @@ class StageRunner:
             .where(stage_runs.c.id == run_id, stage_runs.c.outcome == "running")
             .values(outcome=outcome, error_class=error_class, finished_at=func.now())
         )
+
+
+async def attempts_used(
+    session: AsyncSession, document_id: UUID, generation: int, stage: str
+) -> int:
+    """The attempts a stage has used at a generation: its stage runs, deferred ones left out,
+    after its last run closed `dead`. Only a manual retry runs a dead stage again (ADR 0012), so
+    the count starts again there: without the reset, the retried stage's first attempt would be
+    attempt 6 of 5 and its first transient failure final (no queue retry, deliveries buried).
+    The paths that mark a stage dead leave a `dead` run: the runner's own failure, the
+    stalled-job handler and the sweeper (`maintenance`; only when the last run is `retrying` or
+    `running`, follow-up 140)."""
+    same = [
+        stage_runs.c.document_id == document_id,
+        stage_runs.c.generation == generation,
+        stage_runs.c.stage == stage,
+    ]
+    dead = stage_runs.alias("dead_run")
+    last_dead = (
+        select(func.coalesce(func.max(dead.c.attempt), 0))
+        .where(
+            dead.c.document_id == document_id,
+            dead.c.generation == generation,
+            dead.c.stage == stage,
+            dead.c.outcome == "dead",
+        )
+        .scalar_subquery()
+    )
+    used: int = (
+        await session.execute(
+            select(func.count()).where(
+                *same, stage_runs.c.outcome != "deferred", stage_runs.c.attempt > last_dead
+            )
+        )
+    ).scalar_one()
+    return used
 
 
 async def current_artefact(

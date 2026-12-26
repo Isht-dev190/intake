@@ -117,3 +117,9 @@ $0: no service, no new dependency (stdlib scrypt; `better-auth` not added).
 - OAuth or SSO arrives (S6): global identities and memberships.
 - The API is deployed beyond loopback (rate limiting required; cookie transport, `Secure` and origins reviewed).
 - Hash timing is measured on the deployment host (scrypt cost recalibrated from a recorded measurement).
+
+## Amendment 2026-12-26 (stamp interval)
+`last_seen_at` is stamped at most every `min(60, INTAKE_SESSION_IDLE_S / 2)` seconds (`sessions.stamp_interval_s`),
+not "at most once a minute", and the idle check allows that interval on top of the timeout, so a session ends between
+`INTAKE_SESSION_IDLE_S` and `INTAKE_SESSION_IDLE_S` plus the interval after its last request (`sessions.is_idle`).
+The decision is unchanged.

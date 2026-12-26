@@ -75,6 +75,7 @@ _AMOUNT_TOKEN = re.compile(r"^\(?-?(?:rp\.?|\$|idr|rm)?-?\d[\d.,]*\)?$", re.IGNO
 # "x" or the multiplication sign (U+00D7) before or after a count: "2x", "x2", "2 \u00d7".
 _QUANTITY_TOKEN = re.compile(r"^(?:[x\u00d7]\s?)?\d{1,3}(?:\s?[x\u00d7])?$", re.IGNORECASE)
 _CONNECTORS: Final = frozenset({"x", "\u00d7", "@"})
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 
 _COUNT = re.compile(
     r"\btotal\s*(?:qty|quantity|item|items|menu|pcs)\b|\bqty\s*total\b|\bitem\s*count\b"
@@ -95,6 +96,9 @@ _SKIP = re.compile(
 
 
 def _normalise(line: str) -> str:
+    # Drop what the receipt schema refuses (U+0000, lone surrogates; follow-up 137, closed), so a
+    # character in the parse costs one value its grounding instead of failing every rules run.
+    line = _UNSTORABLE.sub("", line)
     line = unicodedata.normalize("NFKC", line)
     line = re.sub(r"[|#*]", " ", line)
     line = re.sub(r"^\s*[-•]\s+(?=[^\W\d_])", "", line)
@@ -184,9 +188,10 @@ def input_truncated(parsed_text: str) -> bool:
     return len(parsed_text) > MAX_INPUT_CHARS
 
 
-def _bounded(parsed_text: str) -> str:
+def bounded_text(parsed_text: str) -> str:
     """The text the rules read: all of it, or the whole lines within `MAX_INPUT_CHARS` (a line
-    cut in two could yield a partial amount that is still found in the text)."""
+    cut in two could yield a partial amount that is still found in the text). A text-mode model
+    prompt is cut the same way (`extract.build_prompt`), and validate grounds both in it."""
     if not input_truncated(parsed_text):
         return parsed_text
     head = parsed_text[:MAX_INPUT_CHARS]
@@ -199,7 +204,7 @@ def _bounded(parsed_text: str) -> str:
 def extract_receipt(parsed_text: str) -> Receipt:
     """The receipt the rules read from the parsed text (at most `MAX_INPUT_CHARS` of it). Pure
     and deterministic."""
-    text = _bounded(parsed_text)
+    text = bounded_text(parsed_text)
     lines = [n for n in (_normalise(raw) for raw in text.splitlines()) if n]
     found: dict[Kind, str] = {}
     grand_total: str | None = None

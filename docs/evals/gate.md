@@ -17,7 +17,7 @@ uv run --no-sync python -m intake_evals gate-ci [--config ../../evals/configs/ga
 |---|---|
 | 0 | `eval gate: PASS`, or a printed skip (`gate-ci` only) |
 | 1 | `eval gate: FAIL`: a regression, or a record whose stored results differ from the re-scored ones, or (`gate-ci`, snapshot present) stored truth that differs from the dataset |
-| 2 | `eval gate: refused`: no decision. The records are not comparable, are the same run, have fewer than 3 repeats, score no field, or a file or the config is unreadable |
+| 2 | `eval gate: refused`: no decision. The records are not comparable, were recorded under another metric, normalisation or schema version than the code's, are the same run, have fewer than 3 repeats, score no field, or a file or the config is unreadable |
 
 Every gate output ends with `labels audited` only when both records' overlays are audited, else `labels unaudited`
 (CLAUDE.md §4).
@@ -47,8 +47,10 @@ The tolerance is `"0"` in `evals/configs/gate.json` and the CLI default. It is e
 ## Comparability (exit 2 otherwise)
 `harness.check_same_sample`, shared with the winner rule: both records state their split, dataset revision, overlay
 version and sha256 (and, on dev, the sample seed), and agree on those, on the metric, normalisation and schema
-versions, and on the sample ids and their truth. Unlike the winner rule, any split is accepted (both must match) and
-the two records may come from different models or modes. The gate also needs at least 3 repeats in each record.
+versions, and on the sample ids and their truth. Those versions must also be the code's (`harness.version_differences`):
+the code scores by its own metric and normaliser and reads truth with its own schema, so it never re-scores a record
+under rules it was not recorded with. Unlike the winner rule, any split is accepted (both must match) and the two
+records may come from different models or modes. The gate also needs at least 3 repeats in each record.
 
 ## What CI runs (job `eval-gate`, behind the `backend` path filter, which includes `docs/runs`)
 1. **Mechanics on fixture records**: `gate` on the committed fixtures in `evals/tests/fixtures/gate/` must exit 0
@@ -59,7 +61,11 @@ the two records may come from different models or modes. The gate also needs at 
    texts fails here. It costs seconds: no parse, no stack, no model.
 3. **The real gate**, `gate-ci`, over `docs/runs/`:
    - refuses (exit 2) if any `eval-*` record there is a test fixture;
-   - re-scores **every** `eval-*` record and fails if any differs from its stored results;
+   - re-scores **every** `eval-*` record of the code's metric, normalisation and schema versions and fails if any
+     differs from its stored results. A record of a **retired** version (listed in `harness.RETIRED_*` by the PR that
+     bumped it, with its last commit) is printed as `recorded under ...: not re-scored`, with a workflow warning, and
+     skipped, never failed: a version bump must not force an edit of a recorded run (`docs/runs/README.md`). A
+     missing, malformed or unknown version is refused (exit 2, `eval gate: FAIL: refused: ...`), never skipped;
    - if `evals/configs/gate.json` pins no baseline, prints **`eval gate: skipped: no recorded baseline`** and a
      workflow notice. This is what CI prints today: no eval run is recorded yet (the CORD download is not approved);
    - otherwise, for each pinned baseline, gates the newest later record with the same configuration name and split.
@@ -91,14 +97,17 @@ uv run --no-sync python -m intake_evals gate --baseline ../../docs/runs/<baselin
   baseline.
 - Accepting a regression: keep the worse run recorded (negative results stay, CLAUDE.md §4), and move the baseline to
   it in the same PR, with the reason in the PR and the registry. The move is visible in the file's history.
-- A new overlay version or metric version makes old baselines incomparable (exit 2): record a new baseline.
+- A new overlay, metric, normalisation or schema version makes old baselines incomparable (exit 2 once a later run
+  exists): record a new baseline and pin it in the same PR. Old records stay in `docs/runs/` as written.
 
 ## Limits
 - The gate only sees recorded runs. A change to a model mode (a prompt, say) that comes without a new recorded run is
   not gated: CI cannot call a model. The rules baseline is the exception, on synthetic text only. To make the gap
   visible, `gate-changes --base <ref>` prints a warning (a workflow warning in Actions; exit 0) when the diff from the
   merge base changes a file in `gate.EXTRACTION_PATHS` (prompt and providers, rules baseline, receipt schema, parsed
-  text export, and the API's and parser's `uv.lock`: a Docling or provider SDK bump) and adds no `docs/runs/eval-*.json`; it exits 2 when git cannot give the diff (a shallow clone needs
+  text export, the API's and parser's `uv.lock`: a Docling or provider SDK bump, and the parser image's
+  `apps/parser/Dockerfile` and `models.sha256`: a base-image or tesseract-ocr bump, or a model change, moves OCR text)
+  and adds no `docs/runs/eval-*.json`; it exits 2 when git cannot give the diff (a shallow clone needs
   the base fetched). It warns, never fails: whether a change can move a score is the PR review's call. The `eval-gate` job runs on
   backend and parser changes alike.
   ```sh

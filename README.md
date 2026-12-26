@@ -70,6 +70,11 @@ The web app, from `apps/web`:
 pnpm install && pnpm dev                  # UI on http://localhost:3000; INTAKE_API_URL defaults to http://127.0.0.1:8000
 ```
 
+`pnpm dev` and `pnpm start` bind to 127.0.0.1 only. Without a session the web server answers 403 to a request whose
+`Host` is not a local hostname (`INTAKE_WEB_ALLOWED_HOSTS`, comma-separated hostnames without a port; default
+`localhost`, `127.0.0.1`, `[::1]`), since such a request would act as the local-dev tenant; a hostname added there
+acts as the dev tenant from any port. Serving the UI beyond loopback needs `INTAKE_WEB_REQUIRE_SIGN_IN=1`.
+
 Pages: `/documents` (inbox with saved views), `/documents/<id>` (one document's status, decision, receipt and
 provenance), `/review` (the review queue), `/runs` (stage runs, model calls and a summary), `/sign-in`, and `/design`
 (tokens and components). The home page `/` shows whether the API is ready.
@@ -117,7 +122,8 @@ curl -H "Content-Type: message/rfc822" --data-binary @message.eml http://127.0.0
   `uv run intake-users create --tenant <id> --email <email>` reads the password from stdin (never an argument);
   `set-password`, `disable`, `revoke-sessions` and `list` manage accounts. The web app keeps only an opaque session
   token and forwards it to the API, which checks it and sets the tenant on every call. With
-  `INTAKE_WEB_REQUIRE_SIGN_IN=1` the web app sends every page without a session to `/sign-in`.
+  `INTAKE_WEB_REQUIRE_SIGN_IN=1` the web app sends every page without a session to `/sign-in`; without it, a page
+  without a session acts as the local-dev tenant, and only under a local hostname (403 otherwise; see above).
 - **The local-dev tenant** (`00000000-0000-4000-8000-000000000002`): with no credential sent, the API acts for it, for
   local development only. It refuses that setting with a non-loopback `INTAKE_HOST`, and serves it only to loopback
   clients that send an allowed `Host` and, if any, an allowed `Origin` (so another web page can't post to it). A key
@@ -162,10 +168,10 @@ Two scripts measure the running stack and write run records: the parse soak (`sc
 receipts through the parse sandbox; records in `docs/runs/`) and the fault drill (`scripts/fault_drill.py`, real
 workers against a scratch database with a fake model server and injected faults; runbook
 [`docs/runbooks/fault-drill.md`](docs/runbooks/fault-drill.md), records in `docs/incidents/`). Neither makes a model
-call. Recorded so far, from the results registry (`docs/PROJECT.md` §12): fault drill `fault-drill-20261224-203321`
-passed 5 of 5 faults; `fault-drill-20261225-060606` failed 3 of 5 (the drill's own checks were stale, see its
-postmortem); after the fix, `fault-drill-20261225-062043` passed 5 of 5; parse soak `parse-soak-20261224-103349`
-parsed 25 of 25 synthetic receipts. Each is one run on the development machine, not a service level.
+call. Recorded so far, in the results registry (`docs/PROJECT.md` §12) as measurements, not results (follow-up
+129): fault drills `fault-drill-20261224-203321`, `fault-drill-20261225-060606` (failed: the drill's own checks were
+stale, see its postmortem) and, after the fix, `fault-drill-20261225-062043`; parse soak `parse-soak-20261224-103349`.
+Their records hold the figures. Each is one run on the development machine, not a service level.
 
 ## Evals and the CI gate
 

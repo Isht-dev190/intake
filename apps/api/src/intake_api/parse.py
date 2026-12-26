@@ -85,6 +85,15 @@ class ParserInfo(_Strict):
     version: str = Field(max_length=100)
     ocr: str = Field(max_length=200)
 
+    @field_validator("name", "version", "ocr")
+    @classmethod
+    def _storable(cls, value: str) -> str:
+        # These go to the artefacts' `producer` (text) and `metadata` (jsonb), which refuse
+        # U+0000: refused here, before anything is stored, not as a database error at finish.
+        if "\x00" in value:
+            raise ValueError("contains a NUL character")
+        return value
+
 
 class ParseResponse(_Strict):
     parser: ParserInfo
@@ -207,9 +216,11 @@ def _check(status: int, body: bytes) -> ParseResponse:
         return ParseResponse.model_validate_json(body)
     except ValidationError as exc:
         # The same document gives the same output: retrying won't fix it.
-        raise PermanentError(
-            f"parser response failed validation: {exc.error_count()} errors"
-        ) from exc
+        count = exc.error_count()
+        types = ", ".join(sorted({e["type"] for e in exc.errors(include_input=False)}))
+    # Error types only, raised after the `except`, so nothing is chained, not even as context:
+    # Pydantic's errors quote the input (document text), which the logged traceback would print.
+    raise PermanentError(f"parser response failed validation: {count} errors ({types})")
 
 
 @dataclass(frozen=True)
