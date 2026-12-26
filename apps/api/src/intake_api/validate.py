@@ -8,9 +8,15 @@ the deterministic rules in `intake_api.rules`, to `accepted` or `needs_review`.
   (`extract.MAX_TEXT_CHARS`, the same bound, cut by the same `baseline.bounded_text`): its
   values are grounded in exactly that text, so a value found only in the unread tail is not
   trusted. Image and hybrid modes read the page images, which cover the whole document, so they
-  are grounded in all of the text (follow-up 86 covers what that misses). The rules run in a
-  thread: grounding scans the text once per value, and a long parse with many values would
-  otherwise hold the event loop.
+  are grounded in all of the text. The rules run in a thread: grounding scans the text once
+  per value, and a long parse with many values would otherwise hold the event loop.
+- For a PDF, the layout stored by the same parse is read too (`layout_of`, follow-up 86): a PDF's
+  text layer can hold text no person sees, and a value found only there is untrusted
+  (`rules.Layout`, the `grounded_visibly` rule). A line is hidden when its box lies wholly off
+  the page or is less than `MIN_VISIBLE_HEIGHT_PT` high. White text, text under an image and
+  text in a colour the page background shares have normal boxes: catching them needs the parser
+  to compare the text layer with OCR of the rendered page (follow-up 86). Images are not
+  checked: their text is OCR of the pixels, so it was visible to begin with.
 - One `validation_results` row per run records the verdict: every rule result and each field's
   state. The decision is the rules' alone; the model's confidence is never consulted.
 - A `needs_review` verdict also creates the document generation's review task.
@@ -18,17 +24,19 @@ the deterministic rules in `intake_api.rules`, to `accepted` or `needs_review`.
 """
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import baseline, rules
 from intake_api.blobstore import ARTEFACTS, BlobStore, key_matches, sha256_hex
+from intake_api.parse import Page
 from intake_api.queue import PermanentError
 from intake_api.schema import (
     artefacts,
@@ -43,6 +51,13 @@ from intake_schemas.receipt import Receipt
 
 log = logging.getLogger(__name__)
 
+# A line less than this high, in page points, is too small for a person to read: receipts print
+# at about 7 to 10 pt. A first value, not measured.
+MIN_VISIBLE_HEIGHT_PT: Final = 3.0
+PDF: Final = "application/pdf"
+
+_PAGES: Final = TypeAdapter(list[Page])
+
 
 @dataclass(frozen=True)
 class _Inputs:
@@ -50,6 +65,42 @@ class _Inputs:
     output: dict[str, Any]
     artefact: dict[str, Any]
     input_mode: str
+    layout: dict[str, Any] | None
+
+
+def _hidden(bbox: tuple[float, float, float, float], width: float, height: float) -> bool:
+    x0, x1 = sorted((bbox[0], bbox[2]))
+    y0, y1 = sorted((bbox[1], bbox[3]))
+    off_page = x1 <= 0 or y1 <= 0 or x0 >= width or y0 >= height
+    return off_page or (y1 - y0) < MIN_VISIBLE_HEIGHT_PT or x1 - x0 <= 0
+
+
+def layout_of(data: bytes) -> rules.Layout:
+    """The parse's layout artefact split by visibility: the text of the lines a person can see,
+    and of those wholly off the page or under `MIN_VISIBLE_HEIGHT_PT` high. Validated with the
+    parse driver's own model of it; an artefact that doesn't match is a permanent error."""
+    try:
+        pages = _PAGES.validate_python(json.loads(data)["pages"])
+    except (ValueError, KeyError, TypeError):  # ValidationError is a ValueError
+        # Nothing chained: Pydantic's errors quote the input (document text).
+        pages = None
+    if pages is None:
+        raise PermanentError("layout artefact does not match the parser's layout")
+    visible: list[str] = []
+    hidden: list[str] = []
+    for page in pages:
+        for line in page.lines:
+            (hidden if _hidden(line.bbox, page.width, page.height) else visible).append(line.text)
+    return rules.Layout("\n".join(visible), "\n".join(hidden))
+
+
+def _is_pdf(content_type: str) -> bool:
+    return content_type.split(";", 1)[0].strip().casefold() == PDF
+
+
+def _verdict(receipt: Receipt, text: str, layout_bytes: bytes | None) -> rules.Verdict:
+    layout = None if layout_bytes is None else layout_of(layout_bytes)
+    return rules.check(receipt, text, layout=layout)
 
 
 def grounding_text(text: str, input_mode: str) -> str:
@@ -83,7 +134,8 @@ class ValidateStage:
         inputs = await self._inputs(doc)
         receipt = _stored_receipt(inputs.output)
         text = grounding_text(await self._text(inputs.artefact), inputs.input_mode)
-        verdict = await asyncio.to_thread(rules.check, receipt, text)
+        layout = None if inputs.layout is None else await self._read(inputs.layout, "layout")
+        verdict = await asyncio.to_thread(_verdict, receipt, text, layout)
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
             result_id = await session.scalar(
                 insert(validation_results)
@@ -155,9 +207,31 @@ class ValidateStage:
             if run is None:
                 raise PermanentError("no valid extraction for the current generation")
             artefact = await self._cited_artefact(session, doc.id, run.parse_artefact_id)
-        if artefact is None:
-            raise PermanentError("no parsed text to validate against")
-        return _Inputs(run.id, run.output, artefact, run.input_mode)
+            if artefact is None:
+                raise PermanentError("no parsed text to validate against")
+            layout = await self._layout(session, artefact) if _is_pdf(doc.content_type) else None
+        if _is_pdf(doc.content_type) and layout is None:
+            # Every parse stores one; without it hidden text can't be told apart.
+            raise PermanentError("no layout from the parse that produced the parsed text")
+        return _Inputs(run.id, run.output, artefact, run.input_mode, layout)
+
+    @staticmethod
+    async def _layout(session: AsyncSession, parsed: dict[str, Any]) -> dict[str, Any] | None:
+        """The layout the same parse stored with `parsed` (same generation and producer)."""
+        row = (
+            await session.execute(
+                select(artefacts)
+                .where(
+                    artefacts.c.document_id == parsed["document_id"],
+                    artefacts.c.kind == "layout",
+                    artefacts.c.generation == parsed["generation"],
+                    artefacts.c.producer == parsed["producer"],
+                )
+                .order_by(artefacts.c.created_at.desc())
+                .limit(1)
+            )
+        ).one_or_none()
+        return None if row is None else dict(row._mapping)
 
     @staticmethod
     async def _cited_artefact(
@@ -177,12 +251,16 @@ class ValidateStage:
         ).one_or_none()
         return None if row is None else dict(row._mapping)
 
-    async def _text(self, artefact: dict[str, Any]) -> str:
+    async def _read(self, artefact: dict[str, Any], what: str = "parse") -> bytes:
         if not key_matches(artefact["object_key"], artefact["tenant_id"], artefact["sha256"]):
-            raise PermanentError("parse artefact's object key is not its tenant's and hash's")
+            raise PermanentError(f"{what} artefact's object key is not its tenant's and hash's")
         data = await self.store.get(ARTEFACTS, artefact["object_key"])
         if sha256_hex(data) != artefact["sha256"]:
-            raise PermanentError("parse artefact does not match its hash")
+            raise PermanentError(f"{what} artefact does not match its hash")
+        return data
+
+    async def _text(self, artefact: dict[str, Any]) -> str:
+        data = await self._read(artefact)
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError as exc:

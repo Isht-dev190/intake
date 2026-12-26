@@ -285,3 +285,49 @@ def test_the_0010_downgrade_reopens_a_superseded_task(scratch: tuple[Config, str
             (["extraction_runs", "validation_results", "review_tasks", "stage_runs"],),
         ).fetchone()
         assert forced == (True,)
+
+
+# -- 0020: a database already at 0019 upgrades in place (review of 2026-12-26, Medium) ---------
+
+
+def test_a_database_at_0019_upgrades_in_place_and_keeps_its_drive_connection(
+    scratch: tuple[Config, str],
+) -> None:
+    """Migration 0019 had been pushed when Drive's revoke was added, so the revoke is its own
+    migration (CLAUDE.md §6): a database at 0019 (the dev `intake` was) upgrades with no
+    downgrade, its connection rows kept, and the revoke column and its CHECKs then hold."""
+    cfg, admin = scratch
+    command.upgrade(cfg, "0019")
+    tenant = uuid4()
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, 'm0020')",
+            (tenant, f"m0020-{tenant.hex[:12]}"),
+        )
+        row = conn.execute(
+            "INSERT INTO drive_connections (tenant_id, status, scope, connected_by,"
+            " disconnected_at) VALUES (%s, 'disconnected',"
+            " 'https://www.googleapis.com/auth/drive.readonly', 'dev', now()) RETURNING id",
+            (tenant,),
+        ).fetchone()
+        assert row is not None
+        command.upgrade(cfg, "head")
+        assert conn.execute(
+            "SELECT status, revoke_status FROM drive_connections WHERE id = %s", (row[0],)
+        ).fetchone() == ("disconnected", None)
+        conn.execute(
+            "UPDATE drive_connections SET revoke_status = 'skipped_shared' WHERE id = %s",
+            (row[0],),
+        )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                "UPDATE drive_connections SET revoke_status = 'later' WHERE id = %s", (row[0],)
+            )
+        with pytest.raises(psycopg.errors.CheckViolation):  # connected rows have no revoke
+            conn.execute(
+                "INSERT INTO drive_connections (tenant_id, scope, connected_by, revoke_status)"
+                " VALUES (%s, 'https://www.googleapis.com/auth/drive.readonly', 'dev',"
+                " 'pending')",
+                (tenant,),
+            )
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0021",)

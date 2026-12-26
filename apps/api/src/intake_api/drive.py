@@ -15,9 +15,24 @@ Pieces:
   waiting); a failure is "connect again", never a retry loop. The refresh token goes into
   `drive_tokens`, a table only `api` can read (migration 0019); access tokens are never stored.
 - **Folder** (`PUT .../folder`), **retry** (`POST .../retry`), **disconnect** (`DELETE`), and
-  the status (`GET /integrations/google-drive`).
-- **Poller** (`python -m intake_api.drive poll`): the API service's second process, with the
-  API's database role and object-store keys. Every `tick_s` it asks `intake_drive_due` for due
+  the status (`GET /integrations/google-drive`). The web screen `/integrations/drive` uses these
+  through the Next.js server, except connect: the browser opens `connect_url` on the API itself,
+  so the binding cookie is set on the callback's own origin.
+- **Disconnect** stops polling at once and queues the revoke of the grant at Google
+  (`revoke_status = 'pending'`, follow-up 148): the poller calls Google's revoke endpoint with
+  the stored refresh token, with the same timeouts, backoff and dead letter as a poll, and then
+  deletes the token. A revoke Google refuses, or one still failing after `max_failures`, deletes
+  the token too and is `failed`: the status tells the person to remove the access by hand.
+  Connecting again before the revoke ran supersedes it (the old token is deleted unrevoked): the
+  new grant may be the same Google account's, and a revoke would end it as well. A revoke the
+  poller has already sent when the reconnect lands can't be called back: Google may then end
+  the new grant too, and its first poll sets `reconnect_needed` (the status says so).
+  While the tenant has a Google Sheets target (ADR 0025), the revoke is skipped
+  (`skipped_shared`) and the token deleted unrevoked: Sheets uses the same OAuth client, and
+  Google's revoke may end the whole grant of that client for the account, Sheets' included.
+- **Poller** (`intake-worker drive`, or `python -m intake_api.drive poll`): the API service's
+  second process, with the API's database role, object-store keys and OAuth client (ADR 0024
+  P4; Compose profile `drive`). Every `tick_s` it asks `intake_drive_due` for due
   connections and polls each: claim (a lease that a crashed poll loses when `next_poll_at`
   passes), refresh the access token, list the folder page by page (the page token is the
   cursor an interrupted scan resumes from), and for each file not yet imported, download it
@@ -51,19 +66,21 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import random
 import re
 import secrets
 import sys
+import time
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -71,7 +88,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import func, select, text, update
+from sqlalchemy import case, exists, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -88,6 +105,7 @@ from intake_api.schema import (
     drive_oauth_states,
     drive_skipped_files,
     drive_tokens,
+    sheets_targets,
 )
 from intake_api.settings import Settings
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, tenant_session
@@ -102,12 +120,15 @@ SCOPE_READONLY: Final = "https://www.googleapis.com/auth/drive.readonly"
 SCOPE_FILE: Final = "https://www.googleapis.com/auth/drive.file"
 CLIENT_FILE: Final = "google_oauth_client.json"
 CALLBACK_PATH: Final = "/integrations/google-drive/callback"
+CONNECT_PATH: Final = "/integrations/google-drive/connect"
 BINDING_COOKIE: Final = "intake_drive_oauth"
 # Google's endpoints, fixed in code: a client file naming another host is refused, so a
 # tampered file can't send the client secret or a token elsewhere.
 AUTH_URI: Final = "https://accounts.google.com/o/oauth2/auth"
 _AUTH_URIS: Final = frozenset({AUTH_URI, "https://accounts.google.com/o/oauth2/v2/auth"})
 TOKEN_URI: Final = "https://oauth2.googleapis.com/token"  # noqa: S105 (a URL)
+# Revokes the grant behind a token (OAuth 2.0 for web server apps, "Revoking a token").
+REVOKE_URI: Final = "https://oauth2.googleapis.com/revoke"
 DRIVE_API: Final = "https://www.googleapis.com/drive/v3"
 # A Drive file ID: letters, digits, `-` and `_` (the folder goes into a files.list query, a
 # file into a URL path; anything else is refused before either).
@@ -166,10 +187,57 @@ class DriveSettings(BaseSettings):
     backoff_base_s: float = Field(default=30.0, gt=0, le=3600)
     backoff_cap_s: float = Field(default=3600.0, gt=0, le=86_400)
     due_batch: int = Field(default=50, ge=1, le=1000)
+    # Callback requests per client address per window, in this API process (follow-up 154);
+    # 0 is off. First values, not measured: a person needs one callback per connect.
+    callback_limit: int = Field(default=20, ge=0, le=10_000)
+    callback_window_s: int = Field(default=60, ge=1, le=3600)
 
     @property
     def poll_deadline_s(self) -> float:
         return self.lease_s - 60.0
+
+    def connect_url(self) -> str:
+        """Where a browser starts connecting: the callback's own origin, because the binding
+        cookie the connect route sets is sent back only to the host that set it."""
+        parts = urlsplit(self.redirect_uri)
+        return f"{parts.scheme}://{parts.netloc}{CONNECT_PATH}"
+
+
+@dataclass
+class CallbackLimiter:
+    """A fixed-window count of callback requests per client address, held in this process
+    (follow-up 154). The callback is unauthenticated, so it is counted before any database
+    work. Per process, not shared like `ratelimit`: its keys are addresses, not tenants, and
+    the `rate_limits` table is tenant-owned. The address is the TCP peer: the browser itself,
+    since the callback is the API's own redirect URI with no proxy in front (behind a proxy
+    every client would share the proxy's address; follow-up 110's trusted client identity).
+    At most `max_clients` addresses are tracked; when that many are live, a new address is
+    refused until a window ends (bounded memory, failing closed)."""
+
+    limit: int
+    window_s: float
+    max_clients: int = 1024
+    clock: Callable[[], float] = time.monotonic
+    _seen: dict[str, tuple[float, int]] = field(default_factory=dict)
+
+    def check(self, client: str) -> int | None:
+        """None if this request is allowed, else the seconds until the client's window ends."""
+        if self.limit <= 0:
+            return None
+        now = self.clock()
+        start, hits = self._seen.get(client, (now, 0))
+        if now - start >= self.window_s:
+            start, hits = now, 0
+        if client not in self._seen and len(self._seen) >= self.max_clients:
+            self._seen = {k: v for k, v in self._seen.items() if now - v[0] < self.window_s}
+            if len(self._seen) >= self.max_clients:
+                oldest = min(v[0] for v in self._seen.values())
+                return max(1, math.ceil(oldest + self.window_s - now))
+        hits += 1
+        self._seen[client] = (start, hits)
+        if hits > self.limit:
+            return max(1, math.ceil(start + self.window_s - now))
+        return None
 
 
 class OAuthClient(BaseModel):
@@ -238,6 +306,12 @@ class DriveRuntime:
     settings: DriveSettings
     oauth: OAuthClient | None
     transport: httpx.AsyncBaseTransport | None = None
+    callbacks: CallbackLimiter = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.callbacks = CallbackLimiter(
+            self.settings.callback_limit, self.settings.callback_window_s
+        )
 
     def http(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -440,6 +514,23 @@ class GoogleClient:
         budget.take()
         return await self._token({"grant_type": "refresh_token", "refresh_token": refresh_token})
 
+    async def revoke(self, token: str) -> bool:
+        """Revoke the grant behind this refresh token at Google: True when Google revoked it,
+        False when Google says it is already invalid (`invalid_token`: expired, or revoked by
+        the person), which leaves nothing to revoke either. The token goes in the form body,
+        never the URL. Anything else is a DriveError, transient for a 429 or a 5xx."""
+        async with self.http.stream("POST", REVOKE_URI, data={"token": token}) as response:
+            body = await _read_capped(response, _MAX_TOKEN_RESPONSE)
+        if response.status_code == 200:
+            return True
+        parsed = _json(body)
+        error = parsed.get("error") if isinstance(parsed, dict) else None
+        if response.status_code == 400 and error == "invalid_token":
+            return False
+        if response.status_code == 429 or response.status_code >= 500:
+            raise DriveError("GoogleUnavailable", transient=True)
+        raise DriveError("RevokeRefused", transient=False)
+
     async def list_folder(
         self, access_token: str, folder_id: str, page_token: str | None, budget: CallBudget
     ) -> FilePage:
@@ -541,11 +632,18 @@ class ConnectionOut(BaseModel):
     last_error_class: str | None
     documents_created: int
     created_at: datetime
+    disconnected_at: datetime | None
+    # A disconnected connection's revoke at Google (follow-up 148); null while connected.
+    revoke_status: Literal["pending", "revoked", "failed", "superseded", "skipped_shared"] | None
 
 
 class DriveStatus(BaseModel):
     configured: bool  # the API has a usable OAuth client file
     scope: str  # the scope a new connection asks for
+    # Where a browser starts connecting (`GET`, on the callback's origin); null when not
+    # configured. Opened by the browser itself, never fetched by a server: the binding cookie
+    # must land in the browser that will consent.
+    connect_url: str | None = None
     connection: ConnectionOut | None
     # Files a poll could not download or store (RETRYABLE_SKIPS); retry tries them again. Null
     # when it could not be read.
@@ -573,6 +671,17 @@ def _action(
 ) -> str | None:
     if not configured:
         return "configure the OAuth client (docs/runbooks/google-drive.md)"
+    if connection is not None and connection.revoke_status == "failed":
+        return (
+            f"Google access was not revoked ({connection.last_error_class}): remove this app at"
+            " https://myaccount.google.com/connections, or connect a Google account again"
+        )
+    if connection is not None and connection.revoke_status == "skipped_shared":
+        return (
+            "Google access was not revoked: Google Sheets export uses the same app access. The"
+            " Drive token was deleted; to remove the access, disconnect Sheets too, then remove"
+            " this app at https://myaccount.google.com/connections"
+        )
     if connection is None or connection.status == "disconnected":
         return "connect a Google account"
     if connection.status == "reconnect_needed":
@@ -603,6 +712,7 @@ def _status_out(
     return DriveStatus(
         configured=configured,
         scope=drive.settings.scope,
+        connect_url=drive.settings.connect_url() if configured else None,
         connection=connection,
         files_refused=refused,
         action=_action(configured, connection, refused),
@@ -750,7 +860,16 @@ async def callback(
     error: Annotated[str | None, Query(max_length=200)] = None,
 ) -> Response:
     """Google's redirect back. Authenticated by the state and the binding cookie, not by a
-    session (the session cookie is SameSite=Strict, which a cross-site redirect doesn't send)."""
+    session (the session cookie is SameSite=Strict, which a cross-site redirect doesn't send).
+    Counted per client address first, before any database work (follow-up 154)."""
+    wait = drive.callbacks.check(request.client.host if request.client else "")
+    if wait is not None:
+        log.info("google drive callback refused: rate limit")
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"too many callback requests; retry after {wait} s",
+            headers={"Retry-After": str(wait)},
+        )
     if drive.oauth is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Google Drive is not configured")
     tenant_id = parse_state(state)
@@ -875,6 +994,7 @@ async def _save_connection(
                     .where(drive_connections.c.id == connection_id)
                     .values(**values)
                 )
+            await _supersede_revokes(session)
             statement = insert(drive_tokens).values(
                 connection_id=connection_id, tenant_id=tenant_id, refresh_token=token
             )
@@ -892,6 +1012,32 @@ async def _save_connection(
     if saved is None:  # the transaction above committed one
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "connection not saved")
     return saved
+
+
+async def _supersede_revokes(session: AsyncSession) -> None:
+    """The tenant connected again while an earlier disconnect's revoke is still queued: that
+    revoke is dropped and its token deleted unrevoked. The new consent may be the same Google
+    account's, and revoking the old token could end the new grant as well. A revoke already
+    in flight loses its lease and writes nothing more to the database, but if its request has
+    reached Google it may still end the new grant: the new connection's first poll then sets
+    `reconnect_needed`, and the person connects once more."""
+    superseded = (
+        (
+            await session.execute(
+                update(drive_connections)
+                .where(drive_connections.c.revoke_status == "pending")
+                .values(revoke_status="superseded", poll_lease=None, updated_at=func.now())
+                .returning(drive_connections.c.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if superseded:
+        await session.execute(
+            drive_tokens.delete().where(drive_tokens.c.connection_id.in_(superseded))
+        )
+        log.info("google drive: %d queued revoke(s) superseded by a reconnect", len(superseded))
 
 
 @router.put("/folder")
@@ -967,9 +1113,9 @@ async def retry(request: Request, tenant_id: RunTenant, drive: Runtime) -> Drive
 
 @router.delete("", status_code=status.HTTP_204_NO_CONTENT)
 async def disconnect(request: Request, tenant_id: RunTenant) -> Response:
-    """Stop polling and delete the stored refresh token. Documents already imported stay. The
-    grant at Google is not revoked by this call: remove it in the Google account's settings
-    (docs/runbooks/google-drive.md)."""
+    """Stop polling at once and queue the revoke of the grant at Google: the poller revokes it
+    with the stored refresh token, then deletes the token (`revoke_status`, follow-up 148). No
+    Google call is made in this request. Documents already imported stay."""
     try:
         async with (
             tenant_session(request.app.state.sessions, tenant_id) as session,
@@ -978,15 +1124,17 @@ async def disconnect(request: Request, tenant_id: RunTenant) -> Response:
             current = await _live_connection(session, lock=True)
             if current is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "no Google Drive connection")
-            await session.execute(
-                drive_tokens.delete().where(drive_tokens.c.connection_id == current.id)
-            )
+            # A poll in flight loses its lease (`poll_lease`), so it writes nothing more.
             await session.execute(
                 update(drive_connections)
                 .where(drive_connections.c.id == current.id)
                 .values(
                     status="disconnected",
                     disconnected_at=func.now(),
+                    revoke_status="pending",
+                    next_poll_at=func.now(),
+                    consecutive_failures=0,
+                    last_error_class=None,
                     poll_lease=None,
                     page_token=None,
                     updated_at=func.now(),
@@ -994,14 +1142,26 @@ async def disconnect(request: Request, tenant_id: RunTenant) -> Response:
             )
     except DBAPIError as exc:
         raise _db_unavailable(exc, "disconnect") from exc
-    log.info("google drive: disconnected (connection %s)", current.id)
+    log.info("google drive: disconnected (connection %s), revoke queued", current.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # -- the poller -----------------------------------------------------------------------------
 
 
-PollOutcome = Literal["not_due", "ok", "partial", "retrying", "failed", "reconnect_needed"]
+PollOutcome = Literal[
+    "not_due",
+    "ok",
+    "partial",
+    "retrying",
+    "failed",
+    "reconnect_needed",
+    # A disconnected connection's queued revoke (follow-up 148).
+    "revoked",
+    "revoke_retrying",
+    "revoke_failed",
+    "revoke_skipped",  # the tenant has a Sheets target on the same OAuth client
+]
 
 
 @dataclass
@@ -1018,10 +1178,14 @@ class PollReport:
 @dataclass(frozen=True)
 class _Claim:
     lease: UUID
-    folder_id: str
+    folder_id: str | None
     page_token: str | None
     failures: int
     refresh_token: str
+    revoke: bool = False  # a disconnected connection whose grant is to be revoked
+    # The tenant has a Google Sheets target, which uses the same OAuth client: the revoke at
+    # Google is skipped, as it may end that grant too (ADR 0024, ADR 0025).
+    sheets_shared: bool = False
 
 
 @dataclass
@@ -1055,26 +1219,28 @@ class Poller:
 
     async def _claim(self, tenant_id: UUID, connection_id: UUID) -> _Claim | None:
         lease = uuid4()
+        c = drive_connections.c
+        polling = (c.status == "active") & c.folder_id.is_not(None)
         async with tenant_session(self.sessions, tenant_id) as session, session.begin():
             row = (
                 await session.execute(
                     update(drive_connections)
                     .where(
-                        drive_connections.c.id == connection_id,
-                        drive_connections.c.status == "active",
-                        drive_connections.c.folder_id.is_not(None),
-                        drive_connections.c.next_poll_at <= func.now(),
+                        c.id == connection_id,
+                        polling | (c.revoke_status == "pending"),
+                        c.next_poll_at <= func.now(),
                     )
                     .values(
                         poll_lease=lease,
                         next_poll_at=func.now() + timedelta(seconds=self.settings.lease_s),
-                        last_polled_at=func.now(),
+                        last_polled_at=case((polling, func.now()), else_=c.last_polled_at),
                         updated_at=func.now(),
                     )
                     .returning(
-                        drive_connections.c.folder_id,
-                        drive_connections.c.page_token,
-                        drive_connections.c.consecutive_failures,
+                        c.folder_id,
+                        c.page_token,
+                        c.consecutive_failures,
+                        (c.revoke_status == "pending").label("revoke"),
                     )
                 )
             ).one_or_none()
@@ -1087,9 +1253,20 @@ class Poller:
                     )
                 )
             ).scalar_one_or_none()
-        if token is None:  # an active connection always has one; treat as reconnect
-            return _Claim(lease, row.folder_id, row.page_token, row.consecutive_failures, "")
-        return _Claim(lease, row.folder_id, row.page_token, row.consecutive_failures, token)
+            shared = bool(row.revoke) and bool(
+                (await session.execute(select(exists(select(sheets_targets.c.id))))).scalar_one()
+            )
+        # An active connection always has a token: none is treated as reconnect (a revoke
+        # without one has nothing to send and fails).
+        return _Claim(
+            lease,
+            row.folder_id,
+            row.page_token,
+            row.consecutive_failures,
+            token or "",
+            revoke=bool(row.revoke),
+            sheets_shared=shared,
+        )
 
     async def _fenced(
         self, tenant_id: UUID, connection_id: UUID, lease: UUID, **values: Any
@@ -1114,6 +1291,8 @@ class Poller:
             claim = await self._claim(tenant_id, connection_id)
             if claim is None:
                 return PollReport(outcome="not_due")
+            if claim.revoke:
+                return await self._revoke(tenant_id, connection_id, claim)
             report = PollReport()
             budget = CallBudget(self.settings.max_calls_per_poll)
             try:
@@ -1142,6 +1321,15 @@ class Poller:
                 return await self._failed(
                     tenant_id, connection_id, claim, report, "PollTimeout", True
                 )
+            except DBAPIError:
+                raise  # the loop logs it and the lease lapses: the poll is tried again
+            except Exception as exc:  # a bug, or a Google answer of a shape no check expected
+                # The class only, never the message (it may quote a response). Dead-lettered so
+                # one bad connection can't stop the loop on every tick.
+                log.error("google drive poll: unexpected %s", type(exc).__name__)
+                return await self._failed(
+                    tenant_id, connection_id, claim, report, "UnexpectedError", False
+                )
             finally:
                 report.calls = self.settings.max_calls_per_poll - budget.left
             report.outcome = "ok" if complete else "partial"
@@ -1163,6 +1351,120 @@ class Poller:
                 report.calls,
             )
             return report
+
+    async def _revoke(self, tenant_id: UUID, connection_id: UUID, claim: _Claim) -> PollReport:
+        """Revoke a disconnected connection's grant at Google, then delete its token. Transient
+        failures back off as a poll does; a refusal, or `max_failures` in a row, ends it as
+        `failed` (the token is deleted anyway: it is no use to keep, and the status tells the
+        person to remove the access by hand)."""
+        report = PollReport(outcome="revoked")
+        if claim.sheets_shared:
+            # Same OAuth client as the tenant's Sheets export: Google's revoke may end the whole
+            # grant, Sheets' included. Delete the Drive token unrevoked instead (no Google call).
+            report.outcome = "revoke_skipped"
+            if await self._end_revoke(
+                tenant_id, connection_id, claim.lease, "skipped_shared", None
+            ):
+                log.info("google drive revoke: skipped, a Sheets target shares the grant")
+            return report
+        if not claim.refresh_token:
+            error_class, transient = "TokenMissing", False
+        else:
+            try:
+                google = GoogleClient(self._oauth(), self.settings, self.http)
+                async with asyncio.timeout(self.settings.timeout_s * 2):
+                    revoked = await google.revoke(claim.refresh_token)
+            except DriveError as exc:
+                error_class, transient = exc.error_class, exc.transient
+            except httpx.TimeoutException:
+                error_class, transient = "GoogleTimeout", True
+            except httpx.HTTPError:
+                error_class, transient = "NetworkError", True
+            except TimeoutError:
+                error_class, transient = "GoogleTimeout", True
+            except DBAPIError:
+                raise
+            except Exception as exc:  # as in `poll`: the class only, and a dead letter
+                log.error("google drive revoke: unexpected %s", type(exc).__name__)
+                error_class, transient = "UnexpectedError", False
+            else:
+                report.calls = 1
+                if await self._end_revoke(tenant_id, connection_id, claim.lease, "revoked", None):
+                    log.info(
+                        "google drive revoke: %s; token deleted",
+                        "revoked" if revoked else "Google says the token was already invalid",
+                    )
+                return report
+            report.calls = 1
+        report.error_class = error_class
+        failures = claim.failures + 1
+        if transient and failures < self.settings.max_failures:
+            policy = RetryPolicy(
+                base_s=self.settings.backoff_base_s, cap_s=self.settings.backoff_cap_s, rng=self.rng
+            )
+            wait = policy.wait_s(failures)
+            report.outcome = "revoke_retrying"
+            await self._fenced(
+                tenant_id,
+                connection_id,
+                claim.lease,
+                poll_lease=None,
+                consecutive_failures=failures,
+                last_error_class=error_class,
+                next_poll_at=func.now() + timedelta(seconds=wait),
+            )
+            log.warning(
+                "google drive revoke failed (%s), attempt %d; next in %.0f s",
+                error_class,
+                failures,
+                wait,
+            )
+            return report
+        report.outcome = "revoke_failed"
+        if await self._end_revoke(tenant_id, connection_id, claim.lease, "failed", error_class):
+            log.error(
+                "google drive revoke failed (%s); token deleted, the access must be removed"
+                " by hand",
+                error_class,
+            )
+            observability.capture_dead(DriveDeadLetter(error_class))
+        return report
+
+    async def _end_revoke(
+        self,
+        tenant_id: UUID,
+        connection_id: UUID,
+        lease: UUID,
+        outcome: Literal["revoked", "failed", "skipped_shared"],
+        error_class: str | None,
+    ) -> bool:
+        """Record the revoke's end and delete the token, in one transaction, if this poller
+        still holds the lease (a reconnect may have superseded it meanwhile)."""
+        async with tenant_session(self.sessions, tenant_id) as session, session.begin():
+            ended = (
+                await session.execute(
+                    update(drive_connections)
+                    .where(
+                        drive_connections.c.id == connection_id,
+                        drive_connections.c.poll_lease == lease,
+                        drive_connections.c.revoke_status == "pending",
+                    )
+                    .values(
+                        revoke_status=outcome,
+                        poll_lease=None,
+                        last_error_class=error_class,
+                        updated_at=func.now(),
+                    )
+                    .returning(drive_connections.c.id)
+                )
+            ).one_or_none()
+            if ended is None:
+                log.warning("google drive revoke: lease lost (connection %s)", connection_id)
+                return False
+            await session.execute(
+                drive_tokens.delete().where(drive_tokens.c.connection_id == connection_id)
+            )
+        return True
 
     async def _reconnect(
         self, tenant_id: UUID, connection_id: UUID, claim: _Claim, report: PollReport
@@ -1233,6 +1535,9 @@ class Poller:
         """List the folder from the stored page on; True when the scan reached its end."""
         if not claim.refresh_token:
             raise ReconnectNeeded
+        if claim.folder_id is None:  # the claim's condition rules this out
+            raise DriveError("FolderIdInvalid", transient=False)
+        folder_id = claim.folder_id
         google = GoogleClient(self._oauth(), self.settings, self.http)
         try:
             grant = await google.refresh(claim.refresh_token, budget)
@@ -1245,7 +1550,7 @@ class Poller:
         complete = True
         while True:
             try:
-                page = await google.list_folder(access, claim.folder_id, page_token, budget)
+                page = await google.list_folder(access, folder_id, page_token, budget)
             except BudgetSpent:
                 return False
             except DriveError as exc:

@@ -4,9 +4,11 @@ synthetic."""
 
 import hashlib
 import json
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 from uuid import UUID
@@ -22,6 +24,7 @@ from intake_api.blobstore import UPLOADS, BlobAccessDeniedError, S3BlobStore, sh
 from intake_api.drive import (
     BINDING_COOKIE,
     SCOPE_READONLY,
+    CallbackLimiter,
     DriveConfigError,
     DriveRuntime,
     DriveSettings,
@@ -79,6 +82,8 @@ class FakeGoogle:
     served: dict[str, bytes] = field(default_factory=dict)  # bytes other than the listed ones
     granted_scope: str = SCOPE_READONLY
     page_size: int | None = None  # split listings into pages of this many files
+    # The revoke endpoint's answers, in order (status, JSON body); 200 once they run out.
+    revoke_answers: list[tuple[int, dict[str, Any]]] = field(default_factory=list)
     requests: list[httpx.Request] = field(default_factory=list)
 
     def add(self, file_id: str, data: bytes, mime: str, *, size: bool = True, **meta: Any) -> str:
@@ -101,13 +106,25 @@ class FakeGoogle:
         return [
             dict(parse_qsl(r.content.decode()))
             for r in self.requests
-            if r.url.host == "oauth2.googleapis.com"
+            if r.url.host == "oauth2.googleapis.com" and r.url.path == "/token"
+        ]
+
+    def revokes(self) -> list[httpx.Request]:
+        return [
+            r
+            for r in self.requests
+            if r.url.host == "oauth2.googleapis.com" and r.url.path == "/revoke"
         ]
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if request.url.host == "oauth2.googleapis.com" and request.url.path == "/token":
             return self._token(dict(parse_qsl(request.content.decode())))
+        if request.url.host == "oauth2.googleapis.com" and request.url.path == "/revoke":
+            if dict(parse_qsl(request.content.decode())).get("token") != REFRESH:
+                return httpx.Response(400, json={"error": "invalid_token"})
+            status, body = self.revoke_answers.pop(0) if self.revoke_answers else (200, {})
+            return httpx.Response(status, json=body)
         if request.url.host == "www.googleapis.com":
             if request.headers.get("authorization") != f"Bearer {ACCESS}":
                 return httpx.Response(401, json={"error": {"code": 401}})
@@ -165,11 +182,16 @@ def _drive_refusal(status: int, reasons: list[str]) -> httpx.Response:
 
 @asynccontextmanager
 async def _api(
-    tenant: UUID, google: FakeGoogle, *, oauth: OAuthClient | None = None, configured: bool = True
+    tenant: UUID,
+    google: FakeGoogle,
+    *,
+    oauth: OAuthClient | None = None,
+    configured: bool = True,
+    settings: DriveSettings | None = None,
 ) -> AsyncIterator[httpx.AsyncClient]:
     app = create_app(api_settings(dev_tenant_id=tenant, session_cookie_secure=False))
     app.state.drive = DriveRuntime(
-        DriveSettings(),
+        settings or DriveSettings(),
         (oauth or _oauth()) if configured else None,
         transport=httpx.MockTransport(google.handler),
     )
@@ -653,28 +675,6 @@ async def test_connections_are_isolated_between_tenants(
     assert _drive_documents(admin_sql, b) == []
 
 
-async def test_disconnect_deletes_the_token_and_stops_polling(
-    new_tenant: Callable[[], UUID],
-    admin_sql: psycopg.Connection,
-    sessions_for: SessionsFor,
-    store_for: Callable[[str], S3BlobStore],
-) -> None:
-    tenant, google = new_tenant(), FakeGoogle()
-    async with _api(tenant, google) as client:
-        connection_id = await _connected_with_folder(client, google)
-        assert (await client.delete("/integrations/google-drive")).status_code == 204
-        status = (await client.get("/integrations/google-drive")).json()
-    assert status["connection"]["status"] == "disconnected"
-    assert status["action"] == "connect a Google account"
-    tokens = admin_sql.execute(
-        "SELECT count(*) FROM drive_tokens WHERE tenant_id = %s", (tenant,)
-    ).fetchone()
-    assert tokens == (0,)
-    async with _poller(sessions_for, store_for("api"), google) as poller:
-        assert (tenant, connection_id) not in await poller.due()
-        assert (await poller.poll(tenant, connection_id)).outcome == "not_due"
-
-
 async def test_a_folder_id_that_could_alter_the_drive_query_is_refused(
     new_tenant: Callable[[], UUID],
 ) -> None:
@@ -883,3 +883,410 @@ async def test_uploads_may_not_use_the_drive_key_prefix(new_tenant: Callable[[],
         )
     assert response.status_code == 422, response.text
     assert "drive:" in response.json()["detail"]
+
+
+# -- disconnect and the queued revoke (follow-up 148) ----------------------------------------
+
+
+def _tokens(admin: psycopg.Connection, connection_id: UUID) -> int:
+    row = admin.execute(
+        "SELECT count(*) FROM drive_tokens WHERE connection_id = %s", (connection_id,)
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def _revoke_status(admin: psycopg.Connection, connection_id: UUID) -> str | None:
+    row = admin.execute(
+        "SELECT revoke_status FROM drive_connections WHERE id = %s", (connection_id,)
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+async def test_disconnect_stops_polling_and_queues_a_revoke_the_poller_sends_then_deletes_the_token(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    tenant, google = new_tenant(), FakeGoogle()
+    google.add("filePngD", PNG + b"d", "image/png")
+    async with _api(tenant, google) as client:
+        connection_id = await _connected_with_folder(client, google)
+        assert (await client.delete("/integrations/google-drive")).status_code == 204
+        assert not google.revokes()  # no Google call inside the request
+        status = (await client.get("/integrations/google-drive")).json()
+        assert status["connection"]["status"] == "disconnected"
+        assert status["connection"]["revoke_status"] == "pending"
+        assert status["action"] == "connect a Google account"
+        assert _tokens(admin_sql, connection_id) == 1  # kept until the revoke ends
+        async with _poller(sessions_for, store_for("api"), google) as poller:
+            assert (tenant, connection_id) in await poller.due()
+            report = await poller.poll(tenant, connection_id)
+            assert (report.outcome, report.calls, report.created) == ("revoked", 1, 0)
+            assert (tenant, connection_id) not in await poller.due()
+            assert (await poller.poll(tenant, connection_id)).outcome == "not_due"
+        status = (await client.get("/integrations/google-drive")).json()
+    assert status["connection"]["revoke_status"] == "revoked"
+    assert status["action"] == "connect a Google account"
+    [revoke] = google.revokes()
+    assert revoke.method == "POST"
+    assert REFRESH not in str(revoke.url)  # in the form body, never the URL
+    assert dict(parse_qsl(revoke.content.decode())) == {"token": REFRESH}
+    assert _tokens(admin_sql, connection_id) == 0
+    assert _revoke_status(admin_sql, connection_id) == "revoked"
+    assert google.downloads() == []  # a disconnected folder is never listed or read again
+    assert _drive_documents(admin_sql, tenant) == []
+
+
+async def test_a_revoke_that_fails_transiently_backs_off_and_is_retried(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    tenant, google = new_tenant(), FakeGoogle()
+    google.revoke_answers = [(503, {"error": "backend_error"}), (429, {})]
+    async with _api(tenant, google) as client:
+        connection_id = await _connect(client, google)
+        assert (await client.delete("/integrations/google-drive")).status_code == 204
+    async with _poller(sessions_for, store_for("api"), google, backoff_base_s=60) as poller:
+        first = await poller.poll(tenant, connection_id)
+        assert (first.outcome, first.error_class) == ("revoke_retrying", "GoogleUnavailable")
+        state = _connection(admin_sql, connection_id)
+        assert state["consecutive_failures"] == 1 and state["later"]
+        assert state["poll_lease"] is None
+        assert _tokens(admin_sql, connection_id) == 1
+        assert (await poller.poll(tenant, connection_id)).outcome == "not_due"  # backing off
+        _due_now(admin_sql, connection_id)
+        assert (await poller.poll(tenant, connection_id)).outcome == "revoke_retrying"
+        _due_now(admin_sql, connection_id)
+        assert (await poller.poll(tenant, connection_id)).outcome == "revoked"
+    assert len(google.revokes()) == 3
+    assert _tokens(admin_sql, connection_id) == 0
+    assert _revoke_status(admin_sql, connection_id) == "revoked"
+
+
+async def test_a_revoke_timeout_is_transient(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    tenant, google = new_tenant(), FakeGoogle()
+    async with _api(tenant, google) as client:
+        connection_id = await _connect(client, google)
+        assert (await client.delete("/integrations/google-drive")).status_code == 204
+
+    def timing_out(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("synthetic", request=request)
+
+    drive = DriveRuntime(DriveSettings(), _oauth())
+    async with httpx.AsyncClient(transport=httpx.MockTransport(timing_out)) as http:
+        poller = Poller(sessions_for("api"), store_for("api"), drive, http, 1024)
+        report = await poller.poll(tenant, connection_id)
+    assert (report.outcome, report.error_class) == ("revoke_retrying", "GoogleTimeout")
+    assert _tokens(admin_sql, connection_id) == 1
+    assert _revoke_status(admin_sql, connection_id) == "pending"
+
+
+@pytest.mark.parametrize(
+    ("answers", "max_failures", "error_class"),
+    [
+        ([(400, {"error": "invalid_request"})], 8, "RevokeRefused"),  # permanent: at once
+        ([(503, {}), (503, {})], 2, "GoogleUnavailable"),  # transient until max_failures
+    ],
+)
+async def test_a_revoke_that_cannot_succeed_deletes_the_token_and_asks_for_removal_by_hand(
+    answers: list[tuple[int, dict[str, Any]]],
+    max_failures: int,
+    error_class: str,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reported: list[BaseException] = []
+    monkeypatch.setattr(observability, "capture_dead", reported.append)
+    tenant, google = new_tenant(), FakeGoogle(revoke_answers=list(answers))
+    async with _api(tenant, google) as client:
+        connection_id = await _connect(client, google)
+        assert (await client.delete("/integrations/google-drive")).status_code == 204
+        async with _poller(
+            sessions_for, store_for("api"), google, max_failures=max_failures
+        ) as poller:
+            outcomes = []
+            for _ in answers:
+                _due_now(admin_sql, connection_id)
+                outcomes.append((await poller.poll(tenant, connection_id)).outcome)
+            assert outcomes[-1] == "revoke_failed"
+            _due_now(admin_sql, connection_id)
+            assert (await poller.poll(tenant, connection_id)).outcome == "not_due"
+        status = (await client.get("/integrations/google-drive")).json()
+    assert _tokens(admin_sql, connection_id) == 0
+    assert _revoke_status(admin_sql, connection_id) == "failed"
+    assert status["connection"]["last_error_class"] == error_class
+    assert "myaccount.google.com/connections" in status["action"]
+    assert [str(e) for e in reported] == [error_class]  # once, at the transition
+
+
+async def test_a_token_google_already_considers_invalid_counts_as_revoked(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    """The person removed the access in their Google account first, or the 7-day Testing expiry
+    passed: Google answers `invalid_token`, and there is nothing left to revoke."""
+    tenant = new_tenant()
+    google = FakeGoogle(revoke_answers=[(400, {"error": "invalid_token"})])
+    async with _api(tenant, google) as client:
+        connection_id = await _connect(client, google)
+        assert (await client.delete("/integrations/google-drive")).status_code == 204
+    async with _poller(sessions_for, store_for("api"), google) as poller:
+        assert (await poller.poll(tenant, connection_id)).outcome == "revoked"
+    assert _tokens(admin_sql, connection_id) == 0
+    assert _revoke_status(admin_sql, connection_id) == "revoked"
+
+
+async def test_connecting_again_supersedes_a_queued_revoke(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    """A revoke of the old token could end the new grant too (same Google account): a
+    reconnect drops the queued revoke and deletes the old token unrevoked."""
+    tenant, google = new_tenant(), FakeGoogle()
+    async with _api(tenant, google) as client:
+        old = await _connect(client, google)
+        assert (await client.delete("/integrations/google-drive")).status_code == 204
+        new = await _connect(client, google)
+        status = (await client.get("/integrations/google-drive")).json()
+    assert new != old
+    assert status["connection"]["id"] == str(new)
+    assert status["connection"]["revoke_status"] is None
+    assert _revoke_status(admin_sql, old) == "superseded"
+    assert (_tokens(admin_sql, old), _tokens(admin_sql, new)) == (0, 1)
+    async with _poller(sessions_for, store_for("api"), google) as poller:
+        assert (tenant, old) not in await poller.due()
+        assert (await poller.poll(tenant, old)).outcome == "not_due"
+    assert google.revokes() == []
+
+
+async def test_a_poll_in_flight_when_the_connection_is_disconnected_writes_nothing_more(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    """Disconnect clears the poll's lease: the poll's closing write is fenced out, so it can't
+    put the connection back on the poll schedule or touch the queued revoke."""
+    tenant, google = new_tenant(), FakeGoogle()
+    google.add("filePngF", PNG + b"f", "image/png")
+    async with _api(tenant, google) as client:
+        connection_id = await _connected_with_folder(client, google)
+        original = google.handler
+
+        def disconnect_mid_poll(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/drive/v3/files":
+                admin_sql.execute(
+                    "UPDATE drive_connections SET status = 'disconnected',"
+                    " disconnected_at = now(), revoke_status = 'pending', poll_lease = NULL,"
+                    " next_poll_at = now() WHERE id = %s",
+                    (connection_id,),
+                )
+            return original(request)
+
+        drive = DriveRuntime(DriveSettings(), _oauth())
+        async with httpx.AsyncClient(transport=httpx.MockTransport(disconnect_mid_poll)) as http:
+            poller = Poller(sessions_for("api"), store_for("api"), drive, http, 20 * 1024 * 1024)
+            await poller.poll(tenant, connection_id)
+            state = _connection(admin_sql, connection_id)
+            assert state["status"] == "disconnected"
+            assert state["later"] is False  # still due: for the revoke, not a poll
+            assert _revoke_status(admin_sql, connection_id) == "pending"
+            assert (await poller.poll(tenant, connection_id)).outcome == "revoked"
+    assert _tokens(admin_sql, connection_id) == 0
+
+
+# -- the callback's rate limit (follow-up 154) ----------------------------------------------
+
+
+def test_the_callback_limiter_counts_per_client_and_window_and_bounds_its_memory() -> None:
+    now = [100.0]
+    limiter = CallbackLimiter(limit=2, window_s=60, max_clients=2, clock=lambda: now[0])
+    assert limiter.check("a") is None
+    assert limiter.check("a") is None
+    assert limiter.check("a") == 60  # the third in the window
+    assert limiter.check("b") is None  # another client has its own count
+    assert limiter.check("c") == 60  # two live clients tracked already: a new one waits
+    now[0] += 60
+    assert limiter.check("a") is None  # a new window
+    assert limiter.check("c") is None  # "b"'s window ended, so it was dropped for "c"
+    assert CallbackLimiter(limit=0, window_s=60).check("a") is None  # 0 is off
+
+
+async def test_a_callback_past_the_limit_is_a_429_that_touches_no_row(
+    new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant, google = new_tenant(), FakeGoogle()
+    async with _api(tenant, google, settings=DriveSettings(callback_limit=2)) as client:
+        query = await _start(client, google)
+        for _ in range(2):
+            bogus = await client.get(
+                "/integrations/google-drive/callback", params={"state": "x", "code": "c"}
+            )
+            assert bogus.status_code == 400
+        response = await client.get(
+            "/integrations/google-drive/callback",
+            params={"state": query["state"], "code": "synthetic-code"},
+        )
+        assert response.status_code == 429, response.text
+        assert 1 <= int(response.headers["retry-after"]) <= 60
+    used = admin_sql.execute(
+        "SELECT used_at FROM drive_oauth_states WHERE tenant_id = %s", (tenant,)
+    ).fetchall()
+    assert used == [(None,)]  # the state is still unused: the request never reached it
+    assert google.token_calls() == []
+
+
+async def test_the_status_names_the_connect_url_on_the_callback_origin(
+    new_tenant: Callable[[], UUID],
+) -> None:
+    async with _api(new_tenant(), FakeGoogle()) as client:
+        status = (await client.get("/integrations/google-drive")).json()
+    assert status["connect_url"] == "http://127.0.0.1:8000/integrations/google-drive/connect"
+    async with _api(new_tenant(), FakeGoogle(), configured=False) as client:
+        status = (await client.get("/integrations/google-drive")).json()
+    assert status["connect_url"] is None
+
+
+# -- the poller process (follow-up 146) -----------------------------------------------------
+
+
+def test_intake_worker_drive_runs_the_drive_poller(monkeypatch: pytest.MonkeyPatch) -> None:
+    from intake_api import drive, worker
+
+    calls: list[bool] = []
+
+    async def fake_poller(*, once: bool = False) -> int:
+        calls.append(once)
+        return 0
+
+    monkeypatch.setattr(drive, "run_poller", fake_poller)
+    monkeypatch.setattr("sys.argv", ["intake-worker", "drive", "--once"])
+    with pytest.raises(SystemExit) as exit_:
+        worker.main()
+    assert exit_.value.code == 0
+    assert calls == [True]
+
+
+def test_the_compose_drive_poller_is_behind_its_profile_with_the_api_credentials() -> None:
+    compose = (Path(__file__).resolve().parents[3] / "compose.yaml").read_text(encoding="utf-8")
+    match = re.search(r"^  drive-poller:\n((?:    .*\n|\s*\n)+)", compose, re.MULTILINE)
+    assert match is not None
+    block = match.group(1)
+    assert "    profiles: [drive]\n" in block  # a plain `docker compose up` leaves it out
+    assert 'command: ["intake-worker", "drive"]' in block
+    assert "postgresql+psycopg://api@db:5432/intake" in block
+    assert "source: ./infra/local/credentials/api\n" in block
+    assert "read_only: true" in block and "cap_drop: [ALL]" in block
+    assert "docker.sock" not in compose
+
+
+# -- review of 2026-12-26: Sheets shares the OAuth client; unexpected failures ---------------
+
+
+def _sheets_target(admin: psycopg.Connection, tenant: UUID) -> None:
+    """A Google Sheets target for the tenant (ADR 0025): the same OAuth client as Drive."""
+    admin.execute(
+        "INSERT INTO sheets_targets (tenant_id, status, sheet_title, connected_by)"
+        " VALUES (%s, 'creating', 'Synthetic receipts', 'dev')",
+        (tenant,),
+    )
+
+
+async def test_a_disconnect_while_a_sheets_target_lives_deletes_the_token_without_a_revoke(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    """Negative (review of 2026-12-26, Medium): Google's revoke may end the whole grant of the
+    OAuth client for the account, Sheets' included, so with a live Sheets target the poller
+    deletes the Drive token unrevoked and the status says why."""
+    tenant, google = new_tenant(), FakeGoogle()
+    async with _api(tenant, google) as client:
+        connection_id = await _connect(client, google)
+        _sheets_target(admin_sql, tenant)
+        assert (await client.delete("/integrations/google-drive")).status_code == 204
+        async with _poller(sessions_for, store_for("api"), google) as poller:
+            report = await poller.poll(tenant, connection_id)
+            assert (report.outcome, report.calls) == ("revoke_skipped", 0)
+            assert (tenant, connection_id) not in await poller.due()
+        status = (await client.get("/integrations/google-drive")).json()
+    assert google.revokes() == []
+    assert _tokens(admin_sql, connection_id) == 0
+    assert _revoke_status(admin_sql, connection_id) == "skipped_shared"
+    assert status["connection"]["revoke_status"] == "skipped_shared"
+    assert "Google Sheets" in status["action"]
+
+
+async def test_without_a_sheets_target_the_revoke_is_sent(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    """The skip is the tenant's own: another tenant's Sheets target doesn't stop this revoke."""
+    tenant, other, google = new_tenant(), new_tenant(), FakeGoogle()
+    _sheets_target(admin_sql, other)
+    async with _api(tenant, google) as client:
+        connection_id = await _connect(client, google)
+        assert (await client.delete("/integrations/google-drive")).status_code == 204
+    async with _poller(sessions_for, store_for("api"), google) as poller:
+        assert (await poller.poll(tenant, connection_id)).outcome == "revoked"
+    assert len(google.revokes()) == 1
+    assert _revoke_status(admin_sql, connection_id) == "revoked"
+
+
+class _BrokenGoogle(FakeGoogle):
+    """A transport that fails in a way no check expects (a bug, or an answer of an unknown
+    shape): the folder listing raises a plain exception."""
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.googleapis.com" and request.url.path == "/drive/v3/files":
+            raise KeyError("synthetic")
+        return super().handler(request)
+
+
+async def test_an_unexpected_error_dead_letters_the_connection_and_the_poller_goes_on(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    """Negative (review of 2026-12-26, Low): an exception outside the expected classes used to
+    leave `poll` and stop the poller process; the connection is now dead-lettered (the class
+    only is recorded) and the next connection is polled as usual."""
+    broken, healthy = new_tenant(), new_tenant()
+    bad_google, good_google = _BrokenGoogle(), FakeGoogle()
+    good_google.add("filePngU", PNG + b"u", "image/png")
+    async with _api(broken, bad_google) as client:
+        bad = await _connected_with_folder(client, bad_google)
+    async with _api(healthy, good_google) as client:
+        good = await _connected_with_folder(client, good_google)
+    async with _poller(sessions_for, store_for("api"), bad_google) as poller:
+        report = await poller.poll(broken, bad)
+    assert (report.outcome, report.error_class) == ("failed", "UnexpectedError")
+    state = _connection(admin_sql, bad)
+    assert (state["status"], state["last_error_class"], state["poll_lease"]) == (
+        "failed",
+        "UnexpectedError",
+        None,
+    )
+    async with _poller(sessions_for, store_for("api"), good_google) as poller:
+        assert (await poller.poll(healthy, good)).created == 1

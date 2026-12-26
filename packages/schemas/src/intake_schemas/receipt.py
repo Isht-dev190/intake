@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -24,7 +25,11 @@ from typing import Annotated, Any, Final
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
-SCHEMA_VERSION: Final = "receipt-v1"
+# receipt-v2 (2026-12-26): the same JSON schema as receipt-v1, but validation strips invisible
+# characters and bounds every value (`plain_text`, MAX_NAME_CHARS, MAX_VALUE_CHARS; follow-up
+# 89), so one model reply can validate differently. Any change to what validation accepts or
+# returns is a new version: tests/test_schemas.py pins a fingerprint of it per version.
+SCHEMA_VERSION: Final = "receipt-v2"
 
 SCHEMA_FILE: Final = Path(__file__).with_name("receipt.schema.json")
 
@@ -67,19 +72,68 @@ CORD_V2_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
 # instead of a database error after the (possibly billed) call that produced it.
 _UNSTORABLE: Final = re.compile(r"[\x00\ud800-\udfff]")
 
+# Length bounds per field (follow-up 89): a value longer than this is not a receipt value, and a
+# receiver, a spreadsheet cell or the review UI never gets an unbounded string. Refused, like an
+# unstorable character, so a model reply over the bound gets the repair call and a review edit
+# a 422. Applied by validation only: the JSON schema sent to models is unchanged (`maxLength` is
+# outside the portable subset), so the prompt hash is too. First values, not measured.
+MAX_NAME_CHARS: Final = 256
+MAX_VALUE_CHARS: Final = 64
 
-def _blank_to_none(value: object) -> object:
-    """An empty or whitespace-only string is not printed text: treat it as absent. A string with
-    a character Postgres can't store is refused."""
-    if isinstance(value, str):
-        if _UNSTORABLE.search(value):
-            raise ValueError("value contains a NUL or surrogate character")
-        if not value.strip():
-            return None
-    return value
+# Characters a person never sees printed (follow-up 89): C0 and C1 controls (ESC sequences for
+# terminals, CR/LF for CSV and log lines), Unicode format characters (bidi embeddings, overrides,
+# isolates and marks, zero-width spaces, the BOM, invisible "tag" characters that can smuggle
+# text to an LLM) and the line and paragraph separators. Zero-width non-joiner and joiner
+# (U+200C, U+200D) are kept: scripts such as Persian and emoji sequences need them.
+_KEPT_FORMAT: Final = frozenset("\u200c\u200d")
+# Whitespace controls become a space, so "NASI\nGORENG" doesn't become one word.
+_SPACE_CONTROLS: Final = frozenset("\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f\x85\u2028\u2029")
 
 
-AsPrinted = Annotated[str | None, BeforeValidator(_blank_to_none)]
+def _invisible(char: str) -> bool:
+    category = unicodedata.category(char)
+    if category == "Cf":
+        return char not in _KEPT_FORMAT
+    return category in ("Cc", "Zl", "Zp")
+
+
+def plain_text(value: str) -> str:
+    """`value` with every character a person can't see printed taken out: whitespace controls
+    become a space, the other controls and format characters are dropped. Nothing else changes
+    (no case, spacing or Unicode normalisation): the value stays as printed. The grounding check
+    (D36) applies the same function to the parsed text, so a value and its text still match."""
+    if not any(_invisible(c) for c in value):
+        return value
+    return "".join(
+        " " if c in _SPACE_CONTROLS else c
+        for c in value
+        if c in _SPACE_CONTROLS or not _invisible(c)
+    )
+
+
+def _as_printed(max_chars: int) -> BeforeValidator:
+    def check(value: object) -> object:
+        """An empty or whitespace-only string is not printed text: treat it as absent. A string
+        with a character Postgres can't store, or longer than `max_chars` once invisible
+        characters are out, is refused."""
+        if isinstance(value, str):
+            if _UNSTORABLE.search(value):
+                raise ValueError("value contains a NUL or surrogate character")
+            value = plain_text(value)
+            if not value.strip():
+                return None
+            if len(value) > max_chars:
+                raise ValueError(f"value is longer than {max_chars} characters")
+        return value
+
+    return BeforeValidator(check)
+
+
+# Every value is a plain-text string as printed (follow-up 89): never longer than its bound,
+# never holding a control or invisible format character. It may still start with `=`, `+`, `-`
+# or `@` (a spreadsheet formula to a receiver) or hold markup: receivers treat it as data.
+AsPrinted = Annotated[str | None, _as_printed(MAX_VALUE_CHARS)]
+AsPrintedName = Annotated[str | None, _as_printed(MAX_NAME_CHARS)]
 
 
 class _Strict(BaseModel):
@@ -89,7 +143,7 @@ class _Strict(BaseModel):
 class LineItem(_Strict):
     """One purchased item line."""
 
-    name: AsPrinted = Field(None, description="Item name exactly as printed, or null.")
+    name: AsPrintedName = Field(None, description="Item name exactly as printed, or null.")
     quantity: AsPrinted = Field(
         None, description="Quantity exactly as printed, or null if not printed."
     )

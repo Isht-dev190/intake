@@ -384,3 +384,88 @@ drive_skipped_files = Table(
     Column("reason", Text, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
 )
+
+# The disconnect's queued revoke at Google (follow-up 148, migration 0020): `pending`, `revoked`,
+# `failed`, `superseded` or `skipped_shared`; disconnected connections only.
+drive_connections.append_column(Column("revoke_status", Text))
+
+# Migration 0021 (S6.5, ADR 0025): the Google Sheets export (`intake_api.sheets`). A tenant's
+# sheet target and its run schedule; no token here.
+sheets_targets = Table(
+    "sheets_targets",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, ForeignKey("tenants.id"), nullable=False),
+    Column("status", Text, nullable=False, server_default=FetchedValue()),
+    Column("spreadsheet_id", Text),
+    Column("sheet_title", Text, nullable=False),
+    Column("header_written", Boolean, nullable=False, server_default=FetchedValue()),
+    Column("create_key", Uuid, nullable=False, server_default=FetchedValue()),
+    Column("next_run_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("run_lease", Uuid),
+    Column("consecutive_failures", Integer, nullable=False, server_default=FetchedValue()),
+    Column("last_error_class", Text),
+    Column("connected_by", Text, nullable=False),
+    Column("rows_exported", Integer, nullable=False, server_default=FetchedValue()),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("last_run_at", DateTime(timezone=True)),
+    Column("last_success_at", DateTime(timezone=True)),
+)
+
+# Refresh tokens: `api` may only insert one, `deliver` alone reads them (migration 0021).
+sheets_tokens = Table(
+    "sheets_tokens",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("target_id", Uuid, nullable=False),
+    Column("refresh_token", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    ForeignKeyConstraint(
+        ["tenant_id", "target_id"], ["sheets_targets.tenant_id", "sheets_targets.id"]
+    ),
+)
+
+# One started Sheets authorization (as drive_oauth_states, kept apart).
+sheets_oauth_states = Table(
+    "sheets_oauth_states",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, ForeignKey("tenants.id"), nullable=False),
+    Column("state_hash", BYTEA, nullable=False),
+    Column("binding_hash", BYTEA, nullable=False),
+    Column("code_verifier", Text, nullable=False),
+    Column("caller", Text, nullable=False),
+    Column("sheet_title", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("used_at", DateTime(timezone=True)),
+)
+
+# The export log and outbox: one row per (target, document, generation), the cells as sent.
+sheet_exports = Table(
+    "sheet_exports",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("target_id", Uuid, nullable=False),
+    Column("document_id", Uuid, nullable=False),
+    Column("generation", Integer, nullable=False),
+    Column("row_key", Text, nullable=False),
+    Column("cells", JSONB, nullable=False),
+    Column("status", Text, nullable=False, server_default=FetchedValue()),
+    Column("attempts", Integer, nullable=False, server_default=FetchedValue()),
+    Column("last_status_code", Integer),
+    Column("last_error_class", Text),
+    Column("exported_range", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("last_attempt_at", DateTime(timezone=True)),
+    Column("exported_at", DateTime(timezone=True)),
+    ForeignKeyConstraint(
+        ["tenant_id", "target_id"], ["sheets_targets.tenant_id", "sheets_targets.id"]
+    ),
+    ForeignKeyConstraint(["tenant_id", "document_id"], ["documents.tenant_id", "documents.id"]),
+)

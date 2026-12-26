@@ -70,7 +70,12 @@ _ONE_K: Final = Decimal(1000)
 class ProviderUnavailableError(Exception):
     """Transient: the provider timed out, was unreachable, overloaded or rate-limited. The
     queue retries; `provider` lets the extract stage count failures for the provider pause
-    (ADR 0015)."""
+    (ADR 0015).
+
+    `quota_ids` and `retry_delay_s` are what a Google-style error body's `details` said (the
+    `QuotaFailure` violations' `quotaId`s; the `RetryInfo` `retryDelay`, in seconds); empty and
+    None otherwise. Only the eval adapter reads them (a daily quota stops an eval run); the
+    extract stage still goes by `retry_after_s`, the Retry-After header."""
 
     def __init__(
         self,
@@ -79,11 +84,15 @@ class ProviderUnavailableError(Exception):
         *,
         status: int | None = None,
         retry_after_s: float | None = None,
+        quota_ids: tuple[str, ...] = (),
+        retry_delay_s: float | None = None,
     ) -> None:
         super().__init__(f"{provider}: {message}")
         self.provider = provider
         self.status = status
         self.retry_after_s = retry_after_s
+        self.quota_ids = quota_ids
+        self.retry_delay_s = retry_delay_s
 
 
 class ProviderRefusedError(PermanentError):
@@ -227,6 +236,40 @@ def _error_status(body: bytes) -> str:
     return f" {status}" if isinstance(status, str) and _STATUS_TOKEN.fullmatch(status) else ""
 
 
+_QUOTA_ID = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+_RETRY_DELAY = re.compile(r"\d{1,9}(?:\.\d{1,9})?s")
+_MAX_DETAILS: Final = 16
+
+
+def _quota_details(body: bytes) -> tuple[tuple[str, ...], float | None]:
+    """Google-style `{"error": {"details": [...]}}`: the `QuotaFailure` violations' `quotaId`s
+    and the `RetryInfo` `retryDelay` ("74808s") in seconds. Only ids that match a token pattern
+    and a delay of that form are kept, so nothing free-form from the reply leaves here."""
+    try:
+        details = json.loads(body).get("error", {}).get("details", [])
+    except (ValueError, AttributeError, RecursionError):
+        return (), None
+    if not isinstance(details, list):
+        return (), None
+    ids: list[str] = []
+    delay: float | None = None
+    for item in details[:_MAX_DETAILS]:
+        kind = item.get("@type") if isinstance(item, dict) else None
+        if not isinstance(kind, str):
+            continue
+        if kind.endswith("google.rpc.QuotaFailure"):
+            violations = item.get("violations")
+            for violation in violations[:_MAX_DETAILS] if isinstance(violations, list) else []:
+                quota = violation.get("quotaId") if isinstance(violation, dict) else None
+                if isinstance(quota, str) and _QUOTA_ID.fullmatch(quota):
+                    ids.append(quota)
+        elif kind.endswith("google.rpc.RetryInfo"):
+            raw = item.get("retryDelay")
+            if isinstance(raw, str) and _RETRY_DELAY.fullmatch(raw):
+                delay = float(raw[:-1])
+    return tuple(ids), delay
+
+
 async def _read_bounded(response: httpx.Response, limit: int) -> bytes | None:
     """The body, or None once it passes `limit` (reading stops there)."""
     body = bytearray()
@@ -278,10 +321,17 @@ async def _exchange(
             if body is None:
                 return ProviderBadResponseError(name, "response too large")
             return _Reply(body, int((time.monotonic() - started) * 1000))
-        detail = _error_status(await _read_bounded(response, MAX_ERROR_BODY_BYTES) or b"")
+        error_body = await _read_bounded(response, MAX_ERROR_BODY_BYTES) or b""
+        detail = _error_status(error_body)
         if status in (408, 429) or 500 <= status <= 599:
+            quota_ids, retry_delay_s = _quota_details(error_body)
             return ProviderUnavailableError(
-                name, f"HTTP {status}{detail}", status=status, retry_after_s=_retry_after(response)
+                name,
+                f"HTTP {status}{detail}",
+                status=status,
+                retry_after_s=_retry_after(response),
+                quota_ids=quota_ids,
+                retry_delay_s=retry_delay_s,
             )
         if 400 <= status <= 499:
             return ProviderRefusedError(name, f"HTTP {status}{detail}", status=status)

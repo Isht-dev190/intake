@@ -115,7 +115,11 @@ export class ApiError extends Error {
 const TIMEOUT_MS = 5000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-async function get<T>(path: string): Promise<T | null> {
+/**
+ * One uncached GET after a real request, with a 5 s timeout and the session's headers: the body,
+ * null on 404, and ApiError for anything else. Shared by the other API clients (lib/runs.ts).
+ */
+export async function get<T>(path: string): Promise<T | null> {
   await connection();
   const session = await sessionHeaders(); // outside the try: it may redirect to /sign-in
   let res: Response;
@@ -139,6 +143,14 @@ async function get<T>(path: string): Promise<T | null> {
 export async function listDocuments(before?: string, limit = 50): Promise<DocumentPage> {
   const params = new URLSearchParams({ limit: String(limit) });
   if (before) params.set("before", before);
+  return listDocumentsWith(params);
+}
+
+/**
+ * One page for a query built by the caller (the inbox's `documentsParams`: cursor, limit,
+ * `position`, `stage_status`). The API filters before it cuts the page.
+ */
+export async function listDocumentsWith(params: URLSearchParams): Promise<DocumentPage> {
   const page = await get<DocumentPage>(`/documents?${params}`);
   if (page === null) throw new ApiError("Intake API has no /documents route", 404);
   return page;

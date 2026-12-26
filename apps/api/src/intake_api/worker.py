@@ -17,7 +17,7 @@ from intake_api import containment, logs, maintenance, observability, queue
 from intake_api.blobstore import open_s3
 from intake_api.db import create_engine
 from intake_api.dbadmin import libpq_dsn
-from intake_api.deliver import DeliverStage, WebhookSender, WebhookSettings, new_client
+from intake_api.deliver import WebhookSender, WebhookSettings, new_client
 from intake_api.extract import ExtractStage, spent_today
 from intake_api.parse import ParserClient, ParseStage
 from intake_api.providers import (
@@ -143,7 +143,11 @@ async def stage_work(
                 allow_loopback=webhooks.allow_loopback,
                 loopback_ports=webhooks.allowed_loopback_ports,
             )
-            yield DeliverStage(sessions, sender, policy or queue.RetryPolicy())
+            # S6.5 (ADR 0025): the same stage, also writing the Google Sheets outbox row of the
+            # accepted generation when the tenant has a sheet target (`intake_api.sheets`).
+            from intake_api.sheets import DeliverStageWithSheets
+
+            yield DeliverStageWithSheets(sessions, sender, policy or queue.RetryPolicy())
         return
     raise SystemExit(f"stage {stage!r} is not built yet")
 
@@ -186,11 +190,35 @@ async def run(name: str, concurrency: int) -> None:
         await queue.run_worker(app, [name], concurrency=concurrency)
 
 
+# `intake-worker drive` (S6.2, ADR 0024 P4; follow-up 146): the Google Drive poller. It is the
+# API service's own process, as the `api` role with the API's object-store keys and OAuth client
+# file (`load_settings("api")`), not a Procrastinate queue: the connection rows are its schedule,
+# lease and dead letter. `--once` runs one round and exits.
+DRIVE_COMMAND = "drive"
+
+# `intake-worker sheets` (S6.5, ADR 0025): the Google Sheets exporter. It is the deliver
+# service's own process, as the `deliver` role with the deliver service's credentials folder
+# (its OAuth client file; the refresh tokens are readable by `deliver` only). Like the Drive
+# poller, its target rows are its schedule, lease and dead letter. `--once` runs one round.
+SHEETS_COMMAND = "sheets"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="intake-worker")
-    parser.add_argument("queue", choices=[*STAGE_ROLES, "maintenance"])
+    parser.add_argument(
+        "queue", choices=[*STAGE_ROLES, "maintenance", DRIVE_COMMAND, SHEETS_COMMAND]
+    )
     parser.add_argument("--concurrency", type=int, default=1)
+    parser.add_argument("--once", action="store_true", help="drive, sheets: one round, then exit")
     args = parser.parse_args()
     # psycopg's async mode can't run on Windows' default ProactorEventLoop.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    if args.queue == DRIVE_COMMAND:
+        from intake_api.drive import run_poller
+
+        raise SystemExit(asyncio.run(run_poller(once=args.once), loop_factory=loop_factory))
+    if args.queue == SHEETS_COMMAND:
+        from intake_api.sheets import run_exporter
+
+        raise SystemExit(asyncio.run(run_exporter(once=args.once), loop_factory=loop_factory))
     asyncio.run(run(args.queue, args.concurrency), loop_factory=loop_factory)

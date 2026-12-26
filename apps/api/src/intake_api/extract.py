@@ -48,7 +48,7 @@ from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import baseline
-from intake_api.blobstore import ARTEFACTS, BlobStore, sha256_hex
+from intake_api.blobstore import ARTEFACTS, BlobStore, key_matches, sha256_hex
 from intake_api.containment import QUOTA_WAIT_DEFAULT_S as QUOTA_WAIT_DEFAULT_S
 from intake_api.containment import QUOTA_WAIT_MAX_S as QUOTA_WAIT_MAX_S
 from intake_api.containment import QUOTA_WAIT_MIN_S as QUOTA_WAIT_MIN_S
@@ -410,6 +410,10 @@ class ExtractStage:
         return _Inputs(text, text_row["id"], images, truncated)
 
     async def _read(self, row: dict[str, Any]) -> bytes:
+        # A row naming another tenant's object is never read, even if its bytes would match the
+        # hash (follow-up 141; migration 0018's CHECK is the first layer).
+        if not key_matches(row["object_key"], row["tenant_id"], row["sha256"]):
+            raise PermanentError("parse artefact's object key is not its tenant's and hash's")
         data = await self.store.get(ARTEFACTS, row["object_key"])
         if sha256_hex(data) != row["sha256"]:
             raise PermanentError("parse artefact does not match its hash")

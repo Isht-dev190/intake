@@ -200,6 +200,86 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  # The Google Drive poller (S6.2, ADR 0024 P4; follow-up 146): the API service's second
+  # process, so it holds the API's credentials (database role `api`, the API's object-store
+  # keys and its OAuth client file, google_oauth_client.json) and no other service's. Opt-in:
+  # `docker compose --profile drive up -d drive-poller` (docs/runbooks/google-drive.md); a
+  # plain `docker compose up` doesn't start it. On the default network only: it calls Google.
+  drive-poller:
+    profiles: [drive]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: intake-api:dev
+    command: ["intake-worker", "drive"]
+    networks: [default]
+    environment:
+      INTAKE_DATABASE_URL: postgresql+psycopg://api@db:5432/intake
+      INTAKE_S3_ENDPOINT_URL: http://objects:8333
+      INTAKE_CREDENTIALS_DIR: /run/intake/credentials
+      INTAKE_SENTRY_DSN_WORKER: ${INTAKE_SENTRY_DSN_WORKER:-}
+      INTAKE_RELEASE: ${INTAKE_RELEASE:-unknown}
+    volumes:
+      - type: bind
+        source: ./infra/local/credentials/api
+        target: /run/intake/credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # A download is held in memory up to the upload cap (20 MiB): a first value, not measured.
+    mem_limit: 512m
+    pids_limit: 128
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # The Google Sheets exporter (S6.5, ADR 0025; follow-up 170): the deliver service's second
+  # process, so it holds the deliver service's credentials only (database role `deliver`, the
+  # deliver folder's copy of the OAuth client file) and no object-store keys: it reads the
+  # outbox rows and calls Google. Opt-in: `docker compose --profile sheets up -d
+  # sheets-exporter` (docs/runbooks/google-sheets.md); a plain `docker compose up` doesn't
+  # start it. On the default network only: it calls Google.
+  sheets-exporter:
+    profiles: [sheets]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: intake-api:dev
+    command: ["intake-worker", "sheets"]
+    networks: [default]
+    environment:
+      INTAKE_DATABASE_URL: postgresql+psycopg://deliver@db:5432/intake
+      INTAKE_CREDENTIALS_DIR: /run/intake/credentials
+      INTAKE_SENTRY_DSN_WORKER: ${INTAKE_SENTRY_DSN_WORKER:-}
+      INTAKE_RELEASE: ${INTAKE_RELEASE:-unknown}
+    volumes:
+      - type: bind
+        source: ./infra/local/credentials/deliver
+        target: /run/intake/credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # A batch of rows and one key-column read (capped at 8 MiB): a first value, not measured.
+    mem_limit: 256m
+    pids_limit: 64
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
 networks:
   # Internal: no route out, and no published ports. Exactly two members: parser, parse-driver.
   parse:

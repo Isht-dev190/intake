@@ -29,18 +29,19 @@
 import logging
 import re
 from datetime import datetime, timedelta
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, JsonValue, ValidationError, computed_field, field_validator
-from sqlalchemy import Row, Select, func, insert, literal, select, update
+from sqlalchemy import Row, Select, func, insert, literal, select, tuple_, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from intake_api.documents import Tenant, _db_error
+from intake_api.documents import Tenant, _db_error, _parse_cursor
 from intake_api.queue import enqueue
 from intake_api.results import ResultOut, load_result
+from intake_api.runs import _encode_cursor
 from intake_api.schema import (
     documents,
     extraction_runs,
@@ -161,6 +162,36 @@ class TaskDetail(BaseModel):
 class NextOut(BaseModel):
     # Null when no open task is free.
     task: TaskDetail | None
+
+
+TaskStatus = Literal["open", "approved", "rejected", "superseded"]
+
+
+class TaskSummary(BaseModel):
+    """A task in a list: who holds or decided it and what changed, without the receipt (read
+    one task for that). `claimed_by`, `decided_by` and `reason` name reviewers or are their free
+    text: a public export drops them (follow-up 125)."""
+
+    id: UUID
+    document_id: UUID
+    generation: int
+    status: str
+    claimed_by: str | None
+    claimed_at: datetime | None
+    decided_by: str | None
+    decided_at: datetime | None
+    reason: str | None
+    created_at: datetime
+    updated_at: datetime
+    corrected: bool
+    # How many field edits the task's audit log holds.
+    edits: int
+
+
+class TaskPage(BaseModel):
+    items: list[TaskSummary]
+    # Opaque cursor: pass as `before` for the next page; null on the last page.
+    next_before: str | None
 
 
 # -- reads --------------------------------------------------------------------------------
@@ -370,6 +401,75 @@ async def fetch_next(request: Request, tenant_id: Tenant, body: NextRequest) -> 
             extra={"document_id": str(detail.task.document_id), "task_id": str(task_id)},
         )
     return NextOut(task=detail)
+
+
+_EDIT_COUNT = (
+    select(func.count())
+    .select_from(review_edits)
+    .where(review_edits.c.task_id == review_tasks.c.id)
+    .scalar_subquery()
+)
+_SUMMARY_COLUMNS = [
+    review_tasks.c[name] for name in TaskSummary.model_fields if name not in ("corrected", "edits")
+]
+
+
+def list_tasks_query(
+    limit: int,
+    before: tuple[datetime, UUID] | None = None,
+    task_status: str | None = None,
+    document_id: UUID | None = None,
+    generation: int | None = None,
+) -> Select[Any]:
+    """One page of live tasks (`_LIVE`), newest first, older than the cursor, filtered."""
+    query = (
+        select(
+            *_SUMMARY_COLUMNS,
+            review_tasks.c.corrected_output.is_not(None).label("corrected"),
+            _EDIT_COUNT.label("edits"),
+        )
+        .join_from(review_tasks, stage_runs, stage_runs.c.id == review_tasks.c.stage_run_id)
+        .where(stage_runs.c.stage == "validate", stage_runs.c.outcome == "succeeded")
+        .order_by(review_tasks.c.created_at.desc(), review_tasks.c.id.desc())
+        .limit(limit)
+    )
+    if task_status is not None:
+        query = query.where(review_tasks.c.status == task_status)
+    if document_id is not None:
+        query = query.where(review_tasks.c.document_id == document_id)
+    if generation is not None:
+        query = query.where(review_tasks.c.generation == generation)
+    if before is not None:
+        query = query.where(tuple_(review_tasks.c.created_at, review_tasks.c.id) < before)
+    return query
+
+
+@router.get("/tasks", responses={422: {}, 503: {"description": "Database unavailable"}})
+async def list_tasks(
+    request: Request,
+    tenant_id: Tenant,
+    task_status: Annotated[TaskStatus | None, Query(alias="status")] = None,
+    document_id: UUID | None = None,
+    generation: Annotated[int | None, Query(ge=1)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    before: Annotated[str | None, Query(description="next_before from the last page")] = None,
+) -> TaskPage:
+    """Read-only: the tenant's review tasks, newest first, in keyset pages on (created_at, id)
+    (follow-up 125). Claims nothing and refreshes no claim. Filters apply before the page is
+    cut. A document's tasks are served by `review_tasks_document`; a tenant-wide list has no
+    index of its own (a first version: one tenant's tasks, read by an operator or the export)."""
+    cursor = None if before is None else _parse_cursor(before)
+    query = list_tasks_query(limit + 1, cursor, task_status, document_id, generation)
+    try:
+        async with tenant_session(request.app.state.sessions, tenant_id) as session:
+            rows = (await session.execute(query)).all()
+    except DBAPIError as exc:
+        raise _db_error(exc, "review tasks") from exc
+    items = [TaskSummary.model_validate(r._asdict()) for r in rows[:limit]]
+    last = items[-1] if len(rows) > limit else None
+    return TaskPage(
+        items=items, next_before=_encode_cursor(last.created_at, last.id) if last else None
+    )
 
 
 @router.get("/tasks/{task_id}", responses={404: {}, 503: {"description": "Database unavailable"}})

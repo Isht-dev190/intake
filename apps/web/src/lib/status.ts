@@ -105,6 +105,8 @@ const NEXT_STAGE: Partial<Record<Position, Stage>> = {
 const WAITING_REASON: Record<string, string> = {
   SpendCapReached: "The model-spend cap is reached",
   ProviderUnavailableError: "The model provider's quota or rate limit is reached",
+  // The parse stage waits for a parser that is down, recycling or busy (follow-up 122).
+  ParserNotReadyError: "The parser is busy or restarting",
 };
 
 /** The reason a waiting document waits; the resume time is shown next to it when known. */

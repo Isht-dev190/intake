@@ -193,6 +193,10 @@ class StageRunner:
     timeout_s: float = 300.0
     # How long the stage may keep deferring before it goes dead (`queue.MAX_DEFERRED_WAIT`).
     max_wait: timedelta = MAX_DEFERRED_WAIT
+    # Called once, after the commit, when this runner records the stage dead: not for a retry,
+    # nor for a superseded, duplicate or fenced job (follow-up 151; the worker reports it to
+    # Sentry). A hook that raises is logged and never changes the job's outcome.
+    on_dead: Callable[[BaseException], None] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.stage not in TRANSITIONS:
@@ -409,8 +413,19 @@ class StageRunner:
                     status,
                     extra={"document_id": str(doc.id), "stage": self.stage},
                 )
-                return None
-        return await self._explain_no_change(job, run_id, error_class=error_class)
+        if changed is None:
+            return await self._explain_no_change(job, run_id, error_class=error_class)
+        if not retrying:
+            self._report_dead(exc)
+        return None
+
+    def _report_dead(self, exc: BaseException) -> None:
+        if self.on_dead is None:
+            return
+        try:
+            self.on_dead(exc)
+        except Exception as error:
+            log.warning("dead-stage hook failed (%s)", type(error).__name__)
 
     def job_will_retry(self, job: StageJob, exc: BaseException) -> bool:
         # The stage's attempts are counted in stage runs, across jobs: a deferral's new job

@@ -295,7 +295,8 @@ published.
 - **Residual**: `public-samples` itself can't be exported (follow-up 123); without a key the exporter asks `GET /whoami`
   before any other read and refuses unless the API acts for `--tenant`
   (`api/test_sweep_followups.py::test_the_export_refuses_an_api_serving_another_dev_tenant_before_reading_it`); no deploy workflow exists yet, so nothing in CI refuses a fixture
-  deploy (8.0); no page has been opened in a browser (follow-up 126); CORD's CC-BY credit is missing (follow-up 124).
+  deploy (8.0); no page has been opened in a browser (follow-up 126). CORD's CC-BY credit is on every page of a snapshot built from CORD
+  (`apps/web/src/lib/attribution.ts`; `web/scripts/attribution.test.mjs`).
 
 ### 3.13 Google Drive intake (browser → API → Google; poller → Google, S6.2, ADR 0024 proposed)
 Boundary: the connect and callback routes and the Drive poller (`apps/api/src/intake_api/drive.py`, run as the `api`
@@ -346,11 +347,11 @@ Google (follow-up 147).
   `::test_transient_failures_back_off_then_dead_letter_and_retry_re_arms`,
   `::test_the_call_budget_stops_a_scan_that_resumes_from_its_page`,
   `::test_a_poll_imports_new_receipts_once_and_a_re_poll_imports_nothing`).
-- **Residual:** the unauthenticated callback has no rate limit: each hit with any binding cookie costs one indexed
-  `UPDATE` (follow-up 154); disconnect does not revoke the grant at Google (follow-up 148); the code exchange is a
+- **Residual:** the callback's rate limit is per API process and per TCP peer (follow-up 163); a revoke Google refuses,
+  or a reconnect before the queued revoke runs, leaves the grant for removal by hand (§8); the code exchange is a
   synchronous call inside the callback (ADR 0024);
-  `intake_drive_due` tells `api` which tenants have a due connection (IDs only); the poller is not yet a managed
-  worker (follow-up 146); there is no web screen (follow-up 149).
+  `intake_drive_due` tells `api` which tenants have a due connection or a pending revoke (IDs only); the poller runs as
+  `intake-worker drive` (§8); the web screen has not been opened in a browser or connected to Google (follow-up 149).
 
 ## 4. Prompt injection in documents
 
@@ -400,19 +401,149 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   a value the OCR text doesn't hold the same way (follow-up 86).
 - **No measurement yet.** No test runs a real model on a receipt that carries instructions, so how often injection
   changes the output is unknown (follow-up 87). PROJECT.md §13 lists adversarial fixtures as a mitigation; they are
-  not built.
+  built (§7) but no model has run on them.
 - **Downstream consumers.** Accepted string fields are document-author text and reach webhook receivers and the
-  review UI unchanged; strings have no length bound beyond the parsed text. A receiver that renders them as HTML,
-  opens them in a spreadsheet or gives them to its own LLM inherits the injection (follow-up 89).
+  review UI. Since §7 they are bounded and plain text, but a receiver that renders them as HTML, opens them in a
+  spreadsheet or gives them to its own LLM still inherits the injection; `docs/webhooks.md` says what to neutralise.
 - **Reviewers** read document text in the review UI and can be addressed by it. Only training and the UI's framing
   help; nothing in code does.
 - **Denial on one document.** Content that trips a provider's safety filter, or makes the model fail twice, sends that
   document dead (`api/test_providers.py::test_gemini_blocked_prompt_is_refused`). It costs one document, not the queue.
 
 ## 5. Out of scope for this version
-Deployed hosting (S8; the export into a static site is section 3.12), IMAP polling and Drive intake (S6; email by `POST /emails` is section 3.11), OAuth tokens
-and their encryption (D34), Sentry (S7, D24), denial of service beyond the caps above, and a malicious operator.
+Deployed hosting (S8; the export into a static site is section 3.12), IMAP polling (S6; email by `POST /emails` is
+section 3.11), encryption of OAuth refresh tokens and webhook secrets at rest (D34: they are plaintext in tables only
+one role can read; Drive intake is §3.13 and §8, the Sheets export §9), Sentry's own project settings and what
+Sentry stores (the scrubbing before an event leaves is in the 7.1 runbook, never sent to a real Sentry, follow-up
+153), denial of service beyond the caps above, and a malicious operator.
 
 ## 6. Revisit when
 A new intake channel or integration lands (each threat-modelled in its PR, CLAUDE.md §8), the first deployment, Eval 0
 (to fill in the injection measurement), or any follow-up named here is closed.
+
+## 7. Section 5.1 additions (2026-12-26): bounded values, lookalikes, hidden text, adversarial set
+This section adds to section 4; where they differ, this one is newer.
+- **Bounded, plain-text values (row 89, closed).** The receipt schema refuses an item name over 256 characters and any
+  other value over 64 (first values, not measured), and strips controls, Unicode format characters (bidi controls,
+  zero-width spaces, tag characters) and line separators from every value, at extraction, review edit and delivery
+  (`packages/schemas/src/intake_schemas/receipt.py`; `api/test_adversarial_values.py::test_a_value_at_its_bound_passes_and_one_over_is_refused`,
+  `::test_controls_and_invisible_format_characters_are_taken_out`, `::test_a_webhook_receipt_is_plain_text_whatever_was_stored`,
+  `::test_a_model_reply_over_the_length_bound_gets_the_repair_call`). The JSON schema sent to models is unchanged. What
+  receivers may assume, and must still neutralise (formulas, markup, instructions), is in `docs/webhooks.md`.
+- **Lookalikes and reordering (receipt-rules-v4).** An amount with a letter between its digits, a lone letter against
+  them or a digit from another script doesn't read (`::test_a_lookalike_amount_is_unreadable`); parsed text with bidi
+  embeddings, overrides or isolates sends every value to review (`::test_parsed_text_with_a_bidi_override_goes_to_review`);
+  grounding ignores the invisible characters the schema strips (`::test_grounding_ignores_characters_a_person_cant_see`).
+- **Hidden PDF text, partly (follow-up 86).** For a PDF, validate reads the layout of the same parse; a value found
+  only in lines wholly off the page or under 3 pt high (a first value) is untrusted (`grounded_visibly`;
+  `::test_a_pdf_value_grounded_only_by_hidden_text_goes_to_review`, `::test_the_same_pdf_with_its_amounts_visible_is_accepted`).
+  **Residual**: white text, text under an image and text in the background colour keep normal boxes and still ground a
+  value; catching them needs the parser (follow-up 86). Image uploads are not checked: their text is OCR of pixels.
+- **Adversarial set, not yet measured (follow-up 87).** Synthetic injection receipts with truth and a deterministic
+  scorer (`evals/fixtures/adversarial/`, `intake_evals.adversarial`, `docs/evals/adversarial.md`;
+  `evals/test_adversarial.py`). No model has run on them, so how often injection lands is still unknown.
+- **Long lines in the rules baseline (row 161, closed).** An item line over the name bound keeps its price with a null
+  name, so the document is still read (`api/test_baseline.py::test_an_item_line_longer_than_the_name_bound_keeps_its_price_and_loses_its_name`).
+
+## 8. Section 6.2 additions (2026-12-26): the Drive poller service, the queued revoke, the callback limit, the screen
+This section adds to §3.13; where they differ, this one is newer.
+- **Credentials of the poller service (row 146, closed).** `intake-worker drive` runs as `api` with the API's keys and
+  OAuth client file; in Compose (`drive-poller`, profile `drive`) it mounts only `infra/local/credentials/api`,
+  read-only, with a read-only root, no capabilities and no Docker socket
+  (`api/test_drive.py::test_the_compose_drive_poller_is_behind_its_profile_with_the_api_credentials`,
+  `::test_intake_worker_drive_runs_the_drive_poller`). It is on the default network because it calls Google.
+- **E/I (a grant left behind at Google; row 148, closed).** Disconnect stops polling in the request and queues the
+  revoke; the poller sends the refresh token to Google's revoke endpoint in the form body (never the URL), retries
+  transient failures with backoff, then deletes the token. A refused or exhausted revoke deletes the token too and the
+  status names the manual removal (`::test_disconnect_stops_polling_and_queues_a_revoke_the_poller_sends_then_deletes_the_token`,
+  `::test_a_revoke_that_fails_transiently_backs_off_and_is_retried`, `::test_a_revoke_timeout_is_transient`,
+  `::test_a_revoke_that_cannot_succeed_deletes_the_token_and_asks_for_removal_by_hand`,
+  `::test_a_token_google_already_considers_invalid_counts_as_revoked`). A poll in flight at the disconnect loses its
+  lease and writes nothing more to the connection
+  (`::test_a_poll_in_flight_when_the_connection_is_disconnected_writes_nothing_more`); a file it was already
+  downloading may still become a document. **Residual:** a reconnect before the revoke ran deletes the old token
+  unrevoked (`::test_connecting_again_supersedes_a_queued_revoke`): if the person switched Google accounts, the old
+  account's grant stays until removed by hand; the token waits in `drive_tokens` while the revoke is pending, so the
+  poller must be running for a disconnect to finish (nothing bounds that wait yet: follow-up 174). A revoke already
+  sent when a reconnect lands can't be called back: Google may end the new grant too, and its first poll then sets
+  `reconnect_needed`.
+- **D/E (one OAuth client for Drive and Sheets; review of 2026-12-26).** Google's revoke may end the client's whole
+  grant for the account, so a Drive disconnect could end the Sheets export's grant as well. While the tenant has a
+  Sheets target the poller skips the revoke, deletes the Drive token unrevoked and records `skipped_shared`; the
+  status and the Drive screen say so and how to remove the access by hand
+  (`::test_a_disconnect_while_a_sheets_target_lives_deletes_the_token_without_a_revoke`,
+  `::test_without_a_sheets_target_the_revoke_is_sent`). **Residual:** the grant stays at Google until the person
+  removes it; a Sheets connect between the poller's check and Google's answer is not covered; a separate OAuth
+  client for Sheets would remove the coupling (follow-up 172).
+- **D (a poll that fails unexpectedly).** An exception outside the expected classes (a bug, or a Google answer of an
+  unknown shape) dead-letters that connection with the class `UnexpectedError` only, instead of ending the poller
+  process and stalling every tenant
+  (`::test_an_unexpected_error_dead_letters_the_connection_and_the_poller_goes_on`).
+- **D (the unauthenticated callback; row 154, closed; residual follow-up 163).** Counted per client address in the API process before any
+  database work: past the limit a 429 with `Retry-After` that reads and writes no row
+  (`::test_a_callback_past_the_limit_is_a_429_that_touches_no_row`,
+  `::test_the_callback_limiter_counts_per_client_and_window_and_bounds_its_memory`). **Residual:** per process, not
+  shared across API processes; the address is the TCP peer, so behind a proxy all clients would share one count
+  (follow-up 110); the tracked-address table is bounded and refuses new addresses while full, so a flood from many
+  addresses can delay a real callback by up to one window.
+- **S (connecting the wrong workspace; follow-up 149).** The connect link is opened by the browser on the API's
+  origin, where the API authenticates by the session cookie the browser sends there, else the loopback dev tenant.
+  Signed in on a host name other than the API's (`localhost` against `127.0.0.1`), the browser would not send the
+  sign-in and the connection could land in the dev workspace: the Drive screen detects the mismatch and shows no
+  connect link. Not browser-checked.
+
+## 9. Section 6.5 (2026-12-26): Google Sheets export (deliver service → Google, ADR 0025 proposed)
+Boundary: the connect and callback routes (`apps/api/src/intake_api/sheets.py`, in the API), the outbox write in the
+deliver stage and the exporter (`intake-worker sheets`, role `deliver`), Google's OAuth, Drive and Sheets endpoints,
+and the spreadsheet itself, which the person (and anyone they share it with) opens, sorts and exports. Assets: the
+OAuth client secret (the API's and the deliver service's credentials folders), each target's refresh token
+(`sheets_tokens`: the API may only insert, `deliver` alone reads; migration 0021), short-lived access tokens (memory
+only), and the receipts. Never run against Google (follow-up 166).
+- **E (scope)**: the grant is `drive.file` only, so a stolen token reaches only the sheet the app made, not the
+  account's other files. A grant carrying anything broader (all of Drive, all spreadsheets) is refused and nothing is
+  stored (`api/test_sheets.py::test_a_grant_broader_than_drive_file_stores_nothing`,
+  `::test_only_a_drive_file_grant_is_accepted`).
+- **I (tokens)**: the API process sees a refresh token once, in memory, in the callback, and the `api` role can't
+  SELECT it afterwards (`::test_connect_stores_a_target_and_a_token_the_api_can_never_read`); no token, cell value or
+  Google body is logged or returned. Tokens are plaintext at rest, as `webhook_secrets` and `drive_tokens` (D34).
+- **S (login CSRF, replay, a state spent on the other integration)**: the ADR 0024 controls (hashed one-use state,
+  10 minutes, PKCE S256, HttpOnly SameSite=Lax binding cookie on the callback path), with a state table of its own,
+  so a Sheets state can't complete a Drive connection or the reverse. The callback's refusals have their own tests:
+  a replayed state, a wrong or missing binding cookie, an expired state, Google's `error=` and a valid Drive state at
+  the Sheets callback each store nothing (`::test_the_sheets_callback_refuses_what_the_drive_callback_refuses`). The
+  callback is counted per client address before any database work, as Drive's
+  (`::test_a_sheets_callback_past_the_limit_is_a_429_that_touches_no_row`; row 167, closed; residual as
+  follow-up 163 for Drive's).
+- **T (formula injection through receipt text)**: every value is untrusted document text. Rows are written with
+  `valueInputOption=RAW` (never parsed), and rule `sheet-cell-guard-v1` prefixes an apostrophe to a value starting
+  with `=`, `+`, `-`, `@`, tab, CR, LF or a full-width form, so a CSV or Excel export doesn't run it either; a plain
+  signed number stays as printed; each cell is bounded (`::test_formula_looking_values_are_neutralised`,
+  `::test_cells_are_bounded_and_every_document_value_is_guarded`). **Residual:** the line items go in as one JSON
+  text cell, whose inner values are not prefixed (the cell starts with `[`, so it is not a formula); a consumer that
+  splits that JSON into cells inherits the injection.
+- **T/D (duplicates and loss)**: an outbox row per accepted generation, unique, written in the deliver run; a retried
+  row is looked for in the key column before it is appended again
+  (`::test_a_timeout_after_google_applied_the_append_never_duplicates_the_row`,
+  `::test_an_accepted_document_becomes_one_raw_row_and_a_redelivery_adds_none`). **Residual:** anyone who can edit
+  the sheet can delete or change rows and keys; the sheet is an export, not a record (the database log is).
+- **D (Google failing)**: per-call timeouts, a run deadline, at most 20 calls per run, backoff with jitter, a dead
+  letter after 8 failures (`::test_a_429_backs_off_with_jitter_then_dead_letters_and_retry_rearms`); a revoked or
+  expired grant waits for a reconnect without using attempts
+  (`::test_invalid_grant_needs_a_reconnect_and_uses_no_attempt`). A Google failure never fails a document; a
+  database error writing the outbox row fails the deliver run, which the queue retries. An exception of an
+  unexpected class dead-letters that target, not the exporter process
+  (`::test_an_unexpected_answer_dead_letters_the_target_and_the_exporter_goes_on`). **Residual:** a Drive disconnect
+  could end this grant; see §8 (the revoke is skipped while a Sheets target exists). Nothing alerts on the age of
+  the oldest pending export row (follow-up 173).
+- **T (two exporters)**: retry and new sheet are a 409 while a run holds an unexpired lease, and a reconnect keeps
+  that lease, so a second exporter can't claim the target mid-append and send the same rows again
+  (`::test_retry_or_reconnect_during_a_run_never_lets_a_second_exporter_duplicate_rows`). The Compose exporter
+  (`sheets-exporter`, profile `sheets`) mounts only the deliver credentials folder
+  (`::test_the_compose_sheets_exporter_is_behind_its_profile_with_the_deliver_credentials`).
+- **I (tenancy)**: every table is under forced RLS with composite tenant keys; the exporter works one tenant per
+  transaction, and the due list (`intake_sheets_due`, `deliver` only) returns IDs only
+  (`::test_each_tenant_exports_only_its_own_rows_to_its_own_sheet`,
+  `api/test_rls_matrix.py::test_definer_functions_refuse_or_scope_cross_tenant_input`).
+- **I (what leaves)**: the receipt values and their provenance (document ID, generation, rules, schema and pipeline
+  versions), never the filename, bytes or parsed text. **Residual:** the spreadsheet's sharing is the person's
+  choice in Google; a sheet shared by link exposes every exported receipt.

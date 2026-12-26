@@ -11,7 +11,9 @@ For the CLI (`python -m intake_evals run`, docs/evals/running.md):
 - `--extractor intake_evals.adapters:gemini_image_extractor`: Gemini in the extract stage's
   `image` mode (`GeminiImageExtractor`): the CORD image straight to the model with the
   production prompt, validation and repair call, no parse step and no stack. Paced for the free
-  tier; see the class docstring for retries, the request-size limit and the data guard.
+  tier; see the class docstring for retries, the daily-quota stop, the per-call cache that lets a
+  stopped run resume on a later day (`CallCache`, gitignored `evals/data/cord-v2/calls/`), the
+  request-size limit and the data guard.
 
 Getting the Docling text (`ParseCache`): each image is imported in-process by the dataset
 importer (`intake_api.importer`, ADR 0017): as the `importer` role, into the `public-samples`
@@ -47,12 +49,14 @@ import hashlib
 import json
 import os
 import random
+import re
 import statistics
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.util import find_spec
@@ -72,6 +76,9 @@ from intake_api.providers import (
     Completion,
     ModelRequest,
     Provider,
+    ProviderBadResponseError,
+    ProviderConfig,
+    ProviderRefusedError,
     ProviderRouter,
     ProviderUnavailableError,
     SpendGuard,
@@ -641,7 +648,27 @@ _PNG_MAGIC: Final = b"\x89PNG\r\n\x1a\n"
 
 
 class QuotaExhausted(StopRun):
-    """`QUOTA_STOP_AFTER` samples in a row were still rate-limited after their retries."""
+    """The provider's quota is spent: a daily-quota 429 (`_daily_quota`), or `QUOTA_STOP_AFTER`
+    samples in a row still rate-limited after their retries. `resume` says how to go on."""
+
+    def __init__(self, message: str, resume: str = "") -> None:
+        super().__init__(message)
+        self.resume = resume
+
+
+def _daily_quota(exc: Exception) -> str | None:
+    """For a 429 whose quota will not come back within `MAX_RETRY_WAIT_S` (a `QuotaFailure`
+    violation whose quotaId names a per-day quota, or a `RetryInfo` delay past the bound), what
+    the body said: the quota ids and the delay only, never its text. Else None."""
+    if not isinstance(exc, ProviderUnavailableError) or exc.status != 429:
+        return None
+    daily = [q for q in exc.quota_ids if "PerDay" in q]
+    delay = exc.retry_delay_s
+    if not daily and (delay is None or delay <= MAX_RETRY_WAIT_S):
+        return None
+    quota = ", ".join(daily or exc.quota_ids) or "not named"
+    wait = "not given" if delay is None else f"{delay:.0f} s (about {delay / 3600:.1f} h)"
+    return f"quota {quota}, retry delay {wait}"
 
 
 def request_bytes(request: ModelRequest) -> int:
@@ -698,6 +725,158 @@ class _Calls:
         )
 
 
+# --- the per-call cache: a run stopped by a daily quota resumes on a later day ---------------
+
+ENV_NO_CALL_CACHE: Final = "INTAKE_EVALS_NO_CALL_CACHE"
+CALL_CACHE_DIR: Final = DATA_DIR / "calls"
+CALL_CACHE_FORMAT: Final = "call-cache-v1"
+_SAFE_ID: Final = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+_REPEAT_IN_NAME: Final = re.compile(r"\.r(\d{1,6})\.[0-9a-f]{16}\.json")
+
+
+class CallCacheError(StopRun):
+    """A call-cache entry that does not read back (corrupt, another format, a key other than its
+    file's): the run stops rather than call again or score a guess."""
+
+
+@dataclass(frozen=True)
+class CallKey:
+    """Everything a cached prediction stands for. Any field that differs is a miss."""
+
+    sample_id: str
+    repeat: int  # 1-based, as the harness numbers repeats
+    provider: str
+    model_requested: str
+    prompt_sha256: str
+    image_sha256: str
+    max_output_tokens: int
+    thinking: bool
+    cost_per_1k_input_usd: str
+    cost_per_1k_output_usd: str
+    input_mode: str = IMAGE_INPUT_MODE
+
+    def digest(self) -> str:
+        return _sha256(json.dumps(asdict(self), sort_keys=True).encode("utf-8"))
+
+
+@dataclass(frozen=True)
+class CachedCall:
+    key: CallKey
+    prediction: Prediction
+    called_on: str  # UTC date (YYYY-MM-DD) the prediction's last call finished
+
+
+def _prediction_to_json(p: Prediction) -> dict[str, Any]:
+    return {
+        "receipt": None if p.receipt is None else p.receipt.model_dump(mode="json"),
+        "latency_s": p.latency_s,
+        "cost_usd": str(p.cost_usd),
+        "error": p.error,
+        "input_tokens": p.input_tokens,
+        "output_tokens": p.output_tokens,
+        "model_served": p.model_served,
+        "repair_calls": p.repair_calls,
+    }
+
+
+def _prediction_from_json(sample_id: str, d: Mapping[str, Any]) -> Prediction:
+    return Prediction(
+        sample_id,
+        None if d["receipt"] is None else Receipt.model_validate(d["receipt"]),
+        float(d["latency_s"]),
+        Decimal(d["cost_usd"]),
+        d["error"],
+        input_tokens=d["input_tokens"],
+        output_tokens=d["output_tokens"],
+        model_served=d["model_served"],
+        repair_calls=int(d["repair_calls"]),
+    )
+
+
+def _display(path: Path) -> str:
+    """The path relative to the repo, for a record's notes; never an absolute local path."""
+    try:
+        return path.resolve().relative_to(_REPO_ROOT).as_posix()
+    except ValueError:
+        return "a directory outside the repo"
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass
+class CallCache:
+    """One JSON file per `CallKey` (gitignored `evals/data/cord-v2/calls/`), written atomically:
+    the prediction as it was made (receipt, error, latency, tokens, cost, served model, repair
+    count) and the UTC date of the call. Never the image or the prompt."""
+
+    directory: Path = CALL_CACHE_DIR
+    now: Callable[[], datetime] = _utc_now
+
+    def path(self, key: CallKey) -> Path:
+        if not _SAFE_ID.fullmatch(key.sample_id):
+            raise CallCacheError(f"sample id {key.sample_id!r} cannot name a cache file")
+        return self.directory / f"{key.sample_id}.r{key.repeat}.{key.digest()[:16]}.json"
+
+    def today(self) -> str:
+        return self.now().astimezone(UTC).date().isoformat()
+
+    def get(self, key: CallKey) -> CachedCall | None:
+        path = self.path(key)
+        return self._read(path, key) if path.is_file() else None
+
+    def find(self, key: CallKey) -> list[CachedCall]:
+        """Every cached repeat of `key`'s sample and configuration (`key.repeat` is ignored)."""
+        found: list[CachedCall] = []
+        if not self.directory.is_dir():
+            return found
+        for path in sorted(self.directory.glob(f"{key.sample_id}.r*.json")):
+            match = _REPEAT_IN_NAME.search(path.name)
+            if match is None:
+                continue
+            candidate = replace(key, repeat=int(match.group(1)))
+            if path.name == self.path(candidate).name:  # another configuration's entry: skip
+                found.append(self._read(path, candidate))
+        return found
+
+    def put(self, key: CallKey, prediction: Prediction) -> None:
+        path = self.path(key)
+        if not self.directory.is_dir():
+            self.directory.mkdir(parents=True, exist_ok=True)
+            # The repo's .gitignore may not list this folder: keep its entries out of git anyway.
+            (self.directory / ".gitignore").write_text("*\n", encoding="utf-8", newline="\n")
+        entry = {
+            "format": CALL_CACHE_FORMAT,
+            "key": asdict(key),
+            "called_on": self.today(),
+            "prediction": _prediction_to_json(prediction),
+        }
+        tmp = path.with_name(path.name + ".tmp")
+        with tmp.open("w", encoding="utf-8", newline="\n") as f:
+            json.dump(entry, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        os.replace(tmp, path)
+
+    @staticmethod
+    def _read(path: Path, key: CallKey) -> CachedCall:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data.get("format") != CALL_CACHE_FORMAT:
+                raise CallCacheError(f"{path.name}: not a {CALL_CACHE_FORMAT} entry")
+            if data["key"] != asdict(key):
+                raise CallCacheError(f"{path.name}: its key is not the one its name stands for")
+            called_on = data["called_on"]
+            if not isinstance(called_on, str) or len(called_on) != 10:
+                raise CallCacheError(f"{path.name}: no call date")
+            prediction = _prediction_from_json(key.sample_id, data["prediction"])
+        except CallCacheError:
+            raise
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise CallCacheError(f"{path.name}: unreadable ({type(exc).__name__})") from None
+        return CachedCall(key, prediction, called_on)
+
+
 @dataclass
 class GeminiImageExtractor:
     """`Sample -> Prediction` in the extract stage's `image` mode, calling the model directly:
@@ -718,10 +897,20 @@ class GeminiImageExtractor:
       non-zero prices (a per-day cap it could not enforce across runs, follow-up 157); on the
       free tier every price is 0.
     - Pacing: at least `min_interval_s` between call starts. A transient error is retried up to
-      `max_retries` times: the Retry-After when the provider sends one (up to
-      `MAX_RETRY_WAIT_S`; longer fails the sample), else `BACKOFF_BASE_S` doubled per retry with
-      jitter. Still failing: a failed prediction with the error class. `QUOTA_STOP_AFTER`
-      samples in a row still at HTTP 429 raise `QuotaExhausted`: the run stops, no record.
+      `max_retries` times: after the Retry-After header, else the error body's `RetryInfo`
+      delay, when the provider sends one (up to `MAX_RETRY_WAIT_S`; a longer Retry-After fails
+      the sample), else `BACKOFF_BASE_S` doubled per retry with jitter. Still failing: a failed
+      prediction with the error class. A daily-quota 429 (a `QuotaFailure` quotaId with
+      "PerDay", or a `RetryInfo` delay past `MAX_RETRY_WAIT_S`) raises `QuotaExhausted` at once,
+      with no retry wait; so do `QUOTA_STOP_AFTER` samples in a row still at HTTP 429. Either
+      way the run stops with no record.
+    - The call cache (`cache`, follow-up 160): the harness calls once per sample per repeat in a
+      fixed order, so the n-th call for a sample id is repeat n. A prediction that is final (a
+      receipt, `SchemaValidation`, or a provider refusal or bad response) is stored under its
+      `CallKey`; a later run with the same key returns it as made, with no call. A quota stop or
+      a transient failure left after the retries is not stored, so a re-run after the quota
+      resets calls only what is missing. `prepare` puts the cached count per repeat and the
+      call dates in the notes. Checks that make no call (image type and size) are not cached.
     - Latency is the time inside the model calls only (every attempt, the repair included);
       pacing and backoff waits are not in it. Tokens and cost add up over the calls that
       answered; `model_served` is the last answer's `modelVersion`.
@@ -740,6 +929,7 @@ class GeminiImageExtractor:
     max_retries: int = MAX_TRANSIENT_RETRIES
     max_request_bytes: int = GEMINI_MAX_REQUEST_BYTES
     quota_stop_after: int = QUOTA_STOP_AFTER
+    cache: CallCache | None = None
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.perf_counter
     rng: random.Random = field(default_factory=random.Random)
@@ -748,6 +938,9 @@ class GeminiImageExtractor:
     )
     _last_start: float | None = field(default=None, init=False)
     _quota_failures: int = field(default=0, init=False)
+    _repeats: dict[str, int] = field(default_factory=dict, init=False)
+    _cache_hits: int = field(default=0, init=False)
+    _cache_stored: int = field(default=0, init=False)
 
     def _public(self, sample: Sample, image: bytes) -> bool:
         if not self.is_public_sample:
@@ -765,6 +958,7 @@ class GeminiImageExtractor:
     def prepare(self, samples: Sequence[Sample]) -> dict[str, Any]:
         cfg = self._provider().config
         unsupported, too_large, unlisted = [], [], []
+        cached: list[CachedCall] = []
         for sample in samples:
             image = sample.image_path.read_bytes()
             if not self._public(sample, image):
@@ -773,6 +967,8 @@ class GeminiImageExtractor:
                 unsupported.append(sample.id)
             elif request_bytes(self._request(image)) > self.max_request_bytes:
                 too_large.append(sample.id)
+            elif self.cache is not None:
+                cached += self.cache.find(self._key(sample.id, 1, cfg, image))
         notes = [
             f"{cfg.name} image mode, called in-process from the eval (not through the extract"
             " worker; nothing written to extraction_runs): each CORD PNG sent as stored, no"
@@ -789,10 +985,12 @@ class GeminiImageExtractor:
             )
             + f" ({DATASET_LABEL})",
             f"pacing: {self.min_interval_s:g} s minimum between calls; transient errors retried"
-            f" up to {self.max_retries} times (Retry-After up to {MAX_RETRY_WAIT_S:g} s, else"
-            f" {BACKOFF_BASE_S:g} s doubling with jitter); latency is the model calls' time only",
+            f" up to {self.max_retries} times (Retry-After or the body's RetryInfo delay up to"
+            f" {MAX_RETRY_WAIT_S:g} s, else {BACKOFF_BASE_S:g} s doubling with jitter); a"
+            " daily-quota 429 stops the run; latency is the model calls' time only",
             f"cost from configured prices: ${cfg.cost_per_1k_input_usd} per 1k input,"
             f" ${cfg.cost_per_1k_output_usd} per 1k output tokens",
+            self._cache_note(cached),
         ]
         if too_large:
             notes.append(
@@ -820,7 +1018,44 @@ class GeminiImageExtractor:
     def _request(self, image: bytes) -> ModelRequest:
         return model_request("image", "", (image,), thinking=self.thinking)
 
+    def _key(self, sample_id: str, repeat: int, cfg: ProviderConfig, image: bytes) -> CallKey:
+        return CallKey(
+            sample_id=sample_id,
+            repeat=repeat,
+            provider=cfg.name,
+            model_requested=cfg.model,
+            prompt_sha256=prompt_hash("image"),
+            image_sha256=_sha256(image),
+            max_output_tokens=cfg.max_output_tokens,
+            thinking=self.thinking,
+            cost_per_1k_input_usd=str(cfg.cost_per_1k_input_usd),
+            cost_per_1k_output_usd=str(cfg.cost_per_1k_output_usd),
+        )
+
+    def _cache_note(self, cached: Sequence[CachedCall]) -> str:
+        if self.cache is None:
+            off = f"call cache off ({ENV_NO_CALL_CACHE})"
+            return f"{off}: every prediction is a call made in this run"
+        where = _display(self.cache.directory)
+        today = self.cache.today()
+        if not cached:
+            return (
+                f"call cache ({where}): nothing cached for these samples and this configuration;"
+                f" every prediction is a call made in this run (from {today} UTC)"
+            )
+        by_repeat = sorted(Counter(c.key.repeat for c in cached).items())
+        counts = ", ".join(f"repeat {r}: {n}" for r, n in by_repeat)
+        dates = ", ".join(sorted({c.called_on for c in cached}))
+        return (
+            f"call cache ({where}): {len(cached)} predictions of this configuration were cached"
+            f" for these samples before the run ({counts}), from calls made on UTC dates {dates};"
+            " each is returned as it was made (receipt, error, latency, tokens, cost, served"
+            " model, repair calls) and not called again; every other prediction is a call made"
+            f" in this run (from {today} UTC)"
+        )
+
     def __call__(self, sample: Sample) -> Prediction:
+        repeat = self._repeats[sample.id] = self._repeats.get(sample.id, 0) + 1
         image = sample.image_path.read_bytes()
         provider = self._provider(sample, image)
         calls = _Calls()
@@ -829,25 +1064,59 @@ class GeminiImageExtractor:
         request = self._request(image)
         if request_bytes(request) > self.max_request_bytes:
             return calls.prediction(sample.id, None, "ImageTooLarge")
+        key = None
+        if self.cache is not None:
+            key = self._key(sample.id, repeat, provider.config, image)
+            hit = self.cache.get(key)
+            if hit is not None:
+                self._cache_hits += 1
+                return hit.prediction
+        where = f"{sample.id} repeat {repeat}"
+        prediction, final = self._extract(sample.id, where, provider, request, calls)
+        if key is not None and self.cache is not None and final:
+            self.cache.put(key, prediction)
+            self._cache_stored += 1
+        return prediction
+
+    def _extract(
+        self, sample_id: str, where: str, provider: Provider, request: ModelRequest, calls: _Calls
+    ) -> tuple[Prediction, bool]:
+        """The first call and its one repair: the prediction, and whether it is final (the same
+        call would give the same kind of outcome, so a later run may reuse it)."""
         try:
-            receipt, bad_output, problem = self._attempt(sample, provider, request, calls)
+            receipt, bad_output, problem = self._attempt(where, provider, request, calls)
             if receipt is None:
                 calls.repairs = 1
                 retry = repair_request(request, bad_output, problem)
-                receipt, _, _ = self._attempt(sample, provider, retry, calls)
+                receipt, _, _ = self._attempt(where, provider, retry, calls)
         except QuotaExhausted:
             raise
-        except Exception as exc:
-            return calls.prediction(sample.id, None, _error_class(exc))
+        except (ProviderRefusedError, ProviderBadResponseError) as exc:
+            return calls.prediction(sample_id, None, _error_class(exc)), True
+        except Exception as exc:  # transient left after retries, spend caps: not final
+            return calls.prediction(sample_id, None, _error_class(exc)), False
         if receipt is None:
-            return calls.prediction(sample.id, None, "SchemaValidation")
-        return calls.prediction(sample.id, receipt, None)
+            return calls.prediction(sample_id, None, "SchemaValidation"), True
+        return calls.prediction(sample_id, receipt, None), True
+
+    def _quota_stop(self, message: str) -> QuotaExhausted:
+        if self.cache is None:
+            resume = f"the call cache is off ({ENV_NO_CALL_CACHE}): a re-run starts over"
+        else:
+            made = self._cache_hits + self._cache_stored
+            resume = (
+                "re-run the same command after the quota resets: the"
+                f" {made} predictions made so far are in the call cache"
+                f" ({_display(self.cache.directory)}) and are not called again"
+            )
+        return QuotaExhausted(message, resume)
 
     def _attempt(
-        self, sample: Sample, provider: Provider, request: ModelRequest, calls: _Calls
+        self, where: str, provider: Provider, request: ModelRequest, calls: _Calls
     ) -> tuple[Receipt | None, str, str]:
         """One call with its retries: the receipt, or None with the raw output and the problem.
-        A provider error left after the retries is raised."""
+        A provider error left after the retries is raised; a daily-quota 429 raises
+        `QuotaExhausted` at once."""
         for retry in range(self.max_retries + 1):
             self._pace()
             outcome, elapsed = asyncio.run(self._timed(provider, request))
@@ -857,12 +1126,18 @@ class GeminiImageExtractor:
                 calls.completions.append(outcome)
                 receipt, problem = validate_completion(outcome)
                 return receipt, outcome.text, problem
+            daily = _daily_quota(outcome)
+            if daily is not None:
+                raise self._quota_stop(
+                    f"{where}: HTTP 429, {daily}: the daily quota is spent; the run stops with"
+                    " no record"
+                )
             wait = self._retry_wait(outcome, retry)
             if wait is None:
-                self._count_quota(sample, outcome)
+                self._count_quota(where, outcome)
                 raise outcome
             self.report(
-                f"{sample.id}: {_error_class(outcome)}; retry {retry + 1} of"
+                f"{where}: {_error_class(outcome)}; retry {retry + 1} of"
                 f" {self.max_retries} in {wait:.1f} s"
             )
             self.sleep(wait)
@@ -893,19 +1168,20 @@ class GeminiImageExtractor:
         Retry-After longer than `MAX_RETRY_WAIT_S`."""
         if not isinstance(exc, ProviderUnavailableError) or retry >= self.max_retries:
             return None
-        if exc.retry_after_s is not None:
-            return exc.retry_after_s if exc.retry_after_s <= MAX_RETRY_WAIT_S else None
+        told = exc.retry_after_s if exc.retry_after_s is not None else exc.retry_delay_s
+        if told is not None:
+            return told if told <= MAX_RETRY_WAIT_S else None
         wait = BACKOFF_BASE_S * 2**retry
         return min(wait * (1 + self.rng.uniform(0, 0.1)), MAX_RETRY_WAIT_S)
 
-    def _count_quota(self, sample: Sample, exc: Exception) -> None:
+    def _count_quota(self, where: str, exc: Exception) -> None:
         if not (isinstance(exc, ProviderUnavailableError) and exc.status == 429):
             self._quota_failures = 0
             return
         self._quota_failures += 1
         if self.quota_stop_after and self._quota_failures >= self.quota_stop_after:
-            raise QuotaExhausted(
-                f"{self._quota_failures} samples in a row (the last {sample.id}) still at HTTP"
+            raise self._quota_stop(
+                f"{self._quota_failures} samples in a row (the last {where}) still at HTTP"
                 " 429 after their retries: the quota looks spent; the run stops with no record"
             )
 
@@ -914,7 +1190,8 @@ def gemini_image_extractor() -> GeminiImageExtractor:
     """Factory for `--extractor intake_evals.adapters:gemini_image_extractor`: the extract
     service's provider settings (`load_provider_settings("extract")`: the key from the gitignored
     credentials folder or the environment, never printed; `INTAKE_GEMINI_MODEL`), its spend
-    caps, and `$INTAKE_EVALS_MIN_CALL_INTERVAL_S`. A sample counts as public only if its image
+    caps, `$INTAKE_EVALS_MIN_CALL_INTERVAL_S`, and the call cache in `evals/data/cord-v2/calls/`
+    (`$INTAKE_EVALS_NO_CALL_CACHE=1` turns it off). A sample counts as public only if its image
     bytes match the committed per-image sha256 list for the pinned CORD v2 revision
     (`$INTAKE_EVALS_IMAGE_HASHES` overrides the path, for tests). A provider with non-zero prices
     is refused: the eval's spend is not in `extraction_runs`, so a per-day cap here would see
@@ -951,6 +1228,7 @@ def gemini_image_extractor() -> GeminiImageExtractor:
         is_public_sample=True,
         public_sha256=public,
         min_interval_s=min_call_interval_s(),
+        cache=None if os.environ.get(ENV_NO_CALL_CACHE, "") not in ("", "0") else CallCache(),
     )
 
 

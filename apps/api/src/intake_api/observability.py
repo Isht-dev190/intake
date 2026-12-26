@@ -544,6 +544,18 @@ def capture_dead(exc: BaseException) -> None:
         sentry_sdk.capture_exception(exc)
 
 
+def capture_task_failure(exc: BaseException, task: str) -> None:
+    """Report a maintenance task's step that failed and was left for the next pass (follow-up
+    151). The IDs come from the log context; the message is dropped as for every event."""
+    if not enabled():
+        return
+    with sentry_sdk.new_scope() as scope:
+        scope.set_tag("outcome", "task_failed")
+        scope.set_tag("task", task)
+        scope.set_tags(_id_fields(logs.current()))
+        sentry_sdk.capture_exception(exc)
+
+
 def reset_for_tests() -> None:
     """Back to no client and no global tags (tests that called `init` with a fake transport)."""
     client = sentry_sdk.get_client()

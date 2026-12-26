@@ -1,5 +1,5 @@
 /**
- * The receipt shape (packages/schemas/src/intake_schemas/receipt.py, `receipt-v1`) for display
+ * The receipt shape (packages/schemas/src/intake_schemas/receipt.py, `receipt-v2`) for display
  * and review. Every value is the text as printed, or null when the receipt doesn't show it.
  * Values are untrusted document data: render them as text only.
  */

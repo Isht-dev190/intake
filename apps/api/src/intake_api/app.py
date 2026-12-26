@@ -24,6 +24,7 @@ from intake_api.drive import router as drive_router
 from intake_api.observability import SentryContext
 from intake_api.sessions import router as sessions_router
 from intake_api.settings import Settings, get_settings
+from intake_api.sheets import router as sheets_router
 from intake_api.tenancy import session_factory
 
 
@@ -59,6 +60,7 @@ def create_app(settings: Settings | None = None, *, blobstore: BlobStore | None 
     app.include_router(runs.router)
     app.include_router(sessions_router)
     app.include_router(drive_router)  # S6.2 Google Drive intake (ADR 0024)
+    app.include_router(sheets_router)  # S6.5 Google Sheets export (ADR 0025)
     # A 422 that echoes no request input (follow-up 138).
     app.add_exception_handler(RequestValidationError, documents.request_validation_error)
     return app

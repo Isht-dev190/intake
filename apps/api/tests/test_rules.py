@@ -181,7 +181,7 @@ def test_the_verdict_is_plain_json() -> None:
 
     out = check(_receipt(), TEXT).as_json()
     assert json.loads(json.dumps(out)) == out
-    assert out["version"] == "receipt-rules-v3"
+    assert out["version"] == "receipt-rules-v4"
 
 
 @pytest.mark.parametrize(

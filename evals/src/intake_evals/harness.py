@@ -113,6 +113,10 @@ class UnknownVersion(ValueError):
 RETIRED_METRIC_VERSIONS: Final[Mapping[str, str]] = {}
 RETIRED_NORMALISATION_VERSIONS: Final[Mapping[str, str]] = {}
 RETIRED_SCHEMA_SHA256S: Final[Mapping[str, str]] = {}
+# The schema version names the validator as well as the JSON schema: receipt-v2 kept the JSON
+# (and its sha256) and changed what validation accepts (intake_schemas.receipt), so a record
+# validated under receipt-v1 must not be re-scored as if under receipt-v2.
+RETIRED_SCHEMA_VERSIONS: Final[Mapping[str, str]] = {"receipt-v1": "76e848a"}
 
 
 @dataclass(frozen=True)
@@ -239,6 +243,12 @@ def version_differences(record: Mapping[str, Any]) -> list[str]:
             schema.get("sha256") if isinstance(schema, Mapping) else None,
             schema_sha256(),
             RETIRED_SCHEMA_SHA256S,
+        ),
+        (
+            "schema version",
+            schema.get("version") if isinstance(schema, Mapping) else None,
+            SCHEMA_VERSION,
+            RETIRED_SCHEMA_VERSIONS,
         ),
     )
     differences = []

@@ -1,6 +1,6 @@
 {
   "schema": "intake-recorded-snapshot",
-  "schema_version": 2,
+  "schema_version": 3,
   "snapshot_id": "showcase-test-fixture",
   "generator": {
     "name": "hand-written test fixture (apps/web/fixtures)",
@@ -272,8 +272,21 @@
     ]
   },
   "review": {
-    "exported": false,
-    "reason": "No API read lists review tasks (only POST /review/next, which claims one), and task records name reviewers. Documents at needs_review, accepted and rejected show the outcome of review."
+    "exported": true,
+    "reason": "Review tasks of the exported documents and their field edits. Who claimed, decided or edited a task, and a rejection's reason, are not exported.",
+    "tasks": [
+      {
+        "id": "fb000002-0000-4000-8000-000000000002",
+        "document_id": "fa000002-0000-4000-8000-000000000002",
+        "generation": 1,
+        "status": "open",
+        "decided_at": null,
+        "created_at": "2026-12-25T00:00:02Z",
+        "updated_at": "2026-12-25T00:00:02Z",
+        "corrected": false,
+        "edits": []
+      }
+    ]
   },
   "stripped": {
     "rejected_reasons_dropped": 0,

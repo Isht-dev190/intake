@@ -93,7 +93,7 @@ def test_record_has_provenance_and_computed_results() -> None:
     assert re.fullmatch(r"eval-20261224-120000-000-[0-9a-f]{4}", rec["run_id"])
     assert rec["pipeline_sha"] == "abc1234" and rec["working_tree_dirty"] is False
     assert rec["configuration"]["model_requested"] == "fake-model"  # type: ignore[index]
-    assert rec["schema"]["version"] == "receipt-v1"  # type: ignore[index]
+    assert rec["schema"]["version"] == "receipt-v2"  # type: ignore[index]
     assert len(rec["schema"]["sha256"]) == 64  # type: ignore[index]
     s = rec["results"]["summary"]  # type: ignore[index]
     # 3 scored fields per repeat. Repeat 1: 3/3; 2: 2/3 (wrong total); 3: 1/3 (failed call).
@@ -409,12 +409,16 @@ def _bump(monkeypatch: pytest.MonkeyPatch, what: str) -> None:
         old = harness.NORMALISATION_VERSION
         monkeypatch.setattr(harness, "RETIRED_NORMALISATION_VERSIONS", {old: "abc"})
         monkeypatch.setattr(harness, "NORMALISATION_VERSION", "norm-v999")
+    elif what == "schema version":
+        # The validator changed and the JSON schema did not (receipt-v1 to receipt-v2).
+        monkeypatch.setattr(harness, "RETIRED_SCHEMA_VERSIONS", {harness.SCHEMA_VERSION: "abc"})
+        monkeypatch.setattr(harness, "SCHEMA_VERSION", "receipt-v999")
     else:
         monkeypatch.setattr(harness, "RETIRED_SCHEMA_SHA256S", {harness.schema_sha256(): "abc"})
         monkeypatch.setattr(harness, "schema_sha256", lambda: "d" * 64)
 
 
-@pytest.mark.parametrize("what", ["metric", "normalisation", "schema"])
+@pytest.mark.parametrize("what", ["metric", "normalisation", "schema", "schema version"])
 def test_a_record_of_another_version_is_not_rescored_with_the_new_code(
     monkeypatch: pytest.MonkeyPatch, what: str
 ) -> None:
@@ -427,7 +431,7 @@ def test_a_record_of_another_version_is_not_rescored_with_the_new_code(
             score(rec)
 
 
-@pytest.mark.parametrize("what", ["metric", "normalisation", "schema"])
+@pytest.mark.parametrize("what", ["metric", "normalisation", "schema", "schema version"])
 def test_a_bump_without_retiring_the_old_version_is_an_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], what: str
 ) -> None:
@@ -439,6 +443,7 @@ def test_a_bump_without_retiring_the_old_version_is_an_error(
     for name in ("RETIRED_METRIC_VERSIONS", "RETIRED_NORMALISATION_VERSIONS"):
         monkeypatch.setattr(harness, name, {})
     monkeypatch.setattr(harness, "RETIRED_SCHEMA_SHA256S", {})
+    monkeypatch.setattr(harness, "RETIRED_SCHEMA_VERSIONS", {})
     for score in (rescore, compute_results, mode_result):
         with pytest.raises(UnknownVersion, match="neither the code's"):
             score(rec)

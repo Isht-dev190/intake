@@ -85,7 +85,10 @@ PROJECT.md registry.
    (`NotRescorable`, "recorded under ...: not re-scored"): check out the commit it names (`pipeline_sha`) to re-score
    it. A version that is neither the code's nor retired is an error (`UnknownVersion`, exit 2). A PR that bumps a
    version, or edits `receipt.py` so the schema sha256 changes, adds the old value to the `RETIRED_*` map with its
-   last commit.
+   last commit. The schema version names the validator too: a change to what validation accepts or returns, with the
+   JSON schema unchanged, bumps `SCHEMA_VERSION` and lists the old one in `RETIRED_SCHEMA_VERSIONS` (receipt-v1 to
+   receipt-v2, 2026-12-26; `apps/api/tests/test_schemas.py` pins a validator fingerprint per version and fails
+   otherwise). A bump changes `prompt_hash`, so the Gemini call cache misses entries made under the old version.
 5. Add the run ID to the PROJECT.md results registry, marked "dev, selection only" (ADR 0014).
 6. Gate the new record against its baseline (`docs/evals/gate.md`): exit 0 pass, 1 regression, 2 not comparable.
    ```sh
@@ -112,13 +115,38 @@ PROJECT.md registry.
   prediction). The eval's per-day total is its own spend only (its calls are not in `extraction_runs`).
 - Thinking: the config's `thinking: false` means no thinking config is sent (the provider refuses
   thinking-on for Gemini), so the model's own default applies; thought tokens are counted as output tokens.
-- Pacing (the free tier's limits are not published): at least `INTAKE_EVALS_MIN_CALL_INTERVAL_S` (default 7.0)
-  between call starts, repairs and retries included. A transient error (HTTP 429, 408, 5xx, a timeout) is
-  retried up to 3 times: after the Retry-After when one is sent (up to 300 s; a longer one fails the sample at
-  once), else 10, 20, 40 s with up to 10 % jitter. Still failing: a failed prediction whose error is the class and
-  status (for example `ProviderUnavailableError HTTP 429`). Three samples in a row still at 429 stop the run with no
-  record (`QuotaExhausted`): a spent daily quota is not a measurement. Retries are printed to stderr (sample id
-  and error class only). A run of 30 documents x 3 repeats makes at least 90 calls, plus repairs and retries.
+- Pacing: at least `INTAKE_EVALS_MIN_CALL_INTERVAL_S` (default 7.0, a first value) between call starts, repairs
+  and retries included. A transient error (HTTP 429, 408, 5xx, a timeout) is retried up to 3 times: after the
+  Retry-After header, else the error body's `RetryInfo` delay, when one is sent (up to 300 s; a longer Retry-After
+  fails the sample at once), else 10, 20, 40 s with up to 10 % jitter. Still failing: a failed prediction whose
+  error is the class and status (for example `ProviderUnavailableError HTTP 429`). Retries are printed to stderr
+  (sample id, repeat and error class only). A run of 30 documents x 3 repeats makes at least 90 calls, plus
+  repairs and retries.
+- Daily quota (follow-up 160): the free tier allowed **20 `generateContent` requests per day per project per
+  model** for `gemini-3.6-flash`. Source: the HTTP 429 body of 2026-12-26 (`QuotaFailure` violation, quotaId
+  `GenerateRequestsPerDayPerProjectPerModel-FreeTier`, quotaValue "20"; `RetryInfo` retryDelay "74808s", about
+  20.8 h); Google does not publish it per model, so check the next 429 rather than this line. A 429 whose body names
+  a per-day quota (a quotaId containing `PerDay`), or whose `RetryInfo` delay is over 300 s, stops the run at once,
+  with no retry wait (`QuotaExhausted`); so do three samples in a row still at 429 after their retries. The CLI
+  prints one line on stderr (the sample and repeat, the quota id and delay, never the body's text, and how to
+  resume), writes no record and exits 3: a spent quota is not a measurement.
+- Resuming across days (the call cache): every final prediction (a receipt, a `SchemaValidation` failure after the
+  repair call, or a provider refusal or bad response) is written to the gitignored `evals/data/cord-v2/calls/`,
+  one JSON file per key: sample id, repeat number, provider, `model_requested`, `prompt_sha256`, the sha256 of the
+  image bytes, `max_output_tokens`, thinking and the configured prices. A file holds the prediction as it was made
+  (receipt, error, latency, tokens, cost, served model, repair calls) and the UTC date of the call; never the image
+  or the prompt. The harness calls once per sample per repeat in a fixed order, so the n-th call for a sample is
+  repeat n. A quota stop and a transient failure left after the retries are not cached. **To resume, run the same
+  command again after the quota resets** (an estimate from that limit: 90 calls at 20 a day is five days, more
+  with repairs and retries): cached pairs are returned with no call and only the missing ones are called.
+  The record's `configuration.notes` say how
+  many predictions came from the cache, per repeat, and the UTC dates of their calls, so a record that spans days
+  says so; calls made in the final run are dated from that run's day. A changed prompt, model, image or output
+  limit is a miss. A cache entry that does not read back stops the run (`CallCacheError`, exit 3).
+- **The same command run again after a complete run is wholly cached**: it returns the same predictions, not new
+  repeats. For an independent run, set `INTAKE_EVALS_NO_CALL_CACHE=1` (no cache read or written; a quota stop then
+  means starting over) or move the `calls/` folder aside. A quota stop inside a sample (on its repair call, say)
+  loses that sample's first call: it is made again on resume.
 - Latency is the time inside the model calls (every attempt and the repair); pacing and backoff waits are not
   counted. A request over Gemini's 20 MB inline limit (the base64 image plus prompt and schema) is a failed
   prediction `ImageTooLarge` and is never sent; nothing is downscaled. An image that is not PNG is
@@ -131,5 +159,9 @@ INTAKE_GEMINI_MODEL=gemini-3.6-flash uv run --no-sync python -m intake_evals run
   --samples intake_evals.adapters:dev_sample \
   --extractor intake_evals.adapters:gemini_image_extractor
 ```
+Environment switches for this mode: `INTAKE_GEMINI_MODEL` (required), `INTAKE_EVALS_MIN_CALL_INTERVAL_S` (pacing,
+0 to 3600 s), `INTAKE_EVALS_NO_CALL_CACHE=1` (no call cache), `INTAKE_EVALS_CORD_DIR` (the snapshot folder) and
+`INTAKE_EVALS_IMAGE_HASHES` (the per-image public list; for tests). Exit codes: 0 record written, 3 stopped with no
+record (re-run after the quota resets to resume).
 
 Model choice (2026-12-26, three smoke calls on single public CORD receipts, no record): `gemini-3.7-flash` timed out twice and then answered HTTP 503 on every retry; `gemini-3.5-flash` answered but the reply named `gemini-3.6-flash` as the serving model, so the alias is not a pin; `gemini-3.6-flash` answered as itself. The Eval 0 config requests `gemini-3.6-flash`, and every record keeps both the requested and the served model.

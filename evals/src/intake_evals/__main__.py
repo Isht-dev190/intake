@@ -6,7 +6,9 @@
   extractor (a callable `Sample -> Prediction`). Writes `docs/runs/eval-<id>.json`.
   If the samples object has `run_fields`, or the extractor a `prepare(samples)` method, what
   they return fills the config's null fields and must agree with the ones it sets
-  (`harness.fill_config`); `prepare` runs once, before the timed repeats.
+  (`harness.fill_config`); `prepare` runs once, before the timed repeats. An extractor that
+  stops the run (`harness.StopRun`, for example a spent daily quota) gets one line on stderr,
+  no record and exit 3.
 - `score RECORD.json ...`: re-score recorded predictions offline (no model calls); exit 1 if
   any recomputed result differs from the stored one, 2 if a record is of another metric,
   normalisation or schema version than the code's (not re-scored, `harness.NotRescorable`).
@@ -46,6 +48,7 @@ from intake_evals.harness import (
     RUNS_DIR,
     NotRescorable,
     RunConfig,
+    StopRun,
     UnknownVersion,
     check_comparable,
     fill_config,
@@ -75,13 +78,21 @@ def _run(args: argparse.Namespace) -> int:
     # `prepare` does the untimed work (parsing) before the repeats and reports what it used.
     found = [getattr(sample_set, "run_fields", {})]
     prepare = getattr(extractor, "prepare", None)
-    if callable(prepare):
-        found.append(prepare(samples))
     try:
-        config = fill_config(config, *found)
-    except ValueError as exc:
-        raise SystemExit(f"{args.config}: {exc}") from exc
-    record = run_eval(config, samples, extractor)
+        if callable(prepare):
+            found.append(prepare(samples))
+        try:
+            config = fill_config(config, *found)
+        except ValueError as exc:
+            raise SystemExit(f"{args.config}: {exc}") from exc
+        record = run_eval(config, samples, extractor)
+    except StopRun as exc:
+        # One line, no traceback: the reason, and how to go on when the extractor says
+        # (adapters.QuotaExhausted.resume: re-run the same command after the quota resets).
+        resume = getattr(exc, "resume", "")
+        line = f"run stopped, no record written: {exc}"
+        print(f"{line}; to resume, {resume}" if resume else line, file=sys.stderr)
+        return 3
     path = write_record(record, Path(args.out_dir))
     print(f"wrote {path}")
     print("\n".join(summary_lines(record)))

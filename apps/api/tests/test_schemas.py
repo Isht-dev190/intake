@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -41,7 +42,67 @@ def test_committed_schema_matches_models() -> None:
 
 
 def test_schema_version_is_pinned() -> None:
-    assert SCHEMA_VERSION == "receipt-v1"
+    assert SCHEMA_VERSION == "receipt-v2"
+
+
+# What validation does to a fixed set of probe values, hashed, per schema version (review of
+# 2026-12-26, Medium): receipt-v2 kept receipt-v1's JSON schema and changed the validator, which
+# nothing caught. Changing what validation accepts or returns (a bound, the invisible-character
+# rule, the blank rule) changes this fingerprint: bump SCHEMA_VERSION, retire the old one in
+# `intake_evals.harness.RETIRED_SCHEMA_VERSIONS`, and add the new pin here. Never edit a pin.
+VALIDATOR_FINGERPRINTS = {
+    "receipt-v2": "04272c154a57760763fa1ff6ffba6c01c2e6d024e4ecb76360993a4a2d9e28cc",
+}
+PROBES: list[object] = [
+    None,
+    "",
+    "   ",
+    "28,000",
+    " Rp 91.000,- ",
+    "x" * 64,
+    "x" * 65,
+    "n" * 256,
+    "n" * 257,
+    "NASI\nGORENG",
+    "A\tB\rC",
+    "\x1b[31mRED",
+    "12\u202e00",
+    "zero\u200bwidth",
+    "\ufeffBOM",
+    "tag\U000e0041",
+    "keep\u200czw\u200dnj",
+    "line\u2028sep",
+    "\u200b\u200b",
+    "x" * 64 + "\u200b",
+    "nul\x00",
+    "lone\ud800",
+    "=HYPERLINK(1)",
+    5,
+]
+
+
+def _validator_fingerprint() -> str:
+    outcomes = []
+    for probe in PROBES:
+        for field in ("total", "name"):
+            data = {"line_items": [{field: probe}]} if field == "name" else {field: probe}
+            try:
+                receipt = Receipt.model_validate(data)
+            except ValidationError as exc:
+                outcomes.append([field, "refused", sorted(e["type"] for e in exc.errors())])
+            else:
+                outcomes.append([field, receipt.model_dump(mode="json")])
+    material = json.dumps([render_receipt_schema(), outcomes], ensure_ascii=True)
+    return hashlib.sha256(material.encode("ascii")).hexdigest()
+
+
+def test_a_validator_change_needs_a_new_schema_version() -> None:
+    """Negative: a change to validation, or to the JSON schema, under an unchanged
+    SCHEMA_VERSION fails here."""
+    assert SCHEMA_VERSION in VALIDATOR_FINGERPRINTS, "pin the new version's fingerprint"
+    assert _validator_fingerprint() == VALIDATOR_FINGERPRINTS[SCHEMA_VERSION], (
+        "validation changed: bump SCHEMA_VERSION (see the comment above)"
+    )
 
 
 def test_valid_example_round_trips() -> None:

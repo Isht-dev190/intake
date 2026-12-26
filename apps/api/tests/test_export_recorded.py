@@ -190,9 +190,9 @@ async def test_the_export_strips_urls_and_reasons_and_matches_the_schema(
     assert snapshot["related_run_ids"]["model_calls"] == [str(call)]
     assert snapshot["related_run_ids"]["registry"] == ["parse-soak-20261224-103349"]
     assert snapshot["runs"]["summary"]["window_hours"] == export.SUMMARY_HOURS
-    assert snapshot["review"]["exported"] is False
+    assert snapshot["review"]["exported"] is True and snapshot["review"]["tasks"] == []
 
-    assert (snapshot["schema"], snapshot["schema_version"]) == (export.SCHEMA, 2)
+    assert (snapshot["schema"], snapshot["schema_version"]) == (export.SCHEMA, 3)
     assert snapshot["snapshot_id"] == "showcase-20261225-120000"
     assert snapshot["source"] == {"commit": "0" * 40, "tree_dirty": False}
     assert snapshot["dataset"] == {

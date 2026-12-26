@@ -9,6 +9,7 @@ import random
 import sys
 import types
 from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from intake_api.providers import (
 from intake_evals import adapters
 from intake_evals.__main__ import main
 from intake_evals.cord import DEV_SAMPLE_SEED, REVISION, split_dir, write_split
-from intake_evals.harness import RunConfig, StopRun, load_record, run_eval
+from intake_evals.harness import RunConfig, StopRun, fill_config, load_record, run_eval
 from intake_evals.types import Sample
 from intake_schemas.receipt import LineItem, Receipt
 
@@ -62,7 +63,12 @@ class NoJitter(random.Random):
 
 
 def _reply(
-    text: str, *, prompt_tokens: int = 1200, out_tokens: int = 80, thoughts: int | None = None
+    text: str,
+    *,
+    prompt_tokens: int = 1200,
+    out_tokens: int = 80,
+    thoughts: int | None = None,
+    served: str = SERVED,
 ) -> httpx.Response:
     usage: dict[str, Any] = {"promptTokenCount": prompt_tokens, "candidatesTokenCount": out_tokens}
     if thoughts is not None:
@@ -72,7 +78,7 @@ def _reply(
         json={
             "candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": "STOP"}],
             "usageMetadata": usage,
-            "modelVersion": SERVED,
+            "modelVersion": served,
         },
     )
 
@@ -80,6 +86,31 @@ def _reply(
 def _limited(retry_after: str | None = None) -> httpx.Response:
     headers = {"retry-after": retry_after} if retry_after is not None else {}
     return httpx.Response(429, headers=headers, json={"error": {"status": "RESOURCE_EXHAUSTED"}})
+
+
+DAILY = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+PER_MINUTE = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+QUOTA_TEXT = "You exceeded your current quota, please check your plan and billing details."
+
+
+def _quota(quota_id: str | None = DAILY, delay: str | None = "74808s") -> httpx.Response:
+    """A 429 shaped like the one Gemini's free tier sent on 2026-12-26 (follow-up 160)."""
+    details: list[dict[str, Any]] = []
+    if quota_id is not None:
+        violation = {
+            "quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+            "quotaId": quota_id,
+            "quotaDimensions": {"location": "global", "model": MODEL},
+            "quotaValue": "20",
+        }
+        details.append(
+            {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [violation]}
+        )
+    details.append({"@type": "type.googleapis.com/google.rpc.Help", "links": []})
+    if delay is not None:
+        details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay})
+    error = {"code": 429, "message": QUOTA_TEXT, "status": "RESOURCE_EXHAUSTED", "details": details}
+    return httpx.Response(429, json={"error": error})
 
 
 Script = list[httpx.Response] | Callable[[httpx.Request], httpx.Response]
@@ -274,6 +305,187 @@ def test_samples_still_rate_limited_in_a_row_stop_the_run(tmp_path: Path) -> Non
     assert len(gemini.requests) == 2 * (1 + adapters.MAX_TRANSIENT_RETRIES)  # the third: no call
 
 
+@pytest.mark.parametrize(
+    ("quota_id", "delay"),
+    [(DAILY, "74808s"), (DAILY, None), (None, "74808s"), (PER_MINUTE, "301s")],
+    ids=["per-day-id-and-delay", "per-day-id-only", "delay-only", "delay-past-the-bound"],
+)
+def test_a_daily_quota_429_stops_the_run_at_once(
+    tmp_path: Path, quota_id: str | None, delay: str | None
+) -> None:
+    """Follow-up 160: a spent daily quota is not retried (no backoff sleep) and is not a failed
+    prediction: the run stops. The message names the quota id and delay, never the body text."""
+    clock = FakeClock()
+    gemini = Gemini(lambda _r: _quota(quota_id, delay), clock)
+    extractor = _extractor(gemini, clock, min_interval_s=0.0)
+    with pytest.raises(adapters.QuotaExhausted) as raised:
+        extractor(_sample(tmp_path))
+    assert (len(gemini.requests), clock.sleeps) == (1, [])
+    message = str(raised.value)
+    assert message.startswith("cord-v2-dev-0001 repeat 1: HTTP 429, quota ")
+    assert (quota_id or "not named") in message
+    if delay == "74808s":
+        assert "retry delay 74808 s (about 20.8 h)" in message
+    assert QUOTA_TEXT not in message and "billing" not in message
+    assert "a re-run starts over" in raised.value.resume  # no cache in this extractor
+
+
+def test_a_per_minute_429_still_backs_off(tmp_path: Path) -> None:
+    """A per-minute quota waits: the body's RetryInfo delay when it sends one within the bound,
+    else the doubling backoff; then the call goes through."""
+    clock = FakeClock()
+    gemini = Gemini(
+        [_quota(PER_MINUTE, "30s"), _quota(PER_MINUTE, None), _reply(json.dumps(RECEIPT))], clock
+    )
+    prediction = _extractor(gemini, clock, min_interval_s=0.0)(_sample(tmp_path))
+    assert prediction.error is None and prediction.receipt is not None
+    assert clock.sleeps == [30.0, adapters.BACKOFF_BASE_S * 2]
+    assert len(gemini.requests) == 3
+
+
+def _fixture_config(repeats: int = 3) -> RunConfig:
+    return RunConfig(
+        "gemini/image-first",
+        "test fixture (not a result)",
+        "gemini",
+        "image-first",
+        False,
+        "dev",
+        model_requested=MODEL,
+        repeats=repeats,
+    )
+
+
+def _day(day: int) -> Callable[[], datetime]:
+    return lambda: datetime(2026, 12, day, 23, 59, tzinfo=UTC)
+
+
+def test_a_stopped_run_resumes_from_the_cache(tmp_path: Path) -> None:
+    """Day 1: five calls answer, the sixth hits the daily quota, the run stops with no record.
+    Day 2: a new run with the same configuration calls only the four missing (sample, repeat)
+    pairs; the cached five keep what they were (latency, served model), and the record's notes
+    say how many came from the cache, per repeat, and the dates of their calls."""
+    samples = [_sample(tmp_path, f"cord-v2-dev-000{i}", PNG + bytes([i])) for i in (1, 2, 3)]
+    calls_dir = tmp_path / "calls"
+    git = lambda: ("abc1234", False)  # noqa: E731
+
+    clock = FakeClock()
+    budget = {"left": 5}
+
+    def day_one(_request: httpx.Request) -> httpx.Response:
+        if budget["left"] == 0:
+            return _quota()
+        budget["left"] -= 1
+        return _reply(json.dumps(RECEIPT))
+
+    first = Gemini(day_one, clock, call_s=0.5)
+    extractor = _extractor(first, clock, cache=adapters.CallCache(calls_dir, now=_day(26)))
+    config = fill_config(_fixture_config(), extractor.prepare(samples))
+    assert "nothing cached for these samples" in config.notes
+    with pytest.raises(adapters.QuotaExhausted) as raised:
+        run_eval(config, samples, extractor, git=git)
+    assert len(first.requests) == 6
+    assert clock.sleeps == [pytest.approx(6.5)] * 5  # pacing only: the quota 429 waits for nothing
+    assert "the 5 predictions made so far are in the call cache" in raised.value.resume
+    assert len(list(calls_dir.glob("*.json"))) == 5
+    assert (calls_dir / ".gitignore").read_text(encoding="utf-8") == "*\n"
+    entry = next(calls_dir.glob("*.json")).read_text(encoding="utf-8")
+    assert set(json.loads(entry)) == {"format", "key", "called_on", "prediction"}
+    assert "inlineData" not in entry and "image-mode" not in entry  # no image, no prompt
+
+    clock2 = FakeClock()
+    second = Gemini(lambda _r: _reply(json.dumps(RECEIPT), served="later-model"), clock2, 2.0)
+    extractor2 = _extractor(second, clock2, cache=adapters.CallCache(calls_dir, now=_day(27)))
+    config2 = fill_config(_fixture_config(), extractor2.prepare(samples))
+    record = run_eval(config2, samples, extractor2, git=git)
+    assert len(second.requests) == 4  # 9 pairs, 5 from the cache
+    notes = record["configuration"]["notes"]
+    assert "5 predictions of this configuration were cached" in notes
+    assert "(repeat 1: 3, repeat 2: 2)" in notes
+    assert "from calls made on UTC dates 2026-12-26;" in notes
+    assert "(from 2026-12-27 UTC)" in notes
+    served = [[p["model_served"] for p in r["predictions"]] for r in record["repeats"]]
+    assert served == [
+        [SERVED, SERVED, SERVED],
+        [SERVED, SERVED, "later-model"],
+        ["later-model", "later-model", "later-model"],
+    ]
+    latency = [p["latency_s"] for p in record["repeats"][0]["predictions"]]
+    assert latency == [pytest.approx(0.5)] * 3  # the original call's, not a cache read's
+    assert record["results"]["summary"]["failed_calls"] == 0
+    assert len(list(calls_dir.glob("*.json"))) == 9
+
+    # A third run of the same configuration is wholly cached, and says so.
+    third = Gemini([], FakeClock())
+    extractor3 = _extractor(third, FakeClock(), cache=adapters.CallCache(calls_dir, now=_day(28)))
+    notes3 = extractor3.prepare(samples)["notes"]
+    assert "(repeat 1: 3, repeat 2: 3, repeat 3: 3)" in notes3
+    assert "UTC dates 2026-12-26, 2026-12-27;" in notes3
+    run_eval(_fixture_config(), samples, extractor3, git=git)
+    assert third.requests == []
+
+
+def test_a_changed_prompt_model_or_image_misses_the_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls_dir = tmp_path / "calls"
+    clock = FakeClock()
+    gemini = Gemini(lambda _r: _reply(json.dumps(RECEIPT)), clock)
+
+    def run(sample: Sample, **kwargs: Any) -> None:
+        cache = adapters.CallCache(calls_dir, now=_day(26))
+        _extractor(gemini, clock, cache=cache, **kwargs)(sample)
+
+    sample = _sample(tmp_path)
+    run(sample)
+    run(sample)
+    assert len(gemini.requests) == 1  # the same key: a hit
+    run(sample, config=_config(model="gemini-other"))
+    assert len(gemini.requests) == 2
+    run(sample, config=_config(max_output_tokens=4096))
+    assert len(gemini.requests) == 3
+    run(_sample(tmp_path / "other", data=PNG + b"other bytes"))  # same id, other image
+    assert len(gemini.requests) == 4
+    monkeypatch.setattr(adapters, "prompt_hash", lambda _mode: "0" * 64)
+    run(sample)
+    assert len(gemini.requests) == 5
+    monkeypatch.undo()
+    run(sample)
+    assert len(gemini.requests) == 5  # the original key is still there
+
+
+def test_only_final_outcomes_are_cached(tmp_path: Path) -> None:
+    """A refusal is final (the same request is refused again) and is cached; a transient
+    failure left after the retries is not, so a later run calls again."""
+    calls_dir = tmp_path / "calls"
+    clock = FakeClock()
+
+    def predict(status: int) -> tuple[str | None, int]:
+        gemini = Gemini(lambda _r: httpx.Response(status, json={"error": {}}), clock)
+        cache = adapters.CallCache(calls_dir, now=_day(26))
+        extractor = _extractor(gemini, clock, cache=cache, max_retries=0)
+        return extractor(_sample(tmp_path, f"cord-v2-dev-{status}")).error, len(gemini.requests)
+
+    assert predict(503) == ("ProviderUnavailableError HTTP 503", 1)
+    assert predict(503) == ("ProviderUnavailableError HTTP 503", 1)  # called again
+    assert predict(400) == ("ProviderRefusedError HTTP 400", 1)
+    assert predict(400) == ("ProviderRefusedError HTTP 400", 0)  # from the cache
+
+
+def test_a_corrupt_cache_entry_stops_the_run(tmp_path: Path) -> None:
+    calls_dir = tmp_path / "calls"
+    clock = FakeClock()
+    gemini = Gemini(lambda _r: _reply(json.dumps(RECEIPT)), clock)
+    cache = adapters.CallCache(calls_dir, now=_day(26))
+    _extractor(gemini, clock, cache=cache)(_sample(tmp_path))
+    (path,) = calls_dir.glob("*.json")
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(adapters.CallCacheError) as raised:
+        _extractor(gemini, clock, cache=cache)(_sample(tmp_path))
+    assert isinstance(raised.value, StopRun)
+    assert len(gemini.requests) == 1
+
+
 def test_an_oversized_image_is_a_failed_prediction_and_never_sent(tmp_path: Path) -> None:
     clock = FakeClock()
     gemini = Gemini([], clock)
@@ -406,6 +618,10 @@ def test_factory_reads_the_extract_provider_settings(
     assert extractor.is_public_sample is True
     assert extractor.public_sha256 == adapters.load_public_image_hashes()
     assert extractor.min_interval_s == 2.5
+    assert extractor.cache is not None and extractor.cache.directory == adapters.CALL_CACHE_DIR
+    monkeypatch.setenv(adapters.ENV_NO_CALL_CACHE, "1")
+    assert adapters.gemini_image_extractor().cache is None
+    monkeypatch.delenv(adapters.ENV_NO_CALL_CACHE)
     monkeypatch.delenv(adapters.ENV_MIN_CALL_INTERVAL)
     assert adapters.gemini_image_extractor().min_interval_s == adapters.DEFAULT_MIN_CALL_INTERVAL_S
     # Follow-up 157: a priced provider is refused (its spend would escape the per-day cap).
@@ -460,3 +676,34 @@ def test_cli_run_with_the_config_file(tmp_path: Path, monkeypatch: pytest.Monkey
     with pytest.raises(SystemExit, match="model_requested"):
         main([*args, "--extractor", f"{other.__name__}:gemini", "--out-dir", str(out)])
     assert len(gemini.requests) == 90
+
+
+def test_cli_prints_one_line_and_exits_3_on_a_quota_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(adapters.ENV_CORD_DIR, str(_snapshot(tmp_path / "raw")))
+    clock = FakeClock()
+    replies = {"left": 2}
+
+    def gemini_day(_request: httpx.Request) -> httpx.Response:
+        if replies["left"] == 0:
+            return _quota()
+        replies["left"] -= 1
+        return _reply(json.dumps(RECEIPT))
+
+    gemini = Gemini(gemini_day, clock)
+    cache = adapters.CallCache(tmp_path / "calls", now=_day(26))
+    module = types.ModuleType("stub_gemini_quota")
+    module.gemini = lambda: _extractor(gemini, clock, cache=cache)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    out = tmp_path / "runs"
+    args = ["run", "--config", str(CONFIG_FILE), "--samples", "intake_evals.adapters:dev_sample"]
+    assert main([*args, "--extractor", f"{module.__name__}:gemini", "--out-dir", str(out)]) == 3
+    captured = capsys.readouterr()
+    (line,) = captured.err.splitlines()
+    assert line.startswith("run stopped, no record written: cord-v2-dev-")
+    assert f"repeat 1: HTTP 429, quota {DAILY}, retry delay 74808 s" in line
+    assert "to resume, re-run the same command after the quota resets: the 2 predictions" in line
+    assert "Traceback" not in captured.err and QUOTA_TEXT not in captured.err
+    assert not out.exists() or list(out.glob("eval-*.json")) == []
+    assert len(gemini.requests) == 3

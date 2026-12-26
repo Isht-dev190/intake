@@ -26,6 +26,11 @@ No number in this file is a result. Sizes and counts below are what the source s
   > Parsing", Document Intelligence Workshop at NeurIPS 2019. Licensed under CC BY 4.0
   > (https://creativecommons.org/licenses/by/4.0/). Changes: labels mapped to Intake's receipt schema; label
   > corrections and exclusions in overlay `<version>`.
+- On the showcase (follow-up 124), which shows Intake's outputs and no CORD labels, the same text up to the licence
+  link is followed by this "Changes" line instead (`apps/web/src/lib/attribution.ts`, checked against this file by
+  `apps/web/scripts/attribution.test.mjs`):
+
+  > Changes: the fields, checks and outcomes shown are Intake's own outputs from these receipts, not CORD's labels.
 
 ## Splits and files (as stated by the source)
 Row counts are from https://datasets-server.huggingface.co/size?dataset=naver-clova-ix/cord-v2 (accessed 2026-12-24).

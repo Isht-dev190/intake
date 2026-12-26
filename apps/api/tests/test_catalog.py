@@ -189,9 +189,63 @@ EXPECTED_UPDATE_COLUMNS[("api", "drive_connections")] = {
     "disconnected_at",
 }
 EXPECTED_UPDATE_COLUMNS[("api", "drive_tokens")] = {"refresh_token", "updated_at"}
+# The disconnect's queued revoke (follow-up 148).
+EXPECTED_UPDATE_COLUMNS[("api", "drive_connections")].add("revoke_status")
 EXPECTED_UPDATE_COLUMNS[("api", "drive_oauth_states")] = {"used_at"}
 FORCED_RLS_TABLES |= {"drive_connections", "drive_tokens", "drive_oauth_states"}
 FORCED_RLS_TABLES |= {"drive_skipped_files"}
+
+# Migration 0021: Google Sheets export (S6.5, ADR 0025). The API inserts a refresh token and can
+# never read it back; only `deliver` (the service that calls Sheets) reads tokens and sends rows.
+EXPECTED_TABLE |= {
+    *(("api", "sheets_targets", p) for p in ("SELECT", "INSERT", "DELETE")),
+    ("api", "sheets_tokens", "INSERT"),
+    *(("api", "sheets_oauth_states", p) for p in ("SELECT", "INSERT", "DELETE")),
+    ("api", "sheet_exports", "SELECT"),
+    ("deliver", "sheets_targets", "SELECT"),
+    *(("deliver", "sheets_tokens", p) for p in ("SELECT", "DELETE")),
+    *(("deliver", "sheet_exports", p) for p in ("SELECT", "INSERT")),
+}
+EXPECTED_UPDATE_COLUMNS[("api", "sheets_targets")] = {
+    "status",
+    "spreadsheet_id",
+    "sheet_title",
+    "header_written",
+    "create_key",
+    "next_run_at",
+    "run_lease",
+    "consecutive_failures",
+    "last_error_class",
+    "connected_by",
+    "updated_at",
+}
+EXPECTED_UPDATE_COLUMNS[("api", "sheets_oauth_states")] = {"used_at"}
+EXPECTED_UPDATE_COLUMNS[("api", "sheet_exports")] = {"status", "updated_at"}
+EXPECTED_UPDATE_COLUMNS[("deliver", "sheets_targets")] = {
+    "status",
+    "spreadsheet_id",
+    "header_written",
+    "next_run_at",
+    "run_lease",
+    "consecutive_failures",
+    "last_error_class",
+    "rows_exported",
+    "updated_at",
+    "last_run_at",
+    "last_success_at",
+}
+EXPECTED_UPDATE_COLUMNS[("deliver", "sheets_tokens")] = {"refresh_token", "updated_at"}
+EXPECTED_UPDATE_COLUMNS[("deliver", "sheet_exports")] = {
+    "status",
+    "attempts",
+    "last_status_code",
+    "last_error_class",
+    "last_attempt_at",
+    "exported_at",
+    "exported_range",
+    "updated_at",
+}
+FORCED_RLS_TABLES |= {"sheets_targets", "sheets_tokens", "sheets_oauth_states", "sheet_exports"}
 
 
 @pytest.fixture
@@ -319,6 +373,7 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "intake_model_spend_today()",
         "intake_release_idempotency_key(text)",  # migration 0017 (follow-up 90)
         "intake_retry_public_sample(uuid,integer)",  # migration 0016
+        "intake_sheets_due(integer)",  # migration 0021 (Sheets exporter)
     ]
     for signature, config in definers:
         assert config == ["search_path=pg_catalog, public, pg_temp"], signature

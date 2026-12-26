@@ -73,6 +73,7 @@ network the receivers can't reach (follow-up 78).
 
 ## Not covered
 
-- No worker runs as a Compose service except the parse driver (follow-up 78): on this machine the others run on the
-  host and stop with the terminal.
+- No stage worker runs as a Compose service except the parse driver (follow-up 78): on this machine the others run
+  on the host and stop with the terminal. The Drive poller (`drive-poller`, profile `drive`) and the Sheets exporter
+  (`sheets-exporter`, profile `sheets`) are opt-in Compose services (`google-drive.md`, `google-sheets.md`).
 - No supervisor restarts a crashed host worker.

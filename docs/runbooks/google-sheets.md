@@ -1,0 +1,92 @@
+# Google Sheets export: register the callback, store the client for deliver, connect (S6.5, ADR 0025)
+
+Uses the same Google OAuth client as Drive intake ([google-drive.md](google-drive.md)). Done by hand in the Google
+Cloud console, so this runbook is the bootstrap record (CLAUDE.md §5). Nothing here costs money. Never paste the
+client secret, a token or the JSON's content into a chat, an issue, a commit or a log.
+
+## 1. Console changes (once)
+
+In the project of [google-drive.md](google-drive.md) section 1:
+
+1. **APIs & Services → Library**: enable **Google Sheets API** (the Drive API is already on; the export uses both:
+   Drive to create and find its sheet, Sheets to write rows).
+2. **Google Auth Platform → Data access**: add `https://www.googleapis.com/auth/drive.file` (non-sensitive).
+3. **Clients → `Intake local API`**: add the redirect URI exactly
+   `http://127.0.0.1:8000/integrations/google-sheets/callback` beside the Drive one, save, and **Download JSON**
+   again (the file now lists both URIs).
+
+## 2. Store the JSON for both services
+
+```
+infra/local/credentials/api/google_oauth_client.json       # the callback exchanges the code
+infra/local/credentials/deliver/google_oauth_client.json   # the exporter refreshes the token
+```
+
+Both folders are gitignored. Each service checks on first use that the file is a Google Web-application client with
+Google's endpoints and that the Sheets redirect URI is registered on it; a problem is logged without any value from
+the file. `INTAKE_SHEETS_CLIENT_FILE` points elsewhere (a deployed host's secret store).
+
+## 3. Run the deliver worker and the exporter, connect
+
+From `apps/api`, with Compose and the database running:
+
+```sh
+INTAKE_SESSION_COOKIE_SECURE=false uv run intake-api    # the API
+uv run intake-worker deliver                           # writes the export row of each accepted document
+uv run intake-worker sheets                            # the exporter (role `deliver`), in another terminal
+```
+
+The exporter exits with code 2, logging why, when the deliver folder has no usable client file.
+`uv run intake-worker sheets --once` runs one round and exits. Or run the exporter in Compose (follow-up 170;
+profile `sheets`, so a plain `docker compose up` leaves it out; it mounts only the deliver credentials folder):
+
+```sh
+docker compose --profile sheets up -d --build sheets-exporter
+docker compose logs -f sheets-exporter
+```
+
+Connect, in the browser you use for Intake (the binding cookie must come back with Google's redirect):
+
+```sh
+curl -s -X POST http://127.0.0.1:8000/integrations/google-sheets/connect \
+  -H 'content-type: application/json' -d '{"title": "Intake receipts"}'
+```
+
+Open the `authorization_url` in that browser, or go straight to
+`http://127.0.0.1:8000/integrations/google-sheets/connect` (a 303 to Google). Consent to "See, edit, create, and
+delete only the specific Google Drive files you use with this app". The callback answers with the target as
+`creating`; the exporter's next run creates the sheet in your Drive, names its first tab `Receipts` and writes the
+header. `GET /integrations/google-sheets` then shows `spreadsheet_url`.
+
+From then on every document accepted (by the rules or by a reviewer) gets one row. Documents accepted before the
+connect are not exported.
+
+## 4. When the status shows an action
+
+| `target.status` / action | Cause | Do |
+|---|---|---|
+| `reconnect_needed` | Google refused the refresh token (`invalid_grant`): revoked, or the 7-day expiry of a Testing app | Connect again (section 3). The same target and sheet are kept; waiting rows go out on the next run. |
+| `failed`, "the sheet is gone or the app lost access" | `SheetNotFound` or `SheetsForbidden`: the sheet was deleted, or access was removed | `POST /integrations/google-sheets/sheet` (optionally `{"title"}`): a new sheet; rows not yet exported go there. |
+| `failed`, "export stopped (X)" | 8 transient failures in a row, or a refused request (`SheetsRequestRefused`: for example the `Receipts` tab was renamed) | Fix the cause (rename the tab back), then `POST /integrations/google-sheets/retry`. |
+| "N row(s) were not exported" | Rows of a batch that dead-lettered | `POST /integrations/google-sheets/retry`. |
+| connect answers "Google granted more than this export needs" | the grant carried a broader scope (ADR 0025: possibly the Drive intake's `drive.readonly` merged in) | Remove the app's access (section 5), connect again; if it repeats, tell the lead: ADR 0025 records this as unverified. |
+| retry or new sheet answers 409 "an export run is in progress" | an exporter holds the target's lease: changing the target mid-run could make a second exporter send the same rows again | wait for the run to end (at most `lease_s`, 600 s, a first value), then ask again |
+| `failed`, "export stopped (UnexpectedError)" | a run raised an exception of a class no check expects (a bug, or a Google answer of an unknown shape); the exporter log names the class | report it; `POST /integrations/google-sheets/retry` re-arms the target |
+| callback: 429 "too many callback requests" | more than `callback_limit` (20, a first value) callbacks from one address within `callback_window_s` (60 s) in this API process | wait the `Retry-After` seconds, then connect again |
+
+Logs (`logs.md`) carry the target ID and an error class (`SheetsRateLimited`, `GoogleTimeout`, ...), never a token,
+a cell or a response body.
+
+## 5. Disconnect
+
+`DELETE /integrations/google-sheets` deletes the target, its refresh tokens and its export log. The sheet stays in
+your Drive. The grant at Google is not revoked by Intake: remove it at
+[myaccount.google.com/connections](https://myaccount.google.com/connections) (Third-party apps & services → the app →
+Delete all connections).
+
+## Notes
+- Rows are written with `valueInputOption=RAW`, and values that look like formulas get a leading apostrophe (rule
+  `sheet-cell-guard-v1`): a receipt can't put a working formula into the sheet or its CSV export.
+- Do not edit column A (the row keys): a retry looks there so it never writes a row twice.
+- Limits (first values, not measured): 20 Google calls per run, a run every 30 s per tenant, batches of 50 rows; Google
+  allows 60 writes a minute per user.

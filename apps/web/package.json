@@ -8,8 +8,8 @@
     "build:showcase": "node scripts/build-showcase.mjs",
     "build:showcase:fixture": "node scripts/build-showcase.mjs --fixture --snapshot fixtures/showcase-test-snapshot.json",
     "start": "next start -H 127.0.0.1",
-    "lint": "eslint && node scripts/check-contrast.mjs && node scripts/check-contrast.test.mjs && node --test scripts/auth.test.mjs scripts/sentry.test.mjs",
-    "test": "node --test scripts/auth.test.mjs scripts/sentry.test.mjs",
+    "lint": "eslint && node scripts/check-contrast.mjs && node scripts/check-contrast.test.mjs && node --test scripts/auth.test.mjs scripts/sentry.test.mjs scripts/status.test.mjs scripts/inbox.test.mjs scripts/attribution.test.mjs",
+    "test": "node --test scripts/auth.test.mjs scripts/sentry.test.mjs scripts/status.test.mjs scripts/inbox.test.mjs scripts/attribution.test.mjs",
     "check:contrast": "node scripts/check-contrast.mjs",
     "typecheck": "next typegen && tsc --noEmit"
   },

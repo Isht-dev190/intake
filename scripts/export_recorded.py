@@ -34,8 +34,9 @@ What is kept. Every record is copied through an allowlist, so a field the API ad
 dropped (and named under `stripped`) until it is added here on purpose. Dropped on purpose: the
 rejected reason (reviewer free text), `is_public_sample` (always false through the API), delivery
 and endpoint ids and event ids (no webhook URL is ever served by the delivery log). Review tasks
-are not exported: no API read lists them (only `POST /review/next`, which claims a task), and
-their claimed_by/decided_by fields are reviewer identities.
+of the exported documents are read with `GET /review/tasks` (read-only; follow-up 125) and their
+edits with `GET /review/tasks/{id}`; who claimed, decided or edited them (reviewer identities),
+when a task was claimed, and a rejection's reason (reviewer free text) are dropped.
 
     cd apps/api
     INTAKE_EXPORT_API_KEY=... uv run --no-sync python ../../scripts/export_recorded.py \\
@@ -72,9 +73,10 @@ from intake_evals.cord import RAW_DIR, REVISION
 REPO: Final = Path(__file__).resolve().parents[1]
 
 SCHEMA: Final = "intake-recorded-snapshot"
-SCHEMA_VERSION: Final = 2
+# 3: `review` holds the exported review tasks (follow-up 125).
+SCHEMA_VERSION: Final = 3
 GENERATOR: Final = "scripts/export_recorded.py"
-GENERATOR_VERSION: Final = "2"
+GENERATOR_VERSION: Final = "3"
 
 KEY_ENV: Final = "INTAKE_EXPORT_API_KEY"
 # CORD v2 sample files as `intake_evals.cord.sample_id` names them, with the image suffix.
@@ -151,6 +153,19 @@ DELIVERY_FIELDS: Final = (
     "last_attempt_at",
     "delivered_at",
 )
+# Review tasks: what happened in review, never who did it (claimed_by, claimed_at, decided_by,
+# reason and each edit's editor are dropped). `edits` is replaced by the task's edit log.
+TASK_FIELDS: Final = (
+    "id",
+    "document_id",
+    "generation",
+    "status",
+    "decided_at",
+    "created_at",
+    "updated_at",
+    "corrected",
+)
+EDIT_FIELDS: Final = ("field_path", "old_value", "new_value", "created_at")
 STAGE_RUN_FIELDS: Final = (
     "id",
     "document_id",
@@ -247,14 +262,10 @@ DATA_NOTICE: Final = (
     "a file of the fetched dataset, by its sha256 and its filename, and refuses the whole export "
     "otherwise."
 )
-REVIEW_NOT_EXPORTED: Final = {
-    "exported": False,
-    "reason": (
-        "No API read lists review tasks (only POST /review/next, which claims one), and task "
-        "records name reviewers. Documents at needs_review, accepted and rejected show the "
-        "outcome of review."
-    ),
-}
+REVIEW_NOTICE: Final = (
+    "Review tasks of the exported documents and their field edits. Who claimed, decided or "
+    "edited a task, and a rejection's reason, are not exported."
+)
 
 
 class ExportRefusedError(Exception):
@@ -419,6 +430,17 @@ def strip_result(result: Mapping[str, Any], name: str, out: _Stripped) -> dict[s
     return kept
 
 
+def strip_task(
+    task: Mapping[str, Any], edits: Iterable[Mapping[str, Any]], out: _Stripped
+) -> dict[str, Any]:
+    out.note("review_tasks", task, TASK_FIELDS)
+    kept = []
+    for edit in edits:
+        out.note("review_edits", edit, EDIT_FIELDS)
+        kept.append(_pick(edit, EDIT_FIELDS))
+    return {**_pick(task, TASK_FIELDS), "edits": kept}
+
+
 def strip_delivery(delivery: Mapping[str, Any], out: _Stripped) -> dict[str, Any]:
     out.note("deliveries", delivery, DELIVERY_FIELDS)
     return _pick(delivery, DELIVERY_FIELDS)
@@ -507,6 +529,15 @@ async def export_snapshot(client: httpx.AsyncClient, opts: Options) -> dict[str,
     models = [strip_model_call(c, out) for c in model_calls if c["document_id"] in names]
     summary = await _get(client, "/runs/summary", headers, hours=SUMMARY_HOURS)
     out.note("summary", summary, SUMMARY_FIELDS)
+    review_tasks = await _pages(client, "/review/tasks", headers, opts.max_runs, "review tasks")
+    tasks = []
+    for task in review_tasks:
+        if task["document_id"] not in names:  # a document uploaded after the list was read
+            continue
+        detail = (
+            await _get(client, f"/review/tasks/{task['id']}", headers) if task["edits"] else None
+        )
+        tasks.append(strip_task(task, detail["edits"] if detail else [], out))
 
     exported_at = opts.exported_at.astimezone(UTC)
     snapshot = {
@@ -532,7 +563,7 @@ async def export_snapshot(client: httpx.AsyncClient, opts: Options) -> dict[str,
         "results": results,
         "deliveries": deliveries,
         "runs": {"summary": _pick(summary, SUMMARY_FIELDS), "stages": stages, "models": models},
-        "review": dict(REVIEW_NOT_EXPORTED),
+        "review": {"exported": True, "reason": REVIEW_NOTICE, "tasks": tasks},
         "stripped": out.as_json(),
     }
     validate_snapshot(snapshot, dataset_id_pattern=opts.dataset_id_pattern)
@@ -553,11 +584,12 @@ def _keys(record: Any, fields: Iterable[str], where: str) -> None:
 
 
 def _scan(node: Any, where: str) -> None:
-    """No forbidden key outside a receipt (`output`) or a verdict, which are document data."""
+    """No forbidden key outside a receipt (`output`), a verdict or a review edit's values, which
+    are document data."""
     if isinstance(node, dict):
         for key, value in node.items():
             _require(key not in FORBIDDEN_KEYS, f"{where}.{key}: a stripped field is present")
-            if key not in ("output", "verdict"):
+            if key not in ("output", "verdict", "old_value", "new_value"):
                 _scan(value, f"{where}.{key}")
     elif isinstance(node, list):
         for i, value in enumerate(node):
@@ -653,7 +685,14 @@ def validate_snapshot(data: Any, dataset_id_pattern: str = DEFAULT_DATASET_ID) -
     for j, call in enumerate(data["runs"]["models"]):
         _keys(call, MODEL_CALL_FIELDS, f"runs.models[{j}]")
         _require(call["document_id"] in ids, f"runs.models[{j}]: document not exported")
-    _keys(data["review"], ("exported", "reason"), "review")
+    _keys(data["review"], ("exported", "reason", "tasks"), "review")
+    _require(isinstance(data["review"]["tasks"], list), "review.tasks: not a list")
+    for j, task in enumerate(data["review"]["tasks"]):
+        _keys(task, (*TASK_FIELDS, "edits"), f"review.tasks[{j}]")
+        _require(task["document_id"] in ids, f"review.tasks[{j}]: document not exported")
+        _require(isinstance(task["edits"], list), f"review.tasks[{j}].edits: not a list")
+        for k, edit in enumerate(task["edits"]):
+            _keys(edit, EDIT_FIELDS, f"review.tasks[{j}].edits[{k}]")
     _keys(data["stripped"], ("rejected_reasons_dropped", "dropped_fields"), "stripped")
     _scan(data, "snapshot")
     _require(not _CREDENTIAL.search(json.dumps(data)), "snapshot: contains a credential")

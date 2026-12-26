@@ -36,4 +36,5 @@ from; when the code changes, the runbook changes in the same PR. Incidents and d
 | [fault-drill.md](fault-drill.md) | running the fault drill (ADR 0015 2.4) and recording it |
 | [docker-vmm.md](docker-vmm.md) | Docker Desktop on Docker VMM, sharing only `infra/` (follow-up 29) |
 | [github-bootstrap.md](github-bootstrap.md) | creating the repo and applying its settings from `infra/github/` |
-| [google-drive.md](google-drive.md) | the Google OAuth client and its JSON, connecting a Drive folder, failed polls, disconnecting |
+| [google-drive.md](google-drive.md) | the Google OAuth client and its JSON, the poller (`intake-worker drive`, Compose profile `drive`), connecting from the Drive screen, failed polls, disconnecting and the revoke at Google |
+| [google-sheets.md](google-sheets.md) | the Sheets callback URI and the client file for the deliver service, the exporter (`intake-worker sheets`), connecting, a failed or reconnect-needed target, a new sheet, disconnecting |

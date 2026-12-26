@@ -2,9 +2,10 @@
  * The inbox's URL state: filters, saved views and the keyset page trail. All of it lives in
  * the query string, so a view is a link that can be bookmarked or shared.
  *
- * The API's GET /documents has no filter (documents.py: `limit` and `before` only), so the
- * web app filters the page it loaded. A filtered view loads the largest page the API allows
- * and says plainly that it shows matches from that page only.
+ * The filter goes to the API (GET /documents `position` and `stage_status`, documents.py), which
+ * applies it before the page is cut, so a page of a view holds that view's documents while there
+ * are more, and Older pages through the filtered set (follow-up 91). A cursor belongs to the
+ * filter it was issued under, so the filter stays in every page link.
  */
 
 import type { DocumentSummary, Position, StageStatus } from "@/lib/api";
@@ -24,7 +25,6 @@ export const STAGE_STATUSES: readonly StageStatus[] = ["ok", "retrying", "waitin
 
 /** documents.py list_documents: `limit` is 1..200. */
 export const PAGE_SIZE = 50;
-export const FILTERED_PAGE_SIZE = 200;
 
 /** How many earlier cursors the Previous link remembers; older pages are reached via Newest. */
 const TRAIL_MAX = 30;
@@ -88,6 +88,16 @@ export function isFiltered(filter: Filter): boolean {
   return filter.position !== null || filter.status !== null;
 }
 
+/** The GET /documents query for a page of the inbox: its cursor, size and filter. */
+export function documentsParams(query: InboxQuery, limit = PAGE_SIZE): URLSearchParams {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (query.before) params.set("before", query.before);
+  if (query.filter.position) params.set("position", query.filter.position);
+  if (query.filter.status) params.set("stage_status", query.filter.status);
+  return params;
+}
+
+/** A second check on the API's answer: an older API that ignores the filter shows no strays. */
 export function matches(doc: DocumentSummary, filter: Filter): boolean {
   return (
     (filter.position === null || doc.position === filter.position) &&

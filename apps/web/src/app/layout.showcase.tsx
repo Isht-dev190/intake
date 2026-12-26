@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import Link from "next/link";
 
+import { DatasetCredit } from "@/components/dataset-credit";
 import { NavLink } from "@/components/nav-link";
 import { RecordedBanner } from "@/components/recorded-banner";
 import { ThemeSwitch } from "@/components/theme-switch";
@@ -67,6 +68,7 @@ export default function ShowcaseLayout({ children }: LayoutProps<"/">) {
         <div id="main" className="flex flex-1 flex-col">
           {children}
         </div>
+        <DatasetCredit snapshot={snapshot()} />
       </body>
     </html>
   );

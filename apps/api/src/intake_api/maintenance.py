@@ -42,7 +42,7 @@ from sqlalchemy import column, exists, func, literal_column, not_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.expression import Exists
 
-from intake_api import queue
+from intake_api import logs, observability, queue
 from intake_api.blobstore import ARTEFACTS, UPLOADS, BlobStoreError
 from intake_api.schema import artefacts, documents, stage_runs, tenants
 from intake_api.stages import ACTIVE_STAGES, STAGE_AT, TRANSITIONS, attempts_used
@@ -53,6 +53,34 @@ log = logging.getLogger(__name__)
 # Retention (ADR 0011, set in 1.3): first values, not measured.
 SUCCEEDED_RETENTION_H = 24 * 7
 FAILED_RETENTION_H = 24 * 30
+
+
+class SweptDead(Exception):
+    """Reported when the sweeper ends a stage dead: it waited with no live job and its last job
+    had failed, or its attempts were used up (follow-up 151)."""
+
+
+class WorkerLost(Exception):
+    """Reported when the stalled-job handler ends a stage dead: its worker stopped on the last
+    attempt (follow-up 151). Also the dead stage run's `error_class`."""
+
+
+def _report_dead(exc: Exception, document_id: UUID, stage: str) -> None:
+    """Report a stage this module ended dead, once, after its transaction committed. Sentry off
+    is a no-op; a reporting failure is logged and never stops the pass."""
+    try:
+        with logs.bound(document_id=document_id, stage=stage):
+            observability.capture_dead(exc)
+    except Exception as error:
+        log.warning("dead-stage report failed (%s)", type(error).__name__)
+
+
+def _report_task_failure(exc: Exception, task: str, **ids: object) -> None:
+    try:
+        with logs.bound(**ids):
+            observability.capture_task_failure(exc, task)
+    except Exception as error:
+        log.warning("task-failure report failed (%s)", type(error).__name__)
 
 
 @dataclass(frozen=True)
@@ -128,6 +156,7 @@ async def sweep(
     stage_at = json.dumps({pos: STAGE_AT[pos] for pos in positions})
     requeued = dead = 0
     for tenant_id in tenant_ids:
+        killed: list[tuple[UUID, str]] = []
         async with tenant_session(sessions, tenant_id) as session, session.begin():
             rows = (
                 await session.execute(
@@ -153,6 +182,9 @@ async def sweep(
                         if last_run is not None:
                             await _close_run_dead(session, last_run)
                         dead += 1
+                        killed.append((doc_id, stage))
+        for doc_id, stage in killed:  # committed: report each once
+            _report_dead(SweptDead("stage waited with no live job"), doc_id, stage)
     if requeued or dead:
         log.warning("sweep: requeued %d, marked dead %d", requeued, dead)
     return SweepReport(requeued=requeued, marked_dead=dead)
@@ -248,19 +280,21 @@ async def handle_stalled(
     for job_id in await queue.stalled_maintenance_jobs(app, seconds_since_heartbeat):
         try:
             await queue.fail_stalled(app, job_id)
-        except Exception:
+        except Exception as exc:
             log.exception("stalled maintenance job not ended; left for the next pass")
+            _report_task_failure(exc, "stalled", job_id=job_id)
         else:
             log.warning("stalled maintenance job ended: its worker is gone")
             handled += 1
     for job in await queue.stalled_jobs(app, seconds_since_heartbeat):
         try:
             await _handle_stalled_job(app, sessions, policy, job)
-        except Exception:
+        except Exception as exc:
             log.exception(
                 "stalled job not handled; left for the next pass",
                 extra={"document_id": str(job.document_id), "stage": job.stage},
             )
+            _report_task_failure(exc, "stalled", document_id=job.document_id, stage=job.stage)
         else:
             handled += 1
     return handled
@@ -325,6 +359,7 @@ async def _handle_stalled_job(
         dead = await _mark_dead(session, job.document_id, expects, job.generation, None)
     if dead:
         log.error("stalled job out of attempts; stage dead", extra=ctx)
+        _report_dead(WorkerLost("worker lost on the last attempt"), job.document_id, job.stage)
     else:
         log.warning("stalled job out of attempts; document already moved on", extra=ctx)
 

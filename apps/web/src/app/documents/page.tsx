@@ -3,14 +3,13 @@ import Form from "next/form";
 import Link from "next/link";
 
 import { buttonClass, inputClass } from "@/components/controls";
-import { ApiError, listDocuments, type DocumentPage } from "@/lib/api";
+import { ApiError, listDocumentsWith, type DocumentPage } from "@/lib/api";
 import {
-  FILTERED_PAGE_SIZE,
-  PAGE_SIZE,
   POSITIONS,
   STAGE_STATUSES,
   VIEWS,
   activeView,
+  documentsParams,
   isFiltered,
   matches,
   newerHref,
@@ -127,18 +126,17 @@ function BadCursor({ query }: { query: InboxQuery }) {
   );
 }
 
-function Empty({ query, page }: { query: InboxQuery; page: DocumentPage }) {
+function Empty({ query }: { query: InboxQuery }) {
   const view = activeView(query.filter);
-  if (page.items.length > 0) {
-    // Filtered out: the page has documents, none in this view.
+  if (isFiltered(query.filter) && query.before === null) {
+    // The API filtered the whole inbox, not one page: nothing anywhere matches.
     return (
       <section aria-labelledby="empty-heading" className="flex flex-col gap-2">
         <h2 id="empty-heading" className="text-heading font-semibold">
-          {view ? `No documents in “${view.label}” on this page` : "No document matches the filter on this page"}
+          {view ? `No documents in “${view.label}”` : "No document matches the filter"}
         </h2>
         <p className="text-muted">
-          None of the {page.items.length} documents loaded matches.
-          {page.next_before ? " Older pages may have some." : " This is the last page."}
+          No document matches. <Link href="/documents">Show all documents</Link>.
         </p>
       </section>
     );
@@ -171,7 +169,7 @@ export default async function DocumentsPage({ searchParams }: PageProps<"/docume
 
   let page: DocumentPage | null = null;
   try {
-    page = await listDocuments(query.before ?? undefined, filtered ? FILTERED_PAGE_SIZE : PAGE_SIZE);
+    page = await listDocumentsWith(documentsParams(query));
   } catch (error) {
     // Anything else (API down, 5xx) goes to error.tsx, which says so plainly.
     if (!(error instanceof ApiError && error.status === 422)) throw error;
@@ -186,9 +184,7 @@ export default async function DocumentsPage({ searchParams }: PageProps<"/docume
         </h1>
         <p className="text-muted">
           Newest first{query.before ? ", an older page" : ""}.
-          {filtered && page
-            ? ` Filtered in the web app: ${docs.length} of the ${page.items.length} documents on this page match. The API has no filter yet.`
-            : null}
+          {filtered ? " Only documents matching the filter, across every page." : null}
         </p>
       </div>
       <ViewList query={query} />
@@ -198,7 +194,7 @@ export default async function DocumentsPage({ searchParams }: PageProps<"/docume
           <BadCursor query={query} />
         ) : docs.length === 0 ? (
           <>
-            <Empty query={query} page={page} />
+            <Empty query={query} />
             <Pager query={query} page={page} />
           </>
         ) : (

@@ -27,7 +27,7 @@
     "notes": "CI gate fixture: the rules baseline on hand-written synthetic receipt texts (evals/tests/fixtures/gate/rules_synthetic_samples.json); not a result"
   },
   "schema": {
-    "version": "receipt-v1",
+    "version": "receipt-v2",
     "sha256": "7fa5c741a0027af4b1d25463aaa4c5b444af4bc1fbae701186298f4e81d63a96"
   },
   "metric_version": "metric-v1",

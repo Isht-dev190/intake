@@ -39,6 +39,7 @@ from intake_api.blobstore import (
     BlobNotFoundError,
     BlobStore,
     blob_key,
+    key_matches,
     sha256_hex,
 )
 from intake_api.queue import Deferred, PermanentError
@@ -100,6 +101,13 @@ class UploadUnreadable(PermanentParseFailure):
 
 class UploadHashMismatch(PermanentParseFailure):
     summary = "upload does not match the document's hash"
+
+
+class UploadKeyMismatch(PermanentParseFailure):
+    """The document row names an object key that is not its own tenant's and hash's
+    (`blobstore.key_matches`, follow-up 141): it is never read, even if the bytes would match."""
+
+    summary = "upload's object key is not its tenant's and hash's"
 
 
 class ParseInputTooLarge(PermanentParseFailure):
@@ -517,6 +525,8 @@ class ParseStage:
 
     async def _parse(self, job: StageJob) -> StageResult:
         doc = job.document
+        if not key_matches(doc.object_key, doc.tenant_id, doc.sha256):
+            raise UploadKeyMismatch()
         try:
             data = await self.store.get(UPLOADS, doc.object_key)
         except (BlobNotFoundError, BlobCorruptError, BlobAccessDeniedError) as exc:

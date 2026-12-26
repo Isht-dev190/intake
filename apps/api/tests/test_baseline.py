@@ -14,7 +14,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from intake_api import baseline, worker
+from intake_api import baseline, rules, worker
 from intake_api.baseline import (
     BASELINE_VERSION,
     MAX_INPUT_CHARS,
@@ -29,7 +29,13 @@ from intake_api.providers import FakeProvider, ProviderRouter, SpendGuard, fake_
 from intake_api.queue import JobInfo
 from intake_api.rules import check
 from intake_api.stages import Outcome, StageRunner
-from intake_schemas.receipt import SCHEMA_VERSION, LineItem, Receipt
+from intake_schemas.receipt import (
+    MAX_NAME_CHARS,
+    MAX_VALUE_CHARS,
+    SCHEMA_VERSION,
+    LineItem,
+    Receipt,
+)
 from tests.conftest import TENANT_A, SessionsFor, service_settings
 from tests.test_extract import Parsed, _extractions, parsed  # noqa: F401 (fixtures)
 from tests.test_parse import NewUpload, new_upload, runner_for  # noqa: F401 (fixtures)
@@ -236,6 +242,28 @@ def test_the_cap_never_cuts_a_line_in_two() -> None:
     # A cap that falls on a line break keeps the line before it.
     exact = "x" * (MAX_INPUT_CHARS - len(last) - 1) + "\n" + last + "\nGRAND TOTAL 1.000"
     assert extract_receipt(exact).total == "72.450"
+
+
+def test_an_item_line_longer_than_the_name_bound_keeps_its_price_and_loses_its_name() -> None:
+    """Follow-up 161: a whole line over `MAX_NAME_CHARS` that ends in a price used to make the
+    receipt fail validation, so a rules run on that document errored until dead."""
+    long_name = " ".join(["WORD"] * 60)
+    assert len(long_name) > MAX_NAME_CHARS
+    at_bound = "A" * MAX_NAME_CHARS
+    receipt = extract_receipt(f"{long_name} 8.000\n{at_bound} 9.000\nTOTAL 17.000")
+    assert receipt.line_items == [
+        LineItem(name=None, price="8.000"),
+        LineItem(name=at_bound, price="9.000"),
+    ]
+    assert receipt.total == "17.000"
+
+
+def test_no_amount_the_rules_read_can_exceed_the_value_bound() -> None:
+    """Negative: `amount_minor` refuses a token over `rules.MAX_AMOUNT_CHARS`, which is within the
+    schema's `MAX_VALUE_CHARS`, so a long digit run is no total and can't fail the receipt."""
+    assert rules.MAX_AMOUNT_CHARS <= MAX_VALUE_CHARS
+    assert extract_receipt(f"TOTAL {'1' * (MAX_VALUE_CHARS + 1)}").total is None
+    assert extract_receipt(f"TOTAL {'9' * (rules.MAX_AMOUNT_CHARS + 1)}").total is None
 
 
 # -- the extract stage in rules mode ------------------------------------------------------

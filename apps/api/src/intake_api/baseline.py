@@ -60,7 +60,7 @@ from typing import Final, Literal
 import intake_schemas.receipt as receipt_schema
 from intake_api import rules
 from intake_api.rules import amount_minor
-from intake_schemas.receipt import SCHEMA_VERSION, LineItem, Receipt
+from intake_schemas.receipt import MAX_NAME_CHARS, SCHEMA_VERSION, LineItem, Receipt
 
 BASELINE_VERSION: Final = "rules-baseline-v1"
 # What the extraction record names as provider and model for a rules run.
@@ -180,7 +180,10 @@ def _item(line: str) -> LineItem | None:
     name = " ".join(head)
     if sum(c.isalpha() for c in name) < 2:
         return None
-    return LineItem(name=name, quantity=quantity, unit_price=unit_price, price=price)
+    # A whole line over the schema's name bound is not an item name (follow-up 161, closed): the
+    # price is kept and the name left null, so the receipt still validates.
+    named = name if len(name) <= MAX_NAME_CHARS else None
+    return LineItem(name=named, quantity=quantity, unit_price=unit_price, price=price)
 
 
 def input_truncated(parsed_text: str) -> bool:

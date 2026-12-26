@@ -153,3 +153,55 @@ S3, T2, P4, C4, each behind configuration where it can be (`INTAKE_DRIVE_SCOPE` 
 - A public HTTPS host exists and polling latency matters: C1.
 - A key store exists: T3.
 - The worker fleet is reorganised (Compose services per worker): P2, a `drive` queue in Procrastinate.
+
+## Completion before the first real connect (2026-12-26; within the decision, for the maintainer to confirm)
+- **The poller is `intake-worker drive`** (follow-up 146), still P4: the same `run_poller`, as the `api` role with the
+  API's object-store keys and OAuth client file, not a Procrastinate queue. Compose runs it as `drive-poller` behind
+  the profile `drive`, mounting `infra/local/credentials/api` read-only, so a plain `docker compose up` does not start
+  it and no other service's credentials reach it. `python -m intake_api.drive poll` stays as the same command.
+- **Disconnect queues a revoke at Google** (follow-up 148). Options considered: (a) call the revoke endpoint inside the
+  `DELETE` request (simplest; a third Google call from a request, and lost if Google is down); (b) a Procrastinate
+  job (needs a new `intake_enqueue_*` definer, as `api` may not write `procrastinate_jobs`, and a second worker loop
+  in the poller); (c) the connection row as the work item, scheduled by the poller's own lease, `next_poll_at`,
+  failure count and dead letter. Chosen: (c), consistent with P4. `drive_connections.revoke_status` (`pending`,
+  `revoked`, `failed`, `superseded`; disconnected rows only) and `intake_drive_due` also returning pending revokes
+  were **added to migration 0019 itself**, which has not reached `main`; a database already at 0019 must re-run it
+  (the Drive tables are empty until the first real connect). The token is deleted when the revoke ends, whether
+  Google revoked it, said it was already invalid (`invalid_token`), refused it (`RevokeRefused`) or it failed 8 times
+  in a row; a failed revoke is reported to Sentry once and the status tells the person to remove the access by hand.
+  A reconnect before the revoke ran supersedes it and deletes the old token unrevoked, because Google's revoke may end
+  the account's whole grant, the new consent included (Google's page says revoking an access token also revokes its
+  refresh token; that revoking one refresh token ends the grant is assumed, not verified).
+- **The callback is rate-limited per client address** (follow-up 154), in the API process, before any database work:
+  `callback_limit` 20 per `callback_window_s` 60 s (first values, not measured), at most 1024 addresses tracked (a new
+  one is refused while that many are live). The address is the TCP peer, the browser itself while the redirect URI is
+  the API's own loopback address; behind a proxy it would be the proxy's (follow-up 110's trusted identity).
+- **Web screen** (follow-up 149): `/integrations/drive` shows the status, the folder form, poll/retry and a two-step
+  disconnect through the Next.js server; connecting is a link the browser opens on the API's own connect route
+  (`connect_url` in the status, the redirect URI's origin), because the binding cookie must be set by the host the
+  callback returns to. The callback still answers JSON rather than redirecting back to the web app.
+
+## Review fixes of 2026-12-26 (within the decision, for the maintainer to confirm)
+- **The revoke is its own migration, 0020.** Migration 0019 had been pushed to the PR branch (76e848a), so editing it
+  broke CLAUDE.md §6 and left a database already at 0019 (the dev `intake` was) without `revoke_status` and with
+  Alembic calling it current. 0019 is back as pushed; `0020_drive_revoke.py` adds the column, its CHECKs, the column
+  grant, the new `intake_drive_due` body and the due index; the Sheets migration became 0021. A database at 0019
+  upgrades in place (`test_a_database_at_0019_upgrades_in_place_and_keeps_its_drive_connection`). The "re-run 0019"
+  instruction above is replaced by `uv run intake-db setup` (an upgrade), closing follow-up 164.
+- **A Drive revoke is skipped while the tenant has a Google Sheets target** (ADR 0025). Both use one OAuth client, and
+  Google's revoke may end the client's whole grant for the account, so a Drive disconnect could silently end the
+  Sheets export (`reconnect_needed` at its next run). Options: (a) a separate OAuth client for Sheets (cleanest; a
+  second Google Cloud client and a second file for the maintainer to set up, and the two consents still show one app
+  if both are in one project); (b) skip the revoke while a Sheets target exists, delete the Drive token unrevoked and
+  say so (`revoke_status = 'skipped_shared'`, the status's `action` and the screen explain it and how to remove the
+  access by hand); (c) revoke anyway and warn. Chosen: (b), with no new Google setup; (a) stays open for the
+  maintainer (follow-up 172). The check runs when the poller claims the revoke; a Sheets connect landing between
+  that claim and Google's answer is not covered. Sheets' own disconnect revokes nothing yet (follow-up 168), so it
+  can't end Drive's grant. Test: `test_a_disconnect_while_a_sheets_target_lives_deletes_the_token_without_a_revoke`.
+- **A revoke already sent can't be called back.** A reconnect that lands after the poller sent the revoke supersedes
+  it in the database, but Google may still end the new grant; the new connection's first poll then sets
+  `reconnect_needed` and the person connects once more. The docstrings no longer say the in-flight revoke "writes
+  nothing more" without that caveat.
+- **An unexpected exception in a poll or a revoke** (a bug, or a Google answer of a shape no check expects) is now
+  the connection's dead letter, error class `UnexpectedError`, instead of ending the poller process; a database
+  error still propagates to the loop, which logs it and leaves the lease to lapse.

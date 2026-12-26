@@ -7,11 +7,7 @@
  * formatted for reading only. Filenames are untrusted document data, rendered as text.
  */
 
-import { connection } from "next/server";
-
-import { ApiError, type Stage } from "@/lib/api";
-import { sessionHeaders } from "@/lib/auth";
-import { config } from "@/lib/config";
+import { ApiError, get, type Stage } from "@/lib/api";
 import type { Mark } from "@/lib/status";
 
 // -- API shapes (runs.py) ------------------------------------------------------------------
@@ -118,25 +114,11 @@ export type EvalRunSummary = {
 
 // -- reads ---------------------------------------------------------------------------------
 
-const TIMEOUT_MS = 5000;
-
-// The same request shape as lib/api.ts `get` (not exported there): uncached, after a real
-// request, a 5 s timeout, and ApiError for anything but success.
-async function get<T>(path: string): Promise<T> {
-  await connection();
-  const session = await sessionHeaders(); // outside the try: it may redirect to /sign-in
-  let res: Response;
-  try {
-    res = await fetch(`${config.apiUrl}${path}`, {
-      cache: "no-store",
-      headers: { accept: "application/json", ...session },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-  } catch (cause) {
-    throw new ApiError(`Intake API unreachable at ${config.apiUrl} (${String(cause)})`, null);
-  }
-  if (!res.ok) throw new ApiError(`Intake API answered ${res.status} for ${path}`, res.status);
-  return (await res.json()) as T;
+// lib/api.ts `get`, where a 404 is an error too: every runs route exists (follow-up 97).
+async function required<T>(path: string): Promise<T> {
+  const body = await get<T>(path);
+  if (body === null) throw new ApiError(`Intake API answered 404 for ${path}`, 404);
+  return body;
 }
 
 export const STAGE_PAGE_SIZE = 50;
@@ -147,17 +129,17 @@ export function listStageRuns(query: RunsQuery): Promise<StageRunPage> {
   if (query.stage) params.set("stage", query.stage);
   if (query.outcome) params.set("outcome", query.outcome);
   if (query.stages.before) params.set("before", query.stages.before);
-  return get<StageRunPage>(`/runs/stages?${params}`);
+  return required<StageRunPage>(`/runs/stages?${params}`);
 }
 
 export function getRunSummary(query: RunsQuery): Promise<RunSummary> {
-  return get<RunSummary>(`/runs/summary?hours=${query.hours}`);
+  return required<RunSummary>(`/runs/summary?hours=${query.hours}`);
 }
 
 export function listModelCalls(query: RunsQuery): Promise<ModelCallPage> {
   const params = new URLSearchParams({ limit: String(MODEL_PAGE_SIZE) });
   if (query.models.before) params.set("before", query.models.before);
-  return get<ModelCallPage>(`/runs/models?${params}`);
+  return required<ModelCallPage>(`/runs/models?${params}`);
 }
 
 // -- URL state -----------------------------------------------------------------------------

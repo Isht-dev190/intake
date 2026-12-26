@@ -19,7 +19,7 @@ import type { DocumentResult, DocumentSummary } from "@/lib/api";
 import type { ModelCall, RunSummary, StageRun } from "@/lib/runs";
 
 export const SNAPSHOT_SCHEMA = "intake-recorded-snapshot";
-export const SNAPSHOT_VERSION = 2;
+export const SNAPSHOT_VERSION = 3;
 
 /** A document as exported: the API's, without the rejected reason and the public-sample flag. */
 export type SnapshotDocument = Omit<DocumentSummary, "rejected_reason" | "is_public_sample">;
@@ -35,6 +35,29 @@ export type SnapshotDelivery = {
   created_at: string;
   last_attempt_at: string | null;
   delivered_at: string | null;
+};
+
+/**
+ * A review task as exported (follow-up 125): its status and field edits, never who claimed,
+ * decided or edited it, nor a rejection's reason. Edit values are untrusted document data.
+ */
+export type SnapshotReviewEdit = {
+  field_path: string;
+  old_value: unknown;
+  new_value: unknown;
+  created_at: string;
+};
+
+export type SnapshotReviewTask = {
+  id: string;
+  document_id: string;
+  generation: number;
+  status: string;
+  decided_at: string | null;
+  created_at: string;
+  updated_at: string;
+  corrected: boolean;
+  edits: SnapshotReviewEdit[];
 };
 
 export type Snapshot = {
@@ -55,7 +78,7 @@ export type Snapshot = {
   results: Record<string, DocumentResult>;
   deliveries: Record<string, SnapshotDelivery[]>;
   runs: { summary: RunSummary; stages: StageRun[]; models: ModelCall[] };
-  review: { exported: boolean; reason: string };
+  review: { exported: boolean; reason: string; tasks: SnapshotReviewTask[] };
   stripped: {
     rejected_reasons_dropped: number;
     dropped_fields: Record<string, string[]>;
@@ -118,6 +141,7 @@ export function checkSnapshot(raw: unknown, path: string): Snapshot {
   if (!isObject(raw.review) || !isObject(raw.related_run_ids) || !isObject(raw.stripped)) {
     fail(path, "review, related_run_ids or stripped missing");
   }
+  if (!Array.isArray(raw.review.tasks)) fail(path, "review.tasks is not a list");
   return raw as unknown as Snapshot;
 }
 

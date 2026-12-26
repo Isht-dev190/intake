@@ -1017,6 +1017,45 @@ def _check_drive_due(world: World, function: str) -> list[str]:
     return problems
 
 
+def _check_sheets_due(world: World, function: str) -> list[str]:
+    """Migration 0021 (ADR 0025): the Sheets exporter's list of due targets, across tenants by
+    design (as `intake_drive_due`). Only `deliver` may call it; it returns tenant and target IDs
+    only (no token, no sheet), and the tenant set changes nothing."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["deliver"]:
+        problems.append(f"callers: {callers}")
+    rows = [world.rows.row("sheets_targets", t) for t in (world.a, world.b)]
+    ids = [r["id"] for r in rows]
+    before = world.admin.execute(
+        "SELECT id, status, next_run_at FROM sheets_targets WHERE id = ANY(%s)", (ids,)
+    ).fetchall()
+    world.admin.execute(
+        "UPDATE sheets_targets SET status = 'creating', next_run_at = now() - interval '1 minute'"
+        " WHERE id = ANY(%s)",
+        (ids,),
+    )
+    try:
+        seen = set()
+        for tenant in (world.a, world.b, NO_TENANT):
+            with as_tenant(world.conns["deliver"], tenant) as conn:
+                cursor = conn.execute("SELECT * FROM intake_sheets_due(1000)")
+                names = [c.name for c in cursor.description or []]
+                if names != ["tenant_id", "target_id"]:
+                    problems.append(f"returns columns {names}")
+                found = {(r[0], r[1]) for r in cursor.fetchall()}
+                seen.add(frozenset(f for f in found if f[1] in ids))
+        if seen != {frozenset({(world.a, ids[0]), (world.b, ids[1])})}:
+            problems.append(f"due list depends on the tenant set or misses rows: {seen}")
+    finally:
+        for row in before:
+            world.admin.execute(
+                "UPDATE sheets_targets SET status = %s, next_run_at = %s WHERE id = %s",
+                (row["status"], row["next_run_at"], row["id"]),
+            )
+    return problems
+
+
 DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_enqueue_stage": _check_enqueue,
     "intake_model_spend_today": _check_spend,
@@ -1024,6 +1063,7 @@ DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_cancel_superseded_jobs": _check_cancel_superseded,  # migration 0017
     "intake_release_idempotency_key": _check_release_key,  # migration 0017
     "intake_drive_due": _check_drive_due,  # migration 0019
+    "intake_sheets_due": _check_sheets_due,  # migration 0021
 }
 
 

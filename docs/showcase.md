@@ -50,9 +50,10 @@ added there on purpose; dropped field names are listed under `stripped.dropped_f
   `cord-v2-test-0007.png`; `--dataset-id-pattern` to change it), checked with its hash as above.
 - Dropped: the rejected reason (reviewer free text), `is_public_sample` (always false through the API), delivery,
   endpoint and event ids. The delivery log never carries a webhook URL or body.
-- Not exported: review tasks. No API read lists them (only `POST /review/next`, which claims a task), and their
-  `claimed_by` and `decided_by` fields are reviewer identities. Positions (`needs_review`, `accepted`, `rejected`)
-  show the outcome of review (follow-up 125).
+- Review tasks (follow-up 125): read with the read-only `GET /review/tasks` and, for a task with edits,
+  `GET /review/tasks/{id}`; exported with their status and field edits, without `claimed_by`, `claimed_at`,
+  `decided_by`, a rejection's `reason` or an edit's `editor` (reviewer identities and free text). The showcase's
+  `/review` page lists them read-only.
 - Kept: documents, each document's result (the extraction, its provenance and the validation verdict), its delivery
   log, all stage runs and model calls of the exported documents, and the run summary over the API's longest window
   (90 days before the export).
@@ -61,17 +62,18 @@ A tenant with more documents (500) or runs (20,000) than the exporter's caps is 
 first values, not measured.
 
 Before writing, the exporter checks the snapshot against its schema (`validate_snapshot`): exact keys per record,
-every filename a dataset id and every sha256 a sha256, registry runs named, no stripped key anywhere outside a receipt or a verdict, and no string
+every filename a dataset id and every sha256 a sha256, registry runs named, no stripped key anywhere outside a receipt, a verdict or a review edit's values, and no string
 shaped like an API key or session token.
 
-## Snapshot format, version 2
+## Snapshot format, version 3
 
-Version 2 (2026-12-25) added `snapshot_id` and `dataset` and dropped `stripped.filenames_replaced` (no filename is
-replaced any more). The web build refuses version 1.
+Version 3 (2026-12-26, follow-up 125) puts the exported documents' review tasks under `review.tasks`, read with
+`GET /review/tasks` and `GET /review/tasks/{id}`. Version 2 (2026-12-25) added `snapshot_id` and `dataset` and dropped
+`stripped.filenames_replaced` (no filename is replaced any more). The web build refuses any other version.
 
 | Key | What |
 |---|---|
-| `schema`, `schema_version` | `intake-recorded-snapshot`, `2`. The web build refuses anything else. |
+| `schema`, `schema_version` | `intake-recorded-snapshot`, `3`. The web build refuses anything else. |
 | `snapshot_id` | `showcase-<UTC date>-<time>`, the snapshot's registry row; `showcase-test-fixture` for the fixture |
 | `generator` | the exporter's name and version |
 | `source` | the commit the export ran from (`git rev-parse HEAD`) and whether the tree was dirty |
@@ -82,7 +84,7 @@ replaced any more). The web build refuses version 1.
 | `related_run_ids` | results-registry run ids the documents relate to (`--registry-run-id`, repeatable), and the ids of every stage run and model call included |
 | `documents`, `results`, `deliveries` | per document, as the API serves them, stripped as above |
 | `runs` | `summary`, `stages`, `models`, as `/runs/summary`, `/runs/stages` and `/runs/models` serve them |
-| `review` | `{"exported": false, "reason": ...}` |
+| `review` | `{"exported": true, "reason": ..., "tasks": [...]}`: per task its id, document, generation, status, `decided_at`, `created_at`, `updated_at`, `corrected`, and its edits (`field_path`, `old_value`, `new_value`, `created_at`). Never `claimed_by`, `claimed_at`, `decided_by`, a rejection's `reason`, or an edit's `editor` |
 | `stripped` | how many rejection notes were dropped, and the dropped field names |
 
 ## Making a snapshot and building the site
@@ -121,9 +123,10 @@ A deploy workflow (8.0) must build with `build:showcase`, never the fixture scri
 
 ## Open
 
-- No real snapshot exists yet: there is no extraction of a public dataset to show (CORD v2 is not fetched; no eval run).
-- CORD v2 is CC-BY-4.0: a site showing its receipts must credit it. The landing page has no attribution yet because
-  no CORD data is on it (follow-up 124).
+- No real snapshot exists yet: no extraction of a public dataset has been exported (the one recorded CORD run,
+  `eval-20261226-081234-447-91ec`, is an eval run, not an export).
+- CORD v2 is CC-BY-4.0: every page of a snapshot whose dataset is CORD carries the credit (`DatasetCredit`,
+  `apps/web/src/lib/attribution.ts`); the fixture has none. Not yet seen in a browser (follow-up 126).
 - The landing page names registry entries from `apps/web/src/lib/showcase.ts` but quotes no figure: §12 allows only
   published eval rows to be quoted as results, and those rows are measurements (follow-up 129).
   `apps/api/tests/test_showcase_registry.py` checks each run ID is a registry row and each number in an entry is in it.

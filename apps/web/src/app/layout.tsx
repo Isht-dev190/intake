@@ -53,6 +53,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <NavLink href="/documents">Documents</NavLink>
             <NavLink href="/review">Review</NavLink>
             <NavLink href="/runs">Runs</NavLink>
+            <NavLink href="/integrations/drive">Drive</NavLink>
             <NavLink href="/design">Design</NavLink>
             <span className="ml-auto flex items-baseline gap-2">
               <CommandPalette />
