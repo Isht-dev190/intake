@@ -20,6 +20,15 @@ Real incidents so far: none recorded. `docs/incidents/` holds drill records only
 
 ## Entries
 
+### 2026-12-27: fault drill, 5 of 5 passed, clean commit (drill)
+- Record: `fault-drill-20261227-084148` (`docs/incidents/fault-drill-20261227-084148.md`)
+- Impact: none: scratch database `intake_drill`, synthetic receipts. Code under test: `7b91c41`, clean tree (the
+  first clean-commit drill; it includes wave 8's slot leases, spend holds and probe leases).
+- Detection: drill checks; all passed. Worker killed: delivered 155.1 s after the kill. Provider down: paused
+  25.2 s after upload, delivered 76.2 s after the restore, no operator retry. API reads: 0 not answered.
+- Fix: none needed.
+- Follow-ups: 84 (still open: real Ollama, a 429 or quota pause, the queue-age alert, the bulkhead at its default).
+
 ### 2026-12-25: fault drill, 5 of 5 passed (drill)
 - Record: `fault-drill-20261225-062043` (`docs/incidents/fault-drill-20261225-062043.md`)
 - Impact: none: scratch database `intake_drill_x2`, 9 synthetic receipts. Code under test: `50856ee` plus
