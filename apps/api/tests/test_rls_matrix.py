@@ -1166,7 +1166,25 @@ def _check_backlog_age(world: World, function: str) -> list[str]:
     return problems
 
 
+def _check_tenant_name(world: World, function: str) -> list[str]:
+    """Migration 0026 (follow-up 273): the name of the tenant the caller set, nothing for no
+    tenant or public-samples. Only `api` may call it; it is as wide as RLS (ADR 0017's known
+    limit: the API names the tenant), never a tenant list."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["api"]:
+        problems.append(f"callers: {callers}")
+    expected = {world.a: "rls matrix", world.b: "rls matrix", PUBLIC_SAMPLES_TENANT_ID: None}
+    for tenant, name in [*expected.items(), (NO_TENANT, None), ("", None)]:
+        with as_tenant(world.conns["api"], tenant) as conn:
+            rows = conn.execute("SELECT intake_current_tenant_name()").fetchall()
+        if rows != [(name,)]:
+            problems.append(f"tenant {tenant!r}: {rows}")
+    return problems
+
+
 DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
+    "intake_current_tenant_name": _check_tenant_name,  # migration 0026
     "intake_enqueue_stage": _check_enqueue,
     "intake_model_spend_today": _check_spend,
     "intake_retry_public_sample": _check_retry_public_sample,  # migration 0016
@@ -1265,6 +1283,74 @@ def test_api_never_reaches_public_samples(world: World) -> None:
             assert outcome != "", "importer must be able to create public samples"
         else:
             assert outcome == "", (role, outcome)
+
+
+EXPORTER_TABLES = {
+    "documents",
+    "deliveries",
+    "stage_runs",
+    "extraction_runs",
+    "validation_results",
+    "review_tasks",
+    "review_edits",
+}
+
+
+def test_the_exporter_reads_public_samples_only_and_writes_nothing(world: World, db: Db) -> None:
+    """Migration 0026 (follow-up 123): `exporter` is not in the matrix's roles, since it sees no
+    row of an ordinary tenant at all. It holds SELECT and nothing else, only on the tables the
+    export reads, each with the restrictive public-samples policy: under tenant A or B it sees
+    nothing, under public-samples it sees that tenant's rows, and every write is refused."""
+    held = world.admin.execute(
+        "SELECT table_name, privilege_type FROM information_schema.table_privileges"
+        " WHERE grantee = 'exporter' AND table_schema = 'public'"
+        " UNION SELECT table_name, privilege_type FROM information_schema.column_privileges"
+        " WHERE grantee = 'exporter' AND table_schema = 'public'"
+    ).fetchall()
+    rls_held = {(r["table_name"], r["privilege_type"]) for r in held}
+    rls_held = {(t, p) for t, p in rls_held if t in world.catalog.rls_tables}
+    assert rls_held == {(t, "SELECT") for t in EXPORTER_TABLES}
+    others = {(r["table_name"], r["privilege_type"]) for r in held} - rls_held
+    assert others == {("provider_pauses", "SELECT")}  # provider health, a global table
+    for table in EXPORTER_TABLES:
+        policies = world.admin.execute(
+            "SELECT count(*) AS n FROM pg_policies WHERE tablename = %s AND roles = '{exporter}'"
+            " AND policyname = 'exporter_public_samples_only' AND permissive = 'RESTRICTIVE'"
+            " AND cmd = 'SELECT'",
+            (table,),
+        ).fetchone()
+        assert policies is not None and policies["n"] == 1, table
+    sample = world.rows.row("documents", PUBLIC_SAMPLES_TENANT_ID)
+    with psycopg.connect(libpq_dsn(db.url("exporter"))) as conn:
+        role = conn.execute(
+            "SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+        ).fetchone()
+        conn.rollback()
+        assert role == ("exporter", False, False)
+        for table in EXPORTER_TABLES:
+            for tenant in (world.a, world.b, NO_TENANT):
+                with as_tenant(conn, tenant):
+                    seen = conn.execute(
+                        sql.SQL("SELECT count(tenant_id) FROM {}").format(_q(table))
+                    ).fetchone()
+                assert seen == (0,), (table, tenant)
+        with as_tenant(conn, PUBLIC_SAMPLES_TENANT_ID):
+            seen = conn.execute("SELECT count(*) FROM documents WHERE id = %s", (sample["id"],))
+            assert seen.fetchone() == (1,)
+        for statement in (
+            "UPDATE documents SET position = position",
+            "DELETE FROM documents",
+            "INSERT INTO stage_runs (tenant_id) VALUES (gen_random_uuid())",
+            "SELECT count(*) FROM tenants",
+            "SELECT count(*) FROM artefacts",
+            "SELECT count(*) FROM api_keys",
+            "SELECT object_key FROM documents",
+        ):
+            with (
+                as_tenant(conn, PUBLIC_SAMPLES_TENANT_ID),
+                pytest.raises(errors.InsufficientPrivilege),
+            ):
+                conn.execute(statement)
 
 
 # -- tenant foreign keys (follow-up 42, closed by migration 0011) ---------------------------

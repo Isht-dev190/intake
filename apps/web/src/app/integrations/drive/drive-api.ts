@@ -15,6 +15,8 @@ import { ApiError } from "@/lib/api";
 import { sessionHeaders } from "@/lib/auth";
 import { config } from "@/lib/config";
 
+import { parseFolderList, type FolderList } from "./folders";
+
 export type ConnectionStatus = "active" | "reconnect_needed" | "failed" | "disconnected";
 export type RevokeStatus = "pending" | "revoked" | "failed" | "superseded" | "skipped_shared";
 
@@ -33,6 +35,8 @@ export type DriveConnection = {
   created_at: string;
   disconnected_at: string | null;
   revoke_status: RevokeStatus | null;
+  // The chosen folder's name as the picker showed it (migration 0026); absent from an older API.
+  folder_name?: string | null;
 };
 
 /** Mirrors drive.py `DriveStatus`. */
@@ -47,8 +51,15 @@ export type DriveStatus = {
 
 export type DriveOutcome = { ok: true; status: DriveStatus | null } | { ok: false; message: string };
 
+export type FolderListOutcome =
+  | { ok: true; list: FolderList }
+  | { ok: false; message: string; reconnect: boolean };
+
 const BASE = "/integrations/google-drive";
 const TIMEOUT_MS = 5000;
+// Listing the folders is a token refresh and up to two Drive pages at Google, made by the API
+// while the person waits (drive.py `list_folders`; its own Google timeout is 20 s per call).
+const LIST_TIMEOUT_MS = 30000;
 
 /** The connection's status; throws ApiError (shown by error.tsx) when the API can't answer. */
 export async function getDriveStatus(): Promise<DriveStatus> {
@@ -138,8 +149,77 @@ async function change(
   }
 }
 
-export async function chooseFolder(folderId: string): Promise<DriveOutcome> {
-  return change("PUT", "/folder", { folder_id: folderId });
+/** The connected account's top-level folders by name (`GET .../folders`). Never throws: the
+ * picker shows the failure next to its list button, the rest of the page stays usable. */
+export async function listFolders(): Promise<FolderListOutcome> {
+  const session = await sessionHeaders(); // outside the try: it may redirect to /sign-in
+  let res: Response;
+  try {
+    res = await fetch(`${config.apiUrl}${BASE}/folders`, {
+      cache: "no-store",
+      headers: { accept: "application/json", ...session },
+      signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
+    });
+  } catch (cause) {
+    const timedOut = cause instanceof DOMException && cause.name === "TimeoutError";
+    console.error(`drive API GET /folders failed: ${String(cause)}`);
+    return {
+      ok: false,
+      reconnect: false,
+      message: timedOut
+        ? "Google didn’t answer in time. Try listing the folders again."
+        : "The Intake API can’t be reached. Try again.",
+    };
+  }
+  let json: unknown = null;
+  try {
+    json = await res.json();
+  } catch {
+    // not JSON: the status alone decides
+  }
+  if (res.ok) {
+    const list = parseFolderList(json);
+    return list
+      ? { ok: true, list }
+      : { ok: false, reconnect: false, message: "The API’s folder list was unreadable." };
+  }
+  switch (res.status) {
+    case 404:
+      return {
+        ok: false,
+        reconnect: false,
+        message: "There is no Google Drive connection now. Reload the page.",
+      };
+    case 409:
+      return {
+        ok: false,
+        reconnect: true,
+        message: "Google refused the stored access: connect the account again.",
+      };
+    case 429:
+      return {
+        ok: false,
+        reconnect: false,
+        message: detailText(json) ?? "Too many requests at once; wait, then try again.",
+      };
+    case 502:
+    case 503:
+      return {
+        ok: false,
+        reconnect: false,
+        message: "Google or the Intake API couldn’t list the folders just now. Try again.",
+      };
+    default:
+      console.error(`drive API GET /folders answered ${res.status}`);
+      return { ok: false, reconnect: false, message: `The Intake API answered ${res.status}.` };
+  }
+}
+
+export async function chooseFolder(folderId: string, folderName?: string): Promise<DriveOutcome> {
+  return change("PUT", "/folder", {
+    folder_id: folderId,
+    ...(folderName ? { folder_name: folderName } : {}),
+  });
 }
 
 export async function retryDrive(): Promise<DriveOutcome> {

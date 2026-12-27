@@ -4,8 +4,8 @@ and the database passwords.
 Nothing here is committed. The keys are random, written once to the gitignored `infra/local/`
 folder, and read from there by SeaweedFS (its identity file) and by each service (one file per
 setting, the Docker-secrets layout pydantic-settings reads). Each service gets only the
-buckets and actions ADR 0013 lists for it; the parser gets none. Each database role gets its
-own password, and the Compose Postgres superuser one in `postgres.env`.
+buckets and actions ADR 0013 lists for it; the parser and the exporter get none. Each
+database role gets its own password, and the Compose Postgres superuser one in `postgres.env`.
 """
 
 import argparse
@@ -35,6 +35,11 @@ S3_ACTIONS: dict[str, list[str]] = {
     # The dataset importer (ADR 0017) stores each public-samples file it imports, as the API
     # stores uploads: write only, no read, no artefacts.
     "importer": ["Write:uploads"],
+    # The orphan sweep (maintainer decision A12 of 2026-12-27, ADR 0013 amendment): list both
+    # buckets and delete orphans. SeaweedFS has no delete-only action: `Write` is put, overwrite
+    # and delete (ADR 0013's known gap), so the maintenance keys could also put. No `Read`: the
+    # sweep never reads an object's bytes; it looks at an object again by listing its key.
+    "maintenance": ["List:uploads", "List:artefacts", "Write:uploads", "Write:artefacts"],
 }
 KEY_FILES = ("intake_s3_access_key_id", "intake_s3_secret_access_key")
 
@@ -114,6 +119,9 @@ DATABASE_ROLES = (
     "deliver",
     "importer",
     "maintenance",
+    # Reads the public-samples tenant only, for the showcase export (migration 0026, ADR 0023);
+    # no object-store keys.
+    "exporter",
 )
 DATABASE_PASSWORD_FILE = "intake_database_password"  # noqa: S105 (a file name)
 

@@ -3,6 +3,7 @@ retry layer, and the queue-age alert. Real Postgres and object store, scripted p
 no model is called."""
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -24,13 +25,16 @@ from intake_api.containment import (
     PAUSE_CAP_S,
     PROBE_JITTER_S,
     PROBE_LEASE_S,
+    QUOTA_WAIT_DEFAULT_S,
     RESUME_JITTER_S,
     ProviderBulkhead,
     ProviderPauses,
     Ticket,
     alert_queue_age,
     backoff_s,
+    is_daily_quota,
     queue_ages,
+    quota_pause_s,
     quota_wait_s,
 )
 from intake_api.extract import ExtractStage, spent_today
@@ -244,39 +248,159 @@ def _unadmitted(provider: str) -> Ticket:
     return Ticket(provider)
 
 
-async def test_by_default_a_429_is_one_failure_in_a_row_as_adr_0015_decides(
-    pauses: Pauses, admin_sql: psycopg.Connection
+DAILY = ("GenerateRequestsPerDayPerProjectPerModel-FreeTier",)
+PER_MINUTE = ("GenerateRequestsPerMinutePerProjectPerModel-FreeTier",)
+
+
+def _quota(
+    provider: str,
+    quota_ids: tuple[str, ...],
+    *,
+    retry_after: float | None = None,
+    retry_delay: float | None = None,
+) -> ProviderUnavailableError:
+    """A 429 as the Gemini adapter raises it, with the quota ids its body's `details` named."""
+    return ProviderUnavailableError(
+        provider,
+        "scripted",
+        status=429,
+        retry_after_s=retry_after,
+        quota_ids=quota_ids,
+        retry_delay_s=retry_delay,
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _quota("x", ()),  # a 429 naming no quota
+        _quota("x", PER_MINUTE, retry_after=600),  # a per-minute rate limit
+        _quota("x", PER_MINUTE, retry_delay=20 * 3600),  # a long delay alone is not a daily quota
+    ],
+    ids=["no-quota-id", "per-minute", "long-delay-only"],
+)
+@pytest.mark.usefixtures("anyio_backend")
+async def test_an_ordinary_429_is_one_failure_in_a_row_as_adr_0015_decides(
+    pauses: Pauses, admin_sql: psycopg.Connection, error: ProviderUnavailableError
 ) -> None:
-    """With `pause_on_quota` off (the default), a 429 counts like any transient failure: the
-    provider pauses after N in a row, for the backoff, not the Retry-After."""
+    """Negative (decision A10 of 2026-12-27): with `pause_on_quota` on (the default), a 429 that
+    names no per-day quota counts like any transient failure: the provider pauses after N in a
+    row, for the backoff, not the Retry-After."""
     name, p = _name(), pauses()
-    await p.failed(await p.admit(name), _unavailable(name, 429, retry_after=600))
-    row = _row(admin_sql, name)
-    assert row is not None and row["consecutive_failures"] == 1 and row["paused_until"] is None
+    assert p.pause_on_quota is True
+    error.provider = name
     for _ in range(PAUSE_AFTER_FAILURES - 1):
-        await p.failed(await p.admit(name), _unavailable(name, 429, retry_after=600))
+        await p.failed(await p.admit(name), error)
+    row = _row(admin_sql, name)
+    assert row is not None and row["consecutive_failures"] == PAUSE_AFTER_FAILURES - 1
+    assert row["paused_until"] is None
+    await p.failed(await p.admit(name), error)
     row = _row(admin_sql, name)
     assert row is not None and row["pauses"] == 1
     wait = (row["paused_until"] - row["now"]).total_seconds()
     assert PAUSE_BASE_S - 5 <= wait <= PAUSE_BASE_S
 
 
-async def test_one_429_pauses_at_once_for_its_retry_after_when_enabled(
+async def test_with_the_quota_pause_off_a_daily_quota_is_one_failure_in_a_row(
     extract_sessions: async_sessionmaker[AsyncSession], admin_sql: psycopg.Connection
 ) -> None:
-    name, p = _name(), ProviderPauses(extract_sessions, pause_on_quota=True)
-    await p.failed(await p.admit(name), _unavailable(name, 429, retry_after=600))
+    """`INTAKE_EXTRACT_PAUSE_ON_QUOTA=false`: every 429 counts as one failure (ADR 0015's rule)."""
+    name, p = _name(), ProviderPauses(extract_sessions, pause_on_quota=False)
+    await p.failed(await p.admit(name), _quota(name, DAILY, retry_after=600))
+    row = _row(admin_sql, name)
+    assert row is not None and row["consecutive_failures"] == 1 and row["paused_until"] is None
+    for _ in range(PAUSE_AFTER_FAILURES - 1):
+        await p.failed(await p.admit(name), _quota(name, DAILY, retry_after=600))
+    row = _row(admin_sql, name)
+    assert row is not None and row["pauses"] == 1
+    wait = (row["paused_until"] - row["now"]).total_seconds()
+    assert PAUSE_BASE_S - 5 <= wait <= PAUSE_BASE_S
+
+
+def test_the_quota_pause_is_on_by_default() -> None:
+    from intake_api.settings import Settings
+
+    assert Settings.model_fields["extract_pause_on_quota"].default is True
+
+
+async def test_one_daily_quota_429_pauses_at_once_for_its_retry_after(
+    pauses: Pauses, admin_sql: psycopg.Connection
+) -> None:
+    """Decision A10 of 2026-12-27: one 429 naming a per-day quota pauses at once."""
+    name, p = _name(), pauses()
+    await p.failed(await p.admit(name), _quota(name, DAILY, retry_after=600))
     row = _row(admin_sql, name)
     assert row is not None and row["pauses"] == 1 and row["last_status"] == 429
     wait = (row["paused_until"] - row["now"]).total_seconds()
     assert 595 <= wait <= 600
     # A later quota while paused can lengthen the pause, never shorten it.
-    await p.failed(_unadmitted(name), _unavailable(name, 429, retry_after=60))
+    await p.failed(_unadmitted(name), _quota(name, DAILY, retry_after=60))
     assert _row(admin_sql, name)["paused_until"] == row["paused_until"]  # type: ignore[index]
-    await p.failed(_unadmitted(name), _unavailable(name, 429, retry_after=3600))
+    # A per-minute 429 during the pause doesn't lengthen it.
+    await p.failed(_unadmitted(name), _quota(name, PER_MINUTE, retry_after=7200))
+    assert _row(admin_sql, name)["paused_until"] == row["paused_until"]  # type: ignore[index]
+    await p.failed(_unadmitted(name), _quota(name, DAILY, retry_after=3600))
     longer = _row(admin_sql, name)
     assert longer is not None and longer["paused_until"] > row["paused_until"]
     assert longer["pauses"] == 1  # not a new pause: no extra backoff step
+
+
+async def test_a_daily_quota_without_retry_after_pauses_for_its_retry_info_delay(
+    pauses: Pauses, admin_sql: psycopg.Connection
+) -> None:
+    """Gemini names the wait of a daily quota in the body (`RetryInfo`), not a header."""
+    name, p = _name(), pauses()
+    await p.failed(await p.admit(name), _quota(name, DAILY, retry_delay=7200))
+    row = _row(admin_sql, name)
+    assert row is not None and row["pauses"] == 1
+    wait = (row["paused_until"] - row["now"]).total_seconds()
+    assert 7195 <= wait <= 7200
+
+
+# The structured fields of the per-day 429 of 2026-12-26 (docs/research/2026-12-26-gemini-free-
+# tier-quota.md; the free-text message is not reproduced there or here), with the RetryInfo delay
+# of the second one on record (docs/runs/stopped-eval-20261227-103631-848-f94c.json: 76552 s).
+RECORDED_DAILY_429 = {
+    "error": {
+        "code": 429,
+        "status": "RESOURCE_EXHAUSTED",
+        "details": [
+            {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                "violations": [
+                    {
+                        "quotaMetric": "generativelanguage.googleapis.com/"
+                        "generate_content_free_tier_requests",
+                        "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+                        "quotaDimensions": {"location": "global", "model": "gemini-3.6-flash"},
+                        "quotaValue": "20",
+                    }
+                ],
+            },
+            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "76552s"},
+        ],
+    }
+}
+
+
+def test_the_recorded_daily_429_pauses_until_its_reset() -> None:
+    """Review of wave 11: the real per-day bodies on record carry a RetryInfo delay of about
+    21 h, so the pause lasts until the reset, not 30 s."""
+    from intake_api.providers import _quota_details
+
+    ids, delay = _quota_details(json.dumps(RECORDED_DAILY_429).encode())
+    error = _quota("x", ids, retry_delay=delay)
+    assert is_daily_quota(error)
+    assert quota_pause_s(error) == 76552.0
+
+
+def test_a_short_retry_info_on_a_daily_quota_pauses_at_least_the_default() -> None:
+    """Negative (review of wave 11): a per-day quota whose body says retry in a few seconds
+    would otherwise be probed every 30 s all day; a Retry-After header is kept as sent."""
+    assert quota_pause_s(_quota("x", DAILY, retry_delay=4)) == QUOTA_WAIT_DEFAULT_S
+    assert quota_pause_s(_quota("x", DAILY)) == QUOTA_WAIT_DEFAULT_S
+    assert quota_pause_s(_quota("x", DAILY, retry_after=600)) == 600.0
+    assert quota_pause_s(_quota("x", DAILY, retry_after=1)) == 30.0
 
 
 async def test_a_failure_admitted_before_the_pause_neither_repauses_nor_takes_the_probe(

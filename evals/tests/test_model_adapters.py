@@ -49,7 +49,8 @@ QWEN = "qwen3.5:9b"
 DIGEST = "a" * 64
 REPULLED = "b" * 64
 TAILNET_URL = "http://100.101.102.103:11434"
-PARSER = "docling-9.9.9+models.test"
+SRC = "0123456789ab"  # the child.py digest the stub parses report, and the tree's here
+PARSER = f"docling-9.9.9+models.test+child.3+src.{SRC}+tess.test"
 EXPORT = "e" * 64
 TEXT = "NASI GORENG 25.000\nES TEH 5.000\nTOTAL 30.000"
 PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic"
@@ -188,6 +189,9 @@ class StubPipeline:
         self.polls[document_id] = 0
         return adapters.Submitted(document_id, hashlib.sha256(data).hexdigest(), created=True)
 
+    def reparse(self, filename: str, data: bytes) -> adapters.Submitted:
+        raise AssertionError(f"unexpected re-parse of {filename}")
+
     def state(self, document_id: UUID) -> tuple[str, str]:
         step = min(self.polls[document_id], len(self.states) - 1)
         self.polls[document_id] += 1
@@ -201,6 +205,9 @@ class RefusePipeline:
     def submit(self, filename: str, data: bytes) -> adapters.Submitted:
         raise AssertionError(f"unexpected parse of {filename}")
 
+    def reparse(self, filename: str, data: bytes) -> adapters.Submitted:
+        raise AssertionError(f"unexpected re-parse of {filename}")
+
     def state(self, document_id: UUID) -> tuple[str, str]:
         raise AssertionError("unexpected poll")
 
@@ -211,7 +218,7 @@ class RefusePipeline:
 def _parse_cache(
     directory: Path, pipeline: adapters.Pipeline | None = None, text: str = TEXT
 ) -> adapters.ParseCache:
-    def read(document_id: UUID) -> adapters.StoredText:
+    def read(document_id: UUID, producer: str | None = None) -> adapters.StoredText:
         sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
         return adapters.StoredText(text, sha, PARSER, {"ocr": "tesseract-test"})
 
@@ -220,6 +227,7 @@ def _parse_cache(
         read,
         directory,
         text_export=EXPORT,
+        child_source=SRC,
         sleep=lambda _s: None,
     )
 

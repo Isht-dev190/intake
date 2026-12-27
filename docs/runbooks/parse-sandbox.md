@@ -31,8 +31,20 @@ committed environment allowlist, and the driver as its only peer, listening on n
 parse-driver image is older than the `intake_api` source (`test_the_driver_runs_the_current_source`).
 
 The parser's own tests run inside its image, as CI does (`.github/workflows/ci.yml`, job `parser`):
-`docker build -f apps/parser/Dockerfile --target test -t intake-parser:test .`, then the `docker run` line of that
-job (network off, the Compose restrictions).
+`docker compose -f apps/parser/compose.test.yaml build parser-test`, then
+`docker compose -f apps/parser/compose.test.yaml run --rm parser-test -q -rA` (network off, the Compose restrictions).
+A test that runs child code in its own (root) process must remove what it writes in `/tmp` itself, before it runs
+the supervisor: the scrub helper runs as the children's user and cannot, and the supervisor's cleanup then recycles
+(`test_child_images.root_scratch`). The test stage installs the dev group (pytest, ruff, mypy) after the runtime's
+virtualenv, so a parser source change re-downloads those wheels when the test image is rebuilt (follow-up 321); the
+runtime image downloads nothing on a source-only change (the apt, `uv sync` and model-fetch layers stay `CACHED`).
+Until that is fixed, a source-only change can be tested in the existing `intake-parser:test` image with the changed
+files mounted read-only over the installed package and the tests (from the repo root; on Git Bash prefix
+`MSYS_NO_PATHCONV=1`):
+`docker compose -f apps/parser/compose.test.yaml run --rm -v "$PWD/apps/parser/src/intake_parser:/opt/venv/lib/python3.12/site-packages/intake_parser:ro" -v "$PWD/apps/parser/src:/src/src:ro" -v "$PWD/apps/parser/tests:/opt/tests:ro" parser-test -q -rA`
+(for the type check, `--entrypoint python` before `parser-test` and `-m mypy --cache-dir=/dev/null` in place of
+`-q -rA`). A change to
+the lock file or the Dockerfile still needs the rebuild.
 
 ## Why did a parse fail?
 
@@ -73,6 +85,73 @@ and 52474 ms, with 23146402, 20065362 and 18641612 bytes out; the 27 other repli
 bytes, passed). The old message did not name the field; replies that size point at a page image over
 `MAX_IMAGE_B64_CHARS` (16777216 characters), which now shows as `ParsePageImageTooLarge`. A re-run would confirm it.
 Follow-up 144 has the options.
+
+Since parser version `...+child.2` (follow-up 144, 2026-12-27) the child fits every page image under half of
+`MAX_IMAGE_B64_CHARS` (`PAGE_IMAGE_B64_BUDGET`), and all of a document's images under half of `MAX_RESPONSE_BYTES`
+(`DOC_IMAGE_B64_BUDGET`), downscaling with the aspect ratio kept; an image's page image is the photo at its own size,
+no longer twice it. A `ParsePageImageTooLarge` from that version on is a parser bug: compare the two constants in
+`apps/parser/src/intake_parser/child.py` with `parse.py`'s bounds. The page image's pixel size over the page's
+`width` (points) gives the scale it was sent at; the reply has no field for the factor, nor for a page image dropped
+because it never fitted (`fit_png_b64` gave up) or could not be read: such a page simply has no `page_image` artefact
+(follow-up 322).
+
+## Which parser read it?
+
+The artefacts' `producer` is
+`docling-<docling>+models.<manifest digest>+child.<revision>+src.<child.py digest>+tess.<tessdata digest>` (about 75
+characters; the driver keeps a producer to 100); their metadata `parser.ocr` names Tesseract, its languages and, for
+images, the OCR mode and which copy OCR read. `child.CHILD_REVISION` goes up by hand whenever the child can answer
+differently for the same document; the `src.` part is the first 12 hex digits of the SHA-256 of the running
+`child.py` itself (`child.source_digest`, line endings normalised to LF), so any edit to the child is a new version
+even if nobody bumps the revision; the `tess.` part is a SHA-256 over the Tesseract data in the image
+(`child.tessdata_digest`, computed per document: the apt line pins no package version). Stored text and the eval's
+parse cache therefore never mix two readings, and the eval refuses a parse whose `src.` is not the checked-out
+`child.py` (a stale image; `docs/evals/running.md`). To see which source a running image has:
+`docker compose exec parser python -I -B -c "from intake_parser import child; print(child.source_digest())"` (`-I`: never import from the children's writable `/tmp`). `+child.2`
+was the first cut of follow-up 144 and was never committed; `+child.3` is its reviewed form (`+src.` since the
+review's fixes).
+
+Image inputs (PNG, JPEG, TIFF, WebP; since `+child.2`) are read differently from PDFs:
+
+- The file is opened only with the Pillow decoder of its declared type (`child.PILLOW_FORMATS`: a PCX or TGA sent as
+  `image/png` is never decoded here) and converted as Docling converts images (`to_rgb`: transparency flattened onto
+  white, 16-bit samples scaled to 8 bits). Then OCR runs on a grayscale, autocontrasted, EXIF-upright copy
+  (`/tmp/ocr-input.tiff`, same pixel size and dpi as the original, so word boxes are in the same page coordinates),
+  over the whole page (`OcrMode.FULL_PAGE`) as one block of text (Tesseract `--psm 6`), at the image's own resolution
+  or above (`ImageInput.ocr_scale`: small photos are upscaled up to 3x, Docling's default, large ones are not), and
+  never at a raster over Docling's `max_image_pixels` (89478485), whatever the dpi (a 10 x 1000 dpi file would
+  otherwise make one side 100 times longer).
+- When that copy can't be made (several frames, another format than declared, unreadable, over the pixel bound, an
+  unusable dpi) Docling reads the original with its own image allowlist and refuses what it refuses, as before;
+  `parser.ocr` then says `original image` instead of `grayscale copy`. A multi-frame TIFF is read this way, page by
+  page. The original is first sized from its frames' headers, opened as Docling opens it (`child._original_input`),
+  so the OCR raster cap holds on this path too: frames whose header or dpi can't be read are left out (Docling's
+  page loader fails on them the same way), and a file none of whose frames can be sized (a format outside Docling's
+  allowlist, or a TIFF whose frames can't be counted, such as one with a broken second frame) is refused in the
+  child, a 422, as Docling would refuse it.
+- Tesseract reads `ind+eng` and runs with `TESSDATA_PREFIX=/opt/tessdata-images`, the same language data without the
+  orientation model, so Docling's orientation step fails and is skipped. Docling rotates by that step's answer with no
+  confidence check (its code, `TesseractOcrCliModel.__call__`). That the step turns some upright CORD photos by 180
+  degrees is a hypothesis from an unrecorded scratch comparison, not an observation; the recorded eval has to test it
+  (follow-up 144). Docling logs an
+  `OSD failed` error per page to the child's stderr, which is expected and never logged.
+  (`test_tesseracts_orientation_step_fails_for_images_and_nothing_is_turned` checks that the step runs and fails.)
+- The parsed text is Tesseract's own lines (since `+child.3`): Docling keeps the OCR words in Tesseract's reading
+  order (`generate_parsed_pages`), and `child.group_lines` puts back the lines Docling drops (a word joins the line when
+  it starts right of the line's last word and overlaps its height by half), one line per printed row, words joined by
+  one space, pages apart by a blank line. Docling's own export splits a receipt's label from its amount into separate
+  paragraphs (`Total:` and `20,000`), which the rules baseline and the line-cut prompt need on one line. The layout
+  artefact keeps Docling's text items and their boxes.
+- The page image in the reply is the original, in colour.
+
+A photo that is truly upside down or sideways without EXIF orientation is now read as it is (its text comes out as
+noise; `test_an_upside_down_image_is_read_as_it_is`); if such inputs matter, that is the trade to revisit. PDFs keep
+the old reading: English only (`child.PDF_TESSERACT_LANG`; `ind+eng` is for image inputs only until a recorded run
+measures it on PDFs), layout-region OCR, orientation step on, Docling's export as the text, 2x page images.
+
+The settings above are first values, chosen on hypotheses from that unrecorded scratch comparison; they are not
+results, and none of them is measured until the recorded rules eval of follow-up 144 runs on the same 30 dev ids (already imported: the eval's
+`ParseCache` re-parses them as new `public-samples` documents, `docs/evals/running.md`, follow-up 327).
 
 ## Fix
 

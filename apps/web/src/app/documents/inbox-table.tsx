@@ -10,14 +10,23 @@ import { Timestamp } from "@/components/timestamp";
 import type { DocumentSummary } from "@/lib/api";
 import { shortSha } from "@/lib/inbox";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
-import { POSITION_MARK, STAGE_STATUS_MARK, describeWaitingReason } from "@/lib/status";
+import {
+  POSITION_LABEL,
+  STAGE_STATUS_MARK,
+  describeWaitingReason,
+} from "@/lib/status";
+
+import { sourceLabel, stageDetail, statusWordMark } from "./status-word";
 
 /** The fields a row shows: the API's document, or a recorded snapshot's (the showcase). */
 export type InboxRow = Pick<
   DocumentSummary,
   | "id"
+  | "source"
   | "filename"
   | "sha256"
+  | "generation"
+  | "status_label"
   | "position"
   | "stage_status"
   | "failed_stage"
@@ -45,6 +54,72 @@ export function StageCell({ doc }: { doc: InboxRow }) {
         </span>
       ) : null}
     </span>
+  );
+}
+
+/**
+ * The single status word the API computes (U6), with the stage as detail: in the tooltip, for a
+ * screen reader in the cell's text, and in full in the peek panel. Never colour alone.
+ */
+export function StatusCell({ doc }: { doc: InboxRow }) {
+  const detail = stageDetail(doc);
+  return (
+    <span title={detail}>
+      <StatusMark mark={statusWordMark(doc.status_label)} />
+      <span className="sr-only">: {detail}</span>
+    </span>
+  );
+}
+
+/** The selected row's details (U6: the stage lives here, not in a column of its own). */
+function Peek({ doc }: { doc: InboxRow | null }) {
+  return (
+    <aside
+      aria-label="Selected document"
+      className="sticky bottom-0 rounded-panel border border-border bg-surface px-3 py-2"
+    >
+      {doc === null ? (
+        <p className="text-small text-muted">
+          No row chosen. Move with <kbd>j</kbd> and <kbd>k</kbd>, or Tab to a row, to see its stage
+          here.
+        </p>
+      ) : (
+        <dl className="flex flex-wrap gap-x-6 gap-y-1 text-small">
+          <div className="flex min-w-0 gap-1">
+            <dt className="text-muted">File</dt>
+            <dd className="break-all">{doc.filename}</dd>
+          </div>
+          <div className="flex gap-1">
+            <dt className="text-muted">Status</dt>
+            <dd>
+              <StatusMark mark={statusWordMark(doc.status_label)} />
+            </dd>
+          </div>
+          <div className="flex gap-1">
+            <dt className="text-muted">Stage</dt>
+            <dd>{stageDetail(doc)}</dd>
+          </div>
+          <div className="flex gap-1">
+            <dt className="text-muted">Position</dt>
+            <dd>{POSITION_LABEL[doc.position] ?? doc.position}</dd>
+          </div>
+          <div className="flex gap-1">
+            <dt className="text-muted">Stage status</dt>
+            <dd>
+              <StageCell doc={doc} />
+            </dd>
+          </div>
+          <div className="flex gap-1">
+            <dt className="text-muted">Source</dt>
+            <dd>{sourceLabel(doc.source)}</dd>
+          </div>
+          <div className="flex gap-1">
+            <dt className="text-muted">Generation</dt>
+            <dd className="tabular-nums">{doc.generation}</dd>
+          </div>
+        </dl>
+      )}
+    </aside>
   );
 }
 
@@ -160,10 +235,10 @@ export function InboxTable({
                   File
                 </th>
                 <th scope="col" className="px-3 py-1.5 font-medium">
-                  Position
+                  Status
                 </th>
                 <th scope="col" className="px-3 py-1.5 font-medium">
-                  Stage
+                  Source
                 </th>
                 <th scope="col" className="px-3 py-1.5 font-medium">
                   Received
@@ -197,19 +272,9 @@ export function InboxTable({
                     </Link>
                   </th>
                   <td className="px-3 py-1.5">
-                    <StatusMark
-                      mark={
-                        POSITION_MARK[doc.position] ?? {
-                          symbol: "?",
-                          label: doc.position,
-                          tone: "muted",
-                        }
-                      }
-                    />
+                    <StatusCell doc={doc} />
                   </td>
-                  <td className="px-3 py-1.5">
-                    <StageCell doc={doc} />
-                  </td>
+                  <td className="px-3 py-1.5 whitespace-nowrap">{sourceLabel(doc.source)}</td>
                   <td className="px-3 py-1.5 whitespace-nowrap text-muted">
                     <Timestamp iso={doc.created_at} />
                   </td>
@@ -223,12 +288,15 @@ export function InboxTable({
         </div>
       )}
 
+      {rows.length > 0 ? <Peek doc={current >= 0 ? rows[current] : null} /> : null}
+
       <p className="text-small text-muted">
         <kbd>j</kbd> <kbd>k</kbd> move · <kbd>Enter</kbd> open · <kbd>/</kbd> find
         {appShortcuts ? (
           <>
             {" "}
-            · <kbd>g</kbd> <kbd>r</kbd> review queue · <kbd>Ctrl K</kbd> commands
+            · <kbd>g</kbd> <kbd>r</kbd> review queue · <kbd>g</kbd> <kbd>u</kbd> runs ·{" "}
+            <kbd>Ctrl K</kbd> commands
           </>
         ) : null}
       </p>

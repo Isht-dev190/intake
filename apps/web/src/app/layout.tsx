@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import Link from "next/link";
+import { Suspense } from "react";
 
+import { AccountHeader } from "@/components/account-header";
 import { CommandPalette } from "@/components/command-palette";
 import { NavLink } from "@/components/nav-link";
 import { ThemeSwitch } from "@/components/theme-switch";
@@ -58,6 +60,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <span className="ml-auto flex items-baseline gap-2">
               <CommandPalette />
               <ThemeSwitch />
+              {/* Who is signed in (U9); streamed in, since it reads the session cookie. */}
+              <Suspense fallback={null}>
+                <AccountHeader />
+              </Suspense>
             </span>
           </nav>
         </header>

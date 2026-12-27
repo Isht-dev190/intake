@@ -4,10 +4,18 @@
 FROM ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
 
 FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS base
-# Tesseract (Apache-2.0) for OCR, English data only. No compilers in the runtime image.
+# Tesseract (Apache-2.0) for OCR, Indonesian and English data (follow-up 144). No compilers in
+# the runtime image. /opt/tessdata-images is the same data without the orientation model
+# (osd.traineddata): image inputs run with it, so Docling skips Tesseract's orientation guess
+# (child.py, IMAGE_TESSDATA). The build fails if any linked file is missing.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
- && rm -rf /var/lib/apt/lists/*
+ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-ind \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir /opt/tessdata-images \
+ && for name in eng.traineddata ind.traineddata configs tessconfigs; do \
+      test -e "/usr/share/tesseract-ocr/5/tessdata/$name" \
+      && ln -s "/usr/share/tesseract-ocr/5/tessdata/$name" "/opt/tessdata-images/$name" || exit 1; \
+    done
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH=/opt/venv/bin:$PATH \

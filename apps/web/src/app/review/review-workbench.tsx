@@ -22,6 +22,7 @@ import {
   reloadTaskAction,
   saveEditsAction,
 } from "./actions";
+import { PageViewer } from "./page-viewer";
 import { ReceiptPanel, draftHeader, draftItems, toDraft, type Draft } from "./receipt-panel";
 
 const MAX_EDITS = 50; // review.py MAX_EDITS
@@ -679,299 +680,312 @@ function TaskView({
         </p>
       </header>
 
-      {stale ? (
-        <p role="alert" className="text-warn">
-          <span aria-hidden="true">! </span>
-          The document was reprocessed after this task was created (now generation{" "}
-          {result.generation}, at “{POSITION_LABEL[result.position] ?? result.position}”). This task
-          can no longer be decided.
-        </p>
-      ) : null}
-
-      {task.status !== "open" ? (
-        <section aria-labelledby="outcome-heading" className="flex flex-col gap-1">
-          <h3 id="outcome-heading" className="text-heading font-semibold">
-            <StatusMark mark={taskStatusMark(task.status)} />
-          </h3>
-          <p>
-            {task.status === "superseded"
-              ? "Closed by a reprocess of the document, not decided by a person"
-              : taskStatusMark(task.status).label}
-            {task.decided_by ? (
-              <>
-                {" "}
-                by <span className="font-mono">{task.decided_by}</span>
-              </>
-            ) : null}
-            {task.decided_at ? (
-              <>
-                , <Timestamp iso={task.decided_at} />
-              </>
-            ) : null}
-            . The document is now at “{POSITION_LABEL[result.position] ?? result.position}”.
-          </p>
-          {task.reason ? (
-            <p>
-              Reason: <span className="whitespace-pre-wrap">{task.reason}</span>
+      {/* D16's split view (U4): the page image beside the form, the form on the right. */}
+      <div className="grid gap-8 lg:grid-cols-2 lg:items-start">
+        <div className="min-w-0 lg:sticky lg:top-4">
+          <PageViewer
+            key={`${task.document_id}:${task.generation}`}
+            documentId={task.document_id}
+            generation={task.generation}
+            filename={result.filename}
+          />
+        </div>
+        <div className="flex min-w-0 flex-col gap-8">
+          {stale ? (
+            <p role="alert" className="text-warn">
+              <span aria-hidden="true">! </span>
+              The document was reprocessed after this task was created (now generation{" "}
+              {result.generation}, at “{POSITION_LABEL[result.position] ?? result.position}”). This task
+              can no longer be decided.
             </p>
           ) : null}
-        </section>
-      ) : null}
 
-      <section aria-labelledby="why-heading" className="flex flex-col gap-2">
-        <h3 id="why-heading" className="text-heading font-semibold">
-          Why it needs review
-        </h3>
-        {validation === null ? (
-          <p className="text-muted">The document has no validation result to explain it.</p>
-        ) : (
-          <>
-            <p className="text-muted">
-              Decision <StatusMark mark={DECISION_MARK[validation.decision]} /> by rules{" "}
-              <code>{validation.rules_version}</code>, <Timestamp iso={validation.created_at} />.
-            </p>
-            {failed.length > 0 ? (
-              <ul className="flex flex-col gap-2">
-                {failed.map((rule, i) => (
-                  <li key={i} className="flex flex-col">
-                    <span className="flex flex-wrap items-baseline gap-2">
-                      <StatusMark mark={RULE_MARK.fail} />
-                      <code>{rule.rule}</code>
-                      {rule.fields.length > 0 ? (
-                        <span className="font-mono text-small text-muted break-all">
-                          {rule.fields.join(", ")}
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="text-muted">{rule.detail}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p>No rule failed.</p>
-            )}
-            {toCheck.length > 0 ? (
+          {task.status !== "open" ? (
+            <section aria-labelledby="outcome-heading" className="flex flex-col gap-1">
+              <h3 id="outcome-heading" className="text-heading font-semibold">
+                <StatusMark mark={taskStatusMark(task.status)} />
+              </h3>
               <p>
-                Values to check against the document (not found in the parsed text, or covered by a
-                failed rule): <span className="font-mono break-all">{toCheck.join(", ")}</span>
+                {task.status === "superseded"
+                  ? "Closed by a reprocess of the document, not decided by a person"
+                  : taskStatusMark(task.status).label}
+                {task.decided_by ? (
+                  <>
+                    {" "}
+                    by <span className="font-mono">{task.decided_by}</span>
+                  </>
+                ) : null}
+                {task.decided_at ? (
+                  <>
+                    , <Timestamp iso={task.decided_at} />
+                  </>
+                ) : null}
+                . The document is now at “{POSITION_LABEL[result.position] ?? result.position}”.
               </p>
-            ) : null}
-            <details className="rounded-panel border border-border bg-surface">
-              <summary className="cursor-pointer px-3 py-2">
-                All rule results: {rules.length} run, {failed.length} failed
-              </summary>
-              <table className="w-full border-collapse text-left">
-                <caption className="sr-only">All rule results</caption>
-                <thead className="text-muted">
-                  <tr className="border-y border-border">
-                    <th scope="col" className="px-3 py-2 font-medium">
-                      Rule
-                    </th>
-                    <th scope="col" className="px-3 py-2 font-medium">
-                      Result
-                    </th>
-                    <th scope="col" className="px-3 py-2 font-medium">
-                      Fields
-                    </th>
-                    <th scope="col" className="px-3 py-2 font-medium">
-                      Detail
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rules.map((rule, i) => (
-                    <tr key={i} className="border-b border-border last:border-b-0">
-                      <th scope="row" className="px-3 py-2 font-mono font-normal">
-                        {rule.rule}
-                      </th>
-                      <td className="px-3 py-2">
-                        <StatusMark mark={RULE_MARK[rule.status]} />
-                      </td>
-                      <td className="px-3 py-2 font-mono break-all">{rule.fields.join(", ")}</td>
-                      <td className="px-3 py-2 text-muted">{rule.detail}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </details>
-          </>
-        )}
-      </section>
+              {task.reason ? (
+                <p>
+                  Reason: <span className="whitespace-pre-wrap">{task.reason}</span>
+                </p>
+              ) : null}
+            </section>
+          ) : null}
 
-      <section aria-labelledby="receipt-heading" className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <h3 id="receipt-heading" className="text-heading font-semibold">
-            {task.corrected ? "Receipt, as corrected in review" : "Receipt, as extracted"}
-          </h3>
-          {!editing ? (
-            <button
-              type="button"
-              onClick={onEdit}
-              disabled={!actionable || busy}
-              aria-keyshortcuts="e"
-              className={buttonClass}
+          <section aria-labelledby="why-heading" className="flex flex-col gap-2">
+            <h3 id="why-heading" className="text-heading font-semibold">
+              Why it needs review
+            </h3>
+            {validation === null ? (
+              <p className="text-muted">The document has no validation result to explain it.</p>
+            ) : (
+              <>
+                <p className="text-muted">
+                  Decision <StatusMark mark={DECISION_MARK[validation.decision]} /> by rules{" "}
+                  <code>{validation.rules_version}</code>, <Timestamp iso={validation.created_at} />.
+                </p>
+                {failed.length > 0 ? (
+                  <ul className="flex flex-col gap-2">
+                    {failed.map((rule, i) => (
+                      <li key={i} className="flex flex-col">
+                        <span className="flex flex-wrap items-baseline gap-2">
+                          <StatusMark mark={RULE_MARK.fail} />
+                          <code>{rule.rule}</code>
+                          {rule.fields.length > 0 ? (
+                            <span className="font-mono text-small text-muted break-all">
+                              {rule.fields.join(", ")}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="text-muted">{rule.detail}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p>No rule failed.</p>
+                )}
+                {toCheck.length > 0 ? (
+                  <p>
+                    Values to check against the document (not found in the parsed text, or covered by a
+                    failed rule): <span className="font-mono break-all">{toCheck.join(", ")}</span>
+                  </p>
+                ) : null}
+                <details className="rounded-panel border border-border bg-surface">
+                  <summary className="cursor-pointer px-3 py-2">
+                    All rule results: {rules.length} run, {failed.length} failed
+                  </summary>
+                  <table className="w-full border-collapse text-left">
+                    <caption className="sr-only">All rule results</caption>
+                    <thead className="text-muted">
+                      <tr className="border-y border-border">
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          Rule
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          Result
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          Fields
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          Detail
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rules.map((rule, i) => (
+                        <tr key={i} className="border-b border-border last:border-b-0">
+                          <th scope="row" className="px-3 py-2 font-mono font-normal">
+                            {rule.rule}
+                          </th>
+                          <td className="px-3 py-2">
+                            <StatusMark mark={RULE_MARK[rule.status]} />
+                          </td>
+                          <td className="px-3 py-2 font-mono break-all">{rule.fields.join(", ")}</td>
+                          <td className="px-3 py-2 text-muted">{rule.detail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </details>
+              </>
+            )}
+          </section>
+
+          <section aria-labelledby="receipt-heading" className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
+              <h3 id="receipt-heading" className="text-heading font-semibold">
+                {task.corrected ? "Receipt, as corrected in review" : "Receipt, as extracted"}
+              </h3>
+              {!editing ? (
+                <button
+                  type="button"
+                  onClick={onEdit}
+                  disabled={!actionable || busy}
+                  aria-keyshortcuts="e"
+                  className={buttonClass}
+                >
+                  Edit fields <Kbd>e</Kbd>
+                </button>
+              ) : null}
+            </div>
+            <p className="text-small text-muted">
+              Validation marks refer to the model’s extraction. Edited values are the reviewer’s; the
+              model’s output stays unchanged on the document’s result page.
+            </p>
+            <form
+              className="flex flex-col gap-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                onSave();
+              }}
             >
-              Edit fields <Kbd>e</Kbd>
-            </button>
+              <ReceiptPanel
+                receipt={receipt}
+                validation={validation}
+                editedPaths={editedPaths}
+                linesMatchExtraction={linesMatchExtraction}
+                draft={draft}
+                onDraft={onDraft}
+                problems={problems}
+                firstInput={firstField}
+                disabled={busy}
+              />
+              {editing ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <button type="submit" disabled={busy} className={primaryButtonClass}>
+                    Save edits <Kbd>Enter</Kbd>
+                  </button>
+                  <button type="button" onClick={onDiscard} disabled={busy} className={buttonClass}>
+                    Discard edits
+                  </button>
+                  <span className="text-small text-muted">
+                    An empty field means the receipt doesn’t print it. Values are kept exactly as typed.
+                  </span>
+                </div>
+              ) : null}
+            </form>
+          </section>
+
+          {edits.length > 0 ? (
+            <section aria-labelledby="history-heading" className="flex flex-col gap-2">
+              <h3 id="history-heading" className="text-heading font-semibold">
+                Changes in this review
+              </h3>
+              <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+                <table className="w-full border-collapse text-left align-top">
+                  <caption className="sr-only">Field changes, oldest first</caption>
+                  <thead className="text-muted">
+                    <tr className="border-b border-border">
+                      <th scope="col" className="px-3 py-2 font-medium">
+                        Field
+                      </th>
+                      <th scope="col" className="px-3 py-2 font-medium">
+                        Was
+                      </th>
+                      <th scope="col" className="px-3 py-2 font-medium">
+                        Now
+                      </th>
+                      <th scope="col" className="px-3 py-2 font-medium">
+                        By
+                      </th>
+                      <th scope="col" className="px-3 py-2 font-medium">
+                        When
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {edits.map((edit, i) => (
+                      <tr key={i} className="border-b border-border align-top last:border-b-0">
+                        <th scope="row" className="px-3 py-2 font-mono font-normal">
+                          {edit.field_path}
+                        </th>
+                        {[edit.old_value, edit.new_value].map((value, j) => {
+                          const text = printed(value);
+                          return (
+                            <td key={j} className="px-3 py-2 font-mono break-all whitespace-pre-wrap">
+                              {text ?? <span className="font-sans text-muted italic">not printed</span>}
+                            </td>
+                          );
+                        })}
+                        <td className="px-3 py-2 font-mono">{edit.editor}</td>
+                        <td className="px-3 py-2 whitespace-nowrap text-muted">
+                          <Timestamp iso={edit.created_at} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
+
+          {task.status === "open" ? (
+            <section aria-labelledby="decide-heading" className="flex flex-col gap-3">
+              <h3 id="decide-heading" className="text-heading font-semibold">
+                Decide
+              </h3>
+              {editing ? (
+                <p className="text-muted">Save or discard your edits before deciding.</p>
+              ) : null}
+              <div>
+                <button
+                  type="button"
+                  onClick={onApprove}
+                  disabled={!actionable || editing || busy}
+                  aria-keyshortcuts="a"
+                  className={primaryButtonClass}
+                >
+                  Approve <Kbd>a</Kbd>
+                </button>
+                <p className="pt-1 text-small text-muted">
+                  Accepts the receipt as shown
+                  {task.corrected ? ", with the reviewer’s corrections" : ""}: the document moves to
+                  “Accepted”.
+                </p>
+              </div>
+              <form
+                className="flex flex-wrap items-end gap-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onReject();
+                }}
+              >
+                <span className="flex min-w-0 flex-1 flex-col gap-1">
+                  <label htmlFor="reject-reason" className="font-medium">
+                    Reason for rejecting <span className="text-muted">(required)</span>{" "}
+                    <Kbd>r</Kbd>
+                  </label>
+                  <input
+                    id="reject-reason"
+                    ref={reasonInput}
+                    value={reason}
+                    onChange={(e) => onReason(e.target.value)}
+                    disabled={!actionable || editing || busy}
+                    maxLength={500}
+                    aria-required="true"
+                    aria-keyshortcuts="r"
+                    aria-invalid={reasonError !== null || undefined}
+                    aria-describedby={reasonError ? "reject-reason-error" : undefined}
+                    className={`w-full ${panelInputClass}`}
+                  />
+                  {reasonError ? (
+                    <span id="reject-reason-error" className="text-small text-danger">
+                      <span aria-hidden="true">✗ </span>
+                      {reasonError}
+                    </span>
+                  ) : null}
+                </span>
+                <button
+                  type="submit"
+                  disabled={!actionable || editing || busy}
+                  className={buttonClass}
+                >
+                  Reject
+                </button>
+              </form>
+            </section>
           ) : null}
         </div>
-        <p className="text-small text-muted">
-          Validation marks refer to the model’s extraction. Edited values are the reviewer’s; the
-          model’s output stays unchanged on the document’s result page.
-        </p>
-        <form
-          className="flex flex-col gap-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSave();
-          }}
-        >
-          <ReceiptPanel
-            receipt={receipt}
-            validation={validation}
-            editedPaths={editedPaths}
-            linesMatchExtraction={linesMatchExtraction}
-            draft={draft}
-            onDraft={onDraft}
-            problems={problems}
-            firstInput={firstField}
-            disabled={busy}
-          />
-          {editing ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <button type="submit" disabled={busy} className={primaryButtonClass}>
-                Save edits <Kbd>Enter</Kbd>
-              </button>
-              <button type="button" onClick={onDiscard} disabled={busy} className={buttonClass}>
-                Discard edits
-              </button>
-              <span className="text-small text-muted">
-                An empty field means the receipt doesn’t print it. Values are kept exactly as typed.
-              </span>
-            </div>
-          ) : null}
-        </form>
-      </section>
-
-      {edits.length > 0 ? (
-        <section aria-labelledby="history-heading" className="flex flex-col gap-2">
-          <h3 id="history-heading" className="text-heading font-semibold">
-            Changes in this review
-          </h3>
-          <div className="overflow-x-auto rounded-panel border border-border bg-surface">
-            <table className="w-full border-collapse text-left align-top">
-              <caption className="sr-only">Field changes, oldest first</caption>
-              <thead className="text-muted">
-                <tr className="border-b border-border">
-                  <th scope="col" className="px-3 py-2 font-medium">
-                    Field
-                  </th>
-                  <th scope="col" className="px-3 py-2 font-medium">
-                    Was
-                  </th>
-                  <th scope="col" className="px-3 py-2 font-medium">
-                    Now
-                  </th>
-                  <th scope="col" className="px-3 py-2 font-medium">
-                    By
-                  </th>
-                  <th scope="col" className="px-3 py-2 font-medium">
-                    When
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {edits.map((edit, i) => (
-                  <tr key={i} className="border-b border-border align-top last:border-b-0">
-                    <th scope="row" className="px-3 py-2 font-mono font-normal">
-                      {edit.field_path}
-                    </th>
-                    {[edit.old_value, edit.new_value].map((value, j) => {
-                      const text = printed(value);
-                      return (
-                        <td key={j} className="px-3 py-2 font-mono break-all whitespace-pre-wrap">
-                          {text ?? <span className="font-sans text-muted italic">not printed</span>}
-                        </td>
-                      );
-                    })}
-                    <td className="px-3 py-2 font-mono">{edit.editor}</td>
-                    <td className="px-3 py-2 whitespace-nowrap text-muted">
-                      <Timestamp iso={edit.created_at} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : null}
-
-      {task.status === "open" ? (
-        <section aria-labelledby="decide-heading" className="flex flex-col gap-3">
-          <h3 id="decide-heading" className="text-heading font-semibold">
-            Decide
-          </h3>
-          {editing ? (
-            <p className="text-muted">Save or discard your edits before deciding.</p>
-          ) : null}
-          <div>
-            <button
-              type="button"
-              onClick={onApprove}
-              disabled={!actionable || editing || busy}
-              aria-keyshortcuts="a"
-              className={primaryButtonClass}
-            >
-              Approve <Kbd>a</Kbd>
-            </button>
-            <p className="pt-1 text-small text-muted">
-              Accepts the receipt as shown
-              {task.corrected ? ", with the reviewer’s corrections" : ""}: the document moves to
-              “Accepted”.
-            </p>
-          </div>
-          <form
-            className="flex flex-wrap items-end gap-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              onReject();
-            }}
-          >
-            <span className="flex min-w-0 flex-1 flex-col gap-1">
-              <label htmlFor="reject-reason" className="font-medium">
-                Reason for rejecting <span className="text-muted">(required)</span>{" "}
-                <Kbd>r</Kbd>
-              </label>
-              <input
-                id="reject-reason"
-                ref={reasonInput}
-                value={reason}
-                onChange={(e) => onReason(e.target.value)}
-                disabled={!actionable || editing || busy}
-                maxLength={500}
-                aria-required="true"
-                aria-keyshortcuts="r"
-                aria-invalid={reasonError !== null || undefined}
-                aria-describedby={reasonError ? "reject-reason-error" : undefined}
-                className={`w-full ${panelInputClass}`}
-              />
-              {reasonError ? (
-                <span id="reject-reason-error" className="text-small text-danger">
-                  <span aria-hidden="true">✗ </span>
-                  {reasonError}
-                </span>
-              ) : null}
-            </span>
-            <button
-              type="submit"
-              disabled={!actionable || editing || busy}
-              className={buttonClass}
-            >
-              Reject
-            </button>
-          </form>
-        </section>
-      ) : null}
+      </div>
     </article>
   );
 }

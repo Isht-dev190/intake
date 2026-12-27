@@ -1,7 +1,12 @@
-"""The recorded-mode export (S8.1, `scripts/export_recorded.py`; ADR 0023, proposed): it reads one
-tenant through the API, refuses the whole export unless every document is a file of the fetched
-dataset (by sha256 and filename), strips what the showcase must not publish, and writes a
-snapshot that matches its schema. The web app's committed test fixture must match it too."""
+"""The recorded-mode export (S8.1, `scripts/export_recorded.py`; ADR 0023): it reads the
+public-samples tenant through the API's read routes, run in-process as the `exporter` database
+role (migration 0026, follow-up 123), refuses the whole export unless every document is a public
+sample and a file of the fetched dataset (by sha256 and filename), strips what the showcase must
+not publish, and writes a snapshot that matches its schema. The web app's committed test fixture
+must match it too.
+
+The rows are seeded into public-samples as the admin; each test first clears that tenant's rows
+(`clean_public_samples`), since other tests' imports land there too."""
 
 import hashlib
 import importlib.util
@@ -18,10 +23,12 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 
-from intake_api.apikeys import create_key, generate_key
+from intake_api.apikeys import generate_key
 from intake_api.dbadmin import libpq_dsn
-from intake_api.tenancy import LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID
-from tests.conftest import ClientFor, Db, SecretUrl, api_settings
+from intake_api.devsetup import credentials_dir
+from intake_api.settings import Settings
+from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID
+from tests.conftest import Db, SessionsFor
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "export_recorded.py"
@@ -53,16 +60,42 @@ HOOK_URL = "https://hooks.example.test/private-path-7f3a"
 REJECTION = "reviewer note: wrong shop, ask Jane"
 
 
+PUBLIC = PUBLIC_SAMPLES_TENANT_ID
+
+
+def exporter_settings(db: Db, role: str = "exporter") -> Settings:
+    """The settings `exporter_client` loads, pointed at the test database."""
+    return Settings(_secrets_dir=credentials_dir(role), database_url=db.url(role))
+
+
 @pytest.fixture
-def migrator(db: Db) -> str:
-    return SecretUrl(libpq_dsn(db.url("migrator")))  # its repr hides the password
+def clean_public_samples(admin_sql: psycopg.Connection) -> None:
+    """Delete every public-samples row (other tests import there too), foreign keys and
+    triggers off for this admin session only (`session_replication_role`)."""
+    tables = [
+        r[0]
+        for r in admin_sql.execute(
+            "SELECT c.relname FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid"
+            " WHERE a.attname = 'tenant_id' AND c.relkind = 'r'"
+            " AND c.relnamespace = 'public'::regnamespace"
+        ).fetchall()
+    ]
+    admin_sql.execute("SET session_replication_role = replica")
+    try:
+        for table in tables:
+            admin_sql.execute(
+                psycopg.sql.SQL("DELETE FROM {} WHERE tenant_id = %s").format(
+                    psycopg.sql.Identifier(table)
+                ),
+                (PUBLIC,),
+            )
+    finally:
+        admin_sql.execute("SET session_replication_role = DEFAULT")
 
 
-def _options(tenant: UUID, **overrides: Any) -> Any:
+def _options(**overrides: Any) -> Any:
     return replace(
         export.Options(
-            tenant=tenant,
-            confirm_public=True,
             commit="0" * 40,
             tree_dirty=False,
             exported_at=datetime(2026, 12, 25, 12, 0, tzinfo=UTC),
@@ -150,21 +183,23 @@ def _delivered(sql: psycopg.Connection, tenant: UUID, doc: UUID) -> None:
     )
 
 
+@pytest.mark.usefixtures("clean_public_samples")
 async def test_the_export_strips_urls_and_reasons_and_matches_the_schema(
-    client_for: ClientFor, new_tenant: NewTenant, admin_sql: psycopg.Connection, migrator: str
+    db: Db, new_tenant: NewTenant, admin_sql: psycopg.Connection
 ) -> None:
-    tenant = new_tenant()
-    dataset = _document(admin_sql, tenant, DATASET_NAME, "delivered")
-    rejected = _document(admin_sql, tenant, REJECTED_NAME, "rejected", REJECTION)
-    run, call = _extracted(admin_sql, tenant, dataset)
-    _delivered(admin_sql, tenant, dataset)
-    key, _ = create_key(migrator, tenant, "export test")
+    dataset = _document(admin_sql, PUBLIC, DATASET_NAME, "delivered")
+    rejected = _document(admin_sql, PUBLIC, REJECTED_NAME, "rejected", REJECTION)
+    run, call = _extracted(admin_sql, PUBLIC, dataset)
+    _delivered(admin_sql, PUBLIC, dataset)
+    # Another tenant's document, a dataset file too: never read (the exporter's policy).
+    other = new_tenant()
+    _document(admin_sql, other, "cord-v2-dev-0001.png", "delivered")
 
-    async with client_for(api_settings(dev_tenant_id=None)) as client:
-        snapshot = await export.export_snapshot(client, _options(tenant, api_key=key))
+    async with export.exporter_client(exporter_settings(db)) as client:
+        snapshot = await export.export_snapshot(client, _options())
 
     text = json.dumps(snapshot)
-    for leaked in (PRIVATE_NAME, HOOK_URL, "hooks.example", REJECTION, key):
+    for leaked in (PRIVATE_NAME, HOOK_URL, "hooks.example", REJECTION, str(other)):
         assert leaked not in text, leaked
     names = {d["id"]: d["filename"] for d in snapshot["documents"]}
     assert names == {str(dataset): DATASET_NAME, str(rejected): REJECTED_NAME}
@@ -215,25 +250,21 @@ async def test_the_export_strips_urls_and_reasons_and_matches_the_schema(
     ids=["private-name", "dataset-name-other-bytes", "dataset-bytes-other-name"],
 )
 # Named here, the anyio plugin keeps the parameters instead of re-making the item per backend.
-@pytest.mark.usefixtures("anyio_backend")
+@pytest.mark.usefixtures("anyio_backend", "clean_public_samples")
 async def test_one_document_that_is_not_a_dataset_file_refuses_the_whole_export(
-    client_for: ClientFor,
-    new_tenant: NewTenant,
+    db: Db,
     admin_sql: psycopg.Connection,
-    migrator: str,
     filename: str,
     digest: str | None,
 ) -> None:
     """Review of 2026-12-25 (High): a document that isn't a file of the fetched dataset is never
     renamed and published; the whole export is refused, naming only document ids."""
-    tenant = new_tenant()
-    _document(admin_sql, tenant, DATASET_NAME, "accepted", sha256=DATASET_SHA[DATASET_NAME])
-    private = _document(admin_sql, tenant, filename, "delivered", sha256=digest)
-    _extracted(admin_sql, tenant, private)
-    key, _ = create_key(migrator, tenant)
-    async with client_for(api_settings(dev_tenant_id=None)) as client:
+    _document(admin_sql, PUBLIC, DATASET_NAME, "accepted", sha256=DATASET_SHA[DATASET_NAME])
+    private = _document(admin_sql, PUBLIC, filename, "delivered", sha256=digest)
+    _extracted(admin_sql, PUBLIC, private)
+    async with export.exporter_client(exporter_settings(db)) as client:
         with pytest.raises(export.ExportRefusedError, match="not files of the fetched") as err:
-            await export.export_snapshot(client, _options(tenant, api_key=key))
+            await export.export_snapshot(client, _options())
     assert str(private) in str(err.value)
     assert filename not in str(err.value)
 
@@ -251,39 +282,61 @@ def test_no_dataset_manifest_refuses_every_export(tmp_path: Path) -> None:
     export.check_dataset_documents([doc], export.dataset_manifest(tmp_path), pattern)
 
 
+@pytest.mark.usefixtures("clean_public_samples")
 async def test_a_tenant_over_the_cap_is_refused_not_cut_short(
-    client_for: ClientFor, new_tenant: NewTenant, admin_sql: psycopg.Connection, migrator: str
+    db: Db, admin_sql: psycopg.Connection
 ) -> None:
-    tenant = new_tenant()
     for n in range(3):
-        _document(admin_sql, tenant, f"cord-v2-test-000{n}.png", "received")
-    key, _ = create_key(migrator, tenant)
-    async with client_for(api_settings(dev_tenant_id=None)) as client:
+        _document(admin_sql, PUBLIC, f"cord-v2-test-000{n}.png", "received")
+    async with export.exporter_client(exporter_settings(db)) as client:
         with pytest.raises(export.ExportRefusedError, match="more than 2 documents"):
-            await export.export_snapshot(client, _options(tenant, api_key=key, max_documents=2))
+            await export.export_snapshot(client, _options(max_documents=2))
 
 
-def test_the_public_data_guard_refuses_before_any_request() -> None:
-    tenant = uuid4()
-    own_key = generate_key(tenant)
-    plain_http = "http://intake.example"
-    refused = [
-        (_options(tenant, api_key=own_key, registry_run_ids=()), "--registry-run-id"),
-        (_options(tenant, api_key=own_key, confirm_public=False), "i-confirm-this-data-is-public"),
-        (_options(PUBLIC_SAMPLES_TENANT_ID), "never acts for public-samples"),
-        (_options(tenant, api_key=generate_key(uuid4())), "belongs to another tenant"),
-        (_options(tenant, api_key="intk_nonsense"), "not an Intake API key"),
-        (_options(tenant, api_key=own_key, api_url=plain_http), "https or to loopback"),
-        (_options(tenant), "must name it"),
-        (_options(LOCAL_DEV_TENANT_ID), "allow-local-dev-tenant"),
+def test_the_registry_guard_refuses_before_any_request() -> None:
+    with pytest.raises(export.ExportRefusedError, match="--registry-run-id"):
+        export.check_options(_options(registry_run_ids=()))
+    export.check_options(_options())
+
+
+def test_a_document_that_is_not_a_public_sample_refuses_the_whole_export() -> None:
+    docs = [
+        {"id": str(uuid4()), "is_public_sample": True},
+        {"id": str(uuid4()), "is_public_sample": False},
     ]
-    for opts, why in refused:
-        with pytest.raises(export.ExportRefusedError, match=why):
-            export.check_tenant(opts)
-    # Allowed: the key's own tenant, confirmed; the dev tenant only when asked for by name.
-    export.check_tenant(_options(tenant, api_key=own_key))
-    export.check_tenant(_options(tenant, api_key=own_key, api_url="https://intake.example"))
-    export.check_tenant(_options(LOCAL_DEV_TENANT_ID, allow_local_dev_tenant=True))
+    with pytest.raises(export.ExportRefusedError, match="not public samples"):
+        export.check_public_samples(docs)
+    export.check_public_samples(docs[:1])
+
+
+async def test_the_exporter_client_reads_as_the_exporter_role_only(db: Db) -> None:
+    """Negative: another login (here `api`, or `importer`, which could write public samples) is
+    refused before any request, and the client refuses every method but GET."""
+    for role in ("api", "importer"):
+        with pytest.raises(export.ExportRefusedError, match="exporter"):
+            async with export.exporter_client(exporter_settings(db, role)):
+                pass
+    async with export.exporter_client(exporter_settings(db)) as client:
+        who = await client.get("/whoami")
+        assert who.json()["tenant_id"] == str(PUBLIC)
+        for method in ("POST", "PUT", "DELETE", "PATCH"):
+            with pytest.raises(export.ExportRefusedError, match="only reads"):
+                await client.request(method, "/documents")
+
+
+@pytest.mark.usefixtures("clean_public_samples")
+async def test_the_exporter_role_cannot_write_even_through_a_route(
+    db: Db, admin_sql: psycopg.Connection
+) -> None:
+    """Below the GET-only transport: the `exporter` login itself can't change a row, so a write
+    route reached some other way fails in the database."""
+    doc = _document(admin_sql, PUBLIC, DATASET_NAME, "accepted")
+    with psycopg.connect(libpq_dsn(db.url("exporter"))) as conn:
+        conn.execute("SELECT set_config('app.tenant_id', %s, true)", (str(PUBLIC),))
+        seen = conn.execute("SELECT count(*) FROM documents WHERE id = %s", (doc,)).fetchone()
+        assert seen == (1,)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("UPDATE documents SET position = 'rejected' WHERE id = %s", (doc,))
 
 
 def _minimal() -> dict[str, Any]:
@@ -346,3 +399,29 @@ def test_an_exported_snapshot_needs_its_registry_runs_and_checked_dataset_files(
         export.validate_snapshot(snapshot)
     snapshot["related_run_ids"]["registry"] = ["parse-soak-20261224-103349"]
     export.validate_snapshot(snapshot)
+
+
+async def test_the_database_itself_must_say_the_session_is_the_exporter_role(
+    sessions_for: SessionsFor,
+) -> None:
+    """Review of wave 11: independent of the URL's username and of the tenant override (which
+    `/whoami` only echoes), the database is asked who the session is. Negative: `api` and
+    `importer` sessions are refused; `exporter` passes."""
+    for role in ("api", "importer"):
+        with pytest.raises(export.ExportRefusedError, match="not the 'exporter' role"):
+            await export.check_database_login(sessions_for(role))
+    await export.check_database_login(sessions_for("exporter"))
+
+
+def test_a_reparsed_file_is_exported_once_as_its_newest_document() -> None:
+    """Review of wave 11 (follow-up 327): each re-parse adds a public-samples document of the
+    same bytes; the export keeps the newest per file, in the listing's order, so one receipt
+    is never listed several times. Different files are all kept."""
+    sha_a, sha_b = "a" * 64, "b" * 64
+    docs = [
+        {"id": "3", "sha256": sha_a, "created_at": "2026-12-27T10:00:00+00:00"},
+        {"id": "2", "sha256": sha_b, "created_at": "2026-12-26T10:00:00+00:00"},
+        {"id": "1", "sha256": sha_a, "created_at": "2026-12-25T10:00:00+00:00"},
+        {"id": "0", "sha256": sha_a, "created_at": "2026-12-26T10:00:00Z"},
+    ]
+    assert [d["id"] for d in export.newest_per_file(docs)] == ["3", "2"]

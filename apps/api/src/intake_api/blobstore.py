@@ -2,13 +2,19 @@
 
 Keys are `{tenant_id}/{sha256}`: content-addressed within a tenant, so identical uploads
 deduplicate inside one tenant only, and a read can check the bytes against the key's hash.
+
+`S3ObjectInventory` is the orphan sweep's view of a bucket (`maintenance.ObjectInventory`; ADR
+0013 amendment of 2026-12-27): list in key order, look at one key again, delete. It is opened
+with the maintenance service's keys only, which may list and delete but never read an object.
 """
 
 import hashlib
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Final, Protocol
 from uuid import UUID
 
@@ -151,10 +157,85 @@ class S3BlobStore:
         )
 
 
+@dataclass(frozen=True)
+class StoredObject:
+    key: str
+    last_modified: datetime
+
+
+class S3ObjectInventory:
+    """A bucket's listing for the orphan sweep. Listing is all it reads: `last_modified` lists
+    the one key again instead of a HEAD, so the keys need `List` and `Write` (delete) only."""
+
+    MAX_KEYS: Final = 1000  # S3's page size cap for ListObjectsV2
+
+    def __init__(self, client: "S3Client") -> None:
+        self._client = client
+
+    async def list_objects(
+        self, bucket: str, *, start_after: str | None, limit: int
+    ) -> Sequence[StoredObject]:
+        """Up to `limit` objects after `start_after`, in key order (S3 lists in UTF-8 binary
+        order), page by page."""
+        found: list[StoredObject] = []
+        token: str | None = None
+        while len(found) < limit:
+            params: dict[str, object] = {
+                "Bucket": bucket,
+                "MaxKeys": min(self.MAX_KEYS, limit - len(found)),
+            }
+            if token is not None:
+                params["ContinuationToken"] = token
+            elif start_after is not None:
+                params["StartAfter"] = start_after
+            try:
+                page = await self._client.list_objects_v2(**params)  # type: ignore[arg-type]
+            except (BotoCoreError, ClientError, OSError) as exc:
+                raise _translate(exc, bucket, "list") from exc
+            found += [
+                StoredObject(item["Key"], item["LastModified"]) for item in page.get("Contents", [])
+            ]
+            token = page.get("NextContinuationToken")
+            if not page.get("IsTruncated") or token is None:
+                break
+        return found[:limit]
+
+    async def last_modified(self, bucket: str, key: str) -> datetime | None:
+        """When `key` was last written, or None if it is gone."""
+        try:
+            page = await self._client.list_objects_v2(Bucket=bucket, Prefix=key, MaxKeys=1)
+        except (BotoCoreError, ClientError, OSError) as exc:
+            raise _translate(exc, bucket, "list") from exc
+        for item in page.get("Contents", []):
+            if item["Key"] == key:
+                return item["LastModified"]
+        return None
+
+    async def delete(self, bucket: str, key: str) -> None:
+        """Delete `key`; a missing key is no error (S3's DeleteObject is idempotent)."""
+        try:
+            await self._client.delete_object(Bucket=bucket, Key=key)
+        except (BotoCoreError, ClientError, OSError) as exc:
+            raise _translate(exc, bucket, "delete") from exc
+
+
+@asynccontextmanager
+async def open_inventory(settings: Settings) -> AsyncIterator[S3ObjectInventory]:
+    """The orphan sweep's inventory, with these settings' keys (the maintenance service's)."""
+    async with _s3_client(settings) as client:
+        yield S3ObjectInventory(client)
+
+
 @asynccontextmanager
 async def open_s3(settings: Settings) -> AsyncIterator[S3BlobStore]:
     """An S3 client for the life of a process. Fails on first use, not here, if the store is
     down, so startup never blocks on it."""
+    async with _s3_client(settings) as client:
+        yield S3BlobStore(client)
+
+
+@asynccontextmanager
+async def _s3_client(settings: Settings) -> AsyncIterator["S3Client"]:
     if settings.s3_access_key_id is None or settings.s3_secret_access_key is None:
         raise RuntimeError(
             "object-store credentials are missing: run `uv run intake-dev credentials`"
@@ -181,4 +262,4 @@ async def open_s3(settings: Settings) -> AsyncIterator[S3BlobStore]:
         aws_secret_access_key=settings.s3_secret_access_key.get_secret_value(),
         config=config,
     ) as client:
-        yield S3BlobStore(client)
+        yield client

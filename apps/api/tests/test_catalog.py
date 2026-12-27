@@ -9,6 +9,9 @@ from intake_api.dbadmin import libpq_dsn
 from tests.conftest import Db
 
 SERVICE_ROLES = ("api", "parse_driver", "extract", "validate", "deliver", "importer", "maintenance")
+# Every login but `migrator`: the service roles and the read-only `exporter` (migration 0026),
+# which runs no stage, so it may not enqueue either.
+ROLES = (*SERVICE_ROLES, "exporter")
 
 # The committed grants list (migration 0001). A change to grants changes this test in the same PR.
 TRANSITION = {"position", "stage_status", "failed_stage", "updated_at"}
@@ -307,6 +310,62 @@ EXPECTED_UPDATE_COLUMNS[("importer", "eval_results")] = {"withdrawn_at", "withdr
 # after a stale last attempt, instead of rewriting that run (`maintenance._close_run_dead`).
 EXPECTED_TABLE |= {("maintenance", "stage_runs", "INSERT")}
 
+# Migration 0026 (follow-up 123): `exporter` reads public-samples for the showcase export: whole
+# tables where the API's read code selects whole rows, columns where it selects some.
+EXPECTED_TABLE |= {
+    ("exporter", t, "SELECT")
+    for t in ("stage_runs", "extraction_runs", "validation_results", "review_tasks", "review_edits")
+}
+EXPECTED_SELECT_COLUMNS[("exporter", "documents")] = {
+    "id",
+    "tenant_id",
+    "source",
+    "filename",
+    "content_type",
+    "size_bytes",
+    "sha256",
+    "position",
+    "stage_status",
+    "failed_stage",
+    "generation",
+    "rejected_reason",
+    "is_public_sample",
+    "created_at",
+    "updated_at",
+}
+EXPECTED_SELECT_COLUMNS[("exporter", "deliveries")] = {
+    "id",
+    "tenant_id",
+    "document_id",
+    "endpoint_id",
+    "generation",
+    "event_id",
+    "event_type",
+    "status",
+    "attempts",
+    "last_status_code",
+    "last_error_class",
+    "created_at",
+    "last_attempt_at",
+    "delivered_at",
+}
+EXPECTED_SELECT_COLUMNS[("exporter", "provider_pauses")] = {
+    "provider",
+    "paused_until",
+    "reason",
+    "probe_until",
+}
+# Migration 0026 (follow-up 18): the orphan sweep's records; the writers read them through the
+# tenant policy in the insert trigger.
+EXPECTED_TABLE |= {
+    *(("maintenance", "swept_objects", p) for p in ("SELECT", "INSERT", "DELETE")),
+    *((r, "swept_objects", "SELECT") for r in ("api", "importer", "parse_driver")),
+}
+EXPECTED_UPDATE_COLUMNS[("maintenance", "swept_objects")] = {"swept_at"}
+FORCED_RLS_TABLES |= {"swept_objects"}
+# Migration 0026 (S6.2): the chosen folder's display name.
+EXPECTED_UPDATE_COLUMNS[("api", "drive_connections")].add("folder_name")
+
 
 @pytest.fixture
 def admin(db: Db) -> Iterator[psycopg.Connection]:
@@ -339,7 +398,7 @@ def test_no_service_role_owns_a_table_or_bypasses_rls(admin: psycopg.Connection)
     bad = admin.execute(
         "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)"
         " AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb)",
-        (list(SERVICE_ROLES),),
+        (list(ROLES),),
     ).fetchall()
     assert bad == []
     migrator = admin.execute(
@@ -353,7 +412,7 @@ def test_grants_match_the_committed_list(admin: psycopg.Connection) -> None:
     table = admin.execute(
         "SELECT grantee, table_name, privilege_type FROM information_schema.role_table_grants"
         " WHERE table_schema = 'public' AND grantee = ANY(%s)",
-        (list(SERVICE_ROLES),),
+        (list(ROLES),),
     ).fetchall()
     assert set(table) == EXPECTED_TABLE
 
@@ -364,7 +423,7 @@ def test_grants_match_the_committed_list(admin: psycopg.Connection) -> None:
         " WHERE table_schema = 'public' AND grantee = ANY(%s) AND privilege_type = 'UPDATE'"
         # Table-level UPDATE shows up per column too; those tables are checked above.
         " AND table_name NOT LIKE 'procrastinate%%'",
-        (list(SERVICE_ROLES),),
+        (list(ROLES),),
     ).fetchall():
         assert privilege == "UPDATE"
         columns.setdefault((grantee, table_name), set()).add(column)
@@ -382,8 +441,19 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
     # Migration 0005 replaced the three-argument form with one taking a schedule time.
     enqueue = "intake_enqueue_stage(text, uuid, integer, timestamptz)"
     assert all(can_execute(r, enqueue) for r in SERVICE_ROLES)
+    assert not can_execute("exporter", enqueue)
     spend = "intake_model_spend_today()"
-    assert [r for r in SERVICE_ROLES if can_execute(r, spend)] == ["extract"]
+    assert [r for r in ROLES if can_execute(r, spend)] == ["extract"]
+    # Migration 0026: the caller's tenant name (follow-up 273), and the sweep guard trigger,
+    # which no role calls (a trigger function runs without EXECUTE).
+    assert [r for r in ROLES if can_execute(r, "intake_current_tenant_name()")] == ["api"]
+    assert [r for r in ROLES if can_execute(r, "intake_guard_swept_object()")] == []
+    exporter_functions = admin.execute(
+        "SELECT p.oid::regprocedure::text FROM pg_proc p"
+        " WHERE p.pronamespace = 'public'::regnamespace"
+        " AND has_function_privilege('exporter', p.oid, 'EXECUTE')"
+    ).fetchall()
+    assert exporter_functions == []
     # Migration 0022: the spend holds (follow-up 38).
     for signature in (
         "intake_reserve_model_spend(numeric, numeric, integer)",
@@ -437,6 +507,7 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
     ).fetchall()
     assert sorted(d[0] for d in definers) == [
         "intake_cancel_superseded_jobs(uuid,integer)",  # migration 0017 (follow-up 22)
+        "intake_current_tenant_name()",  # migration 0026 (follow-up 273)
         "intake_drive_due(integer)",  # migration 0019 (Drive poller)
         "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
         "intake_imap_due_age()",  # migration 0025 (follow-up 197)
@@ -450,7 +521,7 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
     ]
     for signature, config in definers:
         assert config == ["search_path=pg_catalog, public, pg_temp"], signature
-    for role in SERVICE_ROLES:
+    for role in ROLES:
         row = admin.execute(
             "SELECT has_database_privilege(%s, current_database(), 'TEMPORARY')", (role,)
         ).fetchone()
@@ -465,14 +536,14 @@ def test_column_select_grants(admin: psycopg.Connection) -> None:
         for r in admin.execute(
             "SELECT grantee, table_name FROM information_schema.role_table_grants"
             " WHERE table_schema = 'public' AND grantee = ANY(%s) AND privilege_type = 'SELECT'",
-            (list(SERVICE_ROLES),),
+            (list(ROLES),),
         ).fetchall()
     }
     columns: dict[tuple[str, str], set[str]] = {}
     for grantee, table_name, column in admin.execute(
         "SELECT grantee, table_name, column_name FROM information_schema.column_privileges"
         " WHERE table_schema = 'public' AND grantee = ANY(%s) AND privilege_type = 'SELECT'",
-        (list(SERVICE_ROLES),),
+        (list(ROLES),),
     ).fetchall():
         if (grantee, table_name) not in table_level:
             columns.setdefault((grantee, table_name), set()).add(column)
@@ -513,7 +584,7 @@ def test_only_api_may_call_the_intake_definer_functions(
 ) -> None:
     allowed = [
         role
-        for role in SERVICE_ROLES
+        for role in ROLES
         if admin.execute(
             "SELECT has_function_privilege(%s, %s::regprocedure, 'EXECUTE')", (role, signature)
         ).fetchone()

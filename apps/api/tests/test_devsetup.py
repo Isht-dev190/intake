@@ -1,4 +1,5 @@
-"""`intake-dev credentials` (ADR 0013): one identity per service, nothing for the parser."""
+"""`intake-dev credentials` (ADR 0013): one identity per service, nothing for the parser or the
+exporter; a database password per role, the exporter's included (migration 0026)."""
 
 import json
 import stat
@@ -7,7 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from intake_api.devsetup import S3_ACTIONS, credentials_dir, generate
+from intake_api.devsetup import (
+    DATABASE_ROLES,
+    S3_ACTIONS,
+    credentials_dir,
+    database_password,
+    generate,
+    generate_database_passwords,
+)
 
 
 def _keys(root: Path, service: str) -> tuple[str, str]:
@@ -24,7 +32,7 @@ def test_identities_match_key_files_and_exclude_the_parser(tmp_path: Path) -> No
     assert (
         {i["name"] for i in identities}
         == set(S3_ACTIONS)
-        == {"api", "parse_driver", "extract", "validate", "importer"}
+        == {"api", "parse_driver", "extract", "validate", "importer", "maintenance"}
     )
     for identity in identities:
         cred = identity["credentials"][0]
@@ -82,3 +90,29 @@ def test_rewrites_the_identity_file_when_an_action_list_changes(
     identities = json.loads((tmp_path / "seaweedfs" / "s3.json").read_text())["identities"]
     assert next(i for i in identities if i["name"] == "api")["actions"] == ["Write:uploads"]
     assert _keys(tmp_path, "api") == before
+
+
+def test_maintenance_lists_and_deletes_but_never_reads() -> None:
+    """ADR 0013 amendment of 2026-12-27 (follow-up 18): the orphan sweep's keys. `Write` is
+    SeaweedFS's put-and-delete action; no `Read` on either bucket."""
+    assert S3_ACTIONS["maintenance"] == [
+        "List:uploads",
+        "List:artefacts",
+        "Write:uploads",
+        "Write:artefacts",
+    ]
+    assert not any(a.startswith(("Read", "Admin")) for a in S3_ACTIONS["maintenance"])
+    # No other service may list a bucket.
+    assert [s for s, actions in S3_ACTIONS.items() if any("List" in a for a in actions)] == [
+        "maintenance"
+    ]
+
+
+def test_the_exporter_gets_a_database_password_and_no_object_store_keys(tmp_path: Path) -> None:
+    assert "exporter" in DATABASE_ROLES and "exporter" not in S3_ACTIONS
+    assert generate_database_passwords(tmp_path)
+    assert database_password("exporter", tmp_path)
+    generate(tmp_path)
+    assert not (credentials_dir("exporter", tmp_path) / "intake_s3_access_key_id").exists()
+    passwords = {database_password(r, tmp_path) for r in DATABASE_ROLES}
+    assert len(passwords) == len(DATABASE_ROLES)  # each its own

@@ -1,29 +1,34 @@
-"""Recorded-mode export (S8.1; ADR 0003): one tenant's documents, results, deliveries and runs,
-read through the API, stripped to what the static showcase shows, as a versioned JSON snapshot.
+"""Recorded-mode export (S8.1; ADR 0003): the public-samples tenant's documents, results,
+deliveries and runs, read through the API's own read routes, stripped to what the static
+showcase shows, as a versioned JSON snapshot.
 
 The showcase (`pnpm build:showcase` in apps/web) is built from this file, never from the
 database or a live API (CLAUDE.md §5: the UI reads state through the API; ADR 0003: the site is
 static). See docs/showcase.md.
 
-Which data (ADR 0023, proposed). Only public-dataset documents may be published (PROJECT.md
+Which data (ADR 0023). Only public-dataset documents may be published (PROJECT.md
 §2), and that is checked in code, not taken on a person's word: every document's sha256 must be
 the hash of a file in the fetched dataset (`dataset_manifest`: the unpacked CORD v2 images under
 `evals/data/cord-v2/raw/<revision>/`), and its filename must be that file's name. One document
-that fails either check refuses the whole export; nothing is renamed and published.
+that fails either check refuses the whole export; nothing is renamed and published. Every
+document must also be a public sample (`is_public_sample`, the column generated from its
+tenant).
 
-Which tenant. The dataset's tenant, `public-samples`, can't be read here: the API never acts for
-it (migration 0009; API keys and sign-in refuse it too) and no read-only export role exists
-(follow-up 123). So the maintainer names a tenant with `--tenant`, confirms with
-`--i-confirm-this-data-is-public`, and the export checks the API credential belongs to it:
-
-- with `INTAKE_EXPORT_API_KEY` set (an `intake-keys` key; read from the environment only, never
-  a flag, never printed), the key's own tenant must equal `--tenant`;
-- without it the API serves its loopback dev tenant, which is refused unless
-  `--allow-local-dev-tenant` is passed too: it holds whatever was uploaded while developing.
-
-Either way, before any other read the export asks the API which tenant it acts for
-(`GET /whoami`) and refuses unless it is `--tenant`: the API's dev tenant is a setting, so the
-local-dev ID alone does not say which tenant answers.
+Which tenant: `public-samples` only, the tenant the dataset importer fills (ADR 0017), read as
+the `exporter` database role (migration 0026; maintainer decision A13 of 2026-12-27, follow-up
+123). The API itself never acts for that tenant (migration 0009), so the export runs the API's
+application in this process (`exporter_client`): its read routes and their code, over an
+in-process transport that refuses every method but GET, with the tenant fixed to
+public-samples and the database login the `exporter` role, which can SELECT public-samples rows
+and nothing else (a restrictive policy on every table it reads; no write, no function). No API
+key, sign-in or running API is involved, and nothing listens on a port. What bounds the export
+is the database: the client refuses a database login other than `exporter`, by the URL and
+again by asking the database itself (`check_database_login`: `current_user` is `exporter`, not
+a superuser, no BYPASSRLS), and the role's policies show it public-samples rows only. Before
+any other read it also asks `GET /whoami` which tenant answers; that only confirms the routes
+resolve their tenant through the override this module sets, so it is a wiring check, not a
+safeguard of its own (review of wave 11). There is no `--tenant` and no confirmation flag:
+there is no other tenant it could read.
 
 Which numbers. Every snapshot names at least one results-registry run (`--registry-run-id`,
 required) and gets its own id (`snapshot_id`, `showcase-<UTC date>-<time>`), which must be a row
@@ -32,16 +37,19 @@ latencies and costs the pages show trace to that row.
 
 What is kept. Every record is copied through an allowlist, so a field the API adds later is
 dropped (and named under `stripped`) until it is added here on purpose. Dropped on purpose: the
-rejected reason (reviewer free text), `is_public_sample` (always false through the API), delivery
+rejected reason (reviewer free text), `is_public_sample` (always true here, as checked), delivery
 and endpoint ids and event ids (no webhook URL is ever served by the delivery log). Review tasks
 of the exported documents are read with `GET /review/tasks` (read-only; follow-up 125) and their
 edits with `GET /review/tasks/{id}`; who claimed, decided or edited them (reviewer identities),
 when a task was claimed, and a rejection's reason (reviewer free text) are dropped.
 
     cd apps/api
-    INTAKE_EXPORT_API_KEY=... uv run --no-sync python ../../scripts/export_recorded.py \\
-        --tenant <uuid> --i-confirm-this-data-is-public --registry-run-id <run id> \\
-        --out ../web/snapshots/recorded.json
+    uv run --no-sync python ../../scripts/export_recorded.py \\
+        --registry-run-id <run id> --out ../web/snapshots/recorded.json
+
+The `exporter` role's password comes from `infra/local/credentials/exporter/` (`uv run
+intake-dev credentials`, then `uv run intake-db setup`), or `INTAKE_DATABASE_PASSWORD`; the
+database from `INTAKE_DATABASE_URL` (default: the local Compose database as `exporter`).
 
 The snapshot is checked by `validate_snapshot` before it is written; the web build checks the
 schema name and version again, and that the snapshot and its registry runs are in the registry.
@@ -51,23 +59,27 @@ import argparse
 import asyncio
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
-from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from intake_api.apikeys import parse_key
-from intake_api.settings import is_loopback
-from intake_api.tenancy import LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID
+from intake_api.app import create_app
+from intake_api.blobstore import BlobAccessDeniedError
+from intake_api.documents import current_tenant
+from intake_api.settings import Settings, load_settings
+from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID
 from intake_evals.cord import RAW_DIR, REVISION
 
 REPO: Final = Path(__file__).resolve().parents[1]
@@ -78,7 +90,8 @@ SCHEMA_VERSION: Final = 3
 GENERATOR: Final = "scripts/export_recorded.py"
 GENERATOR_VERSION: Final = "3"
 
-KEY_ENV: Final = "INTAKE_EXPORT_API_KEY"
+# The database role the export reads as (migration 0026): public-samples, SELECT only.
+EXPORTER_ROLE: Final = "exporter"
 # CORD v2 sample files as `intake_evals.cord.sample_id` names them, with the image suffix.
 DEFAULT_DATASET_ID: Final = r"cord-v2-(train|dev|validation|test)-[0-9]{4}\.(png|jpg)"
 # The unpacked CORD v2 splits (`scripts/fetch_cord.py`): `<split>/images/<sample id>.<ext>`.
@@ -99,7 +112,6 @@ MAX_DOCUMENTS: Final = 500
 MAX_RUNS: Final = 20_000
 # The longest summary window the API serves (runs.py MAX_WINDOW_HOURS).
 SUMMARY_HOURS: Final = 24 * 90
-TIMEOUT_S: Final = 10.0
 
 DOCUMENT_FIELDS: Final = (
     "id",
@@ -278,20 +290,15 @@ class SnapshotError(ValueError):
 
 @dataclass(frozen=True)
 class Options:
-    tenant: UUID
-    confirm_public: bool
     commit: str
     tree_dirty: bool
     exported_at: datetime
     # sha256 -> filename of every file in the fetched dataset (`dataset_manifest`).
     dataset_files: Mapping[str, str] = field(default_factory=dict)
-    api_key: str | None = None
-    allow_local_dev_tenant: bool = False
     dataset_id_pattern: str = DEFAULT_DATASET_ID
     registry_run_ids: tuple[str, ...] = ()
     max_documents: int = MAX_DOCUMENTS
     max_runs: int = MAX_RUNS
-    api_url: str = "http://127.0.0.1:8000"
 
 
 @dataclass
@@ -359,48 +366,43 @@ def check_dataset_documents(
         shown = ", ".join(bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")
         raise ExportRefusedError(
             f"refused: {len(bad)} document(s) are not files of the fetched dataset (filename or "
-            f"sha256 does not match): {shown}. Nothing was written; export a tenant that holds "
+            f"sha256 does not match): {shown}. Nothing was written; public-samples must hold "
             "only dataset files"
         )
 
 
-def check_tenant(opts: Options) -> None:
-    """Refuse unless the maintainer confirmed the data is public, a registry run is named and the
-    credential's tenant is the one named. Runs before any request."""
+def newest_per_file(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One document per dataset file: the newest by `created_at` (then id) of the documents
+    holding the same bytes. A re-parse (`intake-import --reparse`, the eval's ParseCache) adds a
+    new public-samples document of the same file each time (follow-up 327); the newest is the
+    one the current parser read, and the older ones would list one receipt several times
+    (review of wave 11). Called after every document passed the checks, so a bad one still
+    refuses the whole export. The listing's order is kept."""
+    newest: dict[str, tuple[datetime, str]] = {}
+    for doc in docs:
+        rank = (datetime.fromisoformat(str(doc["created_at"])), str(doc["id"]))
+        sha256 = str(doc["sha256"])
+        if sha256 not in newest or rank > newest[sha256]:
+            newest[sha256] = rank
+    return [d for d in docs if newest[str(d["sha256"])][1] == str(d["id"])]
+
+
+def check_public_samples(docs: Iterable[Mapping[str, Any]]) -> None:
+    """Refuse the whole export unless every document is a public sample (the column generated
+    from its tenant, ADR 0017): a second check of the tenant, from the rows themselves."""
+    bad = [str(d["id"]) for d in docs if d.get("is_public_sample") is not True]
+    if bad:
+        raise ExportRefusedError(
+            f"refused: {len(bad)} document(s) are not public samples: {', '.join(bad[:5])}"
+        )
+
+
+def check_options(opts: Options) -> None:
+    """Refuse unless a registry run is named. Runs before any request."""
     if not opts.registry_run_ids:
         raise ExportRefusedError(
             "refused: pass --registry-run-id with the results-registry run(s) these documents "
             "relate to (PROJECT.md §12); the snapshot's numbers must trace to the registry"
-        )
-    if not opts.confirm_public:
-        raise ExportRefusedError(
-            "refused: pass --i-confirm-this-data-is-public to confirm the tenant holds only "
-            "public-dataset documents (PROJECT.md §2); see docs/showcase.md"
-        )
-    if opts.tenant == PUBLIC_SAMPLES_TENANT_ID:
-        raise ExportRefusedError(
-            "refused: the API never acts for public-samples (migration 0009) and there is no "
-            "read-only export role; export from a tenant holding only public-dataset documents"
-        )
-    if opts.api_key is not None:
-        parsed = parse_key(opts.api_key)
-        if parsed is None:
-            raise ExportRefusedError(f"refused: {KEY_ENV} is not an Intake API key")
-        if parsed.tenant_id != opts.tenant:
-            raise ExportRefusedError(f"refused: the key in {KEY_ENV} belongs to another tenant")
-        url = urlsplit(opts.api_url)
-        if url.scheme != "https" and not is_loopback(url.hostname or ""):
-            raise ExportRefusedError("refused: an API key is only sent over https or to loopback")
-        return
-    if opts.tenant != LOCAL_DEV_TENANT_ID:
-        raise ExportRefusedError(
-            f"refused: without {KEY_ENV} the API serves its loopback dev tenant, so --tenant "
-            "must name it; set the key of the tenant you mean instead"
-        )
-    if not opts.allow_local_dev_tenant:
-        raise ExportRefusedError(
-            "refused: the local-dev tenant holds whatever was uploaded while developing; pass "
-            "--allow-local-dev-tenant only if every document in it is from a public dataset"
         )
 
 
@@ -490,25 +492,23 @@ async def _pages(
 
 
 async def export_snapshot(client: httpx.AsyncClient, opts: Options) -> dict[str, Any]:
-    """Read the tenant through the API and return the stripped, checked snapshot."""
-    check_tenant(opts)
+    """Read public-samples through `client` (`exporter_client`) and return the stripped, checked
+    snapshot."""
+    check_options(opts)
     headers = {"accept": "application/json"}
-    if opts.api_key is not None:
-        headers["authorization"] = f"Bearer {opts.api_key}"
     pattern = re.compile(opts.dataset_id_pattern)
     out = _Stripped()
 
-    # Before any other read: the API must act for the tenant named (follow-up 128). Without a
-    # key it serves its configured dev tenant, which need not be the local-dev one.
+    # Before any other read: the routes resolve their tenant through `exporter_client`'s override
+    # (follow-up 128). A wiring check only: the override answers it; the database bounds it.
     served = UUID((await _get(client, "/whoami", headers))["tenant_id"])
-    if served != opts.tenant:
-        raise ExportRefusedError(
-            "refused: the API acts for another tenant than --tenant; check the API's dev "
-            "tenant setting or the key"
-        )
+    if served != PUBLIC_SAMPLES_TENANT_ID:
+        raise ExportRefusedError("refused: the API answers for another tenant than public-samples")
 
     docs = await _pages(client, "/documents", headers, opts.max_documents, "documents")
+    check_public_samples(docs)
     check_dataset_documents(docs, opts.dataset_files, pattern)
+    docs = newest_per_file(docs)
     names = {d["id"]: d["filename"] for d in docs}
     documents = [strip_document(d, names[d["id"]], out) for d in docs]
 
@@ -698,6 +698,70 @@ def validate_snapshot(data: Any, dataset_id_pattern: str = DEFAULT_DATASET_ID) -
     _require(not _CREDENTIAL.search(json.dumps(data)), "snapshot: contains a credential")
 
 
+# -- the exporter's API -----------------------------------------------------------------------
+
+
+class _NoObjectStore:
+    """The export reads no object: every call is refused (the exporter holds no keys)."""
+
+    async def _refuse(self, *_: object, **__: object) -> Any:
+        raise BlobAccessDeniedError("the showcase export reads no object")
+
+    put = get = exists = presign = ping = _refuse
+
+
+class _GetOnly(httpx.AsyncBaseTransport):
+    """Passes GET requests to the in-process app and refuses every other method before it
+    reaches a route: the export only reads (the `exporter` role could not write anyway)."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self._inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method != "GET":
+            raise ExportRefusedError(f"refused: the export only reads ({request.method})")
+        return await self._inner.handle_async_request(request)
+
+
+@asynccontextmanager
+async def exporter_client(settings: Settings | None = None) -> AsyncIterator[httpx.AsyncClient]:
+    """A client for the API's application run in this process as the `exporter` role, acting
+    for public-samples. Refused unless the database login is `exporter`."""
+    settings = settings or load_settings(EXPORTER_ROLE)
+    if make_url(settings.database_url).username != EXPORTER_ROLE:
+        raise ExportRefusedError(
+            f"refused: the export reads as the {EXPORTER_ROLE!r} database role only "
+            "(INTAKE_DATABASE_URL names another login)"
+        )
+    app = create_app(settings, blobstore=_NoObjectStore())
+    app.dependency_overrides[current_tenant] = lambda: PUBLIC_SAMPLES_TENANT_ID
+    transport = _GetOnly(httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)))
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client,
+    ):
+        await check_database_login(app.state.sessions)
+        yield client
+
+
+_LOGIN = text(
+    "SELECT current_user, r.rolsuper, r.rolbypassrls FROM pg_roles r WHERE r.rolname = current_user"
+)
+
+
+async def check_database_login(sessions: async_sessionmaker[AsyncSession]) -> None:
+    """Refuse unless the database itself says this session is the `exporter` role, with no
+    superuser and no BYPASSRLS: independent of the URL's username and of the tenant override,
+    so a misread setting or a loosened role is caught before any read (review of wave 11)."""
+    async with sessions() as session:
+        row = (await session.execute(_LOGIN)).one_or_none()
+    if row is None or row[0] != EXPORTER_ROLE or row[1] or row[2]:
+        raise ExportRefusedError(
+            f"refused: the database session is not the {EXPORTER_ROLE!r} role, or the role "
+            "bypasses row-level security"
+        )
+
+
 # -- CLI ----------------------------------------------------------------------------------------
 
 
@@ -715,7 +779,7 @@ def write_snapshot(snapshot: Mapping[str, Any], path: Path) -> None:
 
 
 async def _run(opts: Options, out: Path) -> dict[str, Any]:
-    async with httpx.AsyncClient(base_url=opts.api_url, timeout=TIMEOUT_S) as client:
+    async with exporter_client() as client:
         snapshot = await export_snapshot(client, opts)
     write_snapshot(snapshot, out)
     return snapshot
@@ -723,15 +787,6 @@ async def _run(opts: Options, out: Path) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("--tenant", type=UUID, required=True, help="the tenant to export")
-    parser.add_argument(
-        "--i-confirm-this-data-is-public",
-        dest="confirm_public",
-        action="store_true",
-        help="confirm the tenant holds only public-dataset documents",
-    )
-    parser.add_argument("--allow-local-dev-tenant", action="store_true")
-    parser.add_argument("--api-url", default="http://127.0.0.1:8000")
     parser.add_argument("--dataset-id-pattern", default=DEFAULT_DATASET_ID)
     parser.add_argument(
         "--dataset-root",
@@ -749,11 +804,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     opts = Options(
-        tenant=args.tenant,
-        confirm_public=args.confirm_public,
-        allow_local_dev_tenant=args.allow_local_dev_tenant,
-        api_key=os.environ.get(KEY_ENV) or None,
-        api_url=args.api_url,
         dataset_id_pattern=args.dataset_id_pattern,
         dataset_files=dataset_manifest(args.dataset_root),
         registry_run_ids=tuple(args.registry_run_id),
@@ -762,8 +812,10 @@ def main(argv: list[str] | None = None) -> int:
         tree_dirty=_git("status", "--porcelain") != "",
         exported_at=datetime.now(UTC),
     )
+    # psycopg's async mode can't run on Windows' default ProactorEventLoop.
+    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     try:
-        snapshot = asyncio.run(_run(opts, args.out))
+        snapshot = asyncio.run(_run(opts, args.out), loop_factory=loop_factory)
     except ExportRefusedError as exc:
         print(exc, file=sys.stderr)
         return 2

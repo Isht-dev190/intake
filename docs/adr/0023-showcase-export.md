@@ -70,3 +70,22 @@ Option 3 now; option 4 (or 5) when follow-up 123 is decided.
   exported and the confirmation flag goes.
 - A second dataset is used: its manifest needs its own loader and filename pattern.
 - The showcase gains a live backend (after S8): this static export no longer applies.
+
+## Update 2026-12-27: the export reads `public-samples` as the `exporter` role (follow-up 123, decision A13)
+
+Option 4 is built; it replaces the per-tenant path, which is removed. `scripts/export_recorded.py` now runs the API's
+own read routes in-process (`exporter_client`): the app's code, an in-process transport that refuses every method but
+GET, the tenant fixed to `public-samples`, and the database login `exporter` (ADR 0017 amendment of 2026-12-27:
+SELECT only, public-samples rows only). The client refuses any other database login. There is no API key, no
+`--tenant`, no `--i-confirm-this-data-is-public` and no `--allow-local-dev-tenant` any more: there is no other tenant
+it could read. The fail-closed rules stay: the database login must be `exporter`, checked by the URL and by the
+database itself (`check_database_login`: `current_user`, no superuser, no BYPASSRLS; review of wave 11), whose
+policies show it public-samples rows only; `GET /whoami` must answer public-samples before any other read (a wiring
+check only: the tenant override this script sets answers it, so it proves the routes use the override, not which
+rows the database shows); every
+document must be a public sample (`is_public_sample`) **and** a file of the fetched dataset by sha256 and filename, or
+the whole export is refused; `--registry-run-id` is still required, the allowlist and the snapshot check are
+unchanged, and so is the build's registry check. The consequences above that describe dataset files uploaded to an
+ordinary tenant no longer apply: those documents are not exported; files reach the showcase through the importer.
+Tests: `apps/api/tests/test_export_recorded.py` (seeded public-samples rows, another tenant's dataset file never
+read, the role and GET-only refusals). Not yet done: a real snapshot from imported CORD v2 documents.

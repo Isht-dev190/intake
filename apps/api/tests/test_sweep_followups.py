@@ -22,7 +22,6 @@ from intake_api import deliver, validate
 from intake_api.blobstore import blob_key, key_matches, sha256_hex
 from intake_api.queue import MAX_DEFERRED_WAIT, DeferralLimitReached, PermanentError
 from intake_api.stages import Outcome, StageRunner
-from intake_api.tenancy import LOCAL_DEV_TENANT_ID
 from tests.conftest import TENANT_A, TENANT_B, ClientFor, SecretUrl, SessionsFor, api_settings
 from tests.test_deferral import _deferring, _good, _later, _run_as_worker
 from tests.test_deferral_limits import _backdate_first_deferral
@@ -179,7 +178,8 @@ async def test_whoami_names_the_callers_tenant(client_for: ClientFor) -> None:
     async with client_for(api_settings()) as client:
         response = await client.get("/whoami")
     assert response.status_code == 200
-    assert response.json() == {"tenant_id": str(TENANT_A)}
+    # The tenant's name since migration 0026 (follow-up 273).
+    assert response.json() == {"tenant_id": str(TENANT_A), "tenant_name": "tenant-a"}
 
 
 async def test_whoami_without_a_credential_is_a_401(client_for: ClientFor) -> None:
@@ -188,17 +188,17 @@ async def test_whoami_without_a_credential_is_a_401(client_for: ClientFor) -> No
     assert response.status_code == 401
 
 
-async def test_the_export_refuses_an_api_serving_another_dev_tenant_before_reading_it(
+async def test_the_export_refuses_an_api_serving_another_tenant_before_reading_it(
     client_for: ClientFor,
 ) -> None:
     """Before the fix the exporter trusted `--tenant <local-dev>` and read whatever tenant the
-    API's `dev_tenant_id` named (here tenant A)."""
-    opts = _export_options(LOCAL_DEV_TENANT_ID, allow_local_dev_tenant=True)
+    API's `dev_tenant_id` named. Since follow-up 123 it reads public-samples only: handed a
+    client for an ordinary API (here acting for tenant A), it stops after `/whoami`."""
     seen: list[str] = []
     async with client_for(api_settings()) as client:
         client.event_hooks["request"].append(_record(seen))
-        with pytest.raises(export.ExportRefusedError, match="acts for another tenant"):
-            await export.export_snapshot(client, opts)
+        with pytest.raises(export.ExportRefusedError, match="another tenant than public-samples"):
+            await export.export_snapshot(client, _export_options())
     assert seen == ["/whoami"]
 
 

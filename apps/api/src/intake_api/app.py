@@ -24,6 +24,8 @@ from intake_api.db import create_engine
 from intake_api.drive import router as drive_router
 from intake_api.eval_results import router as eval_results_router
 from intake_api.observability import SentryContext
+from intake_api.overview import router as overview_router
+from intake_api.page_images import router as page_images_router
 from intake_api.sessions import router as sessions_router
 from intake_api.settings import Settings, get_settings
 from intake_api.sheets import router as sheets_router
@@ -65,6 +67,8 @@ def create_app(settings: Settings | None = None, *, blobstore: BlobStore | None 
     app.include_router(sheets_router)  # S6.5 Google Sheets export (ADR 0025)
     app.include_router(imap.router)  # S6.3 IMAP status read (ADR 0022, follow-up 197)
     app.include_router(eval_results_router)  # S4.6 published eval results (migration 0024)
+    app.include_router(overview_router)  # U13 home-page counts
+    app.include_router(page_images_router)  # U4 page images beside the review form
     # A 422 that echoes no request input (follow-up 138).
     app.add_exception_handler(RequestValidationError, documents.request_validation_error)
     return app

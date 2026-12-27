@@ -20,7 +20,10 @@ import {
 } from "@/lib/inbox";
 import { POSITION_LABEL, STAGE_STATUS_MARK } from "@/lib/status";
 
+import { InboxAutoRefresh } from "./auto-refresh";
 import { InboxTable } from "./inbox-table";
+import { inboxFingerprint } from "./status-word";
+import { UploadPanel } from "./upload-panel";
 
 export const metadata: Metadata = { title: "Documents · Intake" };
 
@@ -153,8 +156,8 @@ function Empty({ query }: { query: InboxQuery }) {
           </>
         ) : (
           <>
-            Upload one with <code>POST /documents</code> on the API; it appears here once it is
-            received.
+            Drop receipts on the upload area above, or choose files. API clients can send them to{" "}
+            <code>POST /documents</code>; email and Drive intake land here too.
           </>
         )}
       </p>
@@ -175,6 +178,11 @@ export default async function DocumentsPage({ searchParams }: PageProps<"/docume
     if (!(error instanceof ApiError && error.status === 422)) throw error;
   }
   const docs = page ? page.items.filter((d) => matches(d, query.filter)) : [];
+  // The poll asks for this same page: its filter and cursor (lib/inbox.ts parses it again).
+  const search = new URLSearchParams();
+  if (query.filter.position) search.set("position", query.filter.position);
+  if (query.filter.status) search.set("status", query.filter.status);
+  if (query.before) search.set("before", query.before);
 
   return (
     <main className="mx-auto grid w-full max-w-content grid-cols-1 gap-6 px-6 py-6 md:grid-cols-[var(--container-sidebar)_1fr]">
@@ -189,7 +197,13 @@ export default async function DocumentsPage({ searchParams }: PageProps<"/docume
       </div>
       <ViewList query={query} />
       <div className="flex min-w-0 flex-col gap-4 md:col-start-2">
+        <UploadPanel />
         <FilterForm query={query} />
+        <InboxAutoRefresh
+          search={search.toString()}
+          fingerprint={page ? inboxFingerprint(page.items, page.next_before) : "bad-cursor"}
+          enabled={page !== null}
+        />
         {page === null ? (
           <BadCursor query={query} />
         ) : docs.length === 0 ? (

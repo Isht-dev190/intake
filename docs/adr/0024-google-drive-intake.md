@@ -206,3 +206,31 @@ S3, T2, P4, C4, each behind configuration where it can be (`INTAKE_DRIVE_SCOPE` 
 - **An unexpected exception in a poll or a revoke** (a bug, or a Google answer of a shape no check expects) is now
   the connection's dead letter, error class `UnexpectedError`, instead of ending the poller process; a database
   error still propagates to the loop, which logs it and leaves the lease to lapse.
+
+## Amendment 2026-12-27: picking the folder by name (maintainer decision A3)
+
+Connecting should be a few clicks, with no ID to paste. Within the decision above (scope `drive.readonly`, the poller
+as the only importer), built as:
+- **A folder list** `GET /integrations/google-drive/folders`: the API refreshes the stored token (keeping a rotated
+  one) and lists the top level of the account's My Drive, folders only (`'root' in parents and mimeType =
+  'application/vnd.google-apps.folder' and trashed = false`, fields `id,name`, by name), up to two pages; a longer list
+  is cut and says so (`truncated`). This is a Google call made inside a request, where the decision above keeps Google
+  calls in the poller: a person is waiting for this one, it reads only folder names, and it counts against the tenant's
+  rate limit. Names are untrusted display strings: control and format characters are dropped, NFC, at most 200
+  characters; an entry whose ID isn't a Drive ID is left out. No connection is a 404, a refused grant or a connection
+  marked `reconnect_needed` a 409, a Drive failure a 503 (transient) or 502.
+- **The picked folder's name** goes with its ID to `PUT .../folder` and is stored in `drive_connections.folder_name`
+  (migration 0026) for the status to show; display only, never checked against Drive, cleared when a folder is given by
+  ID. The ID field stays, for a folder inside another folder or on a shared drive (the list shows only the top level).
+- **Back to the web screen** (follow-up 162): after the callback a browser (one that asks for `text/html`) gets a 303
+  to `INTAKE_DRIVE_RETURN_URL` (default `http://127.0.0.1:3000/integrations/drive`, the local web app) with a fixed
+  outcome word, `?drive=connected`, `refused`, `denied` (Google's `access_denied`), `failed` or `busy` (the callback
+  limit), never the state, the code or Google's text. After `connected` the screen lists the folders at once; the
+  others say what went wrong and that nothing was connected. The URL must be absolute http(s) with no credentials,
+  query or fragment, and its origin one of the API's `allowed_origins`, else the callback answers JSON with a warning
+  in the log. Empty, the callback answers with the JSON status or error, as it does for an API client.
+- **No "create an Intake folder" option:** `drive.readonly` can't create a folder, and creating one would need a write
+  scope (`drive.file` would do it, but the poller could then see only files the app created, so receipts a person drops
+  in would be invisible). The screen says to create a folder in Drive and list again; the list answer carries
+  `can_create_folder: false`.
+Tests: `apps/api/tests/test_drive_folders.py` (scripted Google transport). Never run against Google.

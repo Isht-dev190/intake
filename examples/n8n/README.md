@@ -3,6 +3,12 @@
 Two importable [n8n](https://n8n.io) workflows that use Intake as an ordinary API client (D23). Intake does not host,
 bundle or redistribute n8n: you run your own n8n under its Sustainable Use License.
 
+**No ADR for this example (decided 2026-12-27).** n8n is an external client of Intake's public API: the workflows use
+only `POST /documents` with an API key and a webhook endpoint registered like any other, and Intake gains no service,
+role, credential or data path from them. So 6.4 has no ADR of its own; the decision is a line in the decision log of
+`docs/PROJECT.md` (D23). Anything that would make n8n part of Intake itself (hosting it, bundling it, giving it
+database or object-store access) would need one.
+
 | File | What it does |
 |---|---|
 | `intake-upload.workflow.json` | Watches a folder; each new file is POSTed to Intake's `POST /documents` with an API key and an `Idempotency-Key` header. |

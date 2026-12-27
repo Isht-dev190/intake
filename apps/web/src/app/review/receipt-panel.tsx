@@ -18,6 +18,8 @@ import {
 import type { FieldProblem } from "@/lib/review";
 import { EDITED_MARK, FIELD_MARK, NOT_VALIDATED_MARK, type Mark } from "@/lib/status";
 
+import { flaggedFirst } from "./field-order";
+
 /** Field values while editing, as typed. An empty input means "not printed" (null). */
 export type Draft = { header: Record<HeaderField, string>; items: Record<ItemField, string>[] };
 
@@ -111,12 +113,21 @@ export function ReceiptPanel({
   const problemsAt = (path: string) => problems.filter((p) => p.path === path);
   const listEdited = editedPaths.has("line_items");
   const rows = draft ? draft.items : receipt.line_items;
+  // U5: flagged fields first (Check, Absent, Trusted), from the verdict, so the order holds
+  // while editing. Line items stay in printed order: their numbers are the receipt's lines.
+  const headerFields = flaggedFirst(HEADER_FIELDS, ([key]) => validation?.verdict.fields[verdictPath(key)]);
 
   return (
     <div className="flex flex-col gap-4">
+      {validation ? (
+        <p className="text-small text-muted">Flagged fields first: Check, then Absent, then Trusted.</p>
+      ) : null}
       <div className="overflow-x-auto rounded-panel border border-border bg-surface">
         <table className="w-full border-collapse text-left align-top">
-          <caption className="sr-only">Receipt fields with their validation state</caption>
+          <caption className="sr-only">
+            Receipt fields with their validation state, flagged first: Check, then Absent, then
+            Trusted
+          </caption>
           <thead className="text-muted">
             <tr className="border-b border-border">
               <th scope="col" className="px-3 py-2 font-medium">
@@ -131,7 +142,7 @@ export function ReceiptPanel({
             </tr>
           </thead>
           <tbody>
-            {HEADER_FIELDS.map(([key, label], index) => {
+            {headerFields.map(([key, label], index) => {
               const path = editPath(key);
               const id = `field-${key}`;
               const here = problemsAt(path);

@@ -26,17 +26,24 @@ For the CLI (`python -m intake_evals run`, docs/evals/running.md):
 Getting the Docling text (`ParseCache`): each image is imported in-process by the dataset
 importer (`intake_api.importer`, ADR 0017): as the `importer` role, into the `public-samples`
 tenant, with the importer's own object-store keys (`Write:uploads`), which also queues its parse
-job. The same bytes imported again return the existing document. The adapter then polls the
-document's state as `importer` (it can read its own tenant's documents) until it is past
-`received`, and reads its `parsed_text` artefact as the `extract` role, scoped to
-`public-samples` (`ExtractRoleReader`): `importer` holds no artefact rights in the database or
-the object store (ADR 0013), so the read uses the role that reads that text in the pipeline.
+job. The same bytes imported again return the existing document; its parse came from whatever
+parser and text export ran then, so on a cache miss the adapter never reads it: it re-parses
+(`Importer.reparse_file`), which imports the same bytes as a new public-samples document with
+its own parse job, and reads that one (the old documents are kept; follow-up 327). The adapter
+then polls the document's state as `importer` (it can read its own tenant's documents) until it
+is past `received`, and reads its `parsed_text` artefact as the `extract` role, scoped to
+`public-samples` (`ExtractRoleReader`; only the artefact of `$INTAKE_EVALS_PARSER_VERSION` when
+that is set): `importer` holds no artefact rights in the database or the object store (ADR
+0013), so the read uses the role that reads that text in the pipeline.
 
 The text is cached on disk (gitignored `evals/data/cord-v2/parsed/`) per sample id, image
 sha256, parser version and text export (the sha256 of the source that turns Docling's document
 into the stored text: the parser's `child.py` and `intake_api/parse.py`, as checked out), so the
 three repeats and the later modes reuse one parse: by construction the rules baseline's repeats
-see the same text (ADR 0014). An edit to either file makes the old entries a miss. Set
+see the same text (ADR 0014). An edit to either file makes the old entries a miss. The text
+itself comes from the running parser image's child.py, so a parse is taken only if the version
+the child reports names this tree's child.py (`+src.<12 hex>`, `child_source_digest`); a stale
+image stops the run. Set
 `$INTAKE_EVALS_PARSER_VERSION` to accept only entries from that parser; otherwise a run whose
 entries come from more than one parser version stops.
 
@@ -126,12 +133,15 @@ CACHE_FORMAT: Final = "parse-cache-v2"
 _OLD_CACHE_FORMATS: Final = frozenset({"parse-cache-v1"})
 DATASET_LABEL: Final = f"cord-v2@{REVISION}"
 _REPO_ROOT: Final = Path(__file__).resolve().parents[3]
-# The source that turns Docling's document into the stored parsed_text: the parser exports it
-# (`export_to_markdown`), the driver stores it. Hashed whole: any edit is a cache miss.
-TEXT_EXPORT_SOURCES: Final = (
-    _REPO_ROOT / "apps" / "parser" / "src" / "intake_parser" / "child.py",
-    "intake_api.parse",
-)
+# The source that turns Docling's document into the stored parsed_text: the parser's child
+# exports it (Tesseract's lines for images, `export_to_markdown` for PDFs), the driver stores it.
+# Hashed whole: any edit is a cache miss.
+CHILD_SOURCE: Final = _REPO_ROOT / "apps" / "parser" / "src" / "intake_parser" / "child.py"
+TEXT_EXPORT_SOURCES: Final = (CHILD_SOURCE, "intake_api.parse")
+# The running child's own source digest in the parser version (`intake_parser.child`,
+# `+src.<12 hex>`): the text comes from the parser image, not from the checked-out file, so the
+# cache only takes a parse whose image runs the child.py this tree has.
+_SOURCE_TAG: Final = re.compile(r"\+src\.([0-9a-f]{12})(?=\+|$)")
 
 
 _CONTENT_TYPES: Final = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
@@ -224,7 +234,9 @@ class StoredText:
 
 
 class TextReader(Protocol):
-    def __call__(self, document_id: UUID) -> StoredText: ...
+    def __call__(self, document_id: UUID, producer: str | None = None) -> StoredText:
+        """The document's newest parsed_text; with `producer`, the newest by that producer."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -240,6 +252,11 @@ class Pipeline(Protocol):
     """How the cache hands a file to the pipeline and follows its document."""
 
     def submit(self, filename: str, data: bytes) -> Submitted: ...
+
+    def reparse(self, filename: str, data: bytes) -> Submitted:
+        """A new document of these bytes with its own parse job, even if they were imported
+        before: the parser running now reads it."""
+        ...
 
     def state(self, document_id: UUID) -> tuple[str, str]:
         """(position, stage_status) of the document."""
@@ -259,9 +276,9 @@ class ParsedText:
     text_export: str  # sha256 of TEXT_EXPORT_SOURCES when the entry was written
     ocr: str | None
     artefact_sha256: str
-    # Client-observed, import to parsed (includes queue wait and polling); None when the
-    # import found an existing document, whose parse this run did not see.
-    parse_wall_s: float | None
+    # Client-observed, from the import (or the re-parse import) to parsed; includes queue wait
+    # and polling. Every entry has one: the cache only stores parses it ran itself.
+    parse_wall_s: float
     parsed_at: str
     text: str
 
@@ -289,6 +306,21 @@ def text_export_sha256(sources: Sequence[Path | str] = TEXT_EXPORT_SOURCES) -> s
     return digest.hexdigest()
 
 
+def child_source_digest(path: Path = CHILD_SOURCE) -> str:
+    """The checked-out child.py's SHA-256, first 12 hex digits, line endings normalised to LF:
+    the same digest the parser image's child reports of itself (`child.source_digest`)."""
+    if not path.is_file():
+        raise ParseCacheError(f"child source {path} not found")
+    return _sha256(path.read_bytes().replace(b"\r\n", b"\n"))[:12]
+
+
+def producer_source_digest(producer: str) -> str | None:
+    """The `+src.` digest in a parse artefact's producer; None if it has none (an image built
+    before the child reported its source)."""
+    found = _SOURCE_TAG.search(producer)
+    return found.group(1) if found else None
+
+
 def _selector_loop() -> Callable[[], asyncio.AbstractEventLoop] | None:
     # psycopg's async driver needs a selector loop on Windows (as in intake_api.worker).
     return asyncio.SelectorEventLoop if sys.platform == "win32" else None
@@ -304,10 +336,10 @@ class ExtractRoleReader:
 
     settings: Settings | None = None  # None: `load_settings("extract")`
 
-    def __call__(self, document_id: UUID) -> StoredText:
-        return asyncio.run(self.read(document_id), loop_factory=_selector_loop())
+    def __call__(self, document_id: UUID, producer: str | None = None) -> StoredText:
+        return asyncio.run(self.read(document_id, producer), loop_factory=_selector_loop())
 
-    async def read(self, document_id: UUID) -> StoredText:
+    async def read(self, document_id: UUID, producer: str | None = None) -> StoredText:
         from intake_api.blobstore import ARTEFACTS, open_s3, sha256_hex
         from intake_api.db import create_engine
         from intake_api.settings import load_settings
@@ -321,11 +353,14 @@ class ExtractRoleReader:
                 tenant_session(session_factory(engine), PUBLIC_SAMPLES_TENANT_ID) as session,
                 session.begin(),
             ):
-                row = await current_artefact(session, document_id, "parsed_text")
+                row = await current_artefact(session, document_id, "parsed_text", producer)
         finally:
             await engine.dispose()
         if row is None:
-            raise ParseCacheError(f"document {document_id} has no parsed_text in public-samples")
+            by = "" if producer is None else f" by {producer}"
+            raise ParseCacheError(
+                f"document {document_id} has no parsed_text{by} in public-samples"
+            )
         async with open_s3(settings) as store:
             data = await store.get(ARTEFACTS, row["object_key"])
         if sha256_hex(data) != row["sha256"]:
@@ -364,6 +399,11 @@ class ImporterPipeline:
         result = runner.run(importer.import_file(data, filename, self.label))
         return Submitted(result.document_id, result.sha256, result.created)
 
+    def reparse(self, filename: str, data: bytes) -> Submitted:
+        runner, importer = self._open()
+        result = runner.run(importer.reparse_file(data, filename, self.label))
+        return Submitted(result.document_id, result.sha256, result.created)
+
     def state(self, document_id: UUID) -> tuple[str, str]:
         runner, importer = self._open()
         found = runner.run(importer.state(document_id))
@@ -392,11 +432,16 @@ class ParseCache:
     directory: Path = PARSE_CACHE_DIR
     expected_parser_version: str | None = None
     text_export: str = field(default_factory=text_export_sha256)
+    # `child_source_digest()` of this tree: a parse whose producer names another `+src.` is
+    # refused, as the image that made it runs other text-export code than the tree hashed.
+    child_source: str = field(default_factory=child_source_digest)
     timeout_s: float = 600.0
     poll_s: float = 0.25
     max_poll_s: float = 2.0
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
+    # Sample ids this cache re-parsed as new documents (their bytes were imported before).
+    reparsed: set[str] = field(default_factory=set, init=False)
 
     def get(self, sample: Sample) -> tuple[ParsedText, bool]:
         """(entry, from_cache). Raises DocumentDeadError for a document dead at parse."""
@@ -434,6 +479,8 @@ class ParseCache:
                 continue  # an older format, or a 16-hex prefix collision: not this image
             if entry.text_export != self.text_export:
                 continue  # written by another text export: stale
+            if producer_source_digest(entry.parser_version) != self.child_source:
+                continue  # parsed by an image running another child.py: stale
             if self.expected_parser_version in (None, entry.parser_version):
                 entries.append(entry)
         if len(entries) > 1:
@@ -480,18 +527,32 @@ class ParseCache:
         if not submitted.created:
             # A cache miss that lands on an image imported before: its parsed text was made by
             # whatever parser and text-export code ran then, which this run can't show is the
-            # current code (review 3.2 re-review, M1). Refuse rather than stamp it as current.
-            raise ParseCacheError(
-                f"{sample.id}: the image was imported before ({submitted.document_id}) and its"
-                " parse isn't in the cache: its text can't be shown to come from the current"
-                " parser and text export; restore the parse cache (public samples have no"
-                " re-parse path yet)"
-            )
+            # current code (review 3.2 re-review, M1), so it is never read. The same bytes go
+            # in again as a new document, whose only parse is the one the stack runs now.
+            submitted = self.pipeline.reparse(sample.image_path.name, image)
+            if submitted.sha256 != image_sha:
+                raise ParseCacheError(
+                    f"{sample.id}: the importer stored other bytes than the image"
+                )
+            if not submitted.created:
+                raise ParseCacheError(f"{sample.id}: the re-parse found the old document")
+            self.reparsed.add(sample.id)
         self._wait_parsed(submitted.document_id, started)
         wall = self.clock() - started
-        stored = self.reader(submitted.document_id)
+        # With a pinned parser version, only that parser's artefact is read; any other answer
+        # (the stack runs another parser) stops the run in `get`.
+        stored = self.reader(submitted.document_id, self.expected_parser_version)
         if _sha256(stored.text.encode("utf-8")) != stored.sha256:
             raise ParseCacheError(f"{sample.id}: parsed text does not match its artefact hash")
+        running = producer_source_digest(stored.producer)
+        if running != self.child_source:
+            # The text export hash covers the checked-out child.py, but the text came from the
+            # parser image's: a stale image must not be cached under this tree's hash.
+            raise ParseCacheError(
+                f"{sample.id}: the parser image runs child.py src.{running or '(not reported)'},"
+                f" this tree has src.{self.child_source}: rebuild the parser"
+                " (docker compose build parser parse-driver) and re-run"
+            )
         ocr = stored.parser.get("ocr")
         return ParsedText(
             sample_id=sample.id,
@@ -570,16 +631,17 @@ class RulesExtractor:
             )
         ocr = sorted({e.ocr for e in entries if e.ocr})
         dead = sorted(s.id for s in samples if s.id in self._failures)
-        walls = [e.parse_wall_s for e in entries if e.parse_wall_s is not None]
+        walls = [e.parse_wall_s for e in entries]
         from_cache = sum(e.sample_id in self._cached for e in entries)
         parsed_now = [e for e in entries if e.sample_id not in self._cached]
-        reused = sum(e.parse_wall_s is None for e in parsed_now)
+        reparsed = sum(e.sample_id in self.cache.reparsed for e in parsed_now)
         notes = [
             "rules baseline over our parse stage's parsed_text; one parse artefact per document"
             " reused across repeats",
             f"documents in the public-samples tenant via intake_api.importer ({DATASET_LABEL});"
-            f" {from_cache} from the parse cache, {len(parsed_now) - reused} imported and"
-            f" parsed in this run, {reused} already imported (existing document reused)",
+            f" {from_cache} from the parse cache, {len(parsed_now)} imported and"
+            f" parsed in this run ({reparsed} of them re-parsed as new documents: their bytes"
+            f" were imported before, the old documents' parses were not read)",
             f"text export sha256 {self.cache.text_export}",
             f"ocr: {', '.join(ocr) or 'not reported'}",
         ]

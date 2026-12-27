@@ -110,3 +110,30 @@ the eval adapter reads as the `extract` role scoped to `public-samples`, an inte
 - No candidate passes the 1.2 licence check.
 - A deployed backend is approved.
 - Stored data exceeds 20 GB locally (a planning threshold).
+
+## Amendment 2026-12-27: `maintenance` lists and deletes uploads and artefacts (maintainer decision A12, follow-up 18)
+
+The orphan sweep (`maintenance.sweep_orphans`) deletes objects no row points at. `maintenance` now holds object-store
+keys with `List` and `Write` on `uploads` and `artefacts` (`devsetup.S3_ACTIONS`) and no `Read`: it never reads a
+document's bytes. SeaweedFS 4.59 has no delete-only action, so `Write` also lets these keys put or overwrite an object
+(the same known gap as the API's, follow-up 14); a test with the real store checks that they list and delete and that a
+read is refused (`test_the_maintenance_keys_list_and_delete_but_never_read`).
+
+**The race between the sweep and a writer**, closed in the database (migration 0026; the xfailed test is now a passing
+one, `apps/api/tests/test_orphan_sweep.py`). SeaweedFS honours `If-Match` on DeleteObject but ignores the
+last-modified and size preconditions, and a re-put of the same bytes keeps the same ETag (checked by hand against the
+local store on 2026-12-27), so a conditional delete can't tell a re-put object from the orphan. Instead:
+- the sweep takes a transaction-scoped advisory lock on the object's bucket and key, checks again that no row holds it,
+  and records a tombstone in `swept_objects` in the same transaction, then deletes the object;
+- a trigger on `documents` and `artefacts` inserts takes the same lock and refuses a row whose object was swept in the
+  last 5 minutes (SQLSTATE 40001, a transient error: the upload answers 503 and nothing is created; the client
+  retries and puts the object again);
+- tombstones older than twice the window are pruned by the sweep.
+Residual: a writer that stalls more than 5 minutes between its put and its row can still end with a row whose object
+is gone (follow-up 306).
+
+**Schedule:** the maintenance worker runs the sweep in delete mode every 10 minutes (`ORPHAN_SWEEP_CRON`, a first
+value), one bucket at a time with a cursor per bucket that resumes on the next run of the same worker process (a
+restart starts each bucket from the beginning), and only when the maintenance service has its object-store keys
+(otherwise it logs that the sweep is off). Objects younger than the grace period (`ORPHAN_GRACE_S`: 1 h for uploads,
+24 h for artefacts, first values) are never touched.

@@ -241,3 +241,14 @@ the transient/permanent split are unchanged. Every number is a first value, not 
 - **Unproven:** until a drill on a clean commit shows a 5-minute outage recovering with no operator retry, these
   numbers are first values (follow-up 93). The drill's webhook-500 fault is now that outage (`WEBHOOK_OUTAGE_S`,
   300 s); it has not been run in that form.
+
+## Amendment 2026-12-27: the quota pause is on, for per-day quotas only (maintainer decision A10, follow-up 113)
+
+Deviation 1 of the outcome of 2026-12-25 is decided: `INTAKE_EXTRACT_PAUSE_ON_QUOTA` is now **on by default**, and it
+fires only on a 429 whose quota ID names a per-day quota (a Gemini `QuotaFailure` `quotaId` containing `PerDay`, the
+rule the eval harness uses for its daily-quota stop). That one reply pauses the provider at once, for its Retry-After or,
+without one, its `RetryInfo` delay (bounded as before, up to 24 h). Every other 429 (per-minute quotas, no quota ID,
+a long delay alone) counts as one failure in a row, so the three-failure rule above decides. Built in
+`containment.is_daily_quota` and `ProviderPauses.record_failure`; tests in `apps/api/tests/test_containment.py`
+(per-day pause, the `RetryInfo` fallback, and the negative cases: per-minute, no quota ID, the setting off). Only
+scripted providers have sent these replies so far; no real per-day 429 has been seen through the extract worker.

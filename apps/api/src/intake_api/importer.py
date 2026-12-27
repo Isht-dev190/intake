@@ -12,15 +12,24 @@ tenant as the `importer` role.
 - Imports deduplicate by content: the same bytes imported again return the existing document
   and enqueue nothing. A transaction-scoped advisory lock on the hash makes the check and the
   insert one step for concurrent imports of the same file.
+- One exception: a re-parse (`reparse=True`, CLI `--reparse`) imports bytes that are already
+  there as a new document, with its own parse job, so whatever parser runs now reads them. The
+  importer can't reprocess a document (`importer` has no UPDATE on documents, and the API can't
+  act for `public-samples`), so a re-parse is a new document of the same bytes; the old
+  documents and their artefacts are kept, never deleted. The eval's parse cache uses it when a
+  cache miss lands on an image imported before (follow-up 144): the new document's only
+  parse is the current parser's, so the eval never reads an older parser's text. Each re-parse
+  adds a document (follow-up 327).
 - The dataset label (for example `cord-v2@<revision>`) is stored in `documents.source_label`
   (migration 0016; follow-up 62) and logged. A label that doesn't match `LABEL_PATTERN` refuses
-  the import before anything is stored. A re-import keeps the first import's label.
+  the import before anything is stored. A re-import keeps the first import's label; a re-parse
+  stores the label it is given on its new document and changes no other.
 - A dead stage gets the operator retry the API gives other tenants (`retry_dead`; follow-up
   63): the API can't act for `public-samples` and `importer` can't update documents, so it
   calls `intake_retry_public_sample` (migration 0016), which clears the dead stage and enqueues
   it in one transaction.
 
-CLI: `uv run intake-import [--label cord-v2@<revision>] <files...>`, or
+CLI: `uv run intake-import [--label cord-v2@<revision>] [--reparse] <files...>`, or
 `uv run intake-import --retry <document-id>` to run a dead document's stage again.
 """
 
@@ -37,11 +46,13 @@ from typing import Final
 from uuid import UUID
 
 from sqlalchemy import func, insert, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import logs
-from intake_api.blobstore import UPLOADS, BlobStore, blob_key, open_s3, sha256_hex
+from intake_api.blobstore import UPLOADS, BlobStore, BlobStoreError, blob_key, open_s3, sha256_hex
 from intake_api.db import create_engine
+from intake_api.maintenance import SWEPT_WINDOW_S, is_swept_refusal
 from intake_api.queue import enqueue
 from intake_api.schema import documents
 from intake_api.settings import Settings, load_settings
@@ -97,8 +108,10 @@ async def import_file(
     *,
     max_bytes: int,
     label: str | None = None,
+    reparse: bool = False,
 ) -> Imported:
-    """Import one file into `public-samples`, or return the document that already holds it."""
+    """Import one file into `public-samples`, or return the document that already holds it.
+    With `reparse`, a new document (and parse job) is created even if the bytes are there."""
     if label is not None and not LABEL_PATTERN.fullmatch(label):
         raise ImportRefusedError("dataset label must match " + LABEL_PATTERN.pattern)
     if not data:
@@ -111,10 +124,11 @@ async def import_file(
     sha256 = sha256_hex(data)
 
     # A cheap check first, so a re-import stores nothing.
-    async with tenant_session(sessions, PUBLIC_SAMPLES_TENANT_ID) as session, session.begin():
-        found = await _existing(session, sha256)
-    if found is not None:
-        return found
+    if not reparse:
+        async with tenant_session(sessions, PUBLIC_SAMPLES_TENANT_ID) as session, session.begin():
+            found = await _existing(session, sha256)
+        if found is not None:
+            return found
 
     # Stored before the row, as an upload is: a document never points at a missing file, and
     # the put is idempotent (the key is the content hash).
@@ -126,7 +140,7 @@ async def import_file(
         await session.execute(
             select(func.pg_advisory_xact_lock(func.hashtextextended(_LOCK_KEY + sha256, 0)))
         )
-        found = await _existing(session, sha256)
+        found = None if reparse else await _existing(session, sha256)
         if found is not None:
             return found
         row = (
@@ -147,7 +161,10 @@ async def import_file(
         ).one()
         # Same transaction: the document and its parse job exist together or not at all.
         await enqueue(session, "parse", row.id, row.generation)
-    log.info("document imported", extra={"document_id": str(row.id), "dataset": label})
+    log.info(
+        "document re-parsed as a new document" if reparse else "document imported",
+        extra={"document_id": str(row.id), "dataset": label},
+    )
     return Imported(row.id, sha256, row.generation, created=True)
 
 
@@ -206,10 +223,22 @@ class Importer:
     store: BlobStore
     max_bytes: int
 
-    async def import_file(self, data: bytes, filename: str, label: str | None = None) -> Imported:
+    async def import_file(
+        self, data: bytes, filename: str, label: str | None = None, *, reparse: bool = False
+    ) -> Imported:
         return await import_file(
-            self.sessions, self.store, data, filename, max_bytes=self.max_bytes, label=label
+            self.sessions,
+            self.store,
+            data,
+            filename,
+            max_bytes=self.max_bytes,
+            label=label,
+            reparse=reparse,
         )
+
+    async def reparse_file(self, data: bytes, filename: str, label: str | None = None) -> Imported:
+        """A new document of these bytes and its parse job, even if they were imported before."""
+        return await self.import_file(data, filename, label, reparse=True)
 
     async def state(self, document_id: UUID) -> DocumentState | None:
         return await document_state(self.sessions, document_id)
@@ -230,7 +259,16 @@ async def open_importer(settings: Settings | None = None) -> AsyncIterator[Impor
         await engine.dispose()
 
 
-async def _run(paths: list[Path], label: str | None, retry: list[UUID]) -> int:
+def _db_failure(exc: DBAPIError) -> str:
+    if is_swept_refusal(exc):
+        return (
+            "the orphan sweep removed this file's stored copy moments ago;"
+            f" import it again in {SWEPT_WINDOW_S} s"
+        )
+    return f"database: {type(exc.orig).__name__}"
+
+
+async def _run(paths: list[Path], label: str | None, retry: list[UUID], reparse: bool) -> int:
     failures = 0
     async with open_importer() as importer:
         for document_id in retry:
@@ -242,12 +280,24 @@ async def _run(paths: list[Path], label: str | None, retry: list[UUID]) -> int:
                 print(f"retried   {document_id}  {stage}")
         for path in paths:
             try:
-                result = await importer.import_file(path.read_bytes(), path.name, label)
+                result = await importer.import_file(
+                    path.read_bytes(), path.name, label, reparse=reparse
+                )
             except (OSError, ImportRefusedError) as exc:
                 print(f"refused   {path.name}: {exc}")
                 failures += 1
                 continue
-            verb = "imported" if result.created else "exists  "
+            except DBAPIError as exc:
+                # One file's refusal (the orphan sweep's guard, a lost connection) fails that
+                # file, not the batch; the class name only, never the statement or its values.
+                print(f"failed    {path.name}: {_db_failure(exc)}")
+                failures += 1
+                continue
+            except BlobStoreError as exc:
+                print(f"failed    {path.name}: object store: {type(exc).__name__}")
+                failures += 1
+                continue
+            verb = ("reparsed" if reparse else "imported") if result.created else "exists  "
             print(f"{verb}  {result.document_id}  {result.sha256[:12]}  {path.name}")
     if label:
         print(f"dataset label (stored on new documents): {label}")
@@ -268,14 +318,26 @@ def main() -> None:
         metavar="DOCUMENT_ID",
         help="run this document's dead stage again (repeatable)",
     )
+    parser.add_argument(
+        "--reparse",
+        action="store_true",
+        help="import the files as new documents even if their bytes are there, so the parser"
+        " running now reads them (the old documents are kept)",
+    )
     args = parser.parse_args()
+    if args.reparse and not args.files:
+        parser.error("--reparse needs files")
     if not args.files and not args.retry:
         parser.error("give files to import, or --retry DOCUMENT_ID")
     # A command a person runs: plain lines, through the same redaction as every entry point.
     logs.configure(logging.WARNING, "text")
     # psycopg's async driver needs a selector loop on Windows (as in intake_api.worker).
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
-    sys.exit(asyncio.run(_run(args.files, args.label, args.retry), loop_factory=loop_factory))
+    sys.exit(
+        asyncio.run(
+            _run(args.files, args.label, args.retry, args.reparse), loop_factory=loop_factory
+        )
+    )
 
 
 if __name__ == "__main__":

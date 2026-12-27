@@ -48,6 +48,7 @@ from intake_api.blobstore import (
     blob_key,
     sha256_hex,
 )
+from intake_api.maintenance import is_swept_refusal, swept_wait_s
 from intake_api.queue import enqueue, next_utc_midnight
 from intake_api.ratelimit import caller_scope, enforce_write_limit, write_slot
 from intake_api.schema import documents, review_tasks, stage_runs
@@ -275,8 +276,26 @@ class IntakeError(Exception):
         self.transient = transient
 
 
+class SweptObjectError(IntakeError):
+    """The orphan sweep removed this file's stored copy moments before the upload, so the row
+    was refused (migration 0026's guard, SQLSTATE 40001): sending it again works once the
+    guard's window is over, in `retry_after_s`."""
+
+    def __init__(self, retry_after_s: int) -> None:
+        super().__init__("object store", transient=True)
+        self.retry_after_s = retry_after_s
+
+
 def intake_http_error(exc: IntakeError) -> HTTPException:
-    """How the HTTP routes answer an IntakeError: 503 (retry later) or 500."""
+    """How the HTTP routes answer an IntakeError: 503 (retry later) or 500. A swept object's
+    refusal says so and when to send again (Retry-After), instead of "database unavailable"."""
+    if isinstance(exc, SweptObjectError):
+        return HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "the orphan sweep removed this file's stored copy just before this upload;"
+            f" send it again in {exc.retry_after_s} s",
+            headers={"Retry-After": str(exc.retry_after_s)},
+        )
     if exc.transient:
         return _unavailable(exc.what)
     return HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "server configuration error")
@@ -481,7 +500,8 @@ async def store_document(
     # If the insert then fails, or loses an Idempotency-Key race with other bytes, the object is
     # an orphan: never visible without a row, reused by a later upload of the same file (same
     # key), and otherwise for the maintenance orphan sweep after its grace period
-    # (`maintenance.sweep_orphans`; not scheduled until follow-up 18 closes).
+    # (`maintenance.sweep_orphans`, scheduled every 10 minutes; migration 0026's guard refuses
+    # the row for a few minutes after the sweep removed the object, `SweptObjectError`).
     try:
         await store.put(UPLOADS, key, data, content_type)
     except BlobUnavailableError as exc:
@@ -524,6 +544,10 @@ async def store_document(
             elif idempotency_key is not None:
                 earlier = await _keyed(session, idempotency_key)
     except DBAPIError as exc:
+        if is_swept_refusal(exc):
+            log.warning("%s: refused: the orphan sweep removed this object moments ago", source)
+            wait = await swept_wait_s(sessions, tenant_id, UPLOADS, key)
+            raise SweptObjectError(wait) from exc
         raise IntakeError("database", transient=_db_transient(exc, source)) from exc
     if earlier is not None:
         return earlier, False
@@ -593,9 +617,12 @@ class WhoAmI(BaseModel):
     # `user:<user id>` for a session, `key:<prefix>` for an API key.
     actor: str | None = None
     # What a header shows for a signed-in person: the account's email (accounts have no name
-    # column, migration 0013). Not set for an API key. There is no tenant name: the `api` role
-    # can't read `tenants` (ADR 0021; follow-up 273).
+    # column, migration 0013). Not set for an API key.
     display_name: str | None = None
+    # The tenant's display name (follow-up 273), from `intake_current_tenant_name()` (migration
+    # 0026): the `api` role still can't read `tenants`, only the name of the tenant it set.
+    # Absent when it could not be read (the database is down): a header degrades, never fails.
+    tenant_name: str | None = None
 
 
 @identity_router.get(
@@ -604,8 +631,9 @@ class WhoAmI(BaseModel):
 async def whoami(request: Request, tenant_id: Tenant) -> WhoAmI:
     """The tenant this request's credential acts for (an API key's, a session's, or the loopback
     dev tenant), so a client can check it is reading the tenant it means to before any other
-    read (the showcase exporter does), and who the caller is, for a header. Reads nothing
-    beyond the credential check itself."""
+    read (the showcase exporter does), and who the caller is, for a header. Beyond the
+    credential check it reads one thing: the tenant's name, under the tenant's own session."""
+    name = await _tenant_name(request, tenant_id)
     web = getattr(request.state, "web_session", None)
     if web is not None:
         return WhoAmI(
@@ -613,10 +641,31 @@ async def whoami(request: Request, tenant_id: Tenant) -> WhoAmI:
             credential="session",
             actor=caller_scope(request),
             display_name=web.email,
+            tenant_name=name,
         )
     if getattr(request.state, "api_key_prefix", None) is not None:
-        return WhoAmI(tenant_id=tenant_id, credential="api_key", actor=caller_scope(request))
-    return WhoAmI(tenant_id=tenant_id)
+        return WhoAmI(
+            tenant_id=tenant_id,
+            credential="api_key",
+            actor=caller_scope(request),
+            tenant_name=name,
+        )
+    return WhoAmI(tenant_id=tenant_id, tenant_name=name)
+
+
+_TENANT_NAME = text("SELECT intake_current_tenant_name()")
+
+
+async def _tenant_name(request: Request, tenant_id: UUID) -> str | None:
+    """The name of the tenant the session sets, or None if the database can't say. Any role
+    without the function (the showcase exporter runs these routes as `exporter`) gets None too."""
+    try:
+        async with tenant_session(request.app.state.sessions, tenant_id) as session:
+            name = (await session.execute(_TENANT_NAME)).scalar_one_or_none()
+    except DBAPIError as exc:
+        log.warning("whoami: tenant name not read: %s", type(exc.orig).__name__)
+        return None
+    return name if isinstance(name, str) else None
 
 
 @router.get("", responses={503: {"description": "Database unavailable"}})

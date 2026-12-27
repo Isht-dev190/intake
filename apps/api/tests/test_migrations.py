@@ -370,7 +370,8 @@ def test_the_0025_downgrade_keeps_withdrawals_and_drops_only_mailbox_counters(
     from tests.test_eval_results import _row
 
     cfg, admin = scratch
-    command.upgrade(cfg, "head")
+    # At 0025 itself, not head: the refused downgrade must leave the database at 0025.
+    command.upgrade(cfg, "0025")
     tenant = uuid4()
     published = _row(30)
     with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:

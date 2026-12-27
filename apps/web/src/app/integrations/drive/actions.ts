@@ -8,23 +8,43 @@
 
 import { refresh } from "next/cache";
 
-import { chooseFolder, disconnectDrive, retryDrive } from "./drive-api";
+import {
+  chooseFolder,
+  disconnectDrive,
+  listFolders,
+  retryDrive,
+  type FolderListOutcome,
+} from "./drive-api";
+import { FOLDER_ID, FOLDER_NAME_MAX, folderIdOf } from "./folders";
 
 export type ActionState = { ok: boolean | null; message: string | null; folder: string };
 
-// A Drive file ID, as the API accepts it (drive.py FolderIn).
-const FOLDER_ID = /^[A-Za-z0-9_-]{1,128}$/;
-// A folder's URL: https://drive.google.com/drive/folders/<id> (with or without /u/<n>/ and a
-// query string). The ID is taken from it; nothing else of the URL is sent.
-const FOLDER_URL =
-  /^https:\/\/drive\.google\.com\/drive\/(?:u\/\d{1,2}\/)?folders\/([A-Za-z0-9_-]{1,128})(?:[?#].*)?$/;
 const MAX_INPUT = 512;
 
-/** The folder ID from what the person typed or pasted: an ID, or the folder's URL. */
-function folderIdOf(raw: string): string | null {
-  const value = raw.trim();
-  if (FOLDER_ID.test(value)) return value;
-  return FOLDER_URL.exec(value)?.[1] ?? null;
+/** List the account's top-level folders for the picker (a Google call made by the API). */
+export async function listFoldersAction(): Promise<FolderListOutcome> {
+  return listFolders();
+}
+
+/** Watch the folder picked from the list: its ID and the name the list showed. */
+export async function pickFolderAction(
+  _previous: ActionState,
+  form: FormData,
+): Promise<ActionState> {
+  const id = form.get("folder");
+  const rawName = form.get("folder_name");
+  if (typeof id !== "string" || !FOLDER_ID.test(id)) {
+    return { ok: false, folder: "", message: "Choose one of the listed folders first." };
+  }
+  const name = typeof rawName === "string" ? rawName.slice(0, FOLDER_NAME_MAX).trim() : "";
+  const outcome = await chooseFolder(id, name || undefined);
+  if (!outcome.ok) return { ok: false, folder: id, message: outcome.message };
+  refresh();
+  return {
+    ok: true,
+    folder: id,
+    message: `Watching “${name || id}”. The next poll imports the receipts in it, those already there included.`,
+  };
 }
 
 export async function chooseFolderAction(

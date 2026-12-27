@@ -54,6 +54,7 @@ const NAVIGATION: Command[] = [
     id: "go-runs",
     label: "Go to runs",
     group: "Go to",
+    shortcut: "g u",
     action: { kind: "go", href: "/runs" },
   },
   {
@@ -77,7 +78,7 @@ const NAVIGATION: Command[] = [
 ];
 
 /** Two-key sequences that work on every page (not while typing in a field). */
-const GO_TO: Record<string, string> = { d: "/documents", r: "/review" };
+const GO_TO: Record<string, string> = { d: "/documents", r: "/review", u: "/runs" };
 
 /**
  * The command palette (Ctrl+K or ⌘K) and the site-wide "g" shortcuts. A native modal

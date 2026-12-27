@@ -8,10 +8,14 @@ Provider pause
   failures in a row (timeouts, connection errors, 5xx, 408, 429) pause the provider until
   `paused_until`, as ADR 0015 decides. Failures in a row are counted again from one after
   `FAILURE_WINDOW_S` without any, so old failures don't add up with a new one.
-- `pause_on_quota` (setting `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, off by default): a single 429
-  pauses at once, for its Retry-After (a rate limit or quota belongs to the provider, not to the
-  document), and a 429 during a pause can lengthen it. A proposed deviation from ADR 0015,
-  awaiting the maintainer.
+- `pause_on_quota` (setting `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, on by default since the
+  maintainer's decision A10 of 2026-12-27, ADR 0015 amendment): a single 429 whose body names a
+  per-day quota (`is_daily_quota`: a `QuotaFailure` quotaId containing `PerDay`, the eval
+  harness's `_daily_quota` rule) pauses at once, for its Retry-After or else its `RetryInfo`
+  delay (a daily quota belongs to the provider, not to the document, and every call until it
+  resets would fail the same way), and such a 429 during a pause can lengthen it. Any other 429
+  (a per-minute rate limit, or one naming no quota) counts as one failure like a 5xx, so the
+  `PAUSE_AFTER_FAILURES` rule applies to it.
 - Only a call admitted under the current pause epoch counts: `pause_epoch` goes up each time a
   pause starts, and each ticket carries the epoch it was admitted under. A failure from a call
   admitted before the latest pause began is already accounted for: it starts no new pause, adds
@@ -122,6 +126,25 @@ QUOTA_WAIT_MAX_S: Final = 24 * 3600.0
 QUOTA_WAIT_DEFAULT_S: Final = 15 * 60.0
 
 
+def is_daily_quota(exc: ProviderUnavailableError) -> bool:
+    """A 429 whose body names a per-day quota: the eval harness's `_daily_quota` rule
+    (`intake_evals.adapters`), quota ids only. A long `RetryInfo` delay alone doesn't count."""
+    return exc.status == 429 and any("PerDay" in quota for quota in exc.quota_ids)
+
+
+def quota_pause_s(exc: ProviderUnavailableError) -> float:
+    """How long a daily quota pauses its provider: the Retry-After header, else the body's
+    `RetryInfo` delay, bounded by `quota_wait_s`. A `RetryInfo` delay (or none) is taken as at
+    least `QUOTA_WAIT_DEFAULT_S`: a short one on a per-day quota would otherwise probe it every
+    `QUOTA_WAIT_MIN_S` until the reset (review of wave 11). A header is the provider's explicit
+    answer and is kept. The two real per-day 429s on record sent no Retry-After and `RetryInfo`
+    74808 s and 76552 s (docs/research/2026-12-26-gemini-free-tier-quota.md,
+    docs/runs/stopped-eval-20261227-103631-848-f94c.json), so the floor didn't apply to them."""
+    if exc.retry_after_s is not None:
+        return quota_wait_s(exc.retry_after_s)
+    return max(quota_wait_s(exc.retry_delay_s), QUOTA_WAIT_DEFAULT_S)
+
+
 def quota_wait_s(retry_after_s: float | None) -> float:
     wait = QUOTA_WAIT_DEFAULT_S if retry_after_s is None else retry_after_s
     return min(max(wait, QUOTA_WAIT_MIN_S), QUOTA_WAIT_MAX_S)
@@ -214,7 +237,7 @@ class ProviderPauses:
 
     sessions: async_sessionmaker[AsyncSession]
     pause_after: int = PAUSE_AFTER_FAILURES
-    pause_on_quota: bool = False
+    pause_on_quota: bool = True
     failure_window: timedelta = timedelta(seconds=FAILURE_WINDOW_S)
     rng: random.Random = field(default_factory=random.Random, compare=False, repr=False)
 
@@ -283,7 +306,7 @@ class ProviderPauses:
             is_probe = probe is not None and row.probe_token == probe
             stale = not is_probe and ticket.epoch != row.pause_epoch
             paused = row.paused_until is not None and row.paused_until > row.now
-            quota = exc.status == 429 and self.pause_on_quota
+            quota = self.pause_on_quota and is_daily_quota(exc)
             failures = row.consecutive_failures
             if not stale:
                 quiet = row.paused_until is None and row.now - row.updated_at > self.failure_window
@@ -297,11 +320,11 @@ class ProviderPauses:
             if starts:
                 pauses += 1
                 epoch += 1
-                wait = quota_wait_s(exc.retry_after_s) if quota else backoff_s(pauses)
+                wait = quota_pause_s(exc) if quota else backoff_s(pauses)
                 until = row.now + timedelta(seconds=wait)
             elif paused and quota:
                 # A quota says how long it lasts: it can lengthen a pause, never shorten it.
-                until = max(until, row.now + timedelta(seconds=quota_wait_s(exc.retry_after_s)))
+                until = max(until, row.now + timedelta(seconds=quota_pause_s(exc)))
             await session.execute(
                 _SET,
                 {

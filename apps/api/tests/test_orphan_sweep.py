@@ -1,17 +1,39 @@
 """The orphan sweep (follow-up 18; `maintenance.sweep_orphans`), against real Postgres as the
-`maintenance` role. The object store side is an in-memory inventory: ADR 0013 gives no service
-list rights and `maintenance` no object-store keys, so no real key could run it yet."""
+`maintenance` role. Most tests use an in-memory inventory, to place a concurrent upload exactly
+between the sweep's steps; `test_the_maintenance_keys_list_and_delete_but_never_read` runs the
+real `S3ObjectInventory` against SeaweedFS with the maintenance keys (ADR 0013 amendment of
+2026-12-27)."""
 
+import asyncio
+import importlib.util
+import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 
-from intake_api.blobstore import ARTEFACTS, UPLOADS, BlobUnavailableError
-from intake_api.maintenance import StoredObject, sweep_orphans
-from tests.conftest import SessionsFor
+from intake_api import maintenance
+from intake_api.blobstore import (
+    ARTEFACTS,
+    UPLOADS,
+    BlobAccessDeniedError,
+    BlobUnavailableError,
+    S3BlobStore,
+    open_inventory,
+    open_s3,
+    sha256_hex,
+)
+from intake_api.dbadmin import libpq_dsn
+from intake_api.maintenance import (
+    OrphanCursors,
+    StoredObject,
+    sweep_orphan_buckets,
+    sweep_orphans,
+)
+from tests.conftest import ClientFor, Db, SecretUrl, SessionsFor, api_settings, service_settings
 
 NOW = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
 OLD = NOW - timedelta(days=2)
@@ -54,6 +76,11 @@ class Inventory:
             raise BlobUnavailableError(f"delete {bucket}: 503")
         self.objects[bucket].pop(key, None)
         self.deleted.append((bucket, key))
+
+
+@pytest.fixture
+def db_admin_url(db: Db) -> str:
+    return SecretUrl(libpq_dsn(db.admin))  # its repr hides the password
 
 
 def _key(tenant_id: UUID, n: int) -> str:
@@ -215,27 +242,165 @@ async def test_an_upload_landing_between_the_age_check_and_the_row_check_is_spar
     assert key in inventory.objects[UPLOADS] and inventory.deleted == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="follow-up 18: the delete is not conditional, so a row committed after the row"
-    " check loses its object; fix before the sweep is scheduled",
-)
-async def test_a_put_and_row_landing_after_the_last_checks_lose_their_object(
-    sessions_for: SessionsFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+def _rows_for(admin_sql: psycopg.Connection, key: str) -> int:
+    row = admin_sql.execute("SELECT count(*) FROM documents WHERE object_key = %s", (key,))
+    found = row.fetchone()
+    assert found is not None
+    return int(found[0])
+
+
+@pytest.mark.parametrize("bucket", [UPLOADS, ARTEFACTS])
+@pytest.mark.usefixtures("anyio_backend")
+async def test_a_put_and_row_landing_after_the_last_checks_never_leave_a_row_without_its_object(
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    bucket: str,
+) -> None:
+    """Follow-up 18, the race the xfail showed: an upload of the same bytes puts after the
+    sweep's age check and row check, and its row would commit before the delete. The sweep's
+    claim recorded the object (migration 0026), so the insert is refused with SQLSTATE 40001 (a
+    retryable error: the API answers 503) and no row points at the deleted object. Once the
+    window is over, the writer's retry stores the object again and its row goes in."""
+    tenant = new_tenant()
+    inventory = Inventory()
+    key = inventory.add(bucket, _key(tenant, 33 if bucket == UPLOADS else 34))
+    holder = _document(admin_sql, tenant, _key(tenant, 35)) if bucket == ARTEFACTS else None
+    refused: list[str] = []
+
+    def write_row() -> None:
+        if holder is None:
+            _document(admin_sql, tenant, key)
+        else:
+            _artefact(admin_sql, tenant, holder, key)
+
+    def upload_again() -> None:  # after the age check and the row check, before the delete
+        inventory.add(bucket, key, NOW)
+        try:
+            write_row()
+        except psycopg.errors.SerializationFailure as exc:
+            refused.append(str(exc.sqlstate))
+
+    inventory.on_delete[key] = upload_again
+    report = await sweep_orphans(
+        sessions_for("maintenance"), inventory, bucket, mode="delete", grace_s=GRACE_S, now=NOW
+    )
+    assert (report.deleted, refused) == (1, ["40001"])
+    owner = "documents" if bucket == UPLOADS else "artefacts"
+    held = admin_sql.execute(
+        f"SELECT count(*) FROM {owner} WHERE object_key = %s",  # noqa: S608 (a fixed name)
+        (key,),
+    ).fetchone()
+    assert held == (0,)  # no row whose object the sweep deleted
+    assert key not in inventory.objects[bucket]
+
+    # The window ends (a backdated record); the writer's retry puts and inserts as usual.
+    admin_sql.execute(
+        "UPDATE swept_objects SET swept_at = now() - make_interval(secs => %s) WHERE blob_key = %s",
+        (maintenance.SWEPT_WINDOW_S + 1, key),
+    )
+    inventory.add(bucket, key, NOW)
+    write_row()
+    again = await sweep_orphans(
+        sessions_for("maintenance"), inventory, bucket, mode="delete", grace_s=GRACE_S, now=NOW
+    )
+    assert again.deleted == 0 and key in inventory.objects[bucket]
+
+
+async def test_a_row_inserted_while_the_sweep_holds_its_claim_waits_and_is_refused(
+    sessions_for: SessionsFor, new_tenant: Callable[[], UUID], db_admin_url: str
+) -> None:
+    """The claim and the insert trigger take one advisory lock: an insert that starts while the
+    sweep is claiming waits for it, then sees the record and is refused, instead of slipping in
+    between the sweep's row check and its record."""
+    tenant = new_tenant()
+    key = _key(tenant, 36)
+    with psycopg.connect(db_admin_url, autocommit=True) as holder:
+        holder.execute("BEGIN")
+        holder.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{UPLOADS}:{key}",)
+        )
+
+        def insert() -> str:
+            with psycopg.connect(db_admin_url, autocommit=True) as writer:
+                try:
+                    _document(writer, tenant, key)
+                except psycopg.errors.SerializationFailure as exc:
+                    return str(exc.sqlstate)
+                return "inserted"
+
+        waiting = asyncio.get_running_loop().run_in_executor(None, insert)
+        await asyncio.sleep(0.3)
+        assert not waiting.done()  # blocked on the lock the sweep holds
+        holder.execute(
+            "INSERT INTO swept_objects (tenant_id, bucket, blob_key) VALUES (%s, %s, %s)",
+            (tenant, UPLOADS, key),
+        )
+        holder.execute("COMMIT")
+        assert await asyncio.wait_for(waiting, 10) == "40001"
+
+
+def test_the_window_matches_the_migrations() -> None:
+    path = Path(__file__).resolve().parents[1] / "migrations" / "versions"
+    [migration] = path.glob("0026_*.py")
+    spec = importlib.util.spec_from_file_location("intake_migration_0026", migration)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    minutes = re.fullmatch(r"(\d+) minutes", module.SWEPT_WINDOW)
+    assert minutes is not None and int(minutes.group(1)) * 60 == maintenance.SWEPT_WINDOW_S
+
+
+async def test_the_scheduled_pass_sweeps_both_buckets_and_keeps_each_cursor(
+    sessions_for: SessionsFor, new_tenant: Callable[[], UUID]
 ) -> None:
     tenant = new_tenant()
     inventory = Inventory()
-    key = inventory.add(UPLOADS, _key(tenant, 33))
+    upload = inventory.add(UPLOADS, _key(tenant, 50))
+    artefact = inventory.add(ARTEFACTS, _key(tenant, 51))
+    cursors = OrphanCursors()
+    reports = await sweep_orphan_buckets(sessions_for("maintenance"), inventory, cursors)
+    assert [(r.bucket, r.deleted) for r in reports] == [(UPLOADS, 1), (ARTEFACTS, 1)]
+    assert {(UPLOADS, upload), (ARTEFACTS, artefact)} <= set(inventory.deleted)
+    assert cursors.start_after == {UPLOADS: None, ARTEFACTS: None}
 
-    def upload_again() -> None:  # after the age check and the row check, before the delete
-        inventory.add(UPLOADS, key, NOW)
-        _document(admin_sql, tenant, key)
 
-    inventory.on_delete[key] = upload_again
-    await sweep_orphans(
-        sessions_for("maintenance"), inventory, UPLOADS, mode="delete", grace_s=GRACE_S, now=NOW
-    )
-    assert key in inventory.objects[UPLOADS]  # the live document's upload is still there
+async def test_the_maintenance_keys_list_and_delete_but_never_read(
+    sessions_for: SessionsFor, new_tenant: Callable[[], UUID]
+) -> None:
+    """The real store (SeaweedFS) with the maintenance identity `intake-dev credentials` writes:
+    it lists and deletes in both buckets, and is refused a read (ADR 0013 amendment)."""
+    tenant = new_tenant()
+    data = f"orphan sweep probe {uuid4()}".encode()
+    key = f"{tenant}/{sha256_hex(data)}"
+    async with (
+        open_s3(service_settings("api")) as api,
+        open_s3(service_settings("maintenance")) as keys,
+        open_inventory(service_settings("maintenance")) as inventory,
+    ):
+        await api.put(UPLOADS, key, data, "application/octet-stream")
+        listed = await inventory.list_objects(UPLOADS, start_after=f"{tenant}/", limit=10)
+        assert [o.key for o in listed if o.key.startswith(f"{tenant}/")] == [key]
+        modified = await inventory.last_modified(UPLOADS, key)
+        assert modified is not None and modified <= datetime.now(UTC) + timedelta(minutes=1)
+        assert await inventory.last_modified(UPLOADS, f"{tenant}/{'f' * 64}") is None
+        assert isinstance(keys, S3BlobStore)
+        with pytest.raises(BlobAccessDeniedError):
+            await keys.get(UPLOADS, key)
+        # A pass over just this tenant's keys, old enough with no grace: deleted for real.
+        report = await sweep_orphans(
+            sessions_for("maintenance"),
+            inventory,
+            UPLOADS,
+            mode="delete",
+            start_after=f"{tenant}/",
+            scan_limit=1,
+            grace_s=0,
+            now=datetime.now(UTC) + timedelta(minutes=1),
+        )
+        assert report.deleted == 1
+        assert await inventory.last_modified(UPLOADS, key) is None
+        await inventory.delete(UPLOADS, key)  # a missing key is no error
 
 
 async def test_a_failed_delete_is_counted_and_the_pass_goes_on(
@@ -256,3 +421,83 @@ async def test_a_failed_delete_is_counted_and_the_pass_goes_on(
 async def test_only_the_two_object_buckets_are_swept(sessions_for: SessionsFor) -> None:
     with pytest.raises(ValueError, match="no orphan sweep"):
         await sweep_orphans(sessions_for("maintenance"), Inventory(), "elsewhere")
+
+
+# -- the guard's refusal, as the writers answer it (review of wave 11) --------------------------
+
+
+def _tombstone(admin_sql: psycopg.Connection, tenant: UUID, key: str, age_s: float) -> None:
+    admin_sql.execute(
+        "INSERT INTO swept_objects (tenant_id, bucket, blob_key, swept_at)"
+        " VALUES (%s, %s, %s, now() - make_interval(secs => %s))",
+        (tenant, UPLOADS, key, age_s),
+    )
+
+
+async def test_an_upload_refused_by_the_guard_is_a_503_with_retry_after(
+    client_for: ClientFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """POST /documents, end to end: the bytes' object was swept 100 s ago, so the guard refuses
+    the row. The answer is a 503 that says why and when to send again (the rest of the window),
+    not "database unavailable", and no document exists. Once the window is over the same
+    upload goes in."""
+    tenant = new_tenant()
+    data = b"\x89PNG\r\n\x1a\n" + uuid4().bytes
+    key = f"{tenant}/{sha256_hex(data)}"
+    _tombstone(admin_sql, tenant, key, 100)
+    async with client_for(api_settings(dev_tenant_id=tenant)) as client:
+        refused = await client.post("/documents", files={"file": ("r.png", data, "image/png")})
+        assert refused.status_code == 503, refused.text
+        assert "orphan sweep" in refused.json()["detail"]
+        wait = int(refused.headers["retry-after"])
+        assert maintenance.SWEPT_WINDOW_S - 100 - 10 <= wait <= maintenance.SWEPT_WINDOW_S - 100
+        held = admin_sql.execute(
+            "SELECT count(*) FROM documents WHERE object_key = %s", (key,)
+        ).fetchone()
+        assert held == (0,)
+
+        # Negative: past the window the guard lets it through.
+        admin_sql.execute(
+            "UPDATE swept_objects SET swept_at = now() - make_interval(secs => %s)"
+            " WHERE blob_key = %s",
+            (maintenance.SWEPT_WINDOW_S + 1, key),
+        )
+        stored = await client.post("/documents", files={"file": ("r.png", data, "image/png")})
+        assert stored.status_code == 201, stored.text
+
+
+def test_only_the_guards_own_refusal_counts_as_a_swept_object() -> None:
+    """Negative: another 40001 (a real serialization failure) or another error with the same
+    text keeps its own handling."""
+
+    class Diag:
+        def __init__(self, primary: str) -> None:
+            self.message_primary = primary
+
+    class Orig(Exception):
+        def __init__(self, sqlstate: str, primary: str) -> None:
+            self.sqlstate = sqlstate
+            self.diag = Diag(primary)
+
+    guard = "the orphan sweep removed this object; store it again and retry"
+    assert maintenance.is_swept_refusal(Orig("40001", guard))
+    assert not maintenance.is_swept_refusal(Orig("40001", "could not serialize access"))
+    assert not maintenance.is_swept_refusal(Orig("23505", guard))
+    assert not maintenance.is_swept_refusal(ValueError("no sqlstate"))
+
+
+async def test_the_scheduled_pass_prunes_old_records_of_tenants_it_never_visits(
+    sessions_for: SessionsFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Review of wave 11: a claim prunes only its own tenant's records (RLS), so a tenant with
+    no orphans left would keep its records for good. The scheduled pass prunes every tenant's
+    records older than twice the window, and keeps younger ones."""
+    quiet, recent = new_tenant(), new_tenant()
+    old_key, young_key = _key(quiet, 70), _key(recent, 71)
+    _tombstone(admin_sql, quiet, old_key, 2 * maintenance.SWEPT_WINDOW_S + 60)
+    _tombstone(admin_sql, recent, young_key, 10)
+    await sweep_orphan_buckets(sessions_for("maintenance"), Inventory(), OrphanCursors())
+    left = admin_sql.execute(
+        "SELECT blob_key FROM swept_objects WHERE blob_key IN (%s, %s)", (old_key, young_key)
+    ).fetchall()
+    assert [r[0] for r in left] == [young_key]

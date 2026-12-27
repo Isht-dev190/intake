@@ -1,8 +1,9 @@
 """`GET /whoami` for a header (U9 groundwork), against real Postgres: a session names its tenant,
 its actor (`user:<id>`, as the review queue attributes it) and the account's email as the display
 name; an API key names its tenant and `key:<prefix>` and no person; the loopback dev tenant keeps
-its bare `{"tenant_id": ...}` (follow-up 128). A signed-out, revoked or malformed session is a
-401 and never falls back to the dev tenant. There is no tenant name (follow-up 273).
+its `tenant_id` (follow-up 128). Every answer names the tenant (follow-up 273, migration 0026's
+`intake_current_tenant_name`), its own only. A signed-out, revoked or malformed session is a
+401 and never falls back to the dev tenant.
 
 Every account and key here is made by the test."""
 
@@ -10,12 +11,14 @@ from collections.abc import Callable
 from uuid import UUID, uuid4
 
 import httpx
+import psycopg
 import pytest
 
 from intake_api.apikeys import create_key
 from intake_api.dbadmin import libpq_dsn
 from intake_api.sessions import COOKIE, create_user, revoke_user_sessions
-from tests.conftest import TENANT_A, ClientFor, Db, SecretUrl, api_settings
+from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID
+from tests.conftest import TENANT_A, TENANT_B, ClientFor, Db, SecretUrl, api_settings
 
 pytestmark = pytest.mark.anyio
 
@@ -51,6 +54,7 @@ async def test_a_session_names_its_tenant_actor_and_display_name(
             "credential": "session",
             "actor": f"user:{user_id}",
             "display_name": email,
+            "tenant_name": "test tenant",  # what `new_tenant` names every tenant
         }
         bearer = await client.get("/whoami", headers={"authorization": f"Bearer {token}"})
         assert (bearer.status_code, bearer.json()) == (200, expected)
@@ -72,14 +76,54 @@ async def test_an_api_key_names_its_tenant_and_key_but_no_person(
         "tenant_id": str(tenant),
         "credential": "api_key",
         "actor": f"key:{info.prefix}",
+        "tenant_name": "test tenant",
     }
     assert key not in response.text
 
 
-async def test_the_dev_tenant_reply_is_unchanged(client_for: ClientFor) -> None:
+async def test_the_dev_tenant_names_itself_and_no_credential(client_for: ClientFor) -> None:
     async with client_for(api_settings()) as client:
         response = await client.get("/whoami")
-    assert (response.status_code, response.json()) == (200, {"tenant_id": str(TENANT_A)})
+    assert (response.status_code, response.json()) == (
+        200,
+        {"tenant_id": str(TENANT_A), "tenant_name": "tenant-a"},
+    )
+
+
+async def test_a_session_reads_only_its_own_tenants_name(
+    client_for: ClientFor, db: Db, migrator: str
+) -> None:
+    """Negative (follow-up 273): tenant B's session gets B's name, never A's, from the same API;
+    the `api` role still can't read `tenants`; the function names nothing without a tenant or
+    for public-samples, and only `api` may call it."""
+    async with client_for(api_settings(dev_tenant_id=None), client=REMOTE) as client:
+        token, _, _ = await _signed_in(client, migrator, TENANT_B)
+        response = await client.get("/whoami", headers={"authorization": f"Bearer {token}"})
+    assert response.status_code == 200, response.text
+    assert response.json()["tenant_name"] == "tenant-b"
+    assert "tenant-a" not in response.text and str(TENANT_A) not in response.text
+
+    with psycopg.connect(libpq_dsn(db.url("api"))) as api:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            api.execute("SELECT name FROM tenants")
+        api.rollback()
+        for tenant, expected in (
+            (str(TENANT_B), "tenant-b"),
+            ("", None),
+            (str(PUBLIC_SAMPLES_TENANT_ID), None),
+        ):
+            api.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant,))
+            row = api.execute("SELECT intake_current_tenant_name()").fetchone()
+            api.rollback()
+            assert row == (expected,), tenant
+        row = api.execute("SELECT intake_current_tenant_name()").fetchone()  # nothing set
+        assert row == (None,)
+    for role in ("importer", "maintenance", "exporter", "extract"):
+        with (
+            psycopg.connect(libpq_dsn(db.url(role))) as conn,
+            pytest.raises(psycopg.errors.InsufficientPrivilege),
+        ):
+            conn.execute("SELECT intake_current_tenant_name()")
 
 
 async def test_a_dead_or_malformed_session_is_a_401_not_the_dev_tenant(

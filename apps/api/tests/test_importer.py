@@ -4,7 +4,9 @@ as public samples by the schema, deduplicated by content, with their parse job; 
 sees them; the data guard (ADR 0004) treats them as public."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
@@ -371,6 +373,7 @@ async def _add_parsed_text(
     text: str,
     *,
     recorded_sha256: str | None = None,
+    producer: str = "docling-test",
 ) -> None:
     """A parsed_text artefact as the parse driver stores one: the object with its keys, the row
     as its role."""
@@ -387,7 +390,7 @@ async def _add_parsed_text(
                 document_id=document_id,
                 generation=1,
                 kind="parsed_text",
-                producer="docling-test",
+                producer=producer,
                 object_key=key,
                 sha256=recorded_sha256 or sha256_hex(data),
                 size_bytes=len(data),
@@ -451,3 +454,39 @@ def test_importer_pipeline_imports_and_polls_in_process(
     finally:
         pipeline.close()
     pipeline.close()  # idempotent
+
+
+async def test_a_file_the_database_refuses_fails_alone_and_the_batch_goes_on(
+    sessions_for: SessionsFor,
+    store_for: StoreFor,
+    admin_sql: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Review of wave 11, negative: the orphan sweep's guard refuses one file's row (its object
+    was swept moments ago). The CLI reports that file as failed, in words, with no traceback,
+    imports the next one and exits 1."""
+    import intake_api.importer as importer_module
+    from intake_api.importer import Importer, _run
+
+    swept, fine = _png(), _png()
+    (tmp_path / "swept.png").write_bytes(swept)
+    (tmp_path / "fine.png").write_bytes(fine)
+    admin_sql.execute(
+        "INSERT INTO swept_objects (tenant_id, bucket, blob_key) VALUES (%s, %s, %s)",
+        (PUBLIC_SAMPLES_TENANT_ID, UPLOADS, blob_key(PUBLIC_SAMPLES_TENANT_ID, sha256_hex(swept))),
+    )
+
+    @asynccontextmanager
+    async def opened(settings: object = None) -> AsyncIterator[Importer]:
+        yield Importer(sessions_for("importer"), store_for("importer"), MAX)
+
+    monkeypatch.setattr(importer_module, "open_importer", opened)
+    code = await _run([tmp_path / "swept.png", tmp_path / "fine.png"], None, [], False)
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "failed    swept.png: the orphan sweep removed this file's stored copy" in out
+    assert "Traceback" not in out
+    assert _count(admin_sql, sha256_hex(swept)) == 0
+    assert _count(admin_sql, sha256_hex(fine)) == 1

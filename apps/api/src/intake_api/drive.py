@@ -14,10 +14,19 @@ Pieces:
   the one Google call made inside a request (ADR 0024: the code lasts minutes and a person is
   waiting); a failure is "connect again", never a retry loop. The refresh token goes into
   `drive_tokens`, a table only `api` can read (migration 0019); access tokens are never stored.
-- **Folder** (`PUT .../folder`), **retry** (`POST .../retry`), **disconnect** (`DELETE`), and
-  the status (`GET /integrations/google-drive`). The web screen `/integrations/drive` uses these
-  through the Next.js server, except connect: the browser opens `connect_url` on the API itself,
-  so the binding cookie is set on the callback's own origin.
+- **Folder** (`GET .../folders` lists the account's top-level folders by name, `PUT .../folder`
+  picks one), **retry** (`POST .../retry`), **disconnect** (`DELETE`), and the status (`GET
+  /integrations/google-drive`). The web screen `/integrations/drive` uses these through the
+  Next.js server, except connect: the browser opens `connect_url` on the API itself, so the
+  binding cookie is set on the callback's own origin. After the callback a browser (one that
+  asks for HTML) is sent back to `return_url`, the web screen, with a short outcome code
+  (follow-up 162); after a success the screen offers the folder list (decision A3 of
+  2026-12-27: connecting is a few clicks, no IDs to paste). Any other client gets the JSON
+  status or error. The folder list is the second Google call made inside a
+  request (a refresh and one or two `files.list` pages): a person is waiting for it, and it is
+  counted against the tenant's rate limit, as retry is. `drive.readonly` can't create a
+  folder, so there is no "create a folder" action: the screen says to make one in Drive and
+  list again.
 - **Disconnect** stops polling at once and queues the revoke of the grant at Google
   (`revoke_status = 'pending'`, follow-up 148): the poller calls Google's revoke endpoint with
   the stored refresh token, with the same timeouts, backoff and dead letter as a poll, and then
@@ -73,6 +82,7 @@ import re
 import secrets
 import sys
 import time
+import unicodedata
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -86,7 +96,7 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import case, exists, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
@@ -140,6 +150,15 @@ MAX_PENDING_STATES: Final = 10  # live authorizations per tenant at once; a firs
 _MAX_TOKEN_RESPONSE: Final = 64 * 1024
 _MAX_LIST_RESPONSE: Final = 4 * 1024 * 1024
 _LIST_FIELDS: Final = "nextPageToken,incompleteSearch,files(id,name,mimeType,size,md5Checksum)"
+FOLDER_MIME: Final = "application/vnd.google-apps.folder"
+# The folder picker (`GET .../folders`): the top level of My Drive, folders only, by name.
+_FOLDER_QUERY: Final = f"'root' in parents and mimeType = '{FOLDER_MIME}' and trashed = false"
+_FOLDER_FIELDS: Final = "nextPageToken,files(id,name)"
+FOLDER_PAGES: Final = 2  # pages of up to `page_size` folders per list; a first value
+FOLDER_NAME_MAX: Final = 200  # migration 0026's CHECK
+# The whole folder list's Google calls (a refresh and up to `FOLDER_PAGES` pages), below the web
+# app's 30 s wait for the answer (drive-api.ts `LIST_TIMEOUT_MS`), so the web hears why.
+FOLDER_LIST_DEADLINE_S: Final = 25.0
 
 SkipReason = Literal[
     "unsupported_type",
@@ -191,6 +210,25 @@ class DriveSettings(BaseSettings):
     # 0 is off. First values, not measured: a person needs one callback per connect.
     callback_limit: int = Field(default=20, ge=0, le=10_000)
     callback_window_s: int = Field(default=60, ge=1, le=3600)
+    # Where a browser goes after the callback, with `?drive=<outcome>`: the web screen, which
+    # then lists the folders to pick from. Its origin must be one of the API's
+    # `allowed_origins`. Empty: the callback answers with JSON, as for an API client. Default:
+    # the local web app (apps/web binds to 127.0.0.1:3000).
+    return_url: str | None = "http://127.0.0.1:3000/integrations/drive"
+
+    @field_validator("return_url", mode="before")
+    @classmethod
+    def _return_url(cls, value: object) -> object:
+        if value in ("", None):
+            return None
+        if not isinstance(value, str):
+            raise ValueError("return_url must be a URL")
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("return_url must be an absolute http(s) URL")
+        if parts.username or parts.password or parts.query or parts.fragment:
+            raise ValueError("return_url may carry no credentials, query or fragment")
+        return value
 
     @property
     def poll_deadline_s(self) -> float:
@@ -422,6 +460,29 @@ class FilePage(BaseModel):
     incomplete_search: bool = Field(default=False, alias="incompleteSearch")
 
 
+class DriveFolder(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(max_length=256)
+    name: str = Field(default="", max_length=4096)
+
+
+class FolderPage(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    files: list[DriveFolder] = Field(default_factory=list, max_length=1000)
+    next_page_token: str | None = Field(default=None, alias="nextPageToken", max_length=4096)
+
+
+def folder_display_name(raw: str) -> str | None:
+    """A folder's name as shown and stored (migration 0026's CHECK): control and format
+    characters (newlines, bidi overrides) dropped, NFC, trimmed, at most `FOLDER_NAME_MAX`
+    characters; None when nothing is left. Untrusted: a display string only."""
+    name = "".join(ch for ch in raw if unicodedata.category(ch)[0] != "C")
+    name = unicodedata.normalize("NFC", name).strip()[:FOLDER_NAME_MAX].strip()
+    return name or None
+
+
 async def _read_capped(response: httpx.Response, cap: int) -> bytes:
     chunks: list[bytes] = []
     size = 0
@@ -557,6 +618,31 @@ class GoogleClient:
         except ValidationError:
             raise DriveError("DriveResponseInvalid", transient=True) from None
 
+    async def list_top_folders(
+        self, access_token: str, page_token: str | None, budget: CallBudget
+    ) -> FolderPage:
+        """One page of the top-level folders of the account's My Drive, by name."""
+        budget.take()
+        params = {
+            "q": _FOLDER_QUERY,
+            "fields": _FOLDER_FIELDS,
+            "orderBy": "name",
+            "pageSize": str(self.settings.page_size),
+            "spaces": "drive",
+        }
+        if page_token is not None:
+            params["pageToken"] = page_token
+        headers = {"Authorization": f"Bearer {access_token}"}
+        url = f"{DRIVE_API}/files"
+        async with self.http.stream("GET", url, params=params, headers=headers) as response:
+            body = await _read_capped(response, _MAX_LIST_RESPONSE)
+        if response.status_code != 200:
+            raise _drive_error(response.status_code, _json(body), missing="FolderNotFound")
+        try:
+            return FolderPage.model_validate_json(body)
+        except ValidationError:
+            raise DriveError("DriveResponseInvalid", transient=True) from None
+
     async def download(
         self, access_token: str, file_id: str, max_bytes: int, budget: CallBudget
     ) -> bytes:
@@ -635,6 +721,9 @@ class ConnectionOut(BaseModel):
     disconnected_at: datetime | None
     # A disconnected connection's revoke at Google (follow-up 148); null while connected.
     revoke_status: Literal["pending", "revoked", "failed", "superseded", "skipped_shared"] | None
+    # The chosen folder's name as the picker showed it (migration 0026); null when the folder
+    # was given by ID only, or before 0026. Display only: `folder_id` decides.
+    folder_name: str | None = None
 
 
 class DriveStatus(BaseModel):
@@ -661,6 +750,25 @@ class FolderIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     folder_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    # The name the folder list showed, for the status to show back (cleaned and cut to
+    # `FOLDER_NAME_MAX` characters); optional, never checked against Drive.
+    folder_name: str | None = Field(default=None, max_length=1000)
+
+
+class FolderOut(BaseModel):
+    id: str
+    name: str
+
+
+class FolderList(BaseModel):
+    # The account's top-level My Drive folders by name; folders without a usable name or ID
+    # are left out.
+    folders: list[FolderOut]
+    # More folders exist than `FOLDER_PAGES` pages hold: the list is cut, never padded.
+    truncated: bool
+    # `drive.readonly` can't create a folder (ADR 0024 amendment of 2026-12-27): always false
+    # with that scope, so the screen never offers it.
+    can_create_folder: bool = False
 
 
 _CONNECTION_COLUMNS = [drive_connections.c[name] for name in ConnectionOut.model_fields]
@@ -851,6 +959,11 @@ def _refused(detail: str) -> HTTPException:
     return HTTPException(status.HTTP_400_BAD_REQUEST, detail)
 
 
+# The outcome codes a browser is sent back with (`?drive=<code>`): fixed words only, never the
+# state, the code, a token or Google's own text (follow-up 162).
+CallbackOutcome = Literal["connected", "refused", "denied", "failed", "busy"]
+
+
 @router.get("/callback")
 async def callback(
     request: Request,
@@ -861,7 +974,56 @@ async def callback(
 ) -> Response:
     """Google's redirect back. Authenticated by the state and the binding cookie, not by a
     session (the session cookie is SameSite=Strict, which a cross-site redirect doesn't send).
-    Counted per client address first, before any database work (follow-up 154)."""
+    Counted per client address first, before any database work (follow-up 154).
+
+    A browser (it asks for `text/html`) is sent back to the web screen (`return_url`, when its
+    origin is one of `allowed_origins`) with a short outcome code, whatever happened; any other
+    client gets the JSON status, or the error, as before."""
+    back = _return_url(request, drive)
+    try:
+        response = await _callback(request, drive, state, code, error)
+    except HTTPException as exc:
+        if back is None:
+            raise
+        outcome: CallbackOutcome
+        if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+            outcome = "busy"
+        elif exc.status_code == status.HTTP_400_BAD_REQUEST:
+            outcome = "denied" if error == "access_denied" else "refused"
+        else:
+            outcome = "failed"
+        return RedirectResponse(f"{back}?drive={outcome}", status_code=status.HTTP_303_SEE_OTHER)
+    if back is not None:
+        redirect = RedirectResponse(
+            f"{back}?drive=connected", status_code=status.HTTP_303_SEE_OTHER
+        )
+        redirect.delete_cookie(BINDING_COOKIE, path=CALLBACK_PATH)
+        return redirect
+    return response
+
+
+def _return_url(request: Request, drive: DriveRuntime) -> str | None:
+    """Where to send a person's browser after the callback, or None for the JSON answer: only
+    for a browser navigating, and only to a configured URL on an origin the API already trusts
+    (`allowed_origins`; otherwise a warning, once per callback, and JSON)."""
+    url = drive.settings.return_url
+    if url is None or "text/html" not in request.headers.get("accept", "").lower():
+        return None
+    parts = urlsplit(url)
+    settings: Settings = request.app.state.settings
+    if f"{parts.scheme}://{parts.netloc}" not in settings.allowed_origins:
+        log.warning("google drive callback: return_url is not on an allowed origin; answering JSON")
+        return None
+    return url
+
+
+async def _callback(
+    request: Request,
+    drive: DriveRuntime,
+    state: str,
+    code: str | None,
+    error: str | None,
+) -> Response:
     wait = drive.callbacks.check(request.client.host if request.client else "")
     if wait is not None:
         log.info("google drive callback refused: rate limit")
@@ -1040,13 +1202,113 @@ async def _supersede_revokes(session: AsyncSession) -> None:
         log.info("google drive: %d queued revoke(s) superseded by a reconnect", len(superseded))
 
 
+@router.get("/folders", responses={404: {}, 409: {}, 429: {}, 502: {}, 503: {}})
+async def list_folders(request: Request, tenant_id: RunTenant, drive: Runtime) -> FolderList:
+    """The connected account's top-level My Drive folders, by name, to pick the watched one
+    from: a token refresh and up to `FOLDER_PAGES` list pages at Google, made now (a person is
+    waiting). Counted against the tenant's rate limit, as retry is. Names are untrusted
+    display strings (`folder_display_name`); IDs that aren't Drive IDs are left out."""
+    if drive.oauth is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Google Drive is not configured")
+    sessions: async_sessionmaker[AsyncSession] = request.app.state.sessions
+    try:
+        async with tenant_session(sessions, tenant_id) as session:
+            current = await _live_connection(session)
+            token = None
+            if current is not None:
+                token = (
+                    await session.execute(
+                        select(drive_tokens.c.refresh_token).where(
+                            drive_tokens.c.connection_id == current.id
+                        )
+                    )
+                ).scalar_one_or_none()
+    except DBAPIError as exc:
+        raise _db_unavailable(exc, "folders") from exc
+    if current is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no Google Drive connection")
+    if current.status == "reconnect_needed" or not token:
+        raise HTTPException(status.HTTP_409_CONFLICT, "connect again first")
+    budget = CallBudget(1 + FOLDER_PAGES)
+    folders: list[FolderOut] = []
+    truncated = False
+    async with drive.http() as http:
+        google = GoogleClient(drive.oauth, drive.settings, http)
+        try:
+            async with asyncio.timeout(FOLDER_LIST_DEADLINE_S):
+                grant = await google.refresh(token, budget)
+                if grant.refresh_token is not None:  # Google rotated it
+                    await _store_refresh_token(
+                        sessions, tenant_id, current.id, grant.refresh_token, used=token
+                    )
+                access = grant.access_token.get_secret_value()
+                page_token: str | None = None
+                for page_number in range(FOLDER_PAGES):
+                    page = await google.list_top_folders(access, page_token, budget)
+                    for item in page.files:
+                        name = folder_display_name(item.name)
+                        if name is not None and _FILE_ID.fullmatch(item.id):
+                            folders.append(FolderOut(id=item.id, name=name))
+                    page_token = page.next_page_token
+                    if page_token is None:
+                        break
+                    truncated = page_number == FOLDER_PAGES - 1
+        except TimeoutError:
+            log.warning("google drive folders: no answer within %.0f s", FOLDER_LIST_DEADLINE_S)
+            raise HTTPException(503, "Google did not answer in time; try again") from None
+        except ReconnectNeeded:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Google refused the stored access: connect again"
+            ) from None
+        except DriveError as exc:
+            log.warning("google drive folders: %s", exc.error_class)
+            code = status.HTTP_503_SERVICE_UNAVAILABLE if exc.transient else 502
+            raise HTTPException(code, "Google did not list the folders; try again") from None
+        except httpx.HTTPError as exc:
+            log.warning("google drive folders: %s", type(exc).__name__)
+            raise HTTPException(503, "Google unreachable; try again") from None
+        except DBAPIError as exc:
+            raise _db_unavailable(exc, "folders") from exc
+    folders.sort(key=lambda f: (f.name.casefold(), f.id))
+    return FolderList(
+        folders=folders,
+        truncated=truncated,
+    )
+
+
+async def _store_refresh_token(
+    sessions: async_sessionmaker[AsyncSession],
+    tenant_id: UUID,
+    connection_id: UUID,
+    token: SecretStr,
+    *,
+    used: str,
+) -> bool:
+    """Keep a refresh token Google rotated, only if the stored one is still `used`, the token
+    this refresh sent: when the folder list and the poller refresh at once and Google rotates
+    both, the first to store wins and the other keeps it, instead of the last writer putting an
+    older token back (review of wave 11). Whether it was stored."""
+    async with tenant_session(sessions, tenant_id) as session, session.begin():
+        result = await session.execute(
+            update(drive_tokens)
+            .where(drive_tokens.c.connection_id == connection_id)
+            .where(drive_tokens.c.refresh_token == used)
+            .values(refresh_token=token.get_secret_value(), updated_at=func.now())
+        )
+    stored = bool(getattr(result, "rowcount", 0))
+    if not stored:
+        log.info("google drive: a rotated refresh token was not stored; another refresh stored one")
+    return stored
+
+
 @router.put("/folder")
 async def choose_folder(
     body: FolderIn, request: Request, tenant_id: RunTenant, drive: Runtime
 ) -> DriveStatus:
-    """Watch this folder (its ID, the last part of its Drive URL). Every receipt file in it is
-    imported, those already there included: use a folder kept for receipts. A failed
-    connection is re-armed; the next poll checks that the folder exists."""
+    """Watch this folder (its ID from `GET .../folders`, or the last part of its Drive URL),
+    with the name the list showed, if any. Every receipt file in it is imported, those already
+    there included: use a folder kept for receipts. A failed connection is re-armed; the next
+    poll checks that the folder exists."""
     try:
         async with tenant_session(request.app.state.sessions, tenant_id) as session:
             async with session.begin():
@@ -1055,6 +1317,9 @@ async def choose_folder(
                     raise HTTPException(status.HTTP_404_NOT_FOUND, "no Google Drive connection")
                 values: dict[str, Any] = {
                     "folder_id": body.folder_id,
+                    "folder_name": (
+                        None if body.folder_name is None else folder_display_name(body.folder_name)
+                    ),
                     "page_token": None,
                     "next_poll_at": func.now(),
                     "updated_at": func.now(),
@@ -1545,7 +1810,13 @@ class Poller:
             return False
         access = grant.access_token.get_secret_value()
         if grant.refresh_token is not None:  # Google rotated it
-            await self._store_rotated(tenant_id, connection_id, grant.refresh_token)
+            await _store_refresh_token(
+                self.sessions,
+                tenant_id,
+                connection_id,
+                grant.refresh_token,
+                used=claim.refresh_token,
+            )
         page_token = claim.page_token
         complete = True
         while True:
@@ -1578,14 +1849,6 @@ class Poller:
         if self.drive.oauth is None:
             raise DriveError("NotConfigured", transient=True)
         return self.drive.oauth
-
-    async def _store_rotated(self, tenant_id: UUID, connection_id: UUID, token: SecretStr) -> None:
-        async with tenant_session(self.sessions, tenant_id) as session, session.begin():
-            await session.execute(
-                update(drive_tokens)
-                .where(drive_tokens.c.connection_id == connection_id)
-                .values(refresh_token=token.get_secret_value(), updated_at=func.now())
-            )
 
     async def _known(self, tenant_id: UUID, keys: list[str]) -> tuple[set[str], set[str]]:
         """Of these keys: those a document holds, and those a poll already refused."""

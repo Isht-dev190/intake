@@ -11,22 +11,33 @@ Conventions:
   one. Without a session the API serves the loopback local-dev tenant (README, ADR 0019).
 - Every state is shown as a word plus a text symbol, never by colour alone (`lib/status.ts`).
 - Global: a header nav (Intake, Documents, Review, Runs, Design), a skip link, a theme switch, and a command palette
-  (Ctrl+K or ⌘K) with the saved inbox views, "Go to documents" (`g d`), "Go to the review queue" (`g r`), go-to
-  commands for design tokens, runs and sign-in (those three without a `g` shortcut), and theme commands
-  (`components/command-palette.tsx`; the runs and sign-in commands are being added in the same working tree as this
-  document).
+  (Ctrl+K or ⌘K) with the saved inbox views, "Go to documents" (`g d`), "Go to the review queue" (`g r`), "Go to
+  runs" (`g u`, U11), go-to commands for Drive intake, sign-in and design tokens (without a `g` shortcut), and theme
+  commands (`components/command-palette.tsx`). There is no `?` help overlay; the shortcuts are listed in the
+  palette and under the inbox table.
 
 ## 1. Upload → result
 
-There is no upload screen. Documents arrive through the API only.
+Upload in the inbox (U1, built 2026-12-27, not browser-checked): a "Choose files…" button (the keyboard path) inside a
+drop zone on `/documents` (`documents/upload-panel.tsx`, `lib/upload.ts`). Each file gets its own `Idempotency-Key`
+(`crypto.randomUUID`) when it is added and keeps it until an answer settles it, so Retry after a network error, a
+timeout, a 429 or a 503 replays the same document instead of creating a second. Before sending, the browser checks the
+size and the type by the file's first bytes (the API's `uploads.sniff_content_type` signatures); the API checks both
+again. Files go two at a time to this server's `POST /documents/upload` (`documents/upload/route.ts`: same-origin
+only, one `file` field, a UUID key), which forwards each with the session to the API. The cap is 9.9 MiB, below the
+API's default 20 MiB, because Next.js passes a body through `proxy.ts` only up to 10 MB (follow-up 289). Each file has
+a row: Checking, Queued, Uploading n %, Uploaded or Already uploaded (with an Open link and its status word), Refused
+(the reason; final) or Not uploaded (the reason and a Retry button). A screen reader hears each row's outcome.
 
 | Step | Who | Screen | API call |
 |---|---|---|---|
-| 1. Send a file | API client (curl, n8n, a script) | none | `POST /documents` (multipart `file`, optional `Idempotency-Key`) → 201 with the document, or 200 `Idempotent-Replayed: true` on a retry |
-| 1'. Send an email | API client | none | `POST /emails` (`message/rfc822`) → 201 with one document per accepted attachment and the skipped parts, or 200 when every attachment was already a document |
+| 1. Upload files | person | `/documents`: drop zone or Choose files | `POST /documents/upload` (web) → `POST /documents` with the file's `Idempotency-Key` |
+| 1'. Send a file | API client (curl, n8n, a script) | none | `POST /documents` (multipart `file`, optional `Idempotency-Key`) → 201 with the document, or 200 `Idempotent-Replayed: true` on a retry |
+| 1''. Send an email | API client | none | `POST /emails` (`message/rfc822`) → 201 with one document per accepted attachment and the skipped parts, or 200 when every attachment was already a document |
 | 2. See it arrive | person | `/documents` (inbox) | `GET /documents?limit=50` (keyset page, newest first) |
 | 3. Open it | person | `/documents/<id>` (result page) | `GET /documents/<id>/result` |
-| 4. Read the result | person | same page | none: the page shows the state at load time |
+| 4. Read the result | person | same page | a Server Action every 3 s (`pollResult` → `GET /documents/<id>/result`) until the document settles; the page reloads only when what it shows changed |
+| 5. Retry or reprocess | person | same page, Actions | `POST /documents/<id>/retry` `{generation}` or `POST /documents/<id>/reprocess` `{from_position, generation}`, through Server Actions |
 
 The result page (`documents/[id]/page.tsx`) has, top to bottom:
 - **Status**: position, stage status (and the failed stage), generation, one sentence on what happens next
@@ -39,14 +50,23 @@ The result page (`documents/[id]/page.tsx`) has, top to bottom:
 - **Receipt**: each field with its state (Trusted, Check, Absent, or Not validated), line items in printed order.
   Values are untrusted document data and are rendered as text.
 - **Provenance**: provider, model served, input mode, repair attempts, time.
+- **Actions** (U2, `documents/[id]/result-actions.tsx`): "Retry the <stage> stage" while a stage is dead;
+  "Reprocess…" opens an inline confirm panel (no browser dialog) asking "Parse again" (`from_position=received`) or
+  "Extract again" (`parsed`; disabled until the document has a parse output), naming the new generation and that an
+  open review task is closed as superseded. The panel sends the generation it was opened on; if the page moved on
+  meanwhile it says so, and the API's 409 is shown in words ("the document moved to a newer generation since this
+  page loaded"; "a job for that stage is already queued"). 404, 429 (with Retry-After), 503, timeout and unreachable
+  each have a sentence. Sits after Provenance, as `DocumentResultView`'s children (follow-up 291).
+- **Live updates** (U3): "Checks for changes every 3 seconds", "paused while this tab is hidden", or after a failed
+  check "next try in n seconds" (the wait doubles per failure, up to 8 times; `lib/poll.ts`). Polling stops once the
+  document settles: delivered, rejected, waiting for review, or a dead stage. A retry or reprocess starts it again.
 
 States: loading (`documents/[id]/loading.tsx`), not found for this tenant or not a UUID (`not-found.tsx`), API down
 (`documents/error.tsx`: "Can't reach the Intake API" with a Try again button and the error digest), no extraction
 yet, waiting, failed, needs review, accepted, delivered.
 
-Gaps against the plan: no upload in the UI; no automatic refresh (D17 says polling now; nothing polls, so a person
-reloads to see progress); the result page shows neither the page image nor the delivery log
-(`GET /documents/<id>/deliveries` exists).
+Gaps against the plan: the result page shows neither the page image nor the delivery log
+(`GET /documents/<id>/deliveries` exists); uploads over 9.9 MiB go through the API only (follow-up 289).
 
 ## 2. Review
 
@@ -80,8 +100,14 @@ Failure and edge states (`NoticeView`), each with what was or wasn't saved:
   measured); the task returns to the queue. If nobody took it, the first reviewer's next action claims it again;
   if another reviewer did, that action gets a 409.
 
-Gaps against the plan: D16 asks for a split view with the page image beside the form and flagged fields first. The
-screen shows no page image (the API serves none to the web app yet) and lists fields in the receipt's fixed order.
+Split view (U4, U5; built 2026-12-27, not browser-checked): on a wide screen the task shows the page image on the left
+and the form on the right. The image comes from `/review/page-image/<document>/<page>?generation=<n>`, a web route
+that forwards the session to `GET /documents/<id>/pages/<n>/image` (`intake_api.page_images`: one tenant check,
+the type from the artefact's kind, `private` caching, no presigned URL); the page list is `GET /documents/<id>/pages`
+through a Server Action. Zoom with `+` / `-` / `0` (when no text field has focus) or the buttons; the zoomed image
+scrolls in a focusable frame. States: loading, no image stored for the generation, list or image failed (Try again;
+the form works without it). The header fields are ordered Check, then Absent, then Trusted (then not validated); line
+items stay in printed order, since their numbers are the receipt's lines. Field boxes on the image are not built.
 
 ## 3. Inbox views
 
@@ -90,15 +116,22 @@ Route `/documents` (`documents/page.tsx`, `inbox-table.tsx`, URL state in `lib/i
 - **Saved views** in a sidebar and in the command palette: All documents, Needs review, Waiting, Retrying, Failed,
   Rejected, Delivered. Each is a link with its filter in the query string, so it can be bookmarked.
 - **Filter form**: position and stage status, applied with a button.
-- **Table**: File (link to the result page), Position, Stage, Received, SHA-256. Keys: `j`/`k` move between rows,
-  `Enter` opens the chosen row, `/` focuses "Find on this page" (filters the loaded rows by filename), Escape leaves it.
+- **Upload** above the filter (§1).
+- **Table**: File (link to the result page), Status, Source, Received, SHA-256. Status is the API's single
+  `status_label` word with its symbol (U6); the stage is the detail, in the cell's tooltip and screen-reader text and
+  in the peek panel. Source is Upload, API, Email, Drive or Dataset (U7). Keys: `j`/`k` move between rows, `Enter`
+  opens the chosen row, `/` focuses "Find on this page" (filters the loaded rows by filename), Escape leaves it.
+- **Peek panel** under the table (sticky at the bottom of the window): the chosen row's file, status word, stage,
+  position, stage status (with the waiting reason and resume time), source and generation.
+- **Live updates** (U3): the page polls every 15 s (a Server Action reading the same page and filter), paused while
+  the tab is hidden, slower after failures; it reloads only when a row changed or a row arrived.
 - **Pages**: Newest, Newer, Older, by keyset cursor; the trail of earlier cursors lives in the URL.
 
-API call: `GET /documents?limit=50&before=<cursor>`; a filtered view loads `limit=200`. The API has no filter, so the
-web app filters the page it loaded and says so ("Filtered in the web app: n of the m documents on this page match").
+API call: `GET /documents?limit=50&before=<cursor>&position=&stage_status=`: the API filters before it cuts the page
+(follow-up 91), so a view's pages hold only that view's documents.
 
-States: loading, API down (`error.tsx`), no documents yet (points to `POST /documents`), no older documents, nothing
-in this view on this page (says whether older pages exist), and a refused cursor (422: "That page link isn't valid",
+States: loading, API down (`error.tsx`), no documents yet (points to the upload control), no older documents, nothing
+in this view, and a refused cursor (422: "That page link isn't valid",
 link to the newest page).
 
 ## 4. Sign-in
@@ -141,41 +174,82 @@ shows `runs/error.tsx`; empty states for no stage run, no model call, and no mat
 | What failed | Where a person sees it | What they can do today |
 |---|---|---|
 | API down | Home page ("API unreachable"), inbox and result pages (`error.tsx`), runs (`runs/error.tsx`), review (notice on the first action), sign-in ("unavailable") | Start the API and press Try again or reload |
-| A stage is `retrying` | Inbox Stage column "Retrying"; result page: "failed and is being retried automatically" | Wait |
+| A stage is `retrying` | Inbox status "Retrying"; result page: "failed and is being retried automatically" | Wait |
 | A stage is `waiting` (spend cap, provider quota, provider paused) | Inbox "Waiting" view; result page: reason, since when, resume time when known | Wait; it resumes on its own. A wait that outlasts the runner's limit stops and needs a manual retry |
-| A stage is `dead` | Inbox "Failed" view; result page "Failed at <stage>" | Nothing in the UI: `POST /documents/<id>/retry` `{generation}` from an API client |
-| Wrong result wants a fresh run | result page | Nothing in the UI: `POST /documents/<id>/reprocess` `{from_position, generation}` |
+| A stage is `dead` | Inbox "Failed" view; result page "Failed at <stage>" | "Retry the <stage> stage" on the result page (or `POST /documents/<id>/retry`) |
+| Wrong result wants a fresh run | result page | "Reprocess…", then Parse again or Extract again, then confirm |
 | Rejected in review | Inbox "Rejected" view; task outcome with reason | None (final) |
 | Webhook delivery failed | Not shown in the UI | `GET /documents/<id>/deliveries`; a dead deliver stage is retried like any stage |
-| Upload refused (411, 413, 415, 422, 503) | The API client only | Fix and resend; nothing was created |
+| Upload refused (411, 413, 415, 422, 429, 503) | The file's row in the inbox upload list, in words; the API client for API uploads | A refusal (413, 415, 422): fix the file. 429, 503 or a lost connection: Retry, with the same key |
+| A poll fails | "Couldn't check for changes … next try in n seconds" under the filter or the actions | Nothing: it backs off and keeps trying; the page keeps its last state |
+
+## 7. Overview and header
+
+Route `/` (`app/page.tsx`, `loading.tsx`, `error.tsx`; U13, built 2026-12-27, not browser-checked):
+- **API line**: ready, up with the database unreachable, or unreachable (`GET /healthz/ready`).
+- **Documents**: one figure per inbox view (Needs review, Failed, Waiting, Retrying, Rejected, Delivered, All), each
+  a link to that view, from `GET /overview` (`intake_api.overview`: the tenant's documents counted by position and
+  stage status in one query, with the database's count time). A link to `/review` when something needs review.
+  Empty state: no documents yet.
+- **Recent stage runs**: the newest 5 from `GET /runs/stages?limit=5`, each linked to its document; link to `/runs`.
+- **Model providers**: `providers` of `GET /runs/summary?hours=24` (global, not the workspace's).
+Each panel loads and fails on its own (a role="alert" line naming the API); the page's error boundary covers the rest.
+
+Header (U9): signed in, a button with the account's email (and the workspace's name when `/whoami` sends
+`tenant_name`, follow-up 273) opens a panel with the account, the workspace ID, Sign out and a link to the session
+details; Escape or a click outside closes it. A refused session shows "Your session ended" and Sign in; signed out,
+a Sign in link. Without a session cookie the header makes no API call (`lib/account.ts`, read by
+`components/account-header.tsx`).
 
 ## Open UX questions for the maintainer
 
+"Built" in the decisions below means built and tested in code only: none of U1–U13 has been checked in a browser
+(follow-ups 292, 302 and 92), and none counts as done until it is.
+
 1. **Upload in the UI.** Should the inbox get an upload control (drag and drop, with an `Idempotency-Key` per file),
    or does upload stay API-only for the MVP?
+   **Decided 2026-12-27 (U1):** drag and drop in the inbox, a key per file. Built (§1); not browser-checked.
 2. **Retry and reprocess buttons.** Both exist in the API with a generation guard. Add them to the result page? If
    so, should reprocess ask "parse again" or "extract again" (`from_position`), and confirm first?
+   **Decided 2026-12-27 (U2):** both buttons; reprocess asks parse again or extract again, with a confirm first. Built
+   (§1) with an inline confirm panel.
 3. **Live updates.** D17 decided polling now; nothing polls. Which screens should poll (result page until a final
    state, inbox, review empty state), and how often?
+   **Decided 2026-12-27 (U3):** the result page every 3 s until a final state, the inbox every 15 s, paused while the
+   tab is hidden. Built (§1, §3); the review empty state doesn't poll. A waiting (deferred) document is next checked
+   at its `resumes_after`, at most 5 minutes away, and a result whose answer stops changing slows to the inbox's 15 s
+   (`lib/poll.ts` `answerDelay`; review of wave 11), so a day-long quota pause doesn't poll every 3 s.
 4. **Page image in review.** D16's split view needs the page image beside the form. Serving artefacts to the web app
    means presigned URLs after a tenant check (ADR 0013) or a proxied read through the API. Which, and should field
    boxes from the layout artefact be drawn on the image?
+   **Decided 2026-12-27 (U4):** the image beside the form, served through the API (one access check), field boxes
+   later. Built (§2); field boxes not built.
 5. **Flagged fields first.** Should review order fields Check first, then Absent, then Trusted, as D16 says, or keep
    the receipt's printed order and only mark them?
+   **Decided 2026-12-27 (U5):** flagged fields first: Check, then Absent, then Trusted. Built for the header fields;
+   line items keep printed order (§2).
 6. **One status word or two columns.** The API returns ADR 0012's single `status_label` (Received, Processing, Needs
    review, Accepted, Rejected, Delivered, Retrying, Waiting, Failed); the inbox shows Position and Stage as two
    columns instead. Which should the inbox lead with?
+   **Decided 2026-12-27 (U6):** the single status word; the stage as detail. Built (§3).
 7. **Source column.** Email and dataset documents are not told apart from uploads in the inbox (`source` is in the
    API response but not shown). Add it?
+   **Decided 2026-12-27 (U7):** yes, a Source column. Built (§3).
 8. **Server-side filters.** Inbox filters work on one loaded page only. Should the API get `position` and
    `stage_status` filters before more views are added?
 9. **Sign-in placement.** `/sign-in` is reachable from the palette but has no link in the header, and the header
    doesn't show who is signed in or offer sign-out. Add both?
+   **Decided 2026-12-27 (U9):** the header shows the signed-in name and tenant, with a menu holding Sign out; a Sign
+   in link when signed out. Built (§7); the tenant name shows once `/whoami` sends it.
 10. **Settings screen.** PROJECT.md §9 lists a settings screen for API keys and webhooks with a delivery log; today
     these are CLIs and API calls only. In scope for S4, or later?
 11. **Shortcuts for runs.** `g d` and `g r` exist; runs has a palette command but no `g` shortcut. Add one (`g u` or
     similar)?
+    **Decided 2026-12-27 (U11):** `g u` goes to Runs. Built (palette and the inbox's key list; there is no `?` help).
 12. **Reviewer identity on the local tenant.** Without sign-in the reviewer name is self-reported. Keep that for local
     development, or require sign-in for review?
+    **Decided 2026-12-27 (U12):** no change: no sign-in required to review locally.
 13. **Home page.** `/` shows only the API status and a link to documents, with "Screens arrive with the S1 prototype"
     copy that is now stale. Redirect `/` to `/documents`, or make it an overview?
+    **Decided 2026-12-27 (U13):** an overview: counts needing review, failures, recent runs and provider status.
+    Built (§7).

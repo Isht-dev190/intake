@@ -74,11 +74,11 @@ class Settings(BaseSettings):
     session_idle_s: int = Field(default=2 * 3600, ge=60, le=30 * 24 * 3600)
     session_cookie_secure: bool = True
 
-    # Failure containment (S2.3, `intake_api.containment`): whether a single HTTP 429 pauses its
-    # provider at once for the quota's Retry-After. Off by default, so the provider pauses only
-    # after N consecutive failures, as ADR 0015 decides; the single-429 trigger is a proposed
-    # deviation awaiting the maintainer (ADR 0015 outcome 2026-12-25).
-    extract_pause_on_quota: bool = False
+    # Failure containment (S2.3, `intake_api.containment`): whether a single HTTP 429 naming a
+    # per-day quota pauses its provider at once for the quota's wait. On by default (maintainer
+    # decision A10 of 2026-12-27, ADR 0015 amendment); any other 429 still counts towards the
+    # N-consecutive-failures pause. Off: every 429 counts as one failure.
+    extract_pause_on_quota: bool = True
 
     # Structured logs (S7.2, `intake_api.logs`, docs/runbooks/logs.md): one JSON object per line
     # by default; `text` is plain lines for reading in a local terminal.

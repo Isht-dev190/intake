@@ -28,9 +28,15 @@
   with no artefact row, once older than a grace period: an upload whose insert failed, the
   losing upload of an Idempotency-Key race, a parse whose finishing transaction never landed.
   Listed page by page from a cursor the caller keeps, so each run is bounded; reported, or
-  deleted in `delete` mode. Not scheduled yet: ADR 0013 gives no service list rights and the
-  maintenance role no object-store keys at all, so the worker can't run it until the maintainer
-  grants them (the `ObjectInventory` it needs is the interface to build on `BlobStore`).
+  deleted in `delete` mode. Scheduled in delete mode by the maintenance worker
+  (`sweep_orphan_buckets`, every `ORPHAN_SWEEP_CRON`) since the maintainer gave `maintenance`
+  list and delete on both buckets (decision A12 of 2026-12-27, ADR 0013 amendment); the worker
+  skips it with a warning when the maintenance keys are missing. Each delete is claimed first
+  (`_claim_for_delete`, migration 0026): under an advisory lock on the object, no row holds it,
+  and it is recorded in `swept_objects`; a trigger on `documents` and `artefacts` takes the same
+  lock and refuses, with a retryable error, a row naming an object recorded in the last
+  `SWEPT_WINDOW_S`. So an upload of the same bytes that lands between the sweep's checks and its
+  delete gets no row pointing at a missing object: it is told to retry, and stores it again.
 """
 
 import json
@@ -46,11 +52,12 @@ from uuid import UUID
 import procrastinate
 from sqlalchemy import column, exists, func, literal_column, not_, select, table, text, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.expression import Exists
 
 from intake_api import containment, logs, observability, queue
-from intake_api.blobstore import ARTEFACTS, UPLOADS, BlobStoreError
+from intake_api.blobstore import ARTEFACTS, UPLOADS, BlobStoreError, StoredObject
 from intake_api.schema import artefacts, documents, stage_runs, tenants
 from intake_api.stages import ACTIVE_STAGES, STAGE_AT, TRANSITIONS, attempts_used
 from intake_api.tenancy import tenant_session
@@ -534,15 +541,16 @@ async def queue_age(
 ORPHAN_GRACE_S: Final = {UPLOADS: 3600.0, ARTEFACTS: 24 * 3600.0}
 ORPHAN_SCAN_LIMIT: Final = 1000
 ORPHAN_DELETE_LIMIT: Final = 100
+# How long a swept object's record refuses a row naming it (migration 0026's SWEPT_WINDOW; the
+# two must match: `test_orphan_sweep` checks). Records twice that old are pruned.
+SWEPT_WINDOW_S: Final = 300
+# The maintenance worker's schedule for one pass over each bucket (a first value).
+ORPHAN_SWEEP_CRON: Final = "*/10 * * * *"
+# The start of the guard's error text (migration 0026's `intake_guard_swept_object`).
+SWEPT_GUARD_MESSAGE: Final = "the orphan sweep removed this object"
 
 _KEY = re.compile(r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/[0-9a-f]{64}$")
 _OWNERS = {UPLOADS: documents, ARTEFACTS: artefacts}
-
-
-@dataclass(frozen=True)
-class StoredObject:
-    key: str
-    last_modified: datetime
 
 
 class ObjectInventory(Protocol):
@@ -606,13 +614,13 @@ async def sweep_orphans(
 
     Idempotent: a second pass finds nothing more to delete. A live object is never deleted on
     purpose: each candidate is checked again right before its delete (the object's age, then
-    its row). What is left is a window from that age check, through the row query, to the
-    delete (a store round trip, a database round trip and the delete): an upload of the same
-    bytes (same key) whose put lands after the age check and whose row commits after the row
-    query has its object deleted, and its row then points at a missing object. The test
-    `test_a_put_and_row_landing_after_the_last_checks_lose_their_object` (strict xfail) shows
-    it; follow-up 18 in docs/review-followups.md holds the fix, needed before the sweep is
-    scheduled. Logs counts, never keys or contents."""
+    the claim: its row, under the lock the insert trigger takes, and its `swept_objects`
+    record). An upload of the same bytes (same key) whose put lands after the age check and
+    whose row would commit after the claim is refused by the trigger for `SWEPT_WINDOW_S`
+    (SQLSTATE 40001: the API answers 503 and the client retries, storing the object again), so
+    no row points at an object this deleted. What is left: a writer whose put lands in the
+    window and whose insert comes more than `SWEPT_WINDOW_S` after the claim (a writer stalled
+    for minutes between its put and its insert). Logs counts, never keys or contents."""
     if bucket not in _OWNERS:
         raise ValueError(f"no orphan sweep for bucket {bucket!r}")
     grace = timedelta(seconds=ORPHAN_GRACE_S[bucket] if grace_s is None else grace_s)
@@ -682,8 +690,130 @@ async def _delete_if_still_orphan(
     if modified > cutoff:
         report.spared += 1
         return
-    if await _held(sessions, bucket, tenant_id, [key]):
+    if not await _claim_for_delete(sessions, bucket, tenant_id, key):
         report.spared += 1
         return
     await inventory.delete(bucket, key)
     report.deleted += 1
+
+
+# The advisory lock migration 0026's `intake_guard_swept_object` takes before each insert: the
+# same text, `<bucket>:<object key>`, hashed the same way.
+_LOCK_OBJECT = text("SELECT pg_advisory_xact_lock(hashtextextended(:lock, 0))")
+_RECORD_SWEPT = text("""
+    INSERT INTO swept_objects (tenant_id, bucket, blob_key)
+    VALUES (:tenant_id, :bucket, :key)
+    ON CONFLICT (tenant_id, bucket, blob_key) DO UPDATE SET swept_at = now()
+""")
+_PRUNE_SWEPT = text(
+    "DELETE FROM swept_objects WHERE swept_at < now() - make_interval(secs => :keep_s)"
+)
+
+
+_SWEPT_WAIT = text("""
+    SELECT ceil(extract(epoch FROM max(swept_at) + make_interval(secs => :window_s) - now()))
+    FROM swept_objects WHERE bucket = :bucket AND blob_key = :key
+""")
+_TENANT_IDS = select(tenants.c.id)
+
+
+def is_swept_refusal(exc: BaseException) -> bool:
+    """Whether a database error (SQLAlchemy's, or psycopg's own) is migration 0026's guard
+    refusing a row whose object the sweep just removed: SQLSTATE 40001 with the guard's text.
+    Nothing else in the writers' transactions raises 40001 (they run at READ COMMITTED), but
+    the text is checked too, so a real serialization failure keeps its own handling."""
+    orig = getattr(exc, "orig", None) or exc
+    if getattr(orig, "sqlstate", None) != "40001":
+        return False
+    primary = getattr(getattr(orig, "diag", None), "message_primary", None)
+    return isinstance(primary, str) and primary.startswith(SWEPT_GUARD_MESSAGE)
+
+
+async def swept_wait_s(
+    sessions: async_sessionmaker[AsyncSession], tenant_id: UUID, bucket: str, key: str
+) -> int:
+    """Seconds until the guard stops refusing a row naming `key` (the rest of its
+    `SWEPT_WINDOW_S`), read as the writer through the tenant policy; the whole window when it
+    can't be read. At least 1."""
+    try:
+        async with tenant_session(sessions, tenant_id) as session:
+            left = await session.scalar(
+                _SWEPT_WAIT, {"window_s": SWEPT_WINDOW_S, "bucket": bucket, "key": key}
+            )
+    except DBAPIError:
+        return SWEPT_WINDOW_S
+    if left is None:
+        return SWEPT_WINDOW_S
+    return min(max(int(left), 1), SWEPT_WINDOW_S)
+
+
+async def prune_swept_objects(sessions: async_sessionmaker[AsyncSession]) -> int:
+    """Delete every tenant's `swept_objects` records older than twice the window. A claim
+    prunes only its own tenant's (RLS), so a tenant the sweep never visits again would keep its
+    records for good (review of wave 11): this pass goes over every tenant, one short
+    transaction each. Returns the number deleted."""
+    async with sessions() as session:
+        tenant_ids = list((await session.execute(_TENANT_IDS)).scalars())
+    pruned = 0
+    for tenant_id in tenant_ids:
+        async with tenant_session(sessions, tenant_id) as session, session.begin():
+            result = await session.execute(_PRUNE_SWEPT, {"keep_s": 2 * SWEPT_WINDOW_S})
+            pruned += max(getattr(result, "rowcount", 0) or 0, 0)
+    return pruned
+
+
+async def _claim_for_delete(
+    sessions: async_sessionmaker[AsyncSession], bucket: str, tenant_id: UUID, key: str
+) -> bool:
+    """Whether `key` may be deleted now: no row holds it, checked under the object's advisory
+    lock, and it is recorded in `swept_objects` in the same transaction, so an insert naming it
+    waits for this and is then refused (migration 0026). False if a row holds it."""
+    owner = _OWNERS[bucket]
+    async with tenant_session(sessions, tenant_id) as session, session.begin():
+        await session.execute(_LOCK_OBJECT, {"lock": f"{bucket}:{key}"})
+        held = await session.execute(
+            select(owner.c.object_key).where(owner.c.object_key == key).limit(1)
+        )
+        if held.first() is not None:
+            return False
+        await session.execute(_RECORD_SWEPT, {"tenant_id": tenant_id, "bucket": bucket, "key": key})
+        await session.execute(_PRUNE_SWEPT, {"keep_s": 2 * SWEPT_WINDOW_S})
+    return True
+
+
+@dataclass
+class OrphanCursors:
+    """Where the next scheduled pass of each bucket starts (`OrphanReport.next_start_after`),
+    kept in the maintenance worker's memory: a restart starts each bucket over."""
+
+    start_after: dict[str, str | None] = field(default_factory=lambda: dict.fromkeys(_OWNERS, None))
+
+
+async def sweep_orphan_buckets(
+    sessions: async_sessionmaker[AsyncSession],
+    inventory: ObjectInventory,
+    cursors: OrphanCursors,
+) -> list[OrphanReport]:
+    """The scheduled pass: one bounded `sweep_orphans` per bucket in delete mode, each resuming
+    from its cursor. A bucket whose listing fails is logged and left for the next pass; the
+    other is still swept."""
+    reports = []
+    for bucket in _OWNERS:
+        try:
+            report = await sweep_orphans(
+                sessions,
+                inventory,
+                bucket,
+                mode="delete",
+                start_after=cursors.start_after.get(bucket),
+            )
+        except BlobStoreError as exc:
+            log.warning("orphan sweep: %s not listed: %s", bucket, type(exc).__name__)
+            continue
+        cursors.start_after[bucket] = report.next_start_after
+        reports.append(report)
+    try:
+        await prune_swept_objects(sessions)
+    except DBAPIError as exc:
+        log.warning("orphan sweep: swept_objects not pruned: %s", type(exc.orig).__name__)
+    return reports

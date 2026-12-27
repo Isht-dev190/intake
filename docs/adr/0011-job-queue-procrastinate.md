@@ -129,3 +129,14 @@ here.
 - **Acceptance test passed:** `test_a_worker_killed_mid_job_is_retried_and_the_document_finishes_once` hard-kills a
   worker process mid-job; the stalled-job check (run with a 2 s threshold in the test) retries it and a new worker finishes the document with one
   artefact and one successful stage run (`apps/api/tests/test_queue.py`).
+
+## Amendment 2026-12-27: no per-provider queues (maintainer decision A9, follow-up 35)
+
+The decision above planned one extract queue per provider if Procrastinate could not postpone a job without using an
+attempt. Containment (ADR 0015, outcome of 2026-12-25) was built on the one shared `extract` queue instead: a paused
+provider's documents are deferred (a `stage_runs` row with outcome `deferred`, no attempt used), the per-provider
+bulkhead caps concurrent calls, and the queue-age alert reports a backlog. The maintainer decided on 2026-12-27 that
+this is enough: **no per-provider queues**. Consequence: while one provider is paused, its documents still pass through
+the shared queue and are deferred one by one, so they take worker slots briefly and can delay another provider's
+documents behind them by those short runs. Revisit when a second provider is used for real traffic and the queue-age
+alert shows one provider's deferrals delaying the other's documents.

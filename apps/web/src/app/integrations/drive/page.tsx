@@ -9,12 +9,15 @@ import type { Mark } from "@/lib/status";
 
 import {
   getDriveStatus,
+  listFolders,
   type ConnectionStatus,
   type DriveConnection,
   type DriveStatus,
+  type FolderListOutcome,
   type RevokeStatus,
 } from "./drive-api";
-import { DisconnectButton, FolderForm, RetryButton } from "./drive-controls";
+import { DisconnectButton, FolderForm, FolderPicker, RetryButton } from "./drive-controls";
+import { callbackNotice, folderLabel } from "./folders";
 
 export const metadata: Metadata = { title: "Google Drive · Intake" };
 
@@ -83,8 +86,9 @@ async function ConnectPanel({ status, again }: { status: DriveStatus; again: boo
         Connecting opens the Intake API itself at <code>{url.host}</code>, not this web app. The
         API sets a short-lived cookie in this browser, then sends you to Google; Google’s answer
         comes back to the API, which accepts it only from the browser carrying that cookie. So
-        start and finish in this browser. The API then shows the connection as a short JSON
-        status: come back to this page to choose a folder.
+        start and finish in this browser. Google then sends you back to this page to choose
+        the folder from a list. (If the API has no return address set, it shows a short JSON
+        status instead: come back to this page yourself.)
       </p>
       {otherHost ? (
         <p role="alert" className="text-warn">
@@ -113,6 +117,19 @@ async function ConnectPanel({ status, again }: { status: DriveStatus; again: boo
   );
 }
 
+function FolderName({ connection }: { connection: DriveConnection }) {
+  const label = folderLabel(connection.folder_id, connection.folder_name);
+  if (label.id === null) return <>{label.text}</>;
+  return (
+    <>
+      {label.name ? <span>{label.name} </span> : null}
+      <span className={label.name ? "font-mono text-small text-muted" : "font-mono"}>
+        {label.name ? `(${label.id})` : label.id}
+      </span>
+    </>
+  );
+}
+
 function ConnectionDetails({
   connection,
   refused,
@@ -136,7 +153,9 @@ function ConnectionDetails({
         </>
       ) : null}
       <dt className="text-muted">Folder</dt>
-      <dd className="font-mono">{connection.folder_id ?? "none chosen"}</dd>
+      <dd>
+        <FolderName connection={connection} />
+      </dd>
       <dt className="text-muted">Connected</dt>
       <dd>
         <Timestamp iso={connection.created_at} />
@@ -179,10 +198,25 @@ function ConnectionDetails({
   );
 }
 
-export default async function DrivePage() {
+export default async function DrivePage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const status = await getDriveStatus(); // failures render error.tsx
   const connection = status.connection;
   const live = connection !== null && connection.status !== "disconnected";
+  const notice = callbackNotice(
+    (await searchParams).drive,
+    connection?.status ?? null,
+    connection?.folder_id ?? null,
+  );
+  // Right after connecting, with no folder yet, the list is fetched for the page, so picking is
+  // the next click. Otherwise it is fetched only when asked for: each list is a Google call.
+  const folders: FolderListOutcome | null =
+    status.configured && connection?.status === "active" && connection.folder_id === null
+      ? await listFolders()
+      : null;
   const urgent =
     connection !== null &&
     (connection.status === "failed" ||
@@ -212,6 +246,13 @@ export default async function DrivePage() {
         </section>
       ) : null}
 
+      {notice ? (
+        <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "text-ok" : "text-danger"}>
+          <span aria-hidden="true">{notice.ok ? "✓ " : "× "}</span>
+          {notice.text}
+        </p>
+      ) : null}
+
       {status.action && status.configured ? (
         <p role={urgent ? "alert" : "status"} className={urgent ? "text-danger" : undefined}>
           <span className="font-medium">Next step: </span>
@@ -237,7 +278,25 @@ export default async function DrivePage() {
           <h2 id="drive-folder-heading" className="text-heading font-semibold">
             Folder
           </h2>
-          <FolderForm current={connection.folder_id} />
+          {connection.status === "reconnect_needed" ? (
+            <p className="text-muted">Connect the account again to list its folders.</p>
+          ) : (
+            <FolderPicker initial={folders} current={connection.folder_id} />
+          )}
+          <p className="text-small text-muted">
+            Intake has read-only access to Drive, so it can’t create a folder: to use a new one,
+            create it in Google Drive, then list the folders again.
+          </p>
+          <details className="flex flex-col gap-2">
+            <summary className="cursor-pointer font-medium">
+              Enter a folder ID or URL instead
+            </summary>
+            <p className="text-small text-muted">
+              For a folder inside another folder or on a shared drive: the list shows only the
+              top of My Drive.
+            </p>
+            <FolderForm current={connection.folder_id} />
+          </details>
         </section>
       ) : null}
 

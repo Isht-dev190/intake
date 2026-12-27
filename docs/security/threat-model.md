@@ -74,7 +74,10 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   sign-in attempts are not rate-limited (follow-up 110); an `Idempotency-Key` replays for 24 h after its document was
   created (`IDEMPOTENCY_TTL_S`, a first value, not measured;
   `api/test_idempotency_expiry.py::test_an_expired_key_creates_a_new_document`) and is scoped to the tenant, not the
-  client; an orphan object after a failed insert, the losing upload of an idempotency race included (follow-up 18).
+  client; an orphan object after a failed insert, the losing upload of an idempotency race included, stays until the
+  scheduled orphan sweep removes it after its grace period (`maintenance.sweep_orphans`, migration 0026); a writer
+  that stalls longer than the guard's 5-minute window between its put and its insert can still leave a row whose
+  object was swept (follow-up 306).
   `intake-db setup` creates the dev tenant only for a database on a loopback host unless `--dev-tenant` says otherwise
   (`api/test_dbadmin_dev_tenant.py::test_the_dev_tenant_is_wanted_only_for_a_loopback_database`).
 
@@ -301,9 +304,10 @@ published.
 - **I (the fixture deployed by mistake)**: `build:showcase` refuses `test_fixture: true` unless `--fixture`, which only
   `build:showcase:fixture` passes; every fixture page says "Test fixture". Exported snapshots go to the gitignored
   `apps/web/snapshots/`.
-- **Residual**: `public-samples` itself can't be exported (follow-up 123); without a key the exporter asks `GET /whoami`
-  before any other read and refuses unless the API acts for `--tenant`
-  (`api/test_sweep_followups.py::test_the_export_refuses_an_api_serving_another_dev_tenant_before_reading_it`); no deploy workflow exists yet, so nothing in CI refuses a fixture
+- **Residual**: the export reads `public-samples` only, as the `exporter` role (ADR 0023 update of 2026-12-27,
+  migration 0026), checked by the URL and by the database itself before any read
+  (`api/test_export_recorded.py::test_the_database_itself_must_say_the_session_is_the_exporter_role`); the role can
+  read more than the export publishes (follow-up 307); no deploy workflow exists yet, so nothing in CI refuses a fixture
   deploy (8.0); no page has been opened in a browser (follow-up 126). CORD's CC-BY credit is on every page of a snapshot built from CORD
   (`apps/web/src/lib/attribution.ts`; `web/scripts/attribution.test.mjs`).
 

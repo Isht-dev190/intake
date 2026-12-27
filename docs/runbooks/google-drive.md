@@ -75,13 +75,20 @@ Then, in the browser:
    with a one-use state and PKCE. (`POST` to the same path returns the URL as JSON instead; open it in the same
    browser.)
 3. Choose the test account and allow "See and download all your Google Drive files". Google returns to the callback,
-   which answers with the connection's status as JSON (`"action": "choose a folder"`). Go back to the Drive screen.
-4. In Drive, create a folder kept for receipts (everything in it is imported, what is already there included). Its ID
-   is the last part of its URL, `https://drive.google.com/drive/folders/<folder id>`. Paste the ID (or the whole URL)
-   into **Folder ID** and choose **Watch folder**. Without the web app:
+   which sends the browser back to the Drive screen (`INTAKE_DRIVE_RETURN_URL`, default
+   `http://127.0.0.1:3000/integrations/drive`; it must be on one of the API's `INTAKE_ALLOWED_ORIGINS`; set it empty
+   to get the connection's status as JSON instead). The screen says the account is connected, or what went wrong.
+4. In Drive, have a folder kept for receipts at the top of My Drive (everything in it is imported, what is already
+   there included). Intake has read-only access, so it can't create one: create it in Drive, then **List again**.
+   The screen lists the account's top-level folders by name (`GET /integrations/google-drive/folders`, a Google call
+   made while you wait); pick one and choose **Watch this folder**. For a folder inside another folder or on a shared
+   drive, open **Enter a folder ID or URL instead**: the ID is the last part of the folder's URL,
+   `https://drive.google.com/drive/folders/<folder id>`. Without the web app:
 
    ```sh
-   curl -X PUT -H "Content-Type: application/json" -d '{"folder_id": "<folder id>"}' \
+   curl http://127.0.0.1:8000/integrations/google-drive/folders
+   curl -X PUT -H "Content-Type: application/json" \
+     -d '{"folder_id": "<folder id>", "folder_name": "<its name>"}' \
      http://127.0.0.1:8000/integrations/google-drive/folder
    ```
 
@@ -105,6 +112,9 @@ Record the outcome of this first real connect, or what failed, in follow-up 147.
 | `active` with `consecutive_failures` > 0 | transient failures, retried with backoff | nothing; check the poller's log lines |
 | `files_refused` > 0 ("file(s) could not be downloaded or stored") | Drive refused those downloads (a 403 that isn't a rate limit, such as an abuse flag or downloads blocked by the owner) or the object store refused them; polling goes on for every other file | fix the file in Drive (or the store's configuration), then `curl -X POST http://127.0.0.1:8000/integrations/google-drive/retry`: retry forgets those files and the next poll tries them again |
 | configured: false | no or unusable `google_oauth_client.json` | section 2; the API log names the problem |
+| folder list: "Google refused the stored access" (409) | the refresh token was revoked or expired; the poller marks the connection `reconnect_needed` on its next poll | disconnect, then connect again |
+| folder list: "couldn't list the folders" (502 or 503) | Google, the network or the database failed this once | **List again**; the API log has a `google drive folders: <error class>` line |
+| folder list is empty or lacks the folder | only folders at the top of My Drive are listed, not shared drives or sub-folders; or the list was cut after two pages ("Only the first folders by name are listed") | create the folder at the top of My Drive, or enter its ID or URL instead |
 | callback: 429 "too many callback requests" | more than `callback_limit` (20, a first value) callbacks from one address within `callback_window_s` (60 s) in this API process | wait the `Retry-After` seconds, then connect again |
 | poller exits with code 2 | no or unusable client file in the poller's credentials folder | section 2; for Compose, the file must be in `infra/local/credentials/api` before `up` |
 | revoke `pending` for long, `consecutive_failures` > 0 | Google's revoke endpoint failed transiently; retried with backoff | nothing; the poller must be running for a revoke to happen |

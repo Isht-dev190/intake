@@ -329,16 +329,28 @@ const CLIENTS = {
   },
   "app/integrations/drive/drive-api.ts": async (m) => {
     await m.getDriveStatus();
-    await m.chooseFolder("folder1");
+    await m.listFolders();
+    await m.chooseFolder("folder1", "Receipts");
     await m.retryDrive();
     await m.disconnectDrive();
+  },
+  "lib/documents.ts": async (m) => {
+    await m.retryStage(ID, 1);
+    await m.reprocessDocument(ID, 1, "received");
+    await m.uploadDocument(new Blob(["%PDF-"]), "r.pdf", "11111111-2222-4333-8444-555555555555");
+  },
+  "app/review/page-images-api.ts": async (m) => {
+    await m.listPages(ID, 1);
+    await m.fetchPageImage({ documentId: ID, page: 1, generation: 1 }, null);
   },
 };
 const CALLS_PER_CLIENT = {
   "lib/api.ts": 4,
   "lib/runs.ts": 4,
   "lib/review.ts": 5,
-  "app/integrations/drive/drive-api.ts": 4,
+  "app/integrations/drive/drive-api.ts": 5,
+  "lib/documents.ts": 3,
+  "app/review/page-images-api.ts": 2,
 };
 // Exported functions of a client that make no API call (helpers, an error class), so CLIENTS
 // doesn't call them. Every other exported function must be called in CLIENTS.
@@ -358,11 +370,15 @@ const NOT_CALLS = {
     "windowLabel",
     "shortHash",
   ],
+  "lib/documents.ts": ["failureFor"],
 };
 // Modules that fetch from the API without `sessionHeaders()`, and why.
 const EXEMPT = {
   "lib/auth.ts": "the sign-in calls: it sends the session it manages itself, to /auth only",
   "app/page.tsx": "the readiness probe /healthz/ready, which holds no tenant data",
+  "lib/account.ts":
+    "the header's GET /whoami: it sends only the session's own token, makes no call without one, " +
+    "and must not redirect, since the sign-in page renders the header (checked below)",
 };
 const json = () =>
   new Response(JSON.stringify({ items: [], next_before: null, task: null }), {
@@ -456,6 +472,38 @@ describe("API clients forward the session (follow-up 108)", () => {
       [...page.matchAll(/fetch\(\s*`\$\{config\.apiUrl\}([^`]*)`/g)].map((m) => m[1]),
       ["/healthz/ready"],
     );
+  });
+});
+
+describe("the header's account read (lib/account.ts, exempt above)", () => {
+  test("with no session token it makes no API call, even with sign-in required", async () => {
+    process.env.INTAKE_WEB_REQUIRE_SIGN_IN = "1";
+    fake.cookieValue = "junk"; // a cookie that isn't a token counts as none
+    const { readAccount } = await import(`${SRC}lib/account.ts`);
+    assert.deepEqual(await redirectOf(readAccount()), null); // never redirects
+    assert.deepEqual(await readAccount(), { kind: "signed_out" });
+    assert.deepEqual(fake.calls, []);
+  });
+
+  test("with a session it sends only the bearer token, to /whoami only", async () => {
+    fake.cookieValue = TOKEN;
+    fake.host = "evil.example:3000";
+    fake.answer = async () => new Response(null, { status: 401 });
+    const { readAccount } = await import(`${SRC}lib/account.ts`);
+    assert.deepEqual(await readAccount(), { kind: "ended" });
+    assert.equal(fake.calls.length, 1);
+    assert.match(fake.calls[0].url, /\/whoami$/);
+    assert.equal(fake.calls[0].method, "GET");
+    assert.deepEqual(fake.calls[0].headers, {
+      accept: "application/json",
+      authorization: `Bearer ${TOKEN}`,
+    });
+  });
+
+  test("the header component itself calls no fetch", () => {
+    const source = readFileSync(join(ROOT, "src", "components", "account-header.tsx"), "utf8");
+    assert.doesNotMatch(source, /\bfetch\s*\(/);
+    assert.match(source, /readAccount\(\)/);
   });
 });
 

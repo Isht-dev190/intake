@@ -1,0 +1,158 @@
+#!/usr/bin/env node
+/**
+ * Tests for the inbox upload's pure parts (src/lib/upload.ts; U1): one Idempotency-Key per file
+ * kept through its retries, the client-side size and type checks against the API's rules, and
+ * reading the upload route's answer. No browser or API is involved.
+ *
+ * Usage: node --test scripts/upload.test.mjs (run by `pnpm lint` and `pnpm test`).
+ */
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import {
+  API_UPLOAD_MAX_BYTES,
+  PROXY_BODY_MAX_BYTES,
+  UPLOAD_MAX_BYTES,
+  checkFile,
+  holdsUnsentWork,
+  isUploadKey,
+  itemAnswered,
+  itemChecked,
+  itemRetried,
+  itemStarted,
+  newItem,
+  newUploadKey,
+  parseUploadAnswer,
+  sniffType,
+} from "../src/lib/upload.ts";
+
+const bytes = (...b) => new Uint8Array(b);
+const PDF = bytes(0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37);
+const ID = "0000000a-0000-4000-8000-00000000000a";
+
+describe("upload keys", () => {
+  test("each file gets its own UUID key, the shape the upload route accepts", () => {
+    const keys = new Set(Array.from({ length: 50 }, newUploadKey));
+    assert.equal(keys.size, 50);
+    for (const key of keys) assert.ok(isUploadKey(key), key);
+  });
+
+  test("the route refuses anything that isn't one key of that shape", () => {
+    assert.equal(isUploadKey(null), false);
+    assert.equal(isUploadKey(""), false);
+    assert.equal(isUploadKey("email:abc"), false, "the API's reserved prefixes never pass");
+    assert.equal(isUploadKey(`${ID}, ${ID}`), false, "two headers joined");
+  });
+
+  test("a retry after a network error sends the same key", () => {
+    const key = newUploadKey();
+    let item = itemChecked(newItem("r1", "a.pdf", 10, key), null);
+    item = itemStarted(item);
+    item = itemAnswered(item, {
+      ok: false,
+      message: "The connection to this server failed.",
+      retryable: true,
+      retryAfterS: null,
+    });
+    assert.equal(item.state, "failed");
+    item = itemRetried(item);
+    assert.equal(item.state, "queued");
+    assert.equal(item.key, key);
+    item = itemStarted(item);
+    assert.equal(item.attempts, 2);
+    item = itemAnswered(item, { ok: true, documentId: ID, statusLabel: "Received", replayed: true });
+    assert.equal(item.state, "done");
+    assert.equal(item.key, key);
+    assert.equal(item.replayed, true, "the API replayed the first try's document");
+  });
+
+  test("a refusal (413, 415, 422) is final: Retry does nothing", () => {
+    let item = itemStarted(itemChecked(newItem("r2", "a.txt", 10, newUploadKey()), null));
+    item = itemAnswered(item, {
+      ok: false,
+      message: "not a PDF",
+      retryable: false,
+      retryAfterS: null,
+    });
+    assert.equal(item.state, "refused");
+    assert.equal(itemRetried(item), item);
+  });
+});
+
+describe("client-side checks mirror the API's", () => {
+  test("the first bytes decide the type, as uploads.sniff_content_type does", () => {
+    assert.equal(sniffType(PDF), "application/pdf");
+    assert.equal(sniffType(bytes(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)), "image/png");
+    assert.equal(sniffType(bytes(0xff, 0xd8, 0xff, 0xe0)), "image/jpeg");
+    assert.equal(sniffType(bytes(0x49, 0x49, 0x2a, 0x00)), "image/tiff");
+    assert.equal(sniffType(bytes(0x4d, 0x4d, 0x00, 0x2a)), "image/tiff");
+    const webp = bytes(0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x45, 0x42, 0x50);
+    assert.equal(sniffType(webp), "image/webp");
+  });
+
+  test("other bytes are refused, whatever the name says", () => {
+    assert.equal(sniffType(new TextEncoder().encode("<html>")), null);
+    assert.equal(sniffType(bytes(0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x41, 0x56, 0x49, 0x20)), null);
+    assert.equal(sniffType(bytes(0x25, 0x50)), null, "a cut-off signature");
+    assert.match(checkFile(100, new TextEncoder().encode("hello")), /Not a PDF, PNG, JPEG/);
+  });
+
+  test("empty and oversized files are refused before anything is sent", () => {
+    assert.equal(checkFile(0, PDF), "The file is empty.");
+    assert.match(checkFile(UPLOAD_MAX_BYTES + 1, PDF), /is over the/);
+    assert.equal(checkFile(UPLOAD_MAX_BYTES, PDF), null);
+    assert.equal(itemChecked(newItem("r3", "e.pdf", 0, newUploadKey()), "The file is empty.").state, "refused");
+  });
+
+  test("the cap is the smaller of the API's default and what proxy.ts passes on whole", () => {
+    assert.equal(API_UPLOAD_MAX_BYTES, 20 * 1024 * 1024);
+    assert.ok(UPLOAD_MAX_BYTES < PROXY_BODY_MAX_BYTES);
+    assert.ok(UPLOAD_MAX_BYTES <= API_UPLOAD_MAX_BYTES);
+  });
+});
+
+describe("parseUploadAnswer", () => {
+  test("a created or replayed document", () => {
+    const body = JSON.stringify({ ok: true, documentId: ID, statusLabel: "Received", replayed: false });
+    assert.deepEqual(parseUploadAnswer(201, body), {
+      ok: true,
+      documentId: ID,
+      statusLabel: "Received",
+      replayed: false,
+    });
+  });
+
+  test("the route's refusal keeps its words and whether a retry may help", () => {
+    const body = JSON.stringify({ ok: false, message: "Too many", retryable: true, retryAfterS: 12 });
+    assert.deepEqual(parseUploadAnswer(429, body), {
+      ok: false,
+      message: "Too many",
+      retryable: true,
+      retryAfterS: 12,
+    });
+  });
+
+  test("an answer without the route's shape is a retryable failure, never a success", () => {
+    for (const [status, body] of [
+      [200, "<html>proxy error</html>"],
+      [201, JSON.stringify({ ok: true, documentId: "../../etc", statusLabel: "Received" })],
+      [500, ""],
+    ]) {
+      const answer = parseUploadAnswer(status, body);
+      assert.equal(answer.ok, false, body);
+      assert.equal(answer.retryable, true, body);
+    }
+  });
+});
+
+describe("holdsUnsentWork (review of wave 11)", () => {
+  test("rows still moving, or failed with a key only this page holds, keep the page", () => {
+    for (const state of ["checking", "queued", "uploading", "failed"]) {
+      assert.equal(holdsUnsentWork([{ state: "done" }, { state }]), true, state);
+    }
+  });
+  test("only finished rows, or none, let the page go without a warning", () => {
+    assert.equal(holdsUnsentWork([]), false);
+    assert.equal(holdsUnsentWork([{ state: "done" }, { state: "refused" }]), false);
+  });
+});

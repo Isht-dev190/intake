@@ -24,6 +24,8 @@ import {
 } from "@/lib/review";
 import { REVIEWER_COOKIE, isReviewerName } from "@/lib/reviewer";
 
+import { listPages, type PagesOutcome } from "./page-images-api";
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EDIT_PATH = /^[a-z_]+(\/([a-z_]+|[0-9]{1,4}))*$/;
 const MAX_EDITS = 50;
@@ -148,4 +150,20 @@ export async function rejectAction(
     return refused("reason", `Keep the reason to ${MAX_REASON} characters or fewer`);
   }
   return rejectTask(taskId as string, generation as number, who.name, text);
+}
+
+/**
+ * The page images stored for the generation under review (U4), for the image beside the form.
+ * A document the tenant doesn't have, and an API that is down, each say so.
+ */
+export async function pagesAction(documentId: unknown, generation: unknown): Promise<PagesOutcome> {
+  if (
+    typeof documentId !== "string" ||
+    !UUID.test(documentId) ||
+    !Number.isSafeInteger(generation) ||
+    (generation as number) < 1
+  ) {
+    return { ok: false, message: "Not a document ID and generation." };
+  }
+  return listPages(documentId.toLowerCase(), generation as number);
 }

@@ -8,17 +8,17 @@ from uuid import uuid4
 import psycopg
 import pytest
 
-from intake_api.apikeys import create_key
-from tests.conftest import TENANT_B, ClientFor, api_settings
+from tests.conftest import TENANT_B, ClientFor, Db, api_settings
 from tests.test_export_recorded import (
     DATASET_NAME,
+    PUBLIC,
     REJECTION,
-    NewTenant,
     _document,
     _extracted,
     _options,
+    clean_public_samples,  # noqa: F401 (fixture)
     export,
-    migrator,  # noqa: F401 (fixture)
+    exporter_settings,
 )
 from tests.test_extract import extract_for, parsed  # noqa: F401 (fixtures)
 from tests.test_parse import new_upload, runner_for  # noqa: F401 (fixtures)
@@ -97,14 +97,13 @@ async def test_a_bad_query_is_a_422(client_for: ClientFor, params: dict[str, Any
 # -- the showcase export carries review tasks without reviewer names (follow-up 125) ---------
 
 
+@pytest.mark.usefixtures("clean_public_samples")
 async def test_the_export_carries_review_tasks_and_edits_but_no_reviewer(
-    client_for: ClientFor,
-    new_tenant: NewTenant,
-    admin_sql: psycopg.Connection,
-    migrator: str,  # noqa: F811
+    db: Db, admin_sql: psycopg.Connection
 ) -> None:
-    """Before the fix the snapshot's `review` was `{"exported": false}` and held no task."""
-    tenant = new_tenant()
+    """Before the fix the snapshot's `review` was `{"exported": false}` and held no task. The
+    export reads public-samples as the `exporter` role (follow-up 123)."""
+    tenant = PUBLIC
     doc = _document(admin_sql, tenant, DATASET_NAME, "rejected", REJECTION)
     _extracted(admin_sql, tenant, doc)
     reviewer = f"user:{uuid4().hex[:12]}"
@@ -133,10 +132,8 @@ async def test_the_export_carries_review_tasks_and_edits_but_no_reviewer(
         " VALUES (%s, %s, 'total', '\"12.50\"', '\"13.00\"', %s)",
         (tenant, task[0], reviewer),
     )
-    key, _ = create_key(migrator, tenant, "export test")
-
-    async with client_for(api_settings(dev_tenant_id=None)) as client:
-        snapshot = await export.export_snapshot(client, _options(tenant, api_key=key))
+    async with export.exporter_client(exporter_settings(db)) as client:
+        snapshot = await export.export_snapshot(client, _options())
 
     text = json.dumps(snapshot)
     assert reviewer not in text and REJECTION not in text

@@ -12,12 +12,22 @@ PROJECT.md registry.
   stage. Before the timed repeats it imports each image in-process with the dataset importer
   (`intake_api.importer`: the `importer` role, the `public-samples` tenant, the importer's own object-store keys
   with `Write:uploads` only; ADR 0017), which also queues the parse job. Re-importing the same bytes returns the
-  existing document. It polls the document as `importer` until it is past `received`, and reads its
+  existing document, whose parse came from whatever parser ran then, so on a parse-cache miss it is never read:
+  the image is **re-parsed** instead (`Importer.reparse_file`, CLI `intake-import --reparse`), imported again as a
+  new `public-samples` document with its own parse job, and only that document's text is used. This is how the
+  eval reads a rebuilt parser's text for images already imported (for example the 30 dev ids after follow-up
+  144). Each re-parse adds a document; the old ones and their artefacts are kept, never deleted (follow-up 327).
+  It polls the document as `importer` until it is past `received`, and reads its
   `parsed_text` artefact as the `extract` role scoped to `public-samples` (its database role and object-store keys
   from `infra/local/credentials/extract`, ADR 0013; `importer` has no artefact rights). The text is cached in the
   gitignored `evals/data/cord-v2/parsed/` per sample id, image sha256, parser version and text export (the
   sha256 of `apps/parser/src/intake_parser/child.py` and `intake_api/parse.py` as checked out), so the repeats
   and later runs reuse one parse; an edit to either file is a cache miss. The API does not need to run.
+  The text itself comes from the **running parser image's** `child.py`, not the checked-out one, so the child
+  reports a SHA-256 of its own source in the parser version (`+src.<12 hex>`, line endings normalised to LF), and
+  a parse whose `+src.` differs from the checked-out `child.py` (`adapters.child_source_digest`) stops the run
+  (`ParseCacheError`, nothing cached): rebuild the parser (`docker compose build parser parse-driver`, then
+  `docker compose up -d parser parse-driver`) and run again. Cache entries of another `+src.` are a miss.
 - The run fills `parser_version` (the artefact's producer) and `prompt_sha256` (`baseline.config_hash()`) into
   the config, and checks the config's revision, overlay version, seed and `model_requested` against what it
   found; a mismatch stops the run before any call. The config also takes `overlay_sha256` and `labels_audited`
@@ -63,10 +73,13 @@ PROJECT.md registry.
    docker compose up -d --build        # db, object store, parser, parse driver
    cd apps/api && uv run intake-db setup
    ```
-   If `intake-dev credentials` added a service's keys, restart the gateway: `docker compose restart s3`. Do
-   **not** start an extract worker in a model mode for this run: each import queues extract after parse, and such
-   a worker would call a model on every CORD document (public samples pass the data guard). Leave extract stopped
-   (documents wait at `parsed`) or run it as `INTAKE_EXTRACT_MODE=rules uv run intake-worker extract`.
+   If `intake-dev credentials` added a service's keys, restart the gateway: `docker compose restart s3`. For a
+   parse-only eval (the rules baseline, and the in-process text and hybrid modes, which read only `parsed_text`)
+   keep the **extract worker stopped**: every import and every re-parse queues extract after parse, and a running
+   worker would extract each re-parsed document again, in a model mode with a model call per CORD document
+   (public samples pass the data guard). Documents then wait at `parsed`, which is all the eval reads. A worker in
+   `INTAKE_EXTRACT_MODE=rules` calls no model but still runs extract and the later stages on every re-parse, which
+   the eval does not need.
 
    To import files by hand (prints `imported` or `exists`, the document id and the hash prefix; the label is
    stored in `documents.source_label` on new documents, and a re-import keeps the first label):
@@ -88,7 +101,17 @@ PROJECT.md registry.
    Parsing is one document at a time; the parse-soak records in `docs/runs/` (for example
    `parse-soak-20261224-103349`) hold the measured time per synthetic document, a measurement, not a result. A
    second run reads the cache. To pin the parser, set `INTAKE_EVALS_PARSER_VERSION` to the `parser_version` of an
-   earlier record.
+   earlier record, or to the running parser's version (the artefacts' `producer`, `docling-<docling>+models.<digest>
+   +child.<revision>+src.<child.py digest>+tess.<tessdata digest>`) before a run that re-parses: the cache then
+   accepts only that parser's entries, a re-parse reads only that producer's `parsed_text`, and a stack still
+   running an older parser image stops the run (`ParseCacheError`, nothing cached) instead of handing the eval the
+   older parser's text. Without the pin, the `+src.` check above still stops a run on an image whose `child.py` is
+   not the checked-out one.
+
+   Page images: since `+child.2` the parse stage stores an image input's page image as the photo at its own size
+   (fitted under the driver's bound), no longer at twice it. The eval's image-first and hybrid modes never read
+   those page images (they send each CORD PNG as stored, `adapters.ModelExtractor`), so that change does not
+   touch their inputs; it changes what the extract worker's image and hybrid modes send in the pipeline.
 4. Re-score the record offline (no stack needed) and check it matches:
    ```sh
    uv run python -m intake_evals score ../../docs/runs/eval-<id>.json

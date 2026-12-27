@@ -390,6 +390,8 @@ drive_skipped_files = Table(
 # The disconnect's queued revoke at Google (follow-up 148, migration 0020): `pending`, `revoked`,
 # `failed`, `superseded` or `skipped_shared`; disconnected connections only.
 drive_connections.append_column(Column("revoke_status", Text))
+# The chosen folder's display name (migration 0026; at most 200 characters, display only).
+drive_connections.append_column(Column("folder_name", Text))
 
 # Migration 0021 (S6.5, ADR 0025): the Google Sheets export (`intake_api.sheets`). A tenant's
 # sheet target and its run schedule; no token here.

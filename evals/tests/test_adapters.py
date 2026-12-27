@@ -27,7 +27,8 @@ from intake_evals.types import Sample
 from intake_schemas.receipt import Receipt
 
 CONFIG_FILE = Path(__file__).resolve().parents[1] / "configs" / "eval0-dev-rules.json"
-PARSER = "docling-9.9.9+models.test"
+SRC = "0123456789ab"  # the child.py digest the stub parses report, and the tree's here
+PARSER = f"docling-9.9.9+models.test+child.3+src.{SRC}+tess.test"
 EXPORT = "e" * 64
 TEXT = "NASI GORENG 25.000\nES TEH 5.000\nSUBTOTAL 30.000\nTOTAL 30.000\nCASH 50.000\nCHANGE 20.000"
 PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic"
@@ -49,17 +50,26 @@ class StubPipeline:
     ) -> None:
         self.states = states or [("received", "ok"), ("parsed", "ok")]
         self.existing = existing  # every submit finds an earlier import of the same bytes
+        self.old_document = uuid4()  # the earlier import's document, when `existing`
         self.submits = 0
+        self.reparses: list[UUID] = []
         self.closed = 0
         self.polls: dict[UUID, int] = {}
 
     def submit(self, filename: str, data: bytes) -> adapters.Submitted:
         self.submits += 1
+        sha = hashlib.sha256(data).hexdigest()
+        if self.existing:
+            return adapters.Submitted(self.old_document, sha, created=False)
         document_id = uuid4()
         self.polls[document_id] = 0
-        return adapters.Submitted(
-            document_id, hashlib.sha256(data).hexdigest(), created=not self.existing
-        )
+        return adapters.Submitted(document_id, sha, created=True)
+
+    def reparse(self, filename: str, data: bytes) -> adapters.Submitted:
+        document_id = uuid4()
+        self.reparses.append(document_id)
+        self.polls[document_id] = 0
+        return adapters.Submitted(document_id, hashlib.sha256(data).hexdigest(), created=True)
 
     def state(self, document_id: UUID) -> tuple[str, str]:
         step = min(self.polls[document_id], len(self.states) - 1)
@@ -76,6 +86,9 @@ class RefusePipeline:
     def submit(self, filename: str, data: bytes) -> adapters.Submitted:
         raise AssertionError(f"unexpected submit of {filename}")
 
+    def reparse(self, filename: str, data: bytes) -> adapters.Submitted:
+        raise AssertionError(f"unexpected re-parse of {filename}")
+
     def state(self, document_id: UUID) -> tuple[str, str]:
         raise AssertionError(f"unexpected poll of {document_id}")
 
@@ -83,10 +96,22 @@ class RefusePipeline:
         pass
 
 
-def _reader(text: str = TEXT, producer: str = PARSER) -> Callable[[UUID], adapters.StoredText]:
-    def read(document_id: UUID) -> adapters.StoredText:
-        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        return adapters.StoredText(text, sha, producer, {"ocr": "tesseract-test"})
+Reader = Callable[[UUID, str | None], adapters.StoredText]
+
+
+def _stored(text: str, producer: str) -> adapters.StoredText:
+    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return adapters.StoredText(text, sha, producer, {"ocr": "tesseract-test"})
+
+
+def _reader(text: str = TEXT, producer: str = PARSER) -> Reader:
+    """Every document's parsed_text is `text` by `producer`; asked for another producer, it
+    has none, as `ExtractRoleReader` answers."""
+
+    def read(document_id: UUID, wanted: str | None = None) -> adapters.StoredText:
+        if wanted is not None and wanted != producer:
+            raise adapters.ParseCacheError(f"document {document_id} has no parsed_text by {wanted}")
+        return _stored(text, producer)
 
     return read
 
@@ -94,10 +119,11 @@ def _reader(text: str = TEXT, producer: str = PARSER) -> Callable[[UUID], adapte
 def _cache(
     tmp_path: Path,
     pipeline: adapters.Pipeline,
-    reader: Callable[[UUID], adapters.StoredText] | None = None,
+    reader: Reader | None = None,
     **kwargs: Any,
 ) -> adapters.ParseCache:
     kwargs.setdefault("text_export", EXPORT)
+    kwargs.setdefault("child_source", SRC)
     return adapters.ParseCache(
         pipeline, reader or _reader(), tmp_path / "parsed", sleep=lambda _s: None, **kwargs
     )
@@ -127,7 +153,7 @@ def test_changed_image_or_other_parser_version_is_a_miss(tmp_path: Path) -> None
     pipeline = StubPipeline()
     _cache(tmp_path, pipeline).get(sample)
     # Asking for another parser version re-parses; the stack answering with the old one stops.
-    with pytest.raises(adapters.ParseCacheError, match="expected"):
+    with pytest.raises(adapters.ParseCacheError, match="docling-other"):
         _cache(tmp_path, pipeline, expected_parser_version="docling-other").get(sample)
     assert pipeline.submits == 2
     # The same id with other image bytes is not the cached document.
@@ -145,6 +171,55 @@ def test_changed_text_export_is_a_miss(tmp_path: Path) -> None:
     # Both entries are kept, each found only under its own export.
     assert len(list((tmp_path / "parsed").glob("*.json"))) == 2
     assert _cache(tmp_path, RefusePipeline()).get(sample)[0].text_export == EXPORT
+
+
+@pytest.mark.parametrize(
+    "producer",
+    [
+        "docling-9.9.9+models.test+child.3+src.ffffffffffff+tess.test",  # a stale image
+        "docling-9.9.9+models.test+child.3+tess.test",  # an image from before `+src.`
+    ],
+    ids=["other-source", "no-source"],
+)
+def test_a_parse_by_an_image_running_another_child_source_stops_the_run(
+    tmp_path: Path, producer: str
+) -> None:
+    """Review of follow-up 144, H1: the text export hash covers the checked-out child.py, but
+    the text comes from the parser image's. A parse whose reported source digest is not the
+    tree's is refused, and nothing is cached under this tree's hash."""
+    sample = _sample(tmp_path)
+    pipeline = StubPipeline()
+    with pytest.raises(adapters.ParseCacheError, match=f"this tree has src.{SRC}: rebuild"):
+        _cache(tmp_path, pipeline, _reader(producer=producer)).get(sample)
+    assert pipeline.submits == 1
+    assert not list((tmp_path / "parsed").glob("*.json"))
+
+
+def test_a_cached_entry_of_another_child_source_is_a_miss(tmp_path: Path) -> None:
+    sample = _sample(tmp_path)
+    _cache(tmp_path, StubPipeline()).get(sample)
+    pipeline = StubPipeline()
+    other = "f" * 12
+    with pytest.raises(adapters.ParseCacheError, match=f"this tree has src.{other}"):
+        _cache(tmp_path, pipeline, child_source=other).get(sample)
+    assert pipeline.submits == 1  # not served from the entry of src.{SRC}
+
+
+def test_the_child_source_digest_matches_the_childs_own(tmp_path: Path) -> None:
+    """The eval hashes the checked-out child.py as the child hashes itself
+    (`intake_parser.child.source_digest`: SHA-256 of the LF-normalised bytes, 12 hex)."""
+    lf, crlf = tmp_path / "lf.py", tmp_path / "crlf.py"
+    lf.write_bytes(b"x = 1\ny = 2\n")
+    crlf.write_bytes(b"x = 1\r\ny = 2\r\n")
+    expected = hashlib.sha256(b"x = 1\ny = 2\n").hexdigest()[:12]
+    assert adapters.child_source_digest(lf) == adapters.child_source_digest(crlf) == expected
+    assert len(adapters.child_source_digest()) == 12  # the tree's own child.py exists
+    with pytest.raises(adapters.ParseCacheError, match="not found"):
+        adapters.child_source_digest(tmp_path / "missing.py")
+    assert adapters.producer_source_digest(PARSER) == SRC
+    assert adapters.producer_source_digest(f"docling-1+src.{SRC}") == SRC
+    assert adapters.producer_source_digest("docling-1+src.0123+tess.x") is None  # too short
+    assert adapters.producer_source_digest("docling-1+src.0123456789abc") is None  # too long
 
 
 def test_text_export_hash_follows_the_source_files(tmp_path: Path) -> None:
@@ -190,15 +265,73 @@ def test_importer_storing_other_bytes_stops_the_run(tmp_path: Path) -> None:
         _cache(tmp_path, OtherBytes()).get(_sample(tmp_path))
 
 
-def test_a_cache_miss_on_an_already_imported_image_stops_the_run(tmp_path: Path) -> None:
+def _two_documents(old: str, new: str) -> tuple[Reader, list[UUID], list[UUID]]:
+    """A reader whose old document holds an older parser's text and every other document the
+    current parser's; it records which documents were read."""
+    seen: list[UUID] = []
+    old_ids: list[UUID] = []
+
+    def read(document_id: UUID, wanted: str | None = None) -> adapters.StoredText:
+        seen.append(document_id)
+        producer, text = (old, "OLD TOTAL 1") if document_id in old_ids else (new, TEXT)
+        if wanted is not None and wanted != producer:
+            raise adapters.ParseCacheError(f"document {document_id} has no parsed_text by {wanted}")
+        return _stored(text, producer)
+
+    return read, seen, old_ids
+
+
+def test_a_cache_miss_on_an_already_imported_image_re_parses_into_a_new_document(
+    tmp_path: Path,
+) -> None:
     """Importer dedupe returns the old document for bytes imported before; its parse came from
-    the parser and text export of that time, so a cache miss there can't be stamped as current
-    (for example after a text-export change): the run stops instead."""
+    the parser and text export of that time, so it is never read: the bytes are re-parsed as a
+    new document and only that one's text is used (follow-up 144)."""
     sample = _sample(tmp_path)
-    extractor = adapters.RulesExtractor(_cache(tmp_path, StubPipeline(existing=True)))
-    with pytest.raises(adapters.ParseCacheError, match="imported before"):
-        extractor.prepare([sample])
+    pipeline = StubPipeline(existing=True)
+    reader, seen, old_ids = _two_documents("docling-0.0.1+models.old", PARSER)
+    old_ids.append(pipeline.old_document)
+    cache = _cache(tmp_path, pipeline, reader)
+    fields = adapters.RulesExtractor(cache).prepare([sample])
+    (new,) = pipeline.reparses
+    assert seen == [new]  # the old document's artefact was never read
+    assert pipeline.old_document not in seen
+    assert fields["parser_version"] == PARSER
+    assert "docling-0.0.1" not in fields["notes"] and "OLD TOTAL" not in fields["notes"]
+    assert (
+        "1 imported and parsed in this run (1 of them re-parsed as new documents"
+        in (fields["notes"])
+    )
+    (path,) = (tmp_path / "parsed").glob("*.json")
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert (stored["document_id"], stored["parser_version"], stored["text"]) == (
+        str(new),
+        PARSER,
+        TEXT,
+    )
+
+
+def test_a_re_parse_by_an_older_parser_than_the_pinned_one_stops_the_run(tmp_path: Path) -> None:
+    """With the parser version pinned, a re-parse the stack answers with an older parser (the
+    image was not rebuilt) is refused, never stored as the pinned version's text."""
+    sample = _sample(tmp_path)
+    pipeline = StubPipeline(existing=True)
+    cache = _cache(
+        tmp_path, pipeline, _reader(producer="docling-0.0.1"), expected_parser_version=PARSER
+    )
+    with pytest.raises(adapters.ParseCacheError, match=r"no parsed_text by docling-9\.9\.9"):
+        cache.get(sample)
+    assert len(pipeline.reparses) == 1
     assert not list((tmp_path / "parsed").glob("*.json"))
+
+
+def test_a_re_parse_that_lands_on_the_old_document_stops_the_run(tmp_path: Path) -> None:
+    class Deduping(StubPipeline):
+        def reparse(self, filename: str, data: bytes) -> adapters.Submitted:
+            return self.submit(filename, data)
+
+    with pytest.raises(adapters.ParseCacheError, match="found the old document"):
+        _cache(tmp_path, Deduping(existing=True)).get(_sample(tmp_path))
 
 
 def test_document_dead_at_parse_is_a_failed_prediction(tmp_path: Path) -> None:
@@ -268,8 +401,8 @@ def test_prepare_reports_parser_version_hash_and_artefacts(tmp_path: Path) -> No
 
 def test_mixed_parser_versions_stop_the_run(tmp_path: Path) -> None:
     one, two = (_sample(tmp_path, f"cord-v2-dev-000{i}", PNG + bytes([i])) for i in (1, 2))
-    _cache(tmp_path, StubPipeline(), _reader(producer="docling-1")).get(one)
-    _cache(tmp_path, StubPipeline(), _reader(producer="docling-2")).get(two)
+    _cache(tmp_path, StubPipeline(), _reader(producer=f"docling-1+src.{SRC}")).get(one)
+    _cache(tmp_path, StubPipeline(), _reader(producer=f"docling-2+src.{SRC}")).get(two)
     with pytest.raises(adapters.ParseCacheError, match="2 parser versions"):
         adapters.RulesExtractor(_cache(tmp_path, RefusePipeline())).prepare([one, two])
 

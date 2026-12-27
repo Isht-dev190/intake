@@ -14,7 +14,7 @@ import procrastinate
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import containment, logs, maintenance, observability, queue
-from intake_api.blobstore import open_s3
+from intake_api.blobstore import open_inventory, open_s3
 from intake_api.db import create_engine
 from intake_api.dbadmin import libpq_dsn
 from intake_api.deliver import WebhookSender, WebhookSettings, new_client
@@ -157,10 +157,13 @@ def register_maintenance(
     app: procrastinate.App,
     sessions: async_sessionmaker[AsyncSession],
     policy: queue.RetryPolicy | None = None,
+    inventory: maintenance.ObjectInventory | None = None,
 ) -> None:
     """The maintenance worker's periodic tasks. The sweeper and the stalled-job handler cap each
     stage by its own policy (`queue.retry_policy`), as that stage's worker does; `policy`
-    overrides that for every stage (tests)."""
+    overrides that for every stage (tests). With an `inventory` (the maintenance keys' view of
+    the object store), the orphan sweep too, in delete mode (follow-up 18, ADR 0013 amendment
+    of 2026-12-27), its cursors kept in this process between passes."""
     queue.register_periodic(
         app,
         "sweep",
@@ -176,6 +179,14 @@ def register_maintenance(
     # ADR 0015 §2.3: alert on the age of each stage's oldest due job, not only on queue length;
     # then the IMAP and Sheets backlogs outside the job queue (follow-ups 197, 173, 257).
     queue.register_periodic(app, "queue_age", "* * * * *", lambda: maintenance.queue_age(sessions))
+    if inventory is not None:
+        cursors = maintenance.OrphanCursors()
+        queue.register_periodic(
+            app,
+            "orphans",
+            maintenance.ORPHAN_SWEEP_CRON,
+            lambda: maintenance.sweep_orphan_buckets(sessions, inventory, cursors),
+        )
 
 
 async def run(name: str, concurrency: int) -> None:
@@ -186,10 +197,16 @@ async def run(name: str, concurrency: int) -> None:
     engine = create_engine(settings.database_url)
     sessions = session_factory(engine)
     app = queue.create_app(libpq_dsn(settings.database_url), pool_max=concurrency + 2)
-    if name == "maintenance":
-        register_maintenance(app, sessions)
     async with AsyncExitStack() as stack:
         stack.push_async_callback(engine.dispose)
+        if name == "maintenance":
+            inventory = None
+            if settings.s3_access_key_id is None or settings.s3_secret_access_key is None:
+                # Keys from `intake-dev credentials` (ADR 0013 amendment of 2026-12-27).
+                log.warning("orphan sweep off: the maintenance service has no object-store keys")
+            else:
+                inventory = await stack.enter_async_context(open_inventory(settings))
+            register_maintenance(app, sessions, inventory=inventory)
         if name != "maintenance":
             # The stage's own attempts and backoff (ADR 0015 amendment 2026-12-27): the same
             # numbers the sweeper and the stalled-job handler cap this stage by.
