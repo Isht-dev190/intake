@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 from intake_api import maintenance
 from intake_api.blobstore import (
@@ -30,6 +31,7 @@ from intake_api.dbadmin import libpq_dsn
 from intake_api.maintenance import (
     OrphanCursors,
     StoredObject,
+    SweepPermit,
     sweep_orphan_buckets,
     sweep_orphans,
 )
@@ -78,9 +80,38 @@ class Inventory:
         self.deleted.append((bucket, key))
 
 
+class OwnPrefixOnly:
+    """A real inventory that fails the test on any delete outside one tenant's prefix."""
+
+    def __init__(self, inner: maintenance.ObjectInventory, prefix: str) -> None:
+        self.inner, self.prefix = inner, prefix
+        self.deleted: list[str] = []
+
+    async def list_objects(
+        self, bucket: str, *, start_after: str | None, limit: int
+    ) -> Sequence[StoredObject]:
+        return await self.inner.list_objects(bucket, start_after=start_after, limit=limit)
+
+    async def last_modified(self, bucket: str, key: str) -> datetime | None:
+        return await self.inner.last_modified(bucket, key)
+
+    async def delete(self, bucket: str, key: str) -> None:
+        assert key.startswith(self.prefix), "a delete outside this test's tenant"
+        self.deleted.append(key)
+        await self.inner.delete(bucket, key)
+
+
 @pytest.fixture
 def db_admin_url(db: Db) -> str:
     return SecretUrl(libpq_dsn(db.admin))  # its repr hides the password
+
+
+@pytest.fixture
+def permit(admin_sql: psycopg.Connection) -> SweepPermit:
+    """Delete rights for the test database itself (the sweep refuses any other)."""
+    row = admin_sql.execute("SELECT current_database()").fetchone()
+    assert row is not None
+    return SweepPermit(enabled=True, database=str(row[0]))
 
 
 def _key(tenant_id: UUID, n: int) -> str:
@@ -106,7 +137,10 @@ def _artefact(admin_sql: psycopg.Connection, tenant_id: UUID, document_id: UUID,
 
 
 async def test_an_old_orphan_is_deleted_and_live_recent_and_foreign_objects_are_not(
-    sessions_for: SessionsFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    permit: SweepPermit,
 ) -> None:
     mine, theirs = new_tenant(), new_tenant()
     inventory = Inventory()
@@ -121,7 +155,7 @@ async def test_an_old_orphan_is_deleted_and_live_recent_and_foreign_objects_are_
 
     sessions = sessions_for("maintenance")
     report = await sweep_orphans(
-        sessions, inventory, UPLOADS, mode="delete", grace_s=GRACE_S, now=NOW
+        sessions, inventory, UPLOADS, mode="delete", permit=permit, grace_s=GRACE_S, now=NOW
     )
     assert inventory.deleted == [(UPLOADS, orphan)]
     assert (report.scanned, report.orphans, report.deleted) == (5, 1, 1)
@@ -131,14 +165,20 @@ async def test_an_old_orphan_is_deleted_and_live_recent_and_foreign_objects_are_
 
     # Idempotent: the next pass finds nothing more.
     again = await sweep_orphans(
-        sessions, inventory, UPLOADS, mode="delete", grace_s=GRACE_S, now=NOW
+        sessions, inventory, UPLOADS, mode="delete", permit=permit, grace_s=GRACE_S, now=NOW
     )
     assert (again.orphans, again.deleted) == (0, 0)
     assert inventory.deleted == [(UPLOADS, orphan)]
 
     # Once past its grace period, the recent orphan goes too.
     later = await sweep_orphans(
-        sessions, inventory, UPLOADS, mode="delete", grace_s=GRACE_S, now=NOW + timedelta(hours=2)
+        sessions,
+        inventory,
+        UPLOADS,
+        mode="delete",
+        permit=permit,
+        grace_s=GRACE_S,
+        now=NOW + timedelta(hours=2),
     )
     assert later.deleted == 1
     assert inventory.deleted[-1] == (UPLOADS, recent)
@@ -159,7 +199,10 @@ async def test_report_mode_finds_orphans_and_deletes_nothing(
 
 
 async def test_an_artefact_object_is_kept_only_by_an_artefact_row(
-    sessions_for: SessionsFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    permit: SweepPermit,
 ) -> None:
     tenant = new_tenant()
     inventory = Inventory()
@@ -170,7 +213,13 @@ async def test_an_artefact_object_is_kept_only_by_an_artefact_row(
     _artefact(admin_sql, tenant, document_id, held)
 
     report = await sweep_orphans(
-        sessions_for("maintenance"), inventory, ARTEFACTS, mode="delete", grace_s=GRACE_S, now=NOW
+        sessions_for("maintenance"),
+        inventory,
+        ARTEFACTS,
+        mode="delete",
+        permit=permit,
+        grace_s=GRACE_S,
+        now=NOW,
     )
     assert inventory.deleted == [(ARTEFACTS, by_document)]
     assert report.deleted == 1
@@ -178,13 +227,22 @@ async def test_an_artefact_object_is_kept_only_by_an_artefact_row(
 
 
 async def test_a_pass_is_bounded_and_the_next_resumes_from_its_cursor(
-    sessions_for: SessionsFor, new_tenant: Callable[[], UUID]
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    permit: SweepPermit,
 ) -> None:
     tenant = new_tenant()
     inventory = Inventory()
     keys = [inventory.add(UPLOADS, _key(tenant, 20 + i)) for i in range(5)]
     sessions = sessions_for("maintenance")
-    bounds = {"mode": "delete", "grace_s": GRACE_S, "now": NOW, "scan_limit": 3, "delete_limit": 2}
+    bounds = {
+        "mode": "delete",
+        "permit": permit,
+        "grace_s": GRACE_S,
+        "now": NOW,
+        "scan_limit": 3,
+        "delete_limit": 2,
+    }
 
     first = await sweep_orphans(sessions, inventory, UPLOADS, **bounds)  # type: ignore[arg-type]
     assert (first.scanned, first.orphans, first.deleted) == (3, 3, 2)
@@ -204,7 +262,10 @@ async def test_a_pass_is_bounded_and_the_next_resumes_from_its_cursor(
 
 
 async def test_an_object_written_again_or_given_a_row_before_its_delete_is_spared(
-    sessions_for: SessionsFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    permit: SweepPermit,
 ) -> None:
     """The race the last look narrows: an upload of the same bytes after the listing."""
     tenant = new_tenant()
@@ -215,14 +276,23 @@ async def test_an_object_written_again_or_given_a_row_before_its_delete_is_spare
     inventory.on_look[claimed] = lambda: _document(admin_sql, tenant, claimed)
 
     report = await sweep_orphans(
-        sessions_for("maintenance"), inventory, UPLOADS, mode="delete", grace_s=GRACE_S, now=NOW
+        sessions_for("maintenance"),
+        inventory,
+        UPLOADS,
+        mode="delete",
+        permit=permit,
+        grace_s=GRACE_S,
+        now=NOW,
     )
     assert (report.orphans, report.spared, report.deleted) == (2, 2, 0)
     assert inventory.deleted == []
 
 
 async def test_an_upload_landing_between_the_age_check_and_the_row_check_is_spared(
-    sessions_for: SessionsFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    permit: SweepPermit,
 ) -> None:
     """The put of the same bytes lands just after the sweep's last look at the object (so the
     age check still sees the old write) and its row commits before the row check."""
@@ -236,7 +306,13 @@ async def test_an_upload_landing_between_the_age_check_and_the_row_check_is_spar
 
     inventory.after_look[key] = upload_again
     report = await sweep_orphans(
-        sessions_for("maintenance"), inventory, UPLOADS, mode="delete", grace_s=GRACE_S, now=NOW
+        sessions_for("maintenance"),
+        inventory,
+        UPLOADS,
+        mode="delete",
+        permit=permit,
+        grace_s=GRACE_S,
+        now=NOW,
     )
     assert (report.orphans, report.spared, report.deleted) == (1, 1, 0)
     assert key in inventory.objects[UPLOADS] and inventory.deleted == []
@@ -256,6 +332,7 @@ async def test_a_put_and_row_landing_after_the_last_checks_never_leave_a_row_wit
     new_tenant: Callable[[], UUID],
     admin_sql: psycopg.Connection,
     bucket: str,
+    permit: SweepPermit,
 ) -> None:
     """Follow-up 18, the race the xfail showed: an upload of the same bytes puts after the
     sweep's age check and row check, and its row would commit before the delete. The sweep's
@@ -283,7 +360,13 @@ async def test_a_put_and_row_landing_after_the_last_checks_never_leave_a_row_wit
 
     inventory.on_delete[key] = upload_again
     report = await sweep_orphans(
-        sessions_for("maintenance"), inventory, bucket, mode="delete", grace_s=GRACE_S, now=NOW
+        sessions_for("maintenance"),
+        inventory,
+        bucket,
+        mode="delete",
+        permit=permit,
+        grace_s=GRACE_S,
+        now=NOW,
     )
     assert (report.deleted, refused) == (1, ["40001"])
     owner = "documents" if bucket == UPLOADS else "artefacts"
@@ -302,7 +385,13 @@ async def test_a_put_and_row_landing_after_the_last_checks_never_leave_a_row_wit
     inventory.add(bucket, key, NOW)
     write_row()
     again = await sweep_orphans(
-        sessions_for("maintenance"), inventory, bucket, mode="delete", grace_s=GRACE_S, now=NOW
+        sessions_for("maintenance"),
+        inventory,
+        bucket,
+        mode="delete",
+        permit=permit,
+        grace_s=GRACE_S,
+        now=NOW,
     )
     assert again.deleted == 0 and key in inventory.objects[bucket]
 
@@ -352,32 +441,40 @@ def test_the_window_matches_the_migrations() -> None:
 
 
 async def test_the_scheduled_pass_sweeps_both_buckets_and_keeps_each_cursor(
-    sessions_for: SessionsFor, new_tenant: Callable[[], UUID]
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    permit: SweepPermit,
 ) -> None:
     tenant = new_tenant()
     inventory = Inventory()
     upload = inventory.add(UPLOADS, _key(tenant, 50))
     artefact = inventory.add(ARTEFACTS, _key(tenant, 51))
     cursors = OrphanCursors()
-    reports = await sweep_orphan_buckets(sessions_for("maintenance"), inventory, cursors)
+    reports = await sweep_orphan_buckets(sessions_for("maintenance"), inventory, cursors, permit)
     assert [(r.bucket, r.deleted) for r in reports] == [(UPLOADS, 1), (ARTEFACTS, 1)]
     assert {(UPLOADS, upload), (ARTEFACTS, artefact)} <= set(inventory.deleted)
     assert cursors.start_after == {UPLOADS: None, ARTEFACTS: None}
 
 
 async def test_the_maintenance_keys_list_and_delete_but_never_read(
-    sessions_for: SessionsFor, new_tenant: Callable[[], UUID]
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    permit: SweepPermit,
 ) -> None:
     """The real store (SeaweedFS) with the maintenance identity `intake-dev credentials` writes:
-    it lists and deletes in both buckets, and is refused a read (ADR 0013 amendment)."""
+    it lists and deletes in both buckets, and is refused a read (ADR 0013 amendment). The store
+    is shared with the dev database and every other test database (review of the e2e slice,
+    H1), so the pass starts at this test's own fresh tenant prefix, lists one key, and the
+    inventory refuses to delete anything outside that prefix."""
     tenant = new_tenant()
     data = f"orphan sweep probe {uuid4()}".encode()
     key = f"{tenant}/{sha256_hex(data)}"
     async with (
         open_s3(service_settings("api")) as api,
         open_s3(service_settings("maintenance")) as keys,
-        open_inventory(service_settings("maintenance")) as inventory,
+        open_inventory(service_settings("maintenance")) as real,
     ):
+        inventory = OwnPrefixOnly(real, f"{tenant}/")
         await api.put(UPLOADS, key, data, "application/octet-stream")
         listed = await inventory.list_objects(UPLOADS, start_after=f"{tenant}/", limit=10)
         assert [o.key for o in listed if o.key.startswith(f"{tenant}/")] == [key]
@@ -393,18 +490,22 @@ async def test_the_maintenance_keys_list_and_delete_but_never_read(
             inventory,
             UPLOADS,
             mode="delete",
+            permit=permit,
             start_after=f"{tenant}/",
             scan_limit=1,
             grace_s=0,
             now=datetime.now(UTC) + timedelta(minutes=1),
         )
-        assert report.deleted == 1
+        assert (report.scanned, report.deleted) == (1, 1)
+        assert inventory.deleted == [key]
         assert await inventory.last_modified(UPLOADS, key) is None
         await inventory.delete(UPLOADS, key)  # a missing key is no error
 
 
 async def test_a_failed_delete_is_counted_and_the_pass_goes_on(
-    sessions_for: SessionsFor, new_tenant: Callable[[], UUID]
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    permit: SweepPermit,
 ) -> None:
     tenant = new_tenant()
     inventory = Inventory()
@@ -412,7 +513,13 @@ async def test_a_failed_delete_is_counted_and_the_pass_goes_on(
     gone = inventory.add(UPLOADS, _key(tenant, 41))
     inventory.fail_delete.add(stuck)
     report = await sweep_orphans(
-        sessions_for("maintenance"), inventory, UPLOADS, mode="delete", grace_s=GRACE_S, now=NOW
+        sessions_for("maintenance"),
+        inventory,
+        UPLOADS,
+        mode="delete",
+        permit=permit,
+        grace_s=GRACE_S,
+        now=NOW,
     )
     assert (report.failed, report.deleted) == (1, 1)
     assert inventory.deleted == [(UPLOADS, gone)]
@@ -487,7 +594,10 @@ def test_only_the_guards_own_refusal_counts_as_a_swept_object() -> None:
 
 
 async def test_the_scheduled_pass_prunes_old_records_of_tenants_it_never_visits(
-    sessions_for: SessionsFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    permit: SweepPermit,
 ) -> None:
     """Review of wave 11: a claim prunes only its own tenant's records (RLS), so a tenant with
     no orphans left would keep its records for good. The scheduled pass prunes every tenant's
@@ -496,8 +606,191 @@ async def test_the_scheduled_pass_prunes_old_records_of_tenants_it_never_visits(
     old_key, young_key = _key(quiet, 70), _key(recent, 71)
     _tombstone(admin_sql, quiet, old_key, 2 * maintenance.SWEPT_WINDOW_S + 60)
     _tombstone(admin_sql, recent, young_key, 10)
-    await sweep_orphan_buckets(sessions_for("maintenance"), Inventory(), OrphanCursors())
+    await sweep_orphan_buckets(sessions_for("maintenance"), Inventory(), OrphanCursors(), permit)
     left = admin_sql.execute(
         "SELECT blob_key FROM swept_objects WHERE blob_key IN (%s, %s)", (old_key, young_key)
     ).fetchall()
     assert [r[0] for r in left] == [young_key]
+
+
+# -- the sweep permit and other databases' keys (review of the e2e slice, H1 and M1) ------------
+
+
+@pytest.mark.parametrize(
+    "make_permit",
+    [
+        pytest.param(lambda name: None, id="no-permit"),
+        pytest.param(lambda name: SweepPermit(enabled=False, database=name), id="off"),
+        pytest.param(lambda name: SweepPermit(enabled=True, database="intake"), id="other-db"),
+    ],
+)
+async def test_a_delete_pass_without_this_databases_permit_deletes_nothing(
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    permit: SweepPermit,
+    make_permit: Callable[[str], SweepPermit | None],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """H1: the store is shared, the fixed tenants exist in every database, so a maintenance
+    worker on a scratch or test database must never delete. Off, no permit, or a permit naming
+    another database (here the dev one, `intake`): nothing listed, nothing deleted, a warning.
+    The same pass with this database's own permit deletes the orphan (the positive case)."""
+    assert permit.database != "intake"  # the tests never run on the dev database
+    tenant = new_tenant()
+    inventory = Inventory()
+    orphan = inventory.add(UPLOADS, _key(tenant, 80))
+    inventory.add(ARTEFACTS, _key(tenant, 81))
+    sessions = sessions_for("maintenance")
+    refused = make_permit(permit.database)
+
+    caplog.set_level("WARNING", logger="intake_api.maintenance")
+    report = await sweep_orphans(
+        sessions, inventory, UPLOADS, mode="delete", permit=refused, grace_s=GRACE_S, now=NOW
+    )
+    assert report.refused is not None and "refused, nothing deleted" in caplog.text
+    assert (report.scanned, report.deleted) == (0, 0)
+    reports = await sweep_orphan_buckets(sessions, inventory, OrphanCursors(), refused)
+    assert [r.deleted for r in reports] == [0, 0]
+    assert inventory.deleted == []
+
+    allowed = await sweep_orphans(
+        sessions, inventory, UPLOADS, mode="delete", permit=permit, grace_s=GRACE_S, now=NOW
+    )
+    assert allowed.refused is None and inventory.deleted == [(UPLOADS, orphan)]
+
+
+async def test_report_mode_needs_no_permit(
+    sessions_for: SessionsFor, new_tenant: Callable[[], UUID]
+) -> None:
+    inventory = Inventory()
+    inventory.add(UPLOADS, _key(new_tenant(), 82))
+    report = await sweep_orphans(
+        sessions_for("maintenance"), inventory, UPLOADS, grace_s=GRACE_S, now=NOW
+    )
+    assert (report.refused, report.orphans, inventory.deleted) == (None, 1, [])
+
+
+async def test_keys_of_tenants_this_database_lacks_are_foreign_and_the_pass_completes(
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    permit: SweepPermit,
+) -> None:
+    """M1: the store holds other databases' objects under tenants this one doesn't have. Their
+    claim would break the `swept_objects` foreign key and end the pass; instead they are
+    counted as `foreign` and left, and the rest of both buckets is still swept."""
+    mine, absent = new_tenant(), uuid4()
+    inventory = Inventory()
+    theirs_upload = inventory.add(UPLOADS, _key(absent, 90))
+    theirs_artefact = inventory.add(ARTEFACTS, _key(absent, 91))
+    upload = inventory.add(UPLOADS, _key(mine, 92))
+    artefact = inventory.add(ARTEFACTS, _key(mine, 93))
+    reports = await sweep_orphan_buckets(
+        sessions_for("maintenance"), inventory, OrphanCursors(), permit
+    )
+    by_bucket = {r.bucket: r for r in reports}
+    assert [(b, r.foreign, r.deleted, r.failed) for b, r in by_bucket.items()] == [
+        (UPLOADS, 1, 1, 0),
+        (ARTEFACTS, 1, 1, 0),
+    ]
+    assert set(inventory.deleted) == {(UPLOADS, upload), (ARTEFACTS, artefact)}
+    assert theirs_upload in inventory.objects[UPLOADS]
+    assert theirs_artefact in inventory.objects[ARTEFACTS]
+
+
+async def test_a_claim_that_fails_in_the_database_is_counted_and_the_pass_goes_on(
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    permit: SweepPermit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M1: a database error on one key's claim (a tenant removed after the listing, say) is
+    one failure, not the end of the pass."""
+    tenant = new_tenant()
+    inventory = Inventory()
+    stuck = inventory.add(UPLOADS, _key(tenant, 94))
+    gone = inventory.add(UPLOADS, _key(tenant, 95))
+    real_claim = maintenance._claim_for_delete
+
+    async def claim(sessions: object, bucket: str, tenant_id: UUID, key: str) -> bool:
+        if key == stuck:
+            raise DBAPIError("INSERT", {}, psycopg.errors.ForeignKeyViolation("no tenant"))
+        return await real_claim(sessions, bucket, tenant_id, key)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(maintenance, "_claim_for_delete", claim)
+    report = await sweep_orphans(
+        sessions_for("maintenance"),
+        inventory,
+        UPLOADS,
+        mode="delete",
+        permit=permit,
+        grace_s=GRACE_S,
+        now=NOW,
+    )
+    assert (report.failed, report.deleted) == (1, 1)
+    assert inventory.deleted == [(UPLOADS, gone)]
+
+
+async def test_a_tenant_whose_rows_cannot_be_read_is_counted_failed_and_kept(
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    permit: SweepPermit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A database error reading one tenant's rows (`_held`) counts that tenant's keys as
+    failed and deletes none of them (unread rows prove nothing); the next tenant is swept."""
+    unread, other = new_tenant(), new_tenant()
+    inventory = Inventory()
+    kept = [inventory.add(UPLOADS, _key(unread, n)) for n in (96, 97)]
+    gone = inventory.add(UPLOADS, _key(other, 98))
+    real_held = maintenance._held
+
+    async def held(sessions: object, bucket: str, tenant_id: UUID, keys: list[str]) -> set[str]:
+        if tenant_id == unread:
+            raise DBAPIError("SELECT", {}, psycopg.errors.QueryCanceled("statement timeout"))
+        return await real_held(sessions, bucket, tenant_id, keys)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(maintenance, "_held", held)
+    report = await sweep_orphans(
+        sessions_for("maintenance"),
+        inventory,
+        UPLOADS,
+        mode="delete",
+        permit=permit,
+        grace_s=GRACE_S,
+        now=NOW,
+    )
+    assert (report.failed, report.orphans, report.deleted) == (2, 1, 1)
+    assert inventory.deleted == [(UPLOADS, gone)]
+    assert all(k in inventory.objects[UPLOADS] for k in kept)
+
+
+def test_the_sweep_settings_default_to_on_for_the_dev_database_and_are_validated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from secrets import token_hex
+
+    from pydantic import SecretStr, ValidationError
+
+    from intake_api.settings import Settings
+    from intake_api.worker import orphan_sweep_off
+
+    for name in ("INTAKE_ORPHAN_SWEEP", "INTAKE_ORPHAN_SWEEP_DATABASE"):
+        monkeypatch.delenv(name, raising=False)
+    defaults = Settings()
+    assert (defaults.orphan_sweep, defaults.orphan_sweep_database) == ("on", "intake")
+    assert SweepPermit.from_settings(defaults) == SweepPermit(enabled=True, database="intake")
+    keys = {"s3_access_key_id": SecretStr("k"), "s3_secret_access_key": SecretStr(token_hex(8))}
+    keyed = defaults.model_copy(update=keys)
+    off = keyed.model_copy(update={"orphan_sweep": "off"})
+    assert SweepPermit.from_settings(off).enabled is False
+    # The worker doesn't open the store at all when it is off, or without its keys.
+    assert orphan_sweep_off(off) == "INTAKE_ORPHAN_SWEEP is off"
+    assert orphan_sweep_off(keyed.model_copy(update={"s3_access_key_id": None})) is not None
+    assert orphan_sweep_off(keyed) is None
+    monkeypatch.setenv("INTAKE_ORPHAN_SWEEP", "yes")
+    with pytest.raises(ValidationError):
+        Settings()
+    monkeypatch.setenv("INTAKE_ORPHAN_SWEEP", "off")
+    monkeypatch.setenv("INTAKE_ORPHAN_SWEEP_DATABASE", "")
+    with pytest.raises(ValidationError):
+        Settings()

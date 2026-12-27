@@ -13,10 +13,15 @@ the deterministic rules in `intake_api.rules`, to `accepted` or `needs_review`.
 - For a PDF, the layout stored by the same parse is read too (`layout_of`, follow-up 86): a PDF's
   text layer can hold text no person sees, and a value found only there is untrusted
   (`rules.Layout`, the `grounded_visibly` rule). A line is hidden when its box lies wholly off
-  the page or is less than `MIN_VISIBLE_HEIGHT_PT` high. White text, text under an image and
-  text in a colour the page background shares have normal boxes: catching them needs the parser
-  to compare the text layer with OCR of the rendered page (follow-up 86). Images are not
-  checked: their text is OCR of the pixels, so it was visible to begin with.
+  the page or is less than `MIN_VISIBLE_HEIGHT_PT` high. Since `+child.4` the parser also marks
+  a line holding glyphs a person can't see (white or background-coloured, under a shape or an
+  image, clipped, transparent, invisible render mode, overprinted; `parse.Line.hidden`): only its
+  `visible_text` counts as visible, its whole text as hidden. A `visible_text` that is not drawn
+  from the line's own text (its characters, in order, spaces aside) counts as empty: the marks
+  can only take trust away. Since `+child.5` every PDF page is `visibility_checked`, and a value
+  must then be found in visible text (`rules.Layout.checked`), so parsed text no layout line
+  holds fails closed. Layouts from older parsers have no marks and read as before. Images are
+  not checked: their text is OCR of the rendered pixels, never a text layer.
 - One `validation_results` row per run records the verdict: every rule result and each field's
   state. The decision is the rules' alone; the model's confidence is never consulted.
 - A `needs_review` verdict also creates the document generation's review task.
@@ -75,10 +80,20 @@ def _hidden(bbox: tuple[float, float, float, float], width: float, height: float
     return off_page or (y1 - y0) < MIN_VISIBLE_HEIGHT_PT or x1 - x0 <= 0
 
 
+def drawn_from(part: str, whole: str) -> bool:
+    """Whether `part`'s characters appear in `whole` in the same order, spaces aside: a marked
+    line's `visible_text` is the text of some of its cells, in order. Linear in both."""
+    rest = iter("".join(whole.split()))
+    return all(char in rest for char in "".join(part.split()))
+
+
 def layout_of(data: bytes) -> rules.Layout:
     """The parse's layout artefact split by visibility: the text of the lines a person can see,
-    and of those wholly off the page or under `MIN_VISIBLE_HEIGHT_PT` high. Validated with the
-    parse driver's own model of it; an artefact that doesn't match is a permanent error."""
+    and of those wholly off the page or under `MIN_VISIBLE_HEIGHT_PT` high. A line the parser
+    marked (`Line.hidden`) adds its `visible_text` to the first (nothing, if that is not drawn
+    from the line's text) and its whole text to the second. `checked` when any page says
+    `visibility_checked`. Validated with the parse driver's own model of it; an artefact that
+    doesn't match is a permanent error."""
     try:
         pages = _PAGES.validate_python(json.loads(data)["pages"])
     except (ValueError, KeyError, TypeError):  # ValidationError is a ValueError
@@ -90,8 +105,16 @@ def layout_of(data: bytes) -> rules.Layout:
     hidden: list[str] = []
     for page in pages:
         for line in page.lines:
-            (hidden if _hidden(line.bbox, page.width, page.height) else visible).append(line.text)
-    return rules.Layout("\n".join(visible), "\n".join(hidden))
+            if _hidden(line.bbox, page.width, page.height):
+                hidden.append(line.text)
+            elif line.visible_text is not None:  # the parser found text no one sees in it
+                shown = line.visible_text
+                visible.append(shown if drawn_from(shown, line.text) else "")
+                hidden.append(line.text)
+            else:
+                visible.append(line.text)
+    checked = any(page.visibility_checked for page in pages)
+    return rules.Layout("\n".join(visible), "\n".join(hidden), checked=checked)
 
 
 def _is_pdf(content_type: str) -> bool:

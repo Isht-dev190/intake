@@ -523,3 +523,16 @@ imap_messages = Table(
         ["tenant_id", "mailbox_id"], ["imap_mailboxes.tenant_id", "imap_mailboxes.id"]
     ),
 )
+
+# -- migration 0026 (orphan sweep tombstones, follow-up 18; ADR 0013 amendment) ---------------
+# One row per object the orphan sweep recorded before deleting it (`maintenance.sweep_orphans`);
+# the insert trigger on `documents` and `artefacts` refuses a row naming one recorded within the
+# window. Keys and times only. Mirrors migration 0026 exactly (`tests/test_schema_swept.py`).
+swept_objects = Table(
+    "swept_objects",
+    metadata,
+    Column("tenant_id", Uuid, ForeignKey("tenants.id"), primary_key=True),
+    Column("bucket", Text, primary_key=True),
+    Column("blob_key", Text, primary_key=True),
+    Column("swept_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+)

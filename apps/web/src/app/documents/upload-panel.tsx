@@ -2,31 +2,22 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useRef, useState, type DragEvent } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
 
 import { buttonClass, smallButtonClass } from "@/components/controls";
+import { SignInAgain } from "@/components/sign-in-again";
 import { StatusMark } from "@/components/status-mark";
 import type { Mark } from "@/lib/status";
 import {
   ACCEPT,
   ACCEPTED_WORDS,
-  UPLOAD_CONCURRENCY,
   UPLOAD_MAX_BYTES,
-  checkFile,
   formatBytes,
   holdsUnsentWork,
   isFinished,
-  itemAnswered,
-  itemChecked,
-  itemProgress,
-  itemRetried,
-  itemStarted,
-  newItem,
-  newUploadKey,
-  readHead,
-  sendUpload,
   type UploadItem,
 } from "@/lib/upload";
+import { uploadStore } from "@/lib/upload-store";
 
 import { statusWordMark } from "./status-word";
 
@@ -64,86 +55,51 @@ function carriesFiles(event: DragEvent | globalThis.DragEvent): boolean {
  * around it (an enhancement). Files are checked here first (size, and type by their first bytes)
  * and then sent one request each, two at a time, each with its own `Idempotency-Key` that a
  * retry reuses (`lib/upload.ts`). Every file has its own row with its state in words.
+ * The rows live in `lib/upload-store.ts`, not in this component, so they survive a move to
+ * another page in the app and back (follow-up 316); a reload still loses them. `owner` is the
+ * signed-in account (`accountKey`, null when the API can't say): rows another account added in
+ * this tab are never shown and are dropped, the same account's are kept (`uploadStore.claim`).
  * File names are untrusted: rendered as text only.
  */
-export function UploadPanel() {
+export function UploadPanel({ owner }: { owner: string | null }) {
   const router = useRouter();
   const base = useId();
   const input = useRef<HTMLInputElement>(null);
   const zone = useRef<HTMLDivElement>(null);
-  const [items, setItems] = useState<UploadItem[]>([]);
+  const rows = useSyncExternalStore(
+    uploadStore.subscribe,
+    uploadStore.getSnapshot,
+    uploadStore.getServerSnapshot,
+  );
+  // Hidden from the first render on, then dropped, if they are another account's.
+  const items = rows.length === 0 ? rows : uploadStore.rowsFor(owner);
+  useEffect(() => {
+    if (owner !== null) uploadStore.claim(owner);
+  }, [owner]);
   const [dragging, setDragging] = useState(false);
   const [announcement, setAnnouncement] = useState("");
-  // Scheduling lives in refs, outside render: each row's file and key, the rows ready to send,
-  // and how many requests are in flight. State holds only what the rows show.
-  const sources = useRef(new Map<string, { file: File; key: string }>());
-  const ready = useRef<string[]>([]);
-  const running = useRef(0);
-  const nextId = useRef(0);
 
-  const update = (id: string, change: (item: UploadItem) => UploadItem) =>
-    setItems((all) => all.map((item) => (item.id === id ? change(item) : item)));
-
-  /** Start ready uploads while fewer than UPLOAD_CONCURRENCY are in flight. */
-  const pump = () => {
-    while (running.current < UPLOAD_CONCURRENCY && ready.current.length > 0) {
-      const id = ready.current.shift() as string;
-      const source = sources.current.get(id);
-      if (source === undefined) continue; // cleared meanwhile
-      running.current += 1;
-      update(id, itemStarted);
-      void sendUpload(source.file, source.key, (fraction) =>
-        update(id, (it) => itemProgress(it, fraction)),
-      ).then((answer) => {
-        running.current -= 1;
-        update(id, (it) => itemAnswered(it, answer));
-        const name = source.file.name;
+  // Answers while this panel is mounted: announced, and the inbox lists a new document without
+  // waiting for its next poll. Answers that came while it was unmounted are in their rows.
+  useEffect(
+    () =>
+      uploadStore.onAnswer(({ name, answer }) => {
         setAnnouncement(
           answer.ok
             ? `${name}: ${answer.replayed ? "already uploaded" : "uploaded"}.`
             : `${name}: not uploaded. ${answer.message}`,
         );
-        // The inbox lists the new document without waiting for its next poll.
         if (answer.ok) router.refresh();
-        pump();
-      });
-    }
-  };
+      }),
+    [router],
+  );
 
   const add = (files: FileList | File[]) => {
-    const list = Array.from(files);
-    if (list.length === 0) return;
-    const added = list.map((file) => {
-      // One key per file, made now and kept through every retry of this row.
-      const item = newItem(`${base}-${nextId.current++}`, file.name, file.size, newUploadKey());
-      sources.current.set(item.id, { file, key: item.key });
-      return item;
-    });
-    setItems((all) => [...all, ...added]);
-    setAnnouncement(`${list.length} ${list.length === 1 ? "file" : "files"} added.`);
-    for (const item of added) {
-      const file = (sources.current.get(item.id) as { file: File }).file;
-      void readHead(file)
-        .then(
-          (head) => checkFile(file.size, head),
-          () => "The file couldn’t be read.",
-        )
-        .then((problem) => {
-          update(item.id, (it) => itemChecked(it, problem));
-          if (problem === null) {
-            ready.current.push(item.id);
-            pump();
-          }
-        });
-    }
+    const count = uploadStore.add(Array.from(files));
+    if (count > 0) setAnnouncement(`${count} ${count === 1 ? "file" : "files"} added.`);
   };
 
-  const retry = (item: UploadItem) => {
-    if (item.state !== "failed") return;
-    update(item.id, itemRetried);
-    ready.current.push(item.id);
-    pump();
-  };
+  const retry = (item: UploadItem) => uploadStore.retry(item.id);
 
   // A file dropped outside the zone would make the browser leave the page to open it.
   useEffect(() => {
@@ -165,7 +121,7 @@ export function UploadPanel() {
   const unsent = holdsUnsentWork(items);
 
   // Leaving the page (reload, close, a typed URL) loses the rows and their keys: ask first.
-  // In-app moves (g r, the palette) aren't covered (follow-up 316).
+  // In-app moves (g r, the palette, Open) keep them: they live in `uploadStore`.
   useEffect(() => {
     if (!unsent) return;
     const warn = (event: BeforeUnloadEvent) => {
@@ -282,14 +238,12 @@ export function UploadPanel() {
                     </td>
                     <td className="px-3 py-1.5 whitespace-nowrap">
                       {item.state === "done" && item.documentId ? (
-                        // While other rows are unsent, Open keeps this page (and their keys).
-                        <Link
-                          href={`/documents/${item.documentId}`}
-                          {...(unsent ? { target: "_blank", rel: "noopener" } : {})}
-                        >
+                        // An in-app move: the other rows and their keys stay in the store.
+                        <Link href={`/documents/${item.documentId}`}>
                           Open<span className="sr-only"> {item.name}</span>
-                          {unsent ? <span className="sr-only"> (opens in a new tab)</span> : null}
                         </Link>
+                      ) : item.signIn ? (
+                        <SignInAgain context={item.name} />
                       ) : item.state === "failed" ? (
                         <button
                           type="button"
@@ -310,10 +264,7 @@ export function UploadPanel() {
               <button
                 type="button"
                 className={smallButtonClass}
-                onClick={() => {
-                  setItems((all) => all.filter((i) => !isFinished(i)));
-                  for (const item of items.filter(isFinished)) sources.current.delete(item.id);
-                }}
+                onClick={() => uploadStore.clearFinished()}
               >
                 Clear {finished} finished {finished === 1 ? "row" : "rows"}
               </button>

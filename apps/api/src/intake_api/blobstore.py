@@ -2,6 +2,9 @@
 
 Keys are `{tenant_id}/{sha256}`: content-addressed within a tenant, so identical uploads
 deduplicate inside one tenant only, and a read can check the bytes against the key's hash.
+`get` reads an object whole; `stream` hands it on in chunks and holds the last one back until
+the hash is checked, so a reader that relays the chunks never relays all of a corrupt object
+(follow-up 301).
 
 `S3ObjectInventory` is the orphan sweep's view of a bucket (`maintenance.ObjectInventory`; ADR
 0013 amendment of 2026-12-27): list in key order, look at one key again, delete. It is opened
@@ -11,7 +14,7 @@ with the maintenance service's keys only, which may list and delete but never re
 import hashlib
 import logging
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -33,6 +36,9 @@ log = logging.getLogger(__name__)
 UPLOADS: Final = "uploads"
 ARTEFACTS: Final = "artefacts"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# The chunk `stream` reads at a time (a first value): a streamed read holds at most two chunks
+# (the one read and the one held back).
+STREAM_CHUNK_BYTES: Final = 64 * 1024
 
 
 class BlobStoreError(Exception):
@@ -53,6 +59,10 @@ class BlobAccessDeniedError(BlobStoreError):
 
 class BlobCorruptError(BlobStoreError):
     """The stored bytes don't match the hash in their key. Permanent."""
+
+
+class BlobTooLargeError(BlobStoreError):
+    """The object is larger than the reader's bound. Permanent."""
 
 
 def blob_key(tenant_id: UUID, sha256: str) -> str:
@@ -79,6 +89,10 @@ class BlobStore(Protocol):
     async def put(self, bucket: str, key: str, data: bytes, content_type: str) -> None: ...
 
     async def get(self, bucket: str, key: str) -> bytes: ...
+
+    def stream(
+        self, bucket: str, key: str, *, max_bytes: int, chunk_bytes: int = STREAM_CHUNK_BYTES
+    ) -> AsyncGenerator[bytes, None]: ...
 
     async def exists(self, bucket: str, key: str) -> bool: ...
 
@@ -132,6 +146,39 @@ class S3BlobStore:
             log.error("blob hash mismatch", extra={"bucket": bucket, "key": key})
             raise BlobCorruptError(f"get {bucket}: content does not match its key")
         return data
+
+    async def stream(
+        self, bucket: str, key: str, *, max_bytes: int, chunk_bytes: int = STREAM_CHUNK_BYTES
+    ) -> AsyncGenerator[bytes, None]:
+        """The object's bytes in chunks of at most `chunk_bytes`, read from the store as they
+        are consumed. Each chunk is handed on only once the next has been read, and the last
+        only after the whole object matched its key's hash: bytes that don't match end the
+        stream with `BlobCorruptError` before their last chunk, so a consumer never receives all
+        of a corrupt object. More than `max_bytes` ends it with `BlobTooLargeError`. Errors the
+        store answers before any byte (not found, unavailable) come with the first chunk."""
+        expected = key.rsplit("/", 1)[-1]
+        digest = hashlib.sha256()
+        total = 0
+        held: bytes | None = None
+        try:
+            response = await self._client.get_object(Bucket=bucket, Key=key)
+            async with response["Body"] as body:
+                while chunk := await body.read(chunk_bytes):
+                    total += len(chunk)
+                    if total > max_bytes:
+                        log.error("blob larger than its reader allows", extra={"bucket": bucket})
+                        raise BlobTooLargeError(f"get {bucket}: larger than {max_bytes} bytes")
+                    digest.update(chunk)
+                    if held is not None:
+                        yield held
+                    held = chunk
+        except (BotoCoreError, ClientError, OSError) as exc:
+            raise _translate(exc, bucket, "get") from exc
+        if _SHA256.fullmatch(expected) and digest.hexdigest() != expected:
+            log.error("blob hash mismatch", extra={"bucket": bucket, "key": key})
+            raise BlobCorruptError(f"get {bucket}: content does not match its key")
+        if held is not None:
+            yield held
 
     async def exists(self, bucket: str, key: str) -> bool:
         try:

@@ -13,8 +13,13 @@ Conventions:
 - Global: a header nav (Intake, Documents, Review, Runs, Design), a skip link, a theme switch, and a command palette
   (Ctrl+K or ⌘K) with the saved inbox views, "Go to documents" (`g d`), "Go to the review queue" (`g r`), "Go to
   runs" (`g u`, U11), go-to commands for Drive intake, sign-in and design tokens (without a `g` shortcut), and theme
-  commands (`components/command-palette.tsx`). There is no `?` help overlay; the shortcuts are listed in the
-  palette and under the inbox table.
+  commands (`components/command-palette.tsx`). `?` (or the header's Keys button, or the palette's "Show keyboard
+  shortcuts") opens a keyboard help listing every shortcut, global, palette, inbox and review, `g u` among them
+  (`components/keyboard-help.tsx`, list in `lib/shortcuts.ts`; follow-up 295): a modal dialog, Escape closes it, Tab
+  stays inside, and keys pressed while it is open don't reach the page. Not browser-checked.
+- Every route has a loading and an error page of its own that names it (`/review`, `/design`, `/sign-in` got theirs in
+  follow-up 304; `/integrations/drive`, `/documents`, `/runs` had them); the root `loading.tsx` and `error.tsx` now
+  serve the overview only.
 
 ## 1. Upload → result
 
@@ -24,10 +29,18 @@ drop zone on `/documents` (`documents/upload-panel.tsx`, `lib/upload.ts`). Each 
 timeout, a 429 or a 503 replays the same document instead of creating a second. Before sending, the browser checks the
 size and the type by the file's first bytes (the API's `uploads.sniff_content_type` signatures); the API checks both
 again. Files go two at a time to this server's `POST /documents/upload` (`documents/upload/route.ts`: same-origin
-only, one `file` field, a UUID key), which forwards each with the session to the API. The cap is 9.9 MiB, below the
-API's default 20 MiB, because Next.js passes a body through `proxy.ts` only up to 10 MB (follow-up 289). Each file has
-a row: Checking, Queued, Uploading n %, Uploaded or Already uploaded (with an Open link and its status word), Refused
-(the reason; final) or Not uploaded (the reason and a Retry button). A screen reader hears each row's outcome.
+only, one `file` field, a UUID key), which forwards each with the session to the API. The cap is the API's default
+20 MiB: `proxy.ts` leaves the upload route out of its matcher, since Next.js cuts a body over 10 MB for the proxy, and
+the route applies the proxy's session and Host rule itself (follow-up 289; a 15 MiB probe on `next start` reached the
+API whole on 2026-12-27). Each file has a row: Checking, Queued, Uploading n %, Uploaded or Already uploaded (with an
+Open link and its status word), Refused (the reason; final; with a Sign in button when the session was missing or the
+API refused it, follow-up 320) or Not uploaded (the reason and a Retry button). A screen reader hears each row's
+outcome. The rows live in `lib/upload-store.ts`, outside the panel: moving to another page in the app and back keeps
+them, uploads in flight finish into their rows, and a failed row still retries with its key; a reload or a closed tab
+loses them (the panel warns first). The rows belong to the account that is signed in (`claim`, from `/whoami`): an
+explicit sign-out empties them, another account signing in in the tab drops them before they show, and the same
+account signing in again (the Sign in button on a refused row, follow-up 320) gets them back, a refused-for-session row
+now retryable with its first key. Not browser-checked.
 
 | Step | Who | Screen | API call |
 |---|---|---|---|
@@ -66,7 +79,9 @@ States: loading (`documents/[id]/loading.tsx`), not found for this tenant or not
 yet, waiting, failed, needs review, accepted, delivered.
 
 Gaps against the plan: the result page shows neither the page image nor the delivery log
-(`GET /documents/<id>/deliveries` exists); uploads over 9.9 MiB go through the API only (follow-up 289).
+(`GET /documents/<id>/deliveries` exists); uploads over 20 MiB go through the API only, if its cap is raised.
+The Actions and the live-update line sit right after Status (follow-up 291); a 401 or 403 on retry or reprocess shows
+a Sign in button, which revokes and forgets the refused session before the sign-in form (follow-up 320).
 
 ## 2. Review
 
@@ -245,7 +260,7 @@ a Sign in link. Without a session cookie the header makes no API call (`lib/acco
     these are CLIs and API calls only. In scope for S4, or later?
 11. **Shortcuts for runs.** `g d` and `g r` exist; runs has a palette command but no `g` shortcut. Add one (`g u` or
     similar)?
-    **Decided 2026-12-27 (U11):** `g u` goes to Runs. Built (palette and the inbox's key list; there is no `?` help).
+    **Decided 2026-12-27 (U11):** `g u` goes to Runs. Built (palette, the inbox's key list and the `?` help).
 12. **Reviewer identity on the local tenant.** Without sign-in the reviewer name is self-reported. Keep that for local
     development, or require sign-in for review?
     **Decided 2026-12-27 (U12):** no change: no sign-in required to review locally.

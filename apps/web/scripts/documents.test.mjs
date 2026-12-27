@@ -251,6 +251,15 @@ describe("lib/documents.ts", () => {
 });
 
 describe("POST /documents/upload", () => {
+  test("an API that refuses the session gets a Sign in answer (follow-up 320)", async () => {
+    fake.cookieValue = TOKEN;
+    fake.answer = answerWith(401, { detail: "session expired" });
+    const { status, json } = await post(uploadRequest());
+    assert.equal(status, 401);
+    assert.equal(json.signIn, true);
+    assert.equal(json.retryable, false);
+  });
+
   test("a same-origin upload is forwarded with its key, and the route says what happened", async () => {
     fake.answer = answerWith(201, documentJson());
     const { status, json } = await post(uploadRequest());
@@ -279,8 +288,9 @@ describe("POST /documents/upload", () => {
 
   test("without a session, only a local hostname may use the dev tenant (negative)", async () => {
     const parts = uploadRequest({ origin: "http://intake.lan:3000", host: "intake.lan:3000" });
-    const { status } = await post(parts);
+    const { status, json } = await post(parts);
     assert.equal(status, 401);
+    assert.equal(json.signIn, true, "the row offers Sign in (follow-up 320)");
     process.env.INTAKE_WEB_REQUIRE_SIGN_IN = "1";
     assert.equal((await post(uploadRequest())).status, 401);
     assert.deepEqual(fake.calls, []);
@@ -292,12 +302,26 @@ describe("POST /documents/upload", () => {
     assert.equal((await post(uploadRequest({ extraField: true }))).status, 422);
     assert.equal((await post(uploadRequest({ file: null }))).status, 422);
     assert.equal((await post(uploadRequest({ file: new File([], "e.pdf") }))).status, 422);
-    const big = await post(uploadRequest(), 11 * 1024 * 1024);
+    // The cap is the API's 20 MiB plus 64 KiB of multipart framing (follow-up 289: proxy.ts no
+    // longer runs for this route, so its 10 MB cut no longer applies).
+    const big = await post(uploadRequest(), 20 * 1024 * 1024 + 64 * 1024 + 1);
     assert.equal(big.status, 413);
-    // Next.js cuts a body at proxy.ts's 10 MB and then reports exactly that length (seen on a
-    // `next start` probe, 2026-12-27): a body of that size is refused, never read as cut.
-    assert.equal((await post(uploadRequest(), 10 * 1024 * 1024)).status, 413);
+    assert.match(big.json.message, /20\.0 MiB/);
     assert.deepEqual(fake.calls, [], "nothing reached the API");
+  });
+
+  test("a file over the old 10 MiB proxy cap reaches the API whole (follow-up 289)", async () => {
+    fake.answer = answerWith(201, documentJson({ size_bytes: 15 * 1024 * 1024 }));
+    const head = [0x25, 0x50, 0x44, 0x46, 0x2d];
+    const bytes = new Uint8Array(15 * 1024 * 1024);
+    bytes.set(head);
+    const { status, json } = await post(uploadRequest({ file: new File([bytes], "big.pdf") }));
+    assert.equal(status, 201);
+    assert.equal(json.ok, true);
+    assert.equal(fake.calls.length, 1);
+    const sent = fake.calls[0].body;
+    assert.ok(sent instanceof FormData);
+    assert.equal(sent.get("file").size, 15 * 1024 * 1024);
   });
 
   test("an API refusal comes back in words, with its status", async () => {
@@ -305,6 +329,7 @@ describe("POST /documents/upload", () => {
     const { status, json } = await post(uploadRequest());
     assert.equal(status, 415);
     assert.equal(json.retryable, false);
+    assert.equal(json.signIn, false);
     assert.match(json.message, /isn’t a PDF, PNG, JPEG, TIFF or WebP/);
   });
 });

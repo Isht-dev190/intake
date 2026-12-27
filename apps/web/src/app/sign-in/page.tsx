@@ -6,6 +6,7 @@ import { Timestamp } from "@/components/timestamp";
 import { currentSession } from "@/lib/auth";
 
 import { signOutAction } from "./actions";
+import { ForgetUploads } from "./forget-uploads";
 import { SignInForm } from "./sign-in-form";
 
 export const metadata: Metadata = { title: "Sign in · Intake" };
@@ -68,7 +69,13 @@ async function SignInState({ searchParams }: { searchParams: Promise<Search> }) 
   const workspace = one(search.workspace) ?? "";
   return (
     <>
+      {/* An explicit sign-out ends this tab's upload rows (follow-up 316); signing in again
+          after a refused session keeps them for the same account (follow-up 320). */}
+      {signedOut === "1" ? <ForgetUploads /> : null}
       {signedOut === "1" ? <p role="status">You’re signed out.</p> : null}
+      {one(search.session) === "ended" ? (
+        <p role="status">The Intake API refused your session (it may have expired). Sign in again.</p>
+      ) : null}
       <SignInForm workspace={UUID.test(workspace) ? workspace : ""} />
     </>
   );

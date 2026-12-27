@@ -37,6 +37,12 @@
   lock and refuses, with a retryable error, a row naming an object recorded in the last
   `SWEPT_WINDOW_S`. So an upload of the same bytes that lands between the sweep's checks and its
   delete gets no row pointing at a missing object: it is told to retry, and stores it again.
+  The store is shared by every database on the machine (dev, tests, drills' scratch ones), and
+  the fixed tenants (public-samples, local-dev) exist in all of them, so a delete pass needs a
+  `SweepPermit`: `INTAKE_ORPHAN_SWEEP=on` and `current_database()` equal to
+  `INTAKE_ORPHAN_SWEEP_DATABASE`, checked on every pass; otherwise it deletes nothing and logs a
+  warning (review of the e2e slice, H1). A key whose tenant this database doesn't have is
+  another database's: counted as `foreign`, never judged (M1).
 """
 
 import json
@@ -59,6 +65,7 @@ from sqlalchemy.sql.expression import Exists
 from intake_api import containment, logs, observability, queue
 from intake_api.blobstore import ARTEFACTS, UPLOADS, BlobStoreError, StoredObject
 from intake_api.schema import artefacts, documents, stage_runs, tenants
+from intake_api.settings import Settings
 from intake_api.stages import ACTIVE_STAGES, STAGE_AT, TRANSITIONS, attempts_used
 from intake_api.tenancy import tenant_session
 
@@ -579,10 +586,57 @@ class OrphanReport:
     spared: int = 0
     # Not `{tenant}/{sha256}`: never the sweep's to judge, left alone.
     unrecognised: int = 0
+    # Old enough, but its tenant is not in this database: another database's object, left alone.
+    foreign: int = 0
     failed: int = 0
+    # Why a delete pass deleted nothing without listing (no permit, off, another database).
+    refused: str | None = None
     # Pass as `start_after` next run; None once the listing reached the end (start over).
     next_start_after: str | None = None
     orphan_keys: list[str] = field(default_factory=list, repr=False)
+
+
+@dataclass(frozen=True)
+class SweepPermit:
+    """Whether this process may delete from the shared object store (review of the e2e slice,
+    H1): `enabled` (`INTAKE_ORPHAN_SWEEP=on`) and the one database a delete pass may run on
+    (`INTAKE_ORPHAN_SWEEP_DATABASE`), compared with `current_database()` on every pass."""
+
+    enabled: bool
+    database: str
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> "SweepPermit":
+        return cls(settings.orphan_sweep == "on", settings.orphan_sweep_database)
+
+
+async def sweep_refusal(
+    sessions: async_sessionmaker[AsyncSession], permit: SweepPermit | None
+) -> str | None:
+    """Why a delete pass must not run here, or None if it may."""
+    if permit is None:
+        return "no sweep permit"
+    if not permit.enabled:
+        return "INTAKE_ORPHAN_SWEEP is off"
+    async with sessions() as session:
+        current = await session.scalar(text("SELECT current_database()"))
+    if current != permit.database:
+        return (
+            f"connected to database {current!r}, not INTAKE_ORPHAN_SWEEP_DATABASE"
+            f" {permit.database!r}: the store's keys are judged by one database's rows only"
+        )
+    return None
+
+
+async def _existing_tenants(
+    sessions: async_sessionmaker[AsyncSession], tenant_ids: Sequence[UUID]
+) -> set[UUID]:
+    """Which of `tenant_ids` this database has: one query per listed page (M1)."""
+    if not tenant_ids:
+        return set()
+    async with sessions() as session:
+        rows = await session.execute(select(tenants.c.id).where(tenants.c.id.in_(tenant_ids)))
+        return set(rows.scalars())
 
 
 async def _held(
@@ -607,6 +661,7 @@ async def sweep_orphans(
     scan_limit: int = ORPHAN_SCAN_LIMIT,
     delete_limit: int = ORPHAN_DELETE_LIMIT,
     now: datetime | None = None,
+    permit: SweepPermit | None = None,
 ) -> OrphanReport:
     """One bounded pass over `bucket`: at most `scan_limit` objects listed after `start_after`
     and at most `delete_limit` deleted. Runs as `maintenance`, tenant by tenant (RLS): the
@@ -620,12 +675,21 @@ async def sweep_orphans(
     (SQLSTATE 40001: the API answers 503 and the client retries, storing the object again), so
     no row points at an object this deleted. What is left: a writer whose put lands in the
     window and whose insert comes more than `SWEPT_WINDOW_S` after the claim (a writer stalled
-    for minutes between its put and its insert). Logs counts, never keys or contents."""
+    for minutes between its put and its insert). Logs counts, never keys or contents.
+
+    Delete mode needs a `permit` that `sweep_refusal` accepts (this database is the one named
+    to sweep); without one the pass lists nothing, deletes nothing and logs a warning. Keys of
+    tenants this database doesn't have are counted as `foreign` and left alone."""
     if bucket not in _OWNERS:
         raise ValueError(f"no orphan sweep for bucket {bucket!r}")
     grace = timedelta(seconds=ORPHAN_GRACE_S[bucket] if grace_s is None else grace_s)
     cutoff = (now or datetime.now(UTC)) - grace
     report = OrphanReport(bucket)
+    if mode == "delete":
+        report.refused = await sweep_refusal(sessions, permit)
+        if report.refused is not None:
+            log.warning("orphan sweep %s: refused, nothing deleted: %s", bucket, report.refused)
+            return report
     listed = await inventory.list_objects(bucket, start_after=start_after, limit=scan_limit)
     report.scanned = len(listed)
     report.next_start_after = listed[-1].key if len(listed) >= scan_limit else None
@@ -640,8 +704,17 @@ async def sweep_orphans(
         else:
             old[UUID(match.group(1))].append(obj.key)
 
+    known = await _existing_tenants(sessions, list(old))
     for tenant_id, keys in old.items():
-        held = await _held(sessions, bucket, tenant_id, keys)
+        if tenant_id not in known:
+            report.foreign += len(keys)
+            continue
+        try:
+            held = await _held(sessions, bucket, tenant_id, keys)
+        except DBAPIError as exc:
+            report.failed += len(keys)
+            log.warning("orphan sweep: rows not read in %s: %s", bucket, type(exc.orig).__name__)
+            continue
         for key in keys:
             if key in held:
                 continue
@@ -656,11 +729,16 @@ async def sweep_orphans(
             except BlobStoreError as exc:
                 report.failed += 1
                 log.warning("orphan sweep: delete failed in %s: %s", bucket, type(exc).__name__)
+            except DBAPIError as exc:
+                # One key's claim failing (its tenant removed since the listing, say) never
+                # ends the pass (M1).
+                report.failed += 1
+                log.warning("orphan sweep: claim failed in %s: %s", bucket, type(exc.orig).__name__)
 
-    if report.orphans or report.unrecognised or report.failed:
+    if report.orphans or report.unrecognised or report.failed or report.foreign:
         log.warning(
             "orphan sweep %s (%s): scanned %d, orphans %d, deleted %d, spared %d,"
-            " unrecognised %d, failed %d",
+            " unrecognised %d, foreign %d, failed %d",
             bucket,
             mode,
             report.scanned,
@@ -668,6 +746,7 @@ async def sweep_orphans(
             report.deleted,
             report.spared,
             report.unrecognised,
+            report.foreign,
             report.failed,
         )
     return report
@@ -793,10 +872,11 @@ async def sweep_orphan_buckets(
     sessions: async_sessionmaker[AsyncSession],
     inventory: ObjectInventory,
     cursors: OrphanCursors,
+    permit: SweepPermit | None = None,
 ) -> list[OrphanReport]:
     """The scheduled pass: one bounded `sweep_orphans` per bucket in delete mode, each resuming
-    from its cursor. A bucket whose listing fails is logged and left for the next pass; the
-    other is still swept."""
+    from its cursor, under `permit` (without one, or refused, nothing is deleted). A bucket
+    whose listing fails is logged and left for the next pass; the other is still swept."""
     reports = []
     for bucket in _OWNERS:
         try:
@@ -806,6 +886,7 @@ async def sweep_orphan_buckets(
                 bucket,
                 mode="delete",
                 start_after=cursors.start_after.get(bucket),
+                permit=permit,
             )
         except BlobStoreError as exc:
             log.warning("orphan sweep: %s not listed: %s", bucket, type(exc).__name__)

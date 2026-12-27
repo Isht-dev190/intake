@@ -109,7 +109,7 @@ parse cache therefore never mix two readings, and the eval refuses a parse whose
 `child.py` (a stale image; `docs/evals/running.md`). To see which source a running image has:
 `docker compose exec parser python -I -B -c "from intake_parser import child; print(child.source_digest())"` (`-I`: never import from the children's writable `/tmp`). `+child.2`
 was the first cut of follow-up 144 and was never committed; `+child.3` is its reviewed form (`+src.` since the
-review's fixes).
+review's fixes); `+child.4` marks PDF text a person can't see (below).
 
 Image inputs (PNG, JPEG, TIFF, WebP; since `+child.2`) are read differently from PDFs:
 
@@ -152,6 +152,38 @@ measures it on PDFs), layout-region OCR, orientation step on, Docling's export a
 The settings above are first values, chosen on hypotheses from that unrecorded scratch comparison; they are not
 results, and none of them is measured until the recorded rules eval of follow-up 144 runs on the same 30 dev ids (already imported: the eval's
 `ParseCache` re-parses them as new `public-samples` documents, `docs/evals/running.md`, follow-up 327).
+
+## Text a person can't see in a PDF (since `+child.4`, follow-up 86; `+child.5` after its review)
+
+The child checks every text-layer glyph of a PDF against two renders of its page by docling-parse's own renderer
+(the one Docling's page images come from), one with text and one without (`child.pdf_glyphs`). A pixel is ink when it
+changes by at least `MIN_INK_CONTRAST` (48 of 255), and only the glyph's own pixels count (its box less those inside
+another glyph's box, its same-character copies aside): a letter or digit needs ink over `MIN_INK_SHARE` (0.06) of them
+spanning `MIN_INK_EXTENT` (0.25) of the box's height, any other mark `MIN_MARK_SHARE` (0.025). A layout line holding a
+cell with a hidden glyph gets `hidden` (the reasons) and `visible_text` (the text of its cells without one; empty when
+none); an unmarked line has neither field. Every PDF page carries `visibility_checked: true`, and validate then trusts a
+value only if it is found in visible text (rules `receipt-rules-v5`; `validate.layout_of`, `rules.Layout.checked`), so
+text the parsed text holds but no layout line does fails closed. A `visible_text` that isn't drawn from its line's own
+text counts as empty. Image uploads are never marked: their text is OCR of the rendered pixels.
+
+| `hidden` reason | Meaning |
+|---|---|
+| `no_ink` | too little ink of its own: white or near-background colour, under a shape or an image painted after it, clipped away, zero opacity, only a thin sliver or a thin rule's worth showing, or ink that is a neighbour's |
+| `render_mode` | text render mode 3 or 7 (paints nothing) |
+| `tiny` | a glyph box under `MIN_GLYPH_HEIGHT_PT` (3 pt) high, also inside a normal line |
+| `overlap` | overprints a glyph of another character (white text laid on other text); same-character overprints (fake bold) are not marked |
+| `actual_text` | the glyphs drawn spell other text than the one Docling read for the cell (an `/ActualText` replacement; the ink pass decodes with `apply_actual_text=False`) |
+| `off_page` | a glyph box wholly off the page (docling-parse drops most of these itself; the driver's line-box rule stays) |
+| `unverified` | the page could not be checked: the check failed on these bytes, the page has over `MAX_INK_GLYPHS` (10000) glyphs, a cell matched no glyph, or the document may use optional content (`child.may_use_optional_content`: a byte scan of the file and its content, form and object streams; a layer a viewer switches off is still drawn by docling-parse). Fails closed: the line's values go to review |
+
+To see the marks of a document, read its `layout` artefact and look for lines with `hidden`. The thresholds are first
+values: the ink ones are about half of what black text in five standard PDF fonts at 6 to 14 pt gives (a scratch
+measurement, kept by `test_visible_standard_font_text_clears_the_ink_thresholds`), not measured on real PDFs; a wrong
+mark sends a receipt to review, never trusts a value. Known misses and false marks are in follow-ups 352 and 360-366:
+stroke-only text (render mode 1) is not painted by docling-parse's renderer, so it is marked `no_ink` although a viewer
+shows it; a vertical sliver of a glyph a pixel or more wide still counts as visible; Docling may join a visible and a
+hidden value into one text cell, and then both are hidden. The check adds two docling-parse passes per PDF; their time
+is not measured (362).
 
 ## Fix
 

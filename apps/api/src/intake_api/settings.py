@@ -19,14 +19,16 @@ from sqlalchemy.engine import make_url
 from intake_api.devsetup import credentials_dir
 from intake_api.tenancy import LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID
 
+# Local default: the `api` role on the Compose Postgres (compose.yaml, ADR 0017).
+DEFAULT_DATABASE_URL = "postgresql+psycopg://api@127.0.0.1:5432/intake"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="INTAKE_", extra="ignore")
 
-    # Local default: the `api` role on the Compose Postgres (compose.yaml, ADR 0017). The role's
-    # password comes from `database_password` (locally its credentials file) and is put into the
-    # URL unless the URL already has one; the URL is kept out of the repr either way.
-    database_url: str = Field(default="postgresql+psycopg://api@127.0.0.1:5432/intake", repr=False)
+    # The role's password comes from `database_password` (locally its credentials file) and is
+    # put into the URL unless the URL already has one; the URL is kept out of the repr either way.
+    database_url: str = Field(default=DEFAULT_DATABASE_URL, repr=False)
     database_password: SecretStr | None = None
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
@@ -94,6 +96,17 @@ class Settings(BaseSettings):
     # Writes in progress at once per API process (each may hold a file of up to the upload or
     # email cap in memory); one more is a 503 with Retry-After. First value, not measured.
     write_concurrency: int = Field(default=8, ge=1, le=256)
+
+    # The orphan sweep (follow-up 18, `maintenance.sweep_orphans`; review of the e2e slice, H1).
+    # The object store is shared by every database on this machine (the dev one, the tests',
+    # the drills' scratch ones) and a key's owner is judged by the sweeping database's rows only,
+    # so a delete pass runs only while `orphan_sweep` is `on` and the maintenance worker is
+    # connected to the one database named here (`current_database()`, checked on every pass).
+    # Anything else deletes nothing and logs a warning. Default: on, for the dev database.
+    orphan_sweep: Literal["off", "on"] = "on"
+    orphan_sweep_database: str = Field(
+        default=make_url(DEFAULT_DATABASE_URL).database or "intake", min_length=1, max_length=63
+    )
 
     @field_validator("database_url")
     @classmethod

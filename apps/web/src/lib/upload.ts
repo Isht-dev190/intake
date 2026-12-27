@@ -18,18 +18,22 @@
 /** The API's default `upload_max_bytes` (apps/api settings.py: 20 MiB, settable up to 100 MiB). */
 export const API_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
 /**
- * Next.js buffers a request body for `src/proxy.ts` up to `proxyClientMaxBodySize` (10 MB by
- * default) and silently cuts the rest, so a larger upload through this server would arrive
- * truncated. Until that limit is raised (follow-up 289), files must fit under it.
+ * The path of this server's upload route. `src/proxy.ts` leaves it out of its matcher: Next.js
+ * buffers a body for the proxy only up to `proxyClientMaxBodySize` (10 MB by default) and
+ * silently cuts the rest (seen on a `next start` probe, 2026-12-27), so a larger upload through
+ * the proxy arrived truncated. The route applies the proxy's session and Host rule itself, and
+ * its body is then read straight from the request (follow-up 289).
  */
-export const PROXY_BODY_MAX_BYTES = 10 * 1024 * 1024;
+export const UPLOAD_PATH = "/documents/upload";
 /** Room for the multipart boundary and part headers (the API allows 64 KiB too). */
 export const MULTIPART_ALLOWANCE_BYTES = 64 * 1024;
-/** The largest file the inbox sends. */
-export const UPLOAD_MAX_BYTES = Math.min(
-  API_UPLOAD_MAX_BYTES,
-  PROXY_BODY_MAX_BYTES - MULTIPART_ALLOWANCE_BYTES,
-);
+/**
+ * The largest file the inbox sends: the API's default cap. An API set lower still answers 413,
+ * shown in words; one set higher is not used by the inbox (no route reports the setting).
+ */
+export const UPLOAD_MAX_BYTES = API_UPLOAD_MAX_BYTES;
+/** The largest request body the upload route reads: one file plus its multipart framing. */
+export const UPLOAD_BODY_MAX_BYTES = UPLOAD_MAX_BYTES + MULTIPART_ALLOWANCE_BYTES;
 /** How many uploads run at once (the API's write limit is 60 a minute per caller by default). */
 export const UPLOAD_CONCURRENCY = 2;
 /** A request that hasn't answered by then counts as a network failure and may be retried. */
@@ -108,6 +112,8 @@ export type UploadItem = {
   statusLabel: string | null;
   replayed: boolean;
   retryAfterS: number | null;
+  /** The refusal was a missing or ended session: the row offers Sign in again (follow-up 320). */
+  signIn: boolean;
   attempts: number;
 };
 
@@ -124,6 +130,7 @@ export function newItem(id: string, name: string, size: number, key: string): Up
     statusLabel: null,
     replayed: false,
     retryAfterS: null,
+    signIn: false,
     attempts: 0,
   };
 }
@@ -146,7 +153,14 @@ export function itemProgress(item: UploadItem, progress: number): UploadItem {
 /** What this server's upload route answered (or that it didn't). */
 export type UploadAnswer =
   | { ok: true; documentId: string; statusLabel: string; replayed: boolean }
-  | { ok: false; message: string; retryable: boolean; retryAfterS: number | null };
+  | {
+      ok: false;
+      message: string;
+      retryable: boolean;
+      retryAfterS: number | null;
+      /** No session, or the API refused it (401/403): signing in again is the way on. */
+      signIn: boolean;
+    };
 
 export function itemAnswered(item: UploadItem, answer: UploadAnswer): UploadItem {
   if (answer.ok) {
@@ -159,6 +173,7 @@ export function itemAnswered(item: UploadItem, answer: UploadAnswer): UploadItem
       statusLabel: answer.statusLabel,
       replayed: answer.replayed,
       retryAfterS: null,
+      signIn: false,
     };
   }
   return {
@@ -167,6 +182,7 @@ export function itemAnswered(item: UploadItem, answer: UploadAnswer): UploadItem
     progress: null,
     message: answer.message,
     retryAfterS: answer.retryAfterS,
+    signIn: answer.signIn,
   };
 }
 
@@ -179,6 +195,16 @@ export function itemRetried(item: UploadItem): UploadItem {
   return { ...item, state: "queued", message: null, retryAfterS: null };
 }
 
+/**
+ * The inbox is shown to the account that added the row again (`upload-store` `claim`): a row
+ * refused for want of a session (follow-up 320) can now be retried, with its first key.
+ * Anything else is unchanged.
+ */
+export function itemSignedIn(item: UploadItem): UploadItem {
+  if (!item.signIn || item.state !== "refused") return item;
+  return { ...item, state: "failed", signIn: false, message: "Signed in again: retry to upload it." };
+}
+
 /** Whether a row is finished (nothing more will happen to it). */
 export function isFinished(item: Pick<UploadItem, "state">): boolean {
   return item.state === "done" || item.state === "refused";
@@ -186,9 +212,9 @@ export function isFinished(item: Pick<UploadItem, "state">): boolean {
 
 /**
  * Whether leaving the page would lose work: a row still checking, queued or uploading, or a
- * failed one, whose key (the only safe way to retry it) lives only in this page (review of
- * wave 11). The panel warns before unload while this holds and opens finished documents in a
- * new tab.
+ * failed one, whose key (the only safe way to retry it) lives only in this page's memory
+ * (review of wave 11). In-app moves keep the rows (`lib/upload-store.ts`, follow-up 316); a
+ * reload or a closed tab doesn't, so the panel warns before unload while this holds.
  */
 export function holdsUnsentWork(items: readonly Pick<UploadItem, "state">[]): boolean {
   return items.some((i) => !isFinished(i));
@@ -228,6 +254,7 @@ export function parseUploadAnswer(status: number, body: string): UploadAnswer {
       message: v.message,
       retryable: v.retryable,
       retryAfterS: typeof after === "number" && Number.isSafeInteger(after) ? after : null,
+      signIn: v.signIn === true,
     };
   }
   return {
@@ -235,6 +262,7 @@ export function parseUploadAnswer(status: number, body: string): UploadAnswer {
     message: `This server answered ${status} without a usable reply. It is safe to retry: the same key is sent.`,
     retryable: true,
     retryAfterS: null,
+    signIn: false,
   };
 }
 
@@ -259,8 +287,9 @@ export function sendUpload(
       message: `${why} The upload may or may not have reached the API; retrying sends the same key, so it can’t create a second document.`,
       retryable: true,
       retryAfterS: null,
+      signIn: false,
     });
-    xhr.open("POST", "/documents/upload");
+    xhr.open("POST", UPLOAD_PATH);
     xhr.timeout = UPLOAD_TIMEOUT_MS;
     xhr.setRequestHeader(IDEMPOTENCY_HEADER, key);
     xhr.setRequestHeader("accept", "application/json");

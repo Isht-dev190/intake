@@ -158,12 +158,14 @@ def register_maintenance(
     sessions: async_sessionmaker[AsyncSession],
     policy: queue.RetryPolicy | None = None,
     inventory: maintenance.ObjectInventory | None = None,
+    permit: maintenance.SweepPermit | None = None,
 ) -> None:
     """The maintenance worker's periodic tasks. The sweeper and the stalled-job handler cap each
     stage by its own policy (`queue.retry_policy`), as that stage's worker does; `policy`
     overrides that for every stage (tests). With an `inventory` (the maintenance keys' view of
     the object store), the orphan sweep too, in delete mode (follow-up 18, ADR 0013 amendment
-    of 2026-12-27), its cursors kept in this process between passes."""
+    of 2026-12-27), its cursors kept in this process between passes; each pass deletes only
+    under a `permit` its database matches (`maintenance.sweep_refusal`)."""
     queue.register_periodic(
         app,
         "sweep",
@@ -185,8 +187,19 @@ def register_maintenance(
             app,
             "orphans",
             maintenance.ORPHAN_SWEEP_CRON,
-            lambda: maintenance.sweep_orphan_buckets(sessions, inventory, cursors),
+            lambda: maintenance.sweep_orphan_buckets(sessions, inventory, cursors, permit),
         )
+
+
+def orphan_sweep_off(settings: Settings) -> str | None:
+    """Why the maintenance worker doesn't schedule the orphan sweep at all, or None if it does
+    (each pass still checks the database, `maintenance.sweep_refusal`)."""
+    if settings.orphan_sweep == "off":
+        return "INTAKE_ORPHAN_SWEEP is off"
+    if settings.s3_access_key_id is None or settings.s3_secret_access_key is None:
+        # Keys from `intake-dev credentials` (ADR 0013 amendment of 2026-12-27).
+        return "the maintenance service has no object-store keys"
+    return None
 
 
 async def run(name: str, concurrency: int) -> None:
@@ -201,12 +214,17 @@ async def run(name: str, concurrency: int) -> None:
         stack.push_async_callback(engine.dispose)
         if name == "maintenance":
             inventory = None
-            if settings.s3_access_key_id is None or settings.s3_secret_access_key is None:
-                # Keys from `intake-dev credentials` (ADR 0013 amendment of 2026-12-27).
-                log.warning("orphan sweep off: the maintenance service has no object-store keys")
+            off = orphan_sweep_off(settings)
+            if off is not None:
+                log.warning("orphan sweep off: %s", off)
             else:
                 inventory = await stack.enter_async_context(open_inventory(settings))
-            register_maintenance(app, sessions, inventory=inventory)
+            register_maintenance(
+                app,
+                sessions,
+                inventory=inventory,
+                permit=maintenance.SweepPermit.from_settings(settings),
+            )
         if name != "maintenance":
             # The stage's own attempts and backoff (ADR 0015 amendment 2026-12-27): the same
             # numbers the sweeper and the stalled-job handler cap this stage by.

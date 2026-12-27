@@ -18,6 +18,8 @@ FILTERS: dict[str, list[str]] = {
         "scripts/fetch_cord.py",
         "scripts/parse_soak.py",
         "scripts/fault_drill.py",
+        # Tested by apps/api/tests/test_e2e_slice.py; imports fault_drill.
+        "scripts/e2e_slice.py",
         "scripts/probe_ollama.py",
         # Tested by apps/api/tests/test_sessions_scrypt_timing.py (follow-up 111).
         "scripts/time_scrypt.py",

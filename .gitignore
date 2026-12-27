@@ -25,6 +25,8 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 *.tsbuildinfo
+# Browser-check screenshots show dev data: never committed (tools/browser-check/README.md).
+tools/browser-check/screenshots/
 .terraform/
 *.tfstate
 *.tfstate.*

@@ -126,7 +126,7 @@ globalThis.fetch = async (url, init = {}) => {
 };
 
 const { sessionHeaders, signOut } = await import(`${SRC}lib/auth.ts`);
-const { proxy } = await import(`${SRC}proxy.ts`);
+const { proxy, config: proxyConfig } = await import(`${SRC}proxy.ts`);
 const { isLocalHost, localHosts } = await import(`${SRC}lib/auth-cookie.ts`);
 const { NextRequest } = await import("next/server.js");
 
@@ -228,6 +228,21 @@ function request(path, { host, method = "GET", origin, cookie } = {}) {
 const passes = (response) => response.headers.get("x-middleware-next") === "1";
 
 describe("proxy", () => {
+  test("its matcher leaves out the upload route only, not the pages around it (follow-up 289)", () => {
+    // Each source read as a plain anchored regex. Next.js's own compiler
+    // (`getMiddlewareMatchers`, next/dist/build/analysis) gave the same answers for these paths on
+    // 2026-12-27; it isn't loaded here because it breaks the test runner's AsyncLocalStorage.
+    const matchers = proxyConfig.matcher.map((source) => new RegExp(`^${source}$`));
+    const runs = (path) => matchers.some((re) => re.test(path));
+    // Next.js cuts a body over 10 MB for the proxy, so the upload route must not pass through it.
+    assert.equal(runs("/documents/upload"), false);
+    assert.equal(runs("/sign-in"), false);
+    // Negative: every page, the Server Action POSTs on them and lookalike paths still run it.
+    for (const path of ["/", "/documents", "/documents/uploads", "/documents/0000000a-0000-4000-8000-00000000000a", "/review", "/runs", "/design", "/integrations/drive"]) {
+      assert.equal(runs(path), true, path);
+    }
+  });
+
   test("refuses a DNS-rebound page and its Server Action POST with 403", async () => {
     const page = proxy(request("/review", { host: "evil.example:3000" }));
     assert.equal(page.status, 403);
@@ -299,6 +314,38 @@ describe("signOut", () => {
     assert.equal(await signOut(), true);
     assert.equal(fake.calls.length, 0);
     assert.equal(fake.deleted.length, 1);
+  });
+});
+
+describe("signInAgainAction (follow-up 320)", () => {
+  const redirectOf = async () => {
+    const { signInAgainAction } = await import(`${SRC}app/sign-in/actions.ts`);
+    try {
+      await signInAgainAction();
+    } catch (error) {
+      return error.redirectTo;
+    }
+    assert.fail("expected a redirect");
+  };
+
+  test("a session the API refused is revoked and forgotten, then the form says it ended", async () => {
+    fake.cookieValue = TOKEN;
+    fake.answer = async () => new Response(null, { status: 401 });
+    assert.equal(await redirectOf(), "/sign-in?session=ended");
+    assert.equal(fake.calls[0].method, "DELETE");
+    assert.deepEqual(fake.deleted, [{ name: "intake_session", afterCalls: 1 }]);
+  });
+
+  test("without a session it goes to the plain sign-in form", async () => {
+    assert.equal(await redirectOf(), "/sign-in");
+    assert.equal(fake.calls.length, 0);
+  });
+
+  test("a revoke that fails keeps the cookie and says so (negative)", async () => {
+    fake.cookieValue = TOKEN;
+    fake.answer = async () => new Response(null, { status: 503 });
+    assert.equal(await redirectOf(), "/sign-in?signed-out=failed");
+    assert.deepEqual(fake.deleted, []);
   });
 });
 

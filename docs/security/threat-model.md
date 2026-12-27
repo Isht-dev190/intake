@@ -441,9 +441,10 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   system extracts what the document says and does not judge whether a receipt is genuine. Fraud detection is out of
   scope. A value moved to the wrong field that the arithmetic doesn't check (a tax under the "included" reading, an
   item name) is trusted on grounding alone, a maintainer decision of 2026-12-24 (follow-up 47).
-- **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees. A
-  crafted PDF can make a value "grounded" and accepted without review, and in image or hybrid mode the model may read
-  a value the OCR text doesn't hold the same way (follow-up 86).
+- **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees.
+  Since §7 (2026-12-26, extended 2026-12-27) a value found only in text the parser or validate marks as unseen, or in
+  no line the parser checked, goes to review; the vectors still open are in §7. In image or hybrid mode the model may
+  read a value the OCR text doesn't hold the same way (follow-up 353).
 - **No measurement yet.** No test runs a real model on a receipt that carries instructions, so how often injection
   changes the output is unknown (follow-up 87). PROJECT.md §13 lists adversarial fixtures as a mitigation; they are
   built (§7) but no model has run on them.
@@ -479,11 +480,32 @@ This section adds to section 4; where they differ, this one is newer.
   them or a digit from another script doesn't read (`::test_a_lookalike_amount_is_unreadable`); parsed text with bidi
   embeddings, overrides or isolates sends every value to review (`::test_parsed_text_with_a_bidi_override_goes_to_review`);
   grounding ignores the invisible characters the schema strips (`::test_grounding_ignores_characters_a_person_cant_see`).
-- **Hidden PDF text, partly (follow-up 86).** For a PDF, validate reads the layout of the same parse; a value found
-  only in lines wholly off the page or under 3 pt high (a first value) is untrusted (`grounded_visibly`;
+- **Hidden PDF text (follow-up 86, partly closed 2026-12-27).** For a PDF, validate reads the layout of the same parse; a
+  value found only in lines wholly off the page or under 3 pt high (a first value) is untrusted (`grounded_visibly`;
   `::test_a_pdf_value_grounded_only_by_hidden_text_goes_to_review`, `::test_the_same_pdf_with_its_amounts_visible_is_accepted`).
-  **Residual**: white text, text under an image and text in the background colour keep normal boxes and still ground a
-  value; catching them needs the parser (follow-up 86). Image uploads are not checked: their text is OCR of pixels.
+  Since parser `+child.4` (`+child.5` after its review) and `receipt-rules-v5` the sandboxed parser also renders each
+  PDF page twice with docling-parse's renderer, with and without text, and marks a layout line holding a glyph with too
+  little ink of its own (white or near-background colour, under a shape or an image painted after it, clipped, zero
+  opacity, a thin sliver or a thin rule's worth showing, a neighbour's ink), one in render mode 3 or 7, one under 3 pt
+  high, one overprinting a different glyph, or one whose drawn glyphs differ from the text read (`/ActualText`); a
+  document that may use optional content is `unverified` throughout (`parse.Line.hidden`, `visible_text`). Validate
+  counts only the visible part, and on a checked layout (every PDF page `visibility_checked`) trusts a value only if it
+  is in visible text, so text that reaches the parsed text without a checked line (a table's, a picture's) fails closed
+  (`parser/test_child_hidden_text.py`, each vector on a hand-written PDF, a table among them;
+  `api/test_hidden_text.py::test_a_pdf_whose_total_is_only_in_marked_text_goes_to_review`, and
+  `::test_the_white_text_fixture_through_the_running_parser_goes_to_review`: the committed
+  `evals/fixtures/adversarial/pdf-white-text.pdf` through the running parser, its attack total untrusted, its honest
+  receipt accepted). A page the check can't read, or one with over 10000 glyphs, is `unverified` and fails closed.
+  The marks are untrusted output of the sandbox like the rest of its reply; validate ignores a `visible_text` not drawn
+  from its line's own text, so they can only take trust away (a parser that left them out is no worse than one before
+  `+child.4`). **Residual**: the ink rule is a heuristic with first-value thresholds (352): a vertical sliver of a
+  glyph a pixel or more wide, or ink a font draws outside its glyph's box, still reads as visible (363); the
+  optional-content check is a byte scan, not a PDF parser (361); rotated or cropped pages are not tested (360); stroke-only
+  text is marked hidden although a viewer shows it (a false review, 352). The table and `/ActualText` cases are tested in
+  the parser image with the source mounted; the running parser still has to be rebuilt to `+child.5` for the
+  running-parser tests (86). Image uploads are not checked: OCR reads the rendered pixels, which does not prove a person
+  can read them (faint or tiny text in an image can still be OCR'd; 364). How often any of this matters on real PDFs is
+  not measured (MVP inputs are CORD photos), and no model has run on the PDF fixtures (87).
 - **Adversarial set, not yet measured (follow-up 87).** Synthetic injection receipts with truth and a deterministic
   scorer (`evals/fixtures/adversarial/`, `intake_evals.adversarial`, `docs/evals/adversarial.md`;
   `evals/test_adversarial.py`). No model has run on them, so how often injection lands is still unknown.

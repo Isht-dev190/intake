@@ -9,6 +9,10 @@
  * `Sec-Fetch-Site: same-origin` when the browser sends it). Without that, any page the person
  * visits could post a file to http://127.0.0.1:3000 and it would land in the dev tenant.
  *
+ * `src/proxy.ts` doesn't run for this path (its matcher leaves it out: Next.js would cut a body
+ * over 10 MB for the proxy, follow-up 289), so this route applies the proxy's rule itself: a
+ * session cookie of the token's shape, or else a local hostname with sign-in not required.
+ *
  * The file is untrusted: the API sniffs its bytes and cleans its name. This route only bounds
  * what it reads (the body length, one `file` field) and answers in plain words as JSON.
  */
@@ -18,7 +22,7 @@ import { isLocalHost, signInRequired } from "@/lib/auth-cookie";
 import { uploadDocument, type Failure } from "@/lib/documents";
 import {
   IDEMPOTENCY_HEADER,
-  PROXY_BODY_MAX_BYTES,
+  UPLOAD_BODY_MAX_BYTES,
   UPLOAD_MAX_BYTES,
   formatBytes,
   isUploadKey,
@@ -26,10 +30,23 @@ import {
 
 import { sameOrigin } from "./same-origin";
 
-type Refusal = { status: number; message: string; retryable?: boolean; retryAfterS?: number | null };
+type Refusal = {
+  status: number;
+  message: string;
+  retryable?: boolean;
+  retryAfterS?: number | null;
+  /** The way on is signing in (again): the panel shows a Sign in action (follow-up 320). */
+  signIn?: boolean;
+};
 
-function refuse({ status, message, retryable = false, retryAfterS = null }: Refusal): Response {
-  return Response.json({ ok: false, message, retryable, retryAfterS }, { status });
+function refuse({
+  status,
+  message,
+  retryable = false,
+  retryAfterS = null,
+  signIn = false,
+}: Refusal): Response {
+  return Response.json({ ok: false, message, retryable, retryAfterS, signIn }, { status });
 }
 
 function failed(failure: Failure): Response {
@@ -39,6 +56,7 @@ function failed(failure: Failure): Response {
     message: failure.message,
     retryable: failure.retryable,
     retryAfterS: failure.retryAfterS,
+    signIn: failure.kind === "signed_out",
   });
 }
 
@@ -51,7 +69,7 @@ export async function POST(request: Request): Promise<Response> {
   // means nothing to a script's request.
   const signedIn = (await sessionToken()) !== null;
   if (!signedIn && (signInRequired() || !isLocalHost(headers.get("host")))) {
-    return refuse({ status: 401, message: "Sign in to upload: open /sign-in, then try again." });
+    return refuse({ status: 401, message: "Sign in to upload, then try again.", signIn: true });
   }
   const key = headers.get(IDEMPOTENCY_HEADER);
   if (!isUploadKey(key)) {
@@ -61,9 +79,10 @@ export async function POST(request: Request): Promise<Response> {
   if (!Number.isSafeInteger(declared) || declared <= 0) {
     return refuse({ status: 411, message: "The upload had no length. Nothing was sent." });
   }
-  // `>=`: proxy.ts passes on at most PROXY_BODY_MAX_BYTES, and Next.js then reports that length,
-  // so a body of exactly that size may be a cut one.
-  if (declared >= PROXY_BODY_MAX_BYTES) {
+  // proxy.ts doesn't run here (its matcher leaves this path out, follow-up 289), so the body is
+  // the request's own, never one Next.js cut: Node reads exactly the declared length, and a
+  // request without one was refused above.
+  if (declared > UPLOAD_BODY_MAX_BYTES) {
     return refuse({
       status: 413,
       message: `Over the ${formatBytes(UPLOAD_MAX_BYTES)} this server can pass on. Nothing was sent.`,

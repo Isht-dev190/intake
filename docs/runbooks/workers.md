@@ -18,7 +18,25 @@ Each pipeline stage has its own queue and its own worker process, connected as t
 | extract | `uv run intake-worker extract` | `extract` | `INTAKE_EXTRACT_MODE` is `text` (default), `image`, `hybrid` or `rules` (`settings.py`); `rules` needs no provider. The model modes need `INTAKE_OLLAMA_URL`/`INTAKE_OLLAMA_MODEL` or the Gemini key (`providers.ProviderSettings`) |
 | validate | `uv run intake-worker validate` | `validate` | |
 | deliver | `uv run intake-worker deliver` | `deliver` | Webhooks must be `https`; local plain-http receivers need `INTAKE_WEBHOOK_ALLOW_LOOPBACK=true` and `INTAKE_WEBHOOK_LOOPBACK_PORTS` (`deliver.WebhookSettings`) |
-| maintenance | `uv run intake-worker maintenance` | `maintenance` | Every minute: `sweep`, `stalled`, `queue_age`; hourly at :17 `cleanup` (`worker.register_maintenance`) |
+| maintenance | `uv run intake-worker maintenance` | `maintenance` | Every minute: `sweep`, `stalled`, `queue_age`; hourly at :17 `cleanup`; every 10 min the orphan sweep, in delete mode, only as below (`worker.register_maintenance`) |
+
+### The orphan sweep and the shared object store
+
+The object store is one SeaweedFS for every database on this machine: the dev database, the tests' and the drills'
+scratch ones. The orphan sweep (`maintenance.sweep_orphans`) deletes an object when the database it is connected to
+has no row for it, and the fixed tenants (public-samples, local-dev) exist in every database, so a sweep on the
+wrong database would delete the dev database's objects. Two settings (`settings.py`) decide whether it deletes:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `INTAKE_ORPHAN_SWEEP` | `on` | `off`: the worker doesn't schedule the sweep at all (logs `orphan sweep off`) |
+| `INTAKE_ORPHAN_SWEEP_DATABASE` | `intake` (the dev database, from the default `INTAKE_DATABASE_URL`) | the one database a delete pass may run on; every pass compares it with `current_database()` |
+
+A pass on any other database lists nothing, deletes nothing and logs `orphan sweep <bucket>: refused, nothing
+deleted: connected to database ...`. Keys whose tenant the database doesn't have are another database's: counted
+as `foreign` in the pass's warning line and left alone. The fault drill's maintenance worker runs with
+`INTAKE_ORPHAN_SWEEP=off`. A deployment with its own store per database names its database here. The durable fix
+(a store-ownership marker, or one bucket pair per database) is follow-up 328.
 
 `--concurrency N` (default 1) sets how many jobs one process runs at once (`worker.main`). The extract worker also
 caps calls in flight per provider (`INTAKE_OLLAMA_MAX_CONCURRENCY`, default 1; `INTAKE_GEMINI_MAX_CONCURRENCY`,

@@ -292,7 +292,8 @@ export function ReviewWorkbench({
     ) {
       return;
     }
-    if (isPending) return;
+    // A modal dialog (the palette, the ? help) has the keys while it is open.
+    if (isPending || document.querySelector("dialog[open]")) return;
     switch (event.key) {
       case "n":
         if (canNext) {

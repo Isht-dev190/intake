@@ -24,8 +24,11 @@ uv run --no-sync python ../../scripts/fault_drill.py
 
 It took about 8 to 10 minutes before the webhook-500 fault became a 5-minute outage (2026-12-27); it now takes at least 5 minutes longer, and the fault alone can wait up to 300 s plus deliver's 2555 s bound plus 120 s (an estimate from the bounds; the new form has not been run). Options: `--database intake_drill_x` (the name must start with `intake_drill`; the
 dev database is refused), `--out-dir` (default `docs/incidents`), `--log-dir` (worker logs; default a new temp
-folder, never committed), `--keep-db` (leave the scratch database for inspection; drop it by hand afterwards).
-Exit code 0 means every fault passed; 1 means a fault failed or setup stopped (the record says which).
+folder, never committed), `--keep-db` (leave the scratch database for inspection, and the drill tenant's objects
+in the store, since its rows point at them; the script prints both; drop the database by hand afterwards, and leave
+the objects to follow-up 329's cleanup or remove them under that tenant's prefix only).
+Exit code 0 means every fault passed; 1 means a fault failed, setup stopped or a teardown step failed (the record
+says which: `setup_error`, `teardown_error`).
 
 ## What it does
 
@@ -33,8 +36,9 @@ Exit code 0 means every fault passed; 1 means a fault failed or setup stopped (t
    migrations, and adds one drill tenant (a random ID, so its objects never mix with the dev tenant's).
 2. Starts, each as its own database role with its own credentials folder: the API on a free loopback port (acting
    for the drill tenant), the extract worker (`text` mode, `--concurrency 5`, pointed at the fake Ollama, Gemini
-   switched off), validate, deliver (loopback webhooks allowed for the receiver's port only), maintenance, and a
-   `docker compose run` container of `parse-driver` pointed at the scratch database.
+   switched off), validate, deliver (loopback webhooks allowed for the receiver's port only), maintenance (with
+   `INTAKE_ORPHAN_SWEEP=off`: the object store is shared with the dev database), and a `docker compose run`
+   container of `parse-driver` pointed at the scratch database.
 3. Registers a webhook endpoint at the script's receiver and runs the faults in order, each on its own synthetic
    receipts (hand-built PDFs; 9 documents in all):
 
@@ -50,8 +54,11 @@ Throughout, a sampler reads `/healthz/ready`, `/documents` and the current docum
 answered if it returns 2xx within 2 s (a first value for the drill, not a service level). The record keeps the
 spread per phase.
 
-4. Writes `<run id>.json` and `<run id>.md` to the output folder, then kills every process it started, removes the
-   container and drops the scratch database.
+4. Kills every process it started, removes the container, deletes the drill tenant's objects from the `uploads`
+   and `artefacts` buckets with the maintenance keys (listing from the tenant's prefix only; `store_cleanup` in the
+   record gives the counts removed and left; `{"skipped": "keep-db"}` with `--keep-db`), drops the scratch
+   database, and writes `<run id>.json` and `<run id>.md` to the output folder. Each step runs even if an earlier
+   one failed; the failed steps are named in `teardown_error`. Local paths (the log folder, the home folder) are replaced in the record.
 
 ## After the run
 
@@ -66,9 +73,9 @@ Ctrl+C runs the cleanup. If the script itself is killed, clean up by hand:
 - stop the leftover `python` processes started from `apps/api` (their PIDs are in the console output);
 - drop the scratch database: `cd apps/api && uv run --no-sync python -c "import psycopg; from intake_api.dbadmin import AdminSettings, libpq_dsn; c = psycopg.connect(libpq_dsn(AdminSettings().admin_database_url), autocommit=True); c.execute('DROP DATABASE IF EXISTS intake_drill WITH (FORCE)')"`.
 
-Objects the drill uploaded stay in the `uploads` and `artefacts` buckets under the drill tenant's ID (a few KB per
-document). The drill does not delete them: no service is meant to delete objects (ADR 0013; the API key's delete
-right is a known gap, not a cleanup path), and nothing reads them once the database is dropped.
+If the script is killed before its teardown, the drill tenant's objects stay in the `uploads` and `artefacts`
+buckets (a few KB per document; nothing reads them once the database is dropped). Drills before 2026-12-27 left
+theirs there; they are counted, not deleted, in follow-up 329.
 
 ## Not covered
 

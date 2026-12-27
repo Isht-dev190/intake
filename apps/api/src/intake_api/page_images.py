@@ -12,6 +12,13 @@ the key the row names, and only when that key is the one its tenant and hash giv
 (`blobstore.key_matches`, follow-up 141); the store checks the bytes against the hash. No
 presigned URL is handed out (ADR 0013): the browser never talks to the store.
 
+The image is streamed from the store (`BlobStore.stream`, follow-up 301), never held whole: the
+answer starts once the first chunks show the PNG signature, and the store holds the last chunk
+back until the whole object matched its hash. Bytes that turn out not to match end the response
+before its last chunk (the connection is cut, so the browser shows no image), and are logged.
+Errors before the first byte (store down, object missing, corrupt in its first chunk) are still
+a 503 or a 502 with a JSON body.
+
 The response's type comes from the artefact's kind (parse writes `page_image` objects as PNG
 only, `parse.py`), never from the request, and the bytes must start with the PNG signature. The
 image is document data (untrusted), so it is sent with `nosniff`, a `default-src 'none'`
@@ -21,10 +28,12 @@ Logs carry IDs only.
 """
 
 import logging
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Annotated, Any, Final
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Path, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
@@ -32,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from intake_api.blobstore import (
     ARTEFACTS,
+    STREAM_CHUNK_BYTES,
     BlobCorruptError,
     BlobNotFoundError,
     BlobStore,
@@ -110,6 +120,23 @@ def _page_images(document_id: UUID, generation: int) -> Any:
         )
         .order_by(artefacts.c.page, artefacts.c.created_at.desc(), artefacts.c.id.desc())
     )
+
+
+async def _relay(
+    head: bytes, chunks: AsyncGenerator[bytes, None], context: dict[str, object]
+) -> AsyncIterator[bytes]:
+    """The image's bytes: the head already read, then the rest as the store hands it on. A
+    store error after the answer started is logged and raised, which cuts the connection
+    before the last chunk (the store holds it back until the hash matched)."""
+    try:
+        yield head
+        async for chunk in chunks:
+            yield chunk
+    except BlobStoreError as exc:
+        log.error("page image stream ended early: %s", type(exc).__name__, extra=context)
+        raise
+    finally:
+        await chunks.aclose()
 
 
 def _size(metadata: object, key: str) -> float | None:
@@ -198,18 +225,33 @@ async def page_image(
         log.error("page image larger than parse allows", extra=context)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "stored page image is unreadable")
     store: BlobStore = request.app.state.blobstore
+    chunks = store.stream(
+        ARTEFACTS, row.object_key, max_bytes=MAX_IMAGE_BYTES, chunk_bytes=STREAM_CHUNK_BYTES
+    )
+    head = b""
     try:
-        data = await store.get(ARTEFACTS, row.object_key)
+        # Enough bytes to check the signature before the answer starts (or the whole object).
+        while len(head) < len(PNG_SIGNATURE):
+            try:
+                head += await anext(chunks)
+            except StopAsyncIteration:
+                break
     except BlobUnavailableError as exc:
+        await chunks.aclose()
         log.warning("page image: object store unavailable", extra=context)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "object store unavailable, retry later"
         ) from exc
     except (BlobNotFoundError, BlobCorruptError, BlobStoreError) as exc:
+        await chunks.aclose()
         log.error("page image unreadable: %s", type(exc).__name__, extra=context)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "stored page image is unreadable") from exc
-    content_type = CONTENT_TYPES[row.kind]
-    if len(data) > MAX_IMAGE_BYTES or not data.startswith(PNG_SIGNATURE):
+    if not head.startswith(PNG_SIGNATURE):
+        await chunks.aclose()
         log.error("page image is not the PNG parse stores", extra=context)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "stored page image is unreadable")
-    return Response(content=data, media_type=content_type, headers={**_IMAGE_HEADERS, "ETag": etag})
+    return StreamingResponse(
+        _relay(head, chunks, context),
+        media_type=CONTENT_TYPES[row.kind],
+        headers={**_IMAGE_HEADERS, "ETag": etag},
+    )

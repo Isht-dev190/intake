@@ -58,6 +58,14 @@ Pieces:
   so one bad file can't stop a folder; retry forgets those records. Google refusing the refresh
   token (`invalid_grant`: revoked, or the 7-day expiry of a Testing app) sets `reconnect_needed`: no
   retries, the status route says to connect again.
+- **Rotated refresh tokens** (follow-up 317): the folder list and the poller each refresh with
+  the token they read. A token Google rotates is stored only if the stored one is still the
+  one that refresh sent (compare-and-swap, `_store_refresh_token`), so the first to store wins.
+  A refresh Google refuses as `invalid_grant` is checked against the stored token before it
+  counts as a revoked grant: if another refresh stored a new token meanwhile, the refused one
+  was superseded, and the refresh is made once more with the stored token (`_refresh`). A
+  refusal that arrives before the other refresh stored its token still reads as a revoked
+  grant; whether Google refuses a superseded token at all is unverified (308).
 - **Rate**: a poll makes at most `max_calls_per_poll` Google calls and a connection is polled
   every `poll_interval_s`, so one tenant makes at most that many calls per interval (first
   values, not measured).
@@ -156,8 +164,11 @@ _FOLDER_QUERY: Final = f"'root' in parents and mimeType = '{FOLDER_MIME}' and tr
 _FOLDER_FIELDS: Final = "nextPageToken,files(id,name)"
 FOLDER_PAGES: Final = 2  # pages of up to `page_size` folders per list; a first value
 FOLDER_NAME_MAX: Final = 200  # migration 0026's CHECK
-# The whole folder list's Google calls (a refresh and up to `FOLDER_PAGES` pages), below the web
-# app's 30 s wait for the answer (drive-api.ts `LIST_TIMEOUT_MS`), so the web hears why.
+# The one deadline for all of a folder list's Google calls (up to two refreshes, follow-up 317,
+# and up to `FOLDER_PAGES` pages) and its token store, whatever each call's own `timeout_s`. It
+# stays below the web app's wait for the answer (apps/web drive-api.ts `LIST_TIMEOUT_MS`, 30 s)
+# so the person hears why: `tests/test_drive_token_race.py` reads that value and fails if the
+# two cross (follow-up 318). The poller's deadline is its own (`poll_deadline_s`).
 FOLDER_LIST_DEADLINE_S: Final = 25.0
 
 SkipReason = Literal[
@@ -1229,17 +1240,17 @@ async def list_folders(request: Request, tenant_id: RunTenant, drive: Runtime) -
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no Google Drive connection")
     if current.status == "reconnect_needed" or not token:
         raise HTTPException(status.HTTP_409_CONFLICT, "connect again first")
-    budget = CallBudget(1 + FOLDER_PAGES)
+    budget = CallBudget(2 + FOLDER_PAGES)  # a refresh, its one retry (317) and the pages
     folders: list[FolderOut] = []
     truncated = False
     async with drive.http() as http:
         google = GoogleClient(drive.oauth, drive.settings, http)
         try:
             async with asyncio.timeout(FOLDER_LIST_DEADLINE_S):
-                grant = await google.refresh(token, budget)
+                grant, sent = await _refresh(google, sessions, tenant_id, current.id, token, budget)
                 if grant.refresh_token is not None:  # Google rotated it
                     await _store_refresh_token(
-                        sessions, tenant_id, current.id, grant.refresh_token, used=token
+                        sessions, tenant_id, current.id, grant.refresh_token, used=sent
                     )
                 access = grant.access_token.get_secret_value()
                 page_token: str | None = None
@@ -1274,6 +1285,43 @@ async def list_folders(request: Request, tenant_id: RunTenant, drive: Runtime) -
         folders=folders,
         truncated=truncated,
     )
+
+
+async def _stored_refresh_token(
+    sessions: async_sessionmaker[AsyncSession], tenant_id: UUID, connection_id: UUID
+) -> str | None:
+    async with tenant_session(sessions, tenant_id) as session:
+        token: str | None = (
+            await session.execute(
+                select(drive_tokens.c.refresh_token).where(
+                    drive_tokens.c.connection_id == connection_id
+                )
+            )
+        ).scalar_one_or_none()
+    return token
+
+
+async def _refresh(
+    google: GoogleClient,
+    sessions: async_sessionmaker[AsyncSession],
+    tenant_id: UUID,
+    connection_id: UUID,
+    token: str,
+    budget: CallBudget,
+) -> tuple[TokenGrant, str]:
+    """Refresh with `token`, the one this caller read, and return the grant with the token it
+    was made with. When Google refuses `token` as `invalid_grant` but the stored token is no
+    longer `token` (another refresh rotated and stored one meanwhile, follow-up 317), the
+    refusal says nothing about the grant: refresh once more with the stored token. Otherwise
+    the refusal stands (`ReconnectNeeded`)."""
+    try:
+        return await google.refresh(token, budget), token
+    except ReconnectNeeded:
+        stored = await _stored_refresh_token(sessions, tenant_id, connection_id)
+        if not stored or stored == token:
+            raise
+    log.info("google drive: the refresh token was superseded by a concurrent refresh; retrying")
+    return await google.refresh(stored, budget), stored
 
 
 async def _store_refresh_token(
@@ -1805,17 +1853,15 @@ class Poller:
         folder_id = claim.folder_id
         google = GoogleClient(self._oauth(), self.settings, self.http)
         try:
-            grant = await google.refresh(claim.refresh_token, budget)
+            grant, sent = await _refresh(
+                google, self.sessions, tenant_id, connection_id, claim.refresh_token, budget
+            )
         except BudgetSpent:
             return False
         access = grant.access_token.get_secret_value()
         if grant.refresh_token is not None:  # Google rotated it
             await _store_refresh_token(
-                self.sessions,
-                tenant_id,
-                connection_id,
-                grant.refresh_token,
-                used=claim.refresh_token,
+                self.sessions, tenant_id, connection_id, grant.refresh_token, used=sent
             )
         page_token = claim.page_token
         complete = True

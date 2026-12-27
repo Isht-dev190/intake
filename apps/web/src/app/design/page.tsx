@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { Suspense, type ReactNode } from "react";
 
-import { StageCell } from "@/app/documents/inbox-table";
+import { StatusCell } from "@/app/documents/inbox-table";
+import { STATUS_WORD_MARKS, sourceLabel } from "@/app/documents/status-word";
 import {
   buttonClass,
   inputClass,
@@ -69,7 +70,8 @@ const RADII: { token: string; className: string }[] = [
   { token: "rounded-panel", className: "rounded-panel" },
 ];
 
-const MARK_GROUPS: { name: string; marks: Mark[] }[] = [
+const MARK_GROUPS: { name: string; marks: readonly Mark[] }[] = [
+  { name: "Status word (inbox)", marks: STATUS_WORD_MARKS },
   { name: "Position", marks: Object.values(POSITION_MARK) },
   { name: "Stage status", marks: Object.values(STAGE_STATUS_MARK) },
   { name: "Field", marks: [...Object.values(FIELD_MARK), NOT_VALIDATED_MARK, EDITED_MARK] },
@@ -283,11 +285,9 @@ function RowCells({ doc, active }: { doc: DocumentSummary; active: boolean }) {
         {active ? <span className="text-muted"> (active row)</span> : null}
       </th>
       <td className="px-3 py-1.5">
-        <StatusMark mark={POSITION_MARK[doc.position]} />
+        <StatusCell doc={doc} />
       </td>
-      <td className="px-3 py-1.5">
-        <StageCell doc={doc} />
-      </td>
+      <td className="px-3 py-1.5 whitespace-nowrap">{sourceLabel(doc.source)}</td>
       <td className="px-3 py-1.5 whitespace-nowrap text-muted">
         <Timestamp iso={doc.created_at} />
       </td>
@@ -330,10 +330,10 @@ async function LiveRow() {
                   File
                 </th>
                 <th scope="col" className="px-3 py-1.5 font-medium">
-                  Position
+                  Status
                 </th>
                 <th scope="col" className="px-3 py-1.5 font-medium">
-                  Stage
+                  Source
                 </th>
                 <th scope="col" className="px-3 py-1.5 font-medium">
                   Received

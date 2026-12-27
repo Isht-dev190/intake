@@ -26,10 +26,19 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, ClassVar, Final
+from typing import Annotated, Any, ClassVar, Final, Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from intake_api.blobstore import (
     ARTEFACTS,
@@ -282,11 +291,40 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# Why a PDF line holds text a person can't see (follow-up 86; the parser's `child.RENDER_MODE`
+# and the rest): an invisible render mode, off the page, overprinting other text, too little ink
+# in the rendered page, a page the parser could not check, glyphs too small to read, or drawn
+# glyphs other than the text read (/ActualText).
+HiddenReason = Literal[
+    "render_mode", "off_page", "overlap", "no_ink", "unverified", "tiny", "actual_text"
+]
+
+
 class Line(_Strict):
     text: str = Field(max_length=4000)
     # x0, y0, x1, y1 in page points, origin top-left.
     bbox: tuple[Coordinate, Coordinate, Coordinate, Coordinate]
     confidence: float | None = Field(default=None, ge=0, le=1)
+    # Set together by parsers from `+child.4` on (follow-up 86) when part of the line is text a
+    # person can't see: why, and the text of the parts they can (empty: none). Absent from
+    # older parsers' replies and stored layouts, which read as all visible.
+    hidden: tuple[HiddenReason, ...] = Field(default=(), max_length=7)
+    visible_text: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def _hidden_with_visible_text(self) -> "Line":
+        if bool(self.hidden) != (self.visible_text is not None):
+            raise ValueError("hidden and visible_text come together")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _marks_only_when_hidden(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # The stored layout of an unmarked line stays as before follow-up 86.
+        data: dict[str, Any] = handler(self)
+        if not self.hidden:
+            data.pop("hidden", None)
+            data.pop("visible_text", None)
+        return data
 
 
 class Page(_Strict):
@@ -295,6 +333,18 @@ class Page(_Strict):
     height: float = Field(gt=0, le=1e6, allow_inf_nan=False)
     lines: list[Line] = Field(max_length=MAX_LINES_PER_PAGE)
     image_png_b64: str | None = Field(default=None, max_length=MAX_IMAGE_B64_CHARS)
+    # True from parser `+child.5` on, on every PDF page (review of follow-up 86): its lines were
+    # checked for text a person can't see, so validate trusts a value only if it is found in
+    # visible text (`rules.Layout.checked`). Absent (False) from older parsers and images.
+    visibility_checked: bool = False
+
+    @model_serializer(mode="wrap")
+    def _checked_only_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # The stored layout of an unchecked page stays as before.
+        data: dict[str, Any] = handler(self)
+        if not self.visibility_checked:
+            data.pop("visibility_checked", None)
+        return data
 
 
 class ParserInfo(_Strict):

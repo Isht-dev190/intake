@@ -3,6 +3,7 @@ import Form from "next/form";
 import Link from "next/link";
 
 import { buttonClass, inputClass } from "@/components/controls";
+import { readAccount } from "@/lib/account";
 import { ApiError, listDocumentsWith, type DocumentPage } from "@/lib/api";
 import {
   POSITIONS,
@@ -19,6 +20,7 @@ import {
   type InboxQuery,
 } from "@/lib/inbox";
 import { POSITION_LABEL, STAGE_STATUS_MARK } from "@/lib/status";
+import { accountKey } from "@/lib/whoami";
 
 import { InboxAutoRefresh } from "./auto-refresh";
 import { InboxTable } from "./inbox-table";
@@ -178,6 +180,8 @@ export default async function DocumentsPage({ searchParams }: PageProps<"/docume
     if (!(error instanceof ApiError && error.status === 422)) throw error;
   }
   const docs = page ? page.items.filter((d) => matches(d, query.filter)) : [];
+  // Whose upload rows this tab may show (follow-up 320's sign-in-again keeps them).
+  const owner = accountKey(await readAccount());
   // The poll asks for this same page: its filter and cursor (lib/inbox.ts parses it again).
   const search = new URLSearchParams();
   if (query.filter.position) search.set("position", query.filter.position);
@@ -197,7 +201,7 @@ export default async function DocumentsPage({ searchParams }: PageProps<"/docume
       </div>
       <ViewList query={query} />
       <div className="flex min-w-0 flex-col gap-4 md:col-start-2">
-        <UploadPanel />
+        <UploadPanel owner={owner} />
         <FilterForm query={query} />
         <InboxAutoRefresh
           search={search.toString()}

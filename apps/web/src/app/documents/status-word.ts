@@ -26,6 +26,9 @@ const STATUS_WORD_MARK: Readonly<Record<string, Mark>> = {
   Failed: { symbol: "✗", label: "Failed", tone: "danger" },
 };
 
+/** Every status word this build knows, in the API's order (the /design page shows them all). */
+export const STATUS_WORD_MARKS: readonly Mark[] = Object.values(STATUS_WORD_MARK);
+
 /**
  * The status word as a mark. The API JSON is cast, not checked: a word this build doesn't know
  * (a newer API) shows as itself with "?", and only the table's own keys count (never

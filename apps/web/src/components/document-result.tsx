@@ -296,16 +296,19 @@ function ProvenanceSection({ extraction }: { extraction: Extraction }) {
 
 /**
  * The whole result page body. `recorded` is the showcase: nothing can be changed, so the review
- * line explains instead of linking to work. `children` come after the result (the showcase adds
- * the delivery log).
+ * line explains instead of linking to work. `actions` come right after Status, above the fold
+ * on a long receipt (the app's retry, reprocess and live-update line; follow-up 291);
+ * `children` come after the result (the showcase adds the delivery log).
  */
 export function DocumentResultView({
   result,
   recorded = false,
+  actions,
   children,
 }: {
   result: DocumentResult;
   recorded?: boolean;
+  actions?: ReactNode;
   children?: ReactNode;
 }) {
   return (
@@ -318,6 +321,7 @@ export function DocumentResultView({
         <p className="font-mono text-small text-muted">{result.document_id}</p>
       </div>
       <StatusSection result={result} recorded={recorded} />
+      {actions}
       {result.extraction === null ? (
         <section aria-labelledby="result-heading" className="flex flex-col gap-2">
           <h2 id="result-heading" className="text-heading font-semibold">

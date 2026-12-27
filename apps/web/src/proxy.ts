@@ -30,6 +30,10 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Everything except the sign-in page itself, Next.js assets and the favicon.
-  matcher: ["/((?!sign-in|_next/static|_next/image|favicon.ico).*)"],
+  // Everything except the sign-in page itself, the upload route, Next.js assets and the favicon.
+  // The upload route (`app/documents/upload/route.ts`) is left out because Next.js buffers a
+  // body for this proxy only up to `proxyClientMaxBodySize` (10 MB) and silently cuts the rest;
+  // raising that cap would buffer every matched POST up to it. The route applies the same
+  // session and Host rule itself (follow-up 289; scripts/auth.test.mjs checks the matcher).
+  matcher: ["/((?!sign-in|documents/upload$|_next/static|_next/image|favicon.ico).*)"],
 };

@@ -296,7 +296,7 @@ export function InboxTable({
           <>
             {" "}
             · <kbd>g</kbd> <kbd>r</kbd> review queue · <kbd>g</kbd> <kbd>u</kbd> runs ·{" "}
-            <kbd>Ctrl K</kbd> commands
+            <kbd>Ctrl K</kbd> commands · <kbd>?</kbd> all keys
           </>
         ) : null}
       </p>

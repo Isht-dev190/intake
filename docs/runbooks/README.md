@@ -34,6 +34,7 @@ from; when the code changes, the runbook changes in the same PR. Incidents and d
 | Runbook | For |
 |---|---|
 | [fault-drill.md](fault-drill.md) | running the fault drill (ADR 0015 2.4) and recording it |
+| [e2e-slice.md](e2e-slice.md) | the end-to-end slice (roadmap 1.5): CORD dev receipts through the real API and workers with one real Ollama model call each, recorded as `docs/runs/e2e-*.json`; a smoke, not an eval |
 | [docker-vmm.md](docker-vmm.md) | Docker Desktop on Docker VMM, sharing only `infra/` (follow-up 29) |
 | [github-bootstrap.md](github-bootstrap.md) | creating the repo and applying its settings from `infra/github/` |
 | [google-drive.md](google-drive.md) | the Google OAuth client and its JSON, the poller (`intake-worker drive`, Compose profile `drive`), connecting from the Drive screen, failed polls, disconnecting and the revoke at Google |

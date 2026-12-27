@@ -5,6 +5,7 @@ import { Suspense } from "react";
 
 import { AccountHeader } from "@/components/account-header";
 import { CommandPalette } from "@/components/command-palette";
+import { KeyboardHelp } from "@/components/keyboard-help";
 import { NavLink } from "@/components/nav-link";
 import { ThemeSwitch } from "@/components/theme-switch";
 import { THEME_SCRIPT } from "@/lib/theme";
@@ -59,6 +60,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <NavLink href="/design">Design</NavLink>
             <span className="ml-auto flex items-baseline gap-2">
               <CommandPalette />
+              <KeyboardHelp />
               <ThemeSwitch />
               {/* Who is signed in (U9); streamed in, since it reads the session cookie. */}
               <Suspense fallback={null}>

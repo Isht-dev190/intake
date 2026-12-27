@@ -63,6 +63,18 @@ export function accountState(status: number | null, body: unknown): AccountState
   return who === null ? { kind: "unavailable" } : { kind: "signed_in", who };
 }
 
+/**
+ * Who the inbox's upload rows belong to (`lib/upload-store.ts` `claim`): the tenant and the
+ * actor (or email) when signed in, one fixed key when there is no session (the loopback dev
+ * tenant), and null when it can't be told (session ended, API unavailable).
+ */
+export function accountKey(state: AccountState): string | null {
+  if (state.kind === "signed_out") return "signed-out";
+  if (state.kind !== "signed_in") return null;
+  const { tenantId, actor, displayName } = state.who;
+  return `tenant:${tenantId}/actor:${actor ?? displayName ?? ""}`;
+}
+
 /** The menu button's words: the account's name, else its actor id, else a plain "Account". */
 export function accountLabel(who: WhoAmI): string {
   return who.displayName ?? who.actor ?? "Account";

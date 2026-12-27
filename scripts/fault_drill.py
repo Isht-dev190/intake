@@ -30,7 +30,12 @@ What it does (runbook: docs/runbooks/fault-drill.md):
      per-provider bulkhead raised to five for the drill); the API must keep answering reads and
      no extract session may sit idle in a transaction.
 - Writes a JSON run record and a markdown summary (default `docs/incidents/<run id>.*`), then
-  stops every process it started, removes the container and drops the scratch database.
+  stops every process it started, removes the container, deletes the drill tenant's objects
+  from the shared object store (its own fresh tenant prefix only, with the maintenance keys)
+  and drops the scratch database.
+- The maintenance worker runs with `INTAKE_ORPHAN_SWEEP=off`: the object store is shared with
+  the dev database, which this scratch database knows nothing of (review of the e2e slice, H1).
+  The record holds no local paths: the log folder and the home folder are replaced (M3).
 
 Needs the Compose `db`, `objects`/`s3` and `parser` services running and the local credentials
 (`uv run intake-dev credentials`). Every timing in the record is measured in this run; the
@@ -40,10 +45,12 @@ pass thresholds are first values set for the drill, not service levels.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import json
 import math
 import os
+import re
 import socket
 import statistics
 import subprocess
@@ -401,6 +408,78 @@ def free_port() -> int:
 # -- the drill --------------------------------------------------------------------------------
 
 
+# -- the shared object store and local paths (review of the e2e slice, H1 and M3) ---------------
+
+
+async def delete_tenant_objects(
+    inventory: Any, tenant_id: uuid.UUID, *, page: int = 1000
+) -> dict[str, dict[str, int]]:
+    """Deletes every object under `{tenant_id}/` in both buckets, then counts what is left
+    there. Lists from the prefix (`start_after`) and stops at the first key outside it, so no
+    other tenant's object is ever touched. Refuses the fixed tenants every database has.
+    `inventory` is a `maintenance.ObjectInventory` (the maintenance keys' listing and delete)."""
+    from intake_api.blobstore import ARTEFACTS, UPLOADS
+    from intake_api.tenancy import LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID
+
+    if tenant_id in (LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID):
+        raise ValueError("never the fixed tenants: every database shares them")
+    prefix = f"{tenant_id}/"
+    out: dict[str, dict[str, int]] = {}
+    for bucket in (UPLOADS, ARTEFACTS):
+        removed, cursor = 0, prefix
+        while True:
+            listed = await inventory.list_objects(bucket, start_after=cursor, limit=page)
+            mine = [o.key for o in listed if o.key.startswith(prefix)]
+            for key in mine:
+                await inventory.delete(bucket, key)
+                removed += 1
+            if len(mine) < len(listed) or len(listed) < page:
+                break
+            cursor = listed[-1].key
+        left = await inventory.list_objects(bucket, start_after=prefix, limit=1)
+        out[bucket] = {
+            "removed": removed,
+            "left": sum(1 for o in left if o.key.startswith(prefix)),
+        }
+    return out
+
+
+def path_redactor(log_dir: Path, home: Path | None = None) -> Callable[[str], str]:
+    """Replaces the log folder with `<log-dir>` and the home folder with `~` in a text, in any
+    spelling a message may hold them (either slash, a repr's doubled backslashes, any case)."""
+    rules: list[tuple[str, str]] = []
+    for path, label in ((log_dir, "<log-dir>"), (home or Path.home(), "~")):
+        paths = [path]
+        with contextlib.suppress(OSError):
+            paths.append(path.resolve())
+        for p in paths:
+            for form in (str(p), p.as_posix(), str(p).replace("\\", "\\\\")):
+                if len(form) > 3:
+                    rules.append((form, label))
+    rules.sort(key=lambda r: len(r[0]), reverse=True)
+    patterns = [(re.compile(re.escape(form), re.IGNORECASE), label) for form, label in rules]
+
+    def fix(text: str) -> str:
+        for pattern, label in patterns:
+            text = pattern.sub(label.replace("\\", "\\\\"), text)
+        return text
+
+    return fix
+
+
+def scrub(value: Any, fix: Callable[[str], str]) -> Any:
+    """`value` with `fix` applied to every string in it (keys too) and every path."""
+    if isinstance(value, str):
+        return fix(value)
+    if isinstance(value, Path):
+        return fix(str(value))
+    if isinstance(value, Mapping):
+        return {scrub(k, fix): scrub(v, fix) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [scrub(v, fix) for v in value]
+    return value
+
+
 @dataclass
 class Check:
     name: str
@@ -511,6 +590,10 @@ class ReadSampler(threading.Thread):
         return [s for s in list(self.samples) if s.phase == phase]
 
 
+class TeardownError(RuntimeError):
+    """One or more teardown steps failed; every step was still attempted."""
+
+
 class Drill:
     def __init__(self, scratch: str, log_dir: Path, run_id: str) -> None:
         from intake_api.dbadmin import AdminSettings
@@ -520,6 +603,8 @@ class Drill:
         self.run_id = run_id
         self.admin_url = AdminSettings().admin_database_url
         self.tenant_id = uuid.uuid4()
+        self.tenant_name = "Fault drill"
+        self.tenant_slug = f"drill-{self.tenant_id.hex[:8]}"
         self.fake = FakeOllama()
         self.receiver = WebhookReceiver()
         self.api_port = free_port()
@@ -530,6 +615,9 @@ class Drill:
         self.sampler = ReadSampler(self.api_url)
         self.uploaded = 0
         self.events: list[dict[str, Any]] = []
+        # What the teardown removed from the shared object store, and what it left there.
+        self.store_cleanup: dict[str, Any] | None = None
+        self.database_dropped = False
         self._admin: Any = None
         self._http: Any = None
 
@@ -564,8 +652,8 @@ class Drill:
         dsn = libpq_dsn(with_database(self.admin_url, database=self.scratch))
         self._admin = psycopg.connect(dsn, autocommit=True)
         self._admin.execute(
-            "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, 'Fault drill')",
-            (self.tenant_id, f"drill-{self.tenant_id.hex[:8]}"),
+            "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, %s)",
+            (self.tenant_id, self.tenant_slug, self.tenant_name),
         )
         self.note("scratch database built", database=self.scratch)
 
@@ -620,7 +708,10 @@ class Drill:
 
         def ready() -> bool:
             if not proc.alive():
-                raise RuntimeError(f"the API exited ({proc.popen.returncode}); see {proc.log_path}")
+                raise RuntimeError(
+                    f"the API exited ({proc.popen.returncode}); see {proc.log_path.name}"
+                    " in the log folder"
+                )
             try:
                 return httpx.get(f"{self.api_url}/healthz/ready", timeout=2).status_code == 200
             except httpx.HTTPError:
@@ -632,16 +723,10 @@ class Drill:
         self.note("API ready", port=self.api_port)
         return proc
 
-    def start_worker(self, stage: str, concurrency: int = 1) -> Proc:
-        role = {
-            "extract": "extract",
-            "validate": "validate",
-            "deliver": "deliver",
-            "maintenance": "maintenance",
-        }[stage]
-        extra: dict[str, str] = {}
+    def stage_env(self, stage: str, concurrency: int) -> dict[str, str]:
+        """The variables one worker gets on top of `_env` (scripts/e2e_slice.py overrides it)."""
         if stage == "extract":
-            extra = {
+            return {
                 "INTAKE_EXTRACT_MODE": "text",
                 "INTAKE_OLLAMA_URL": self.fake.url,
                 "INTAKE_OLLAMA_MODEL": FAKE_MODEL,
@@ -653,7 +738,21 @@ class Drill:
                 "INTAKE_GEMINI_API_KEY": "",
             }
         if stage == "deliver":
-            extra = self._loopback_webhooks()
+            return self._loopback_webhooks()
+        if stage == "maintenance":
+            # Never a delete pass from a scratch database over the shared store (H1); the
+            # sweep also refuses any database but INTAKE_ORPHAN_SWEEP_DATABASE.
+            return {"INTAKE_ORPHAN_SWEEP": "off"}
+        return {}
+
+    def start_worker(self, stage: str, concurrency: int = 1) -> Proc:
+        role = {
+            "extract": "extract",
+            "validate": "validate",
+            "deliver": "deliver",
+            "maintenance": "maintenance",
+        }[stage]
+        extra = self.stage_env(stage, concurrency)
         code = (
             "import sys; sys.argv[0] = 'intake-worker'; from intake_api.worker import main; main()"
         )
@@ -663,7 +762,9 @@ class Drill:
 
         def started() -> bool:
             if not proc.alive():
-                raise RuntimeError(f"worker {stage} exited; see {proc.log_path}")
+                raise RuntimeError(
+                    f"worker {stage} exited; see {proc.log_path.name} in the log folder"
+                )
             return proc.log_has("worker starting")
 
         if not wait_for(started, 60):
@@ -701,36 +802,92 @@ class Drill:
         self.note("parse driver started", container=self.container)
 
     def teardown(self, keep_db: bool) -> None:
-        self.sampler.stop()
-        for proc in self.procs.values():
-            proc.kill()
+        """Every step on its own (review L2): one that raises never skips the next, so the
+        store cleanup and the drop are always attempted. A failed step is noted; after the last
+        one, a `TeardownError` names them all. A store cleanup that fails is recorded in
+        `store_cleanup` instead (the record's teardown check reads it).
+
+        With `keep_db` the run tenant's objects stay too (review M1): the kept database's rows
+        point at them, so deleting them would leave it unreadable. `store_cleanup` says so and
+        the tenant ID is printed for a cleanup by hand."""
+        failed: list[str] = []
+
+        def step(name: str, action: Callable[[], object]) -> bool:
+            try:
+                action()
+            except Exception as exc:
+                failed.append(f"{name}: {type(exc).__name__}: {exc}")
+                self.note("teardown step failed", step=name, error=f"{type(exc).__name__}: {exc}")
+                return False
+            return True
+
+        step("sampler", self.sampler.stop)
+        for stage, proc in self.procs.items():
+            step(f"stop {stage}", proc.kill)
         if self._http is not None:
-            self._http.close()
+            step("http client", self._http.close)
+        step("parse-driver log", self.save_parse_driver_log)
+        step("remove container", self.remove_container)
+        step("fake release", self.fake.release)
+        step("fake stop", self.fake.stop)
+        step("receiver", self.receiver.stop)
+        if self._admin is not None:
+            step("admin connection", self._admin.close)
+        if keep_db:
+            self.store_cleanup = {"skipped": "keep-db"}
+            self.note(
+                "store objects kept with the database (--keep-db): remove them by hand later",
+                tenant_id=str(self.tenant_id),
+            )
+        else:
+            try:
+                self.remove_store_objects()
+            except Exception as exc:  # recorded; the database is still dropped
+                self.store_cleanup = {"error": f"{type(exc).__name__}: {exc}"}
+                self.note("store objects not removed", error=self.store_cleanup["error"])
+            self.database_dropped = step("drop database", self.drop_database)
+        self.note("teardown done", database_dropped=self.database_dropped)
+        if failed:
+            raise TeardownError("; ".join(failed))
+
+    def save_parse_driver_log(self) -> None:
         with contextlib.suppress(subprocess.CalledProcessError, OSError):
             (self.log_dir / "parse-driver.log").write_text(
                 _docker("logs", self.container, stderr=True), encoding="utf-8"
             )
+
+    def remove_container(self) -> None:
         subprocess.run(
             ["docker", "rm", "-f", self.container], cwd=REPO, check=False, capture_output=True
         )
-        self.fake.release()
-        self.fake.stop()
-        self.receiver.stop()
-        if self._admin is not None:
-            self._admin.close()
-        if not keep_db:
-            import psycopg
-            from psycopg import sql
 
-            from intake_api.dbadmin import libpq_dsn
+    def drop_database(self) -> None:
+        import psycopg
+        from psycopg import sql
 
-            with psycopg.connect(libpq_dsn(self.admin_url), autocommit=True) as conn:
-                conn.execute(
-                    sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(
-                        sql.Identifier(self.scratch)
-                    )
+        from intake_api.dbadmin import libpq_dsn
+
+        with psycopg.connect(libpq_dsn(self.admin_url), autocommit=True) as conn:
+            conn.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(
+                    sql.Identifier(self.scratch)
                 )
-        self.note("teardown done", database_dropped=not keep_db)
+            )
+
+    def remove_store_objects(self) -> None:
+        """The run tenant's objects out of the shared store, with the maintenance keys (list
+        and delete; ADR 0013 amendment of 2026-12-27). A fresh tenant per run, so only this
+        run's objects are under its prefix."""
+        from intake_api.blobstore import open_inventory
+        from intake_api.settings import load_settings
+
+        async def remove() -> dict[str, dict[str, int]]:
+            async with open_inventory(load_settings("maintenance")) as inventory:
+                return await delete_tenant_objects(inventory, self.tenant_id)
+
+        loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+        self.store_cleanup = asyncio.run(remove(), loop_factory=loop_factory)
+        self.note("store objects removed", **self.store_cleanup)
 
     # -- API calls and observations ----------------------------------------------------------
 
@@ -1213,6 +1370,16 @@ def render_markdown(record: Mapping[str, Any]) -> str:
         + (" (tree dirty)" if record["tree_dirty"] else " (clean tree)"),
         f"- Result: {record['passed_count']} of {len(record['faults'])} faults passed",
         f"- Record: `{record['run_id']}.json` (written by `scripts/fault_drill.py`)",
+        *(
+            [f"- Teardown failed: {record['teardown_error']}"]
+            if record.get("teardown_error")
+            else []
+        ),
+        *(
+            ["- Store objects kept with the database (`--keep-db`)"]
+            if (record.get("store_cleanup") or {}).get("skipped") == "keep-db"
+            else []
+        ),
         "",
         "| Fault | Result | Injected | Failed checks |",
         "|---|---|---|---|",
@@ -1305,7 +1472,11 @@ def main() -> int:
         setup_error = f"{type(exc).__name__}: {exc}"
         drill.note("drill stopped", error=setup_error)
     finally:
-        drill.teardown(args.keep_db)
+        teardown_error: str | None = None
+        try:
+            drill.teardown(args.keep_db)
+        except Exception as exc:  # every step was attempted; the record is still written
+            teardown_error = f"{type(exc).__name__}: {exc}"
 
     from intake_api import queue
 
@@ -1321,7 +1492,8 @@ def main() -> int:
         "procrastinate": metadata.version("procrastinate"),
         "parse_driver_image": drill.container_image,
         "scratch_database": args.database,
-        "database_dropped": not args.keep_db,
+        "database_dropped": drill.database_dropped,
+        "tenant_id": str(drill.tenant_id),
         "config": {
             # Each stage's own (`queue.retry_policy`, follow-up 265).
             "retry_policy": {
@@ -1345,6 +1517,8 @@ def main() -> int:
             "documents_uploaded": drill.uploaded,
         },
         "setup_error": setup_error,
+        "teardown_error": teardown_error,
+        "store_cleanup": drill.store_cleanup,
         "passed_count": sum(1 for f in faults if f.passed),
         "faults": [f.as_json() for f in faults],
         "api_reads": {p: latency_summary(drill.sampler.of(p)) for p in phases},
@@ -1352,6 +1526,7 @@ def main() -> int:
         "events": drill.events,
         "log_dir": "(local, not recorded)",
     }
+    record = scrub(record, path_redactor(log_dir))  # no local paths in a committed record (M3)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     json_path = args.out_dir / f"{run_id}.json"
     json_path.write_text(
@@ -1361,7 +1536,13 @@ def main() -> int:
     (args.out_dir / f"{run_id}.md").write_text(md, encoding="utf-8", newline="\n")
     print(md)
     print(f"record: {json_path}\nlogs: {log_dir}")
-    return 0 if setup_error is None and all(f.passed for f in faults) else 1
+    if args.keep_db:
+        print(
+            f"kept: database {args.database} and the store objects of tenant {drill.tenant_id}"
+            " (remove both by hand; runbook fault-drill.md)"
+        )
+    ok = setup_error is None and teardown_error is None and all(f.passed for f in faults)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

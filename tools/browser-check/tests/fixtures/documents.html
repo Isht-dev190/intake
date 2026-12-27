@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture inbox</title>
+<link rel="icon" href="data:,">
+<style>
+body{background:#ffffff;color:#111;font-family:sans-serif}
+@media (prefers-color-scheme: dark){body{background:#111111;color:#eee}}
+:focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+</style>
+</head>
+<body>
+<!-- A stand-in for apps/web's inbox: the same markup hooks the interactions look for. With
+     ?broken the keyboard handlers are left out, so every interaction check must fail. -->
+<header><nav aria-label="Main"><a href="/documents">Documents</a> <a href="/runs">Runs</a></nav></header>
+<main>
+  <h1>Documents</h1>
+  <section>
+    <div>
+      <button type="button" id="choose">Choose files…</button>
+      <input type="file" class="sr-only" tabindex="-1" aria-hidden="true">
+      <p>or drop receipts here.</p>
+    </div>
+  </section>
+  <table>
+    <thead><tr><th>File</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><th scope="row"><a href="/documents/a1">cord-v2-dev-0000.png</a></th><td><span class="text-ok">Delivered</span></td></tr>
+      <tr><th scope="row"><a href="/documents/a2">cord-v2-dev-0001.png</a></th><td><span class="text-warn">Needs review</span></td></tr>
+      <tr><th scope="row"><a href="/documents/a3">synthetic.pdf</a></th><td><span class="text-muted">Received</span></td></tr>
+    </tbody>
+  </table>
+</main>
+<dialog aria-label="Command palette"><label for="cmd">Type a command</label><input id="cmd"></dialog>
+<dialog aria-labelledby="help-h"><h2 id="help-h">Keyboard shortcuts</h2><button type="button">Close</button></dialog>
+<script>
+if (!location.search.includes("broken")) {
+  const rows = [...document.querySelectorAll("tbody tr")];
+  let active = -1;
+  const palette = document.querySelector('dialog[aria-label="Command palette"]');
+  const help = document.querySelector('dialog[aria-labelledby="help-h"]');
+  let pendingG = 0;
+  const typing = (t) => t instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName);
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (palette.open) palette.close(); else { palette.showModal(); palette.querySelector("input").focus(); }
+      return;
+    }
+    if (document.querySelector("dialog[open]") || typing(e.target)) return;
+    if (e.key === "j" || e.key === "k") {
+      active = Math.max(0, Math.min(rows.length - 1, active < 0 ? 0 : active + (e.key === "j" ? 1 : -1)));
+      rows.forEach((r, i) => r.toggleAttribute("data-active", i === active));
+      rows[active].querySelector("a").focus();
+    } else if (e.key === "?") {
+      help.showModal();
+    } else if (e.key === "u" && Date.now() - pendingG < 1000) {
+      location.href = "/runs";
+    } else if (e.key === "g") {
+      pendingG = Date.now();
+    }
+  });
+}
+</script>
+</body>
+</html>

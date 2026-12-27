@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useId, useRef, useState, useTransition } from "react";
 
 import { buttonClass, primaryButtonClass } from "@/components/controls";
+import { SignInAgain } from "@/components/sign-in-again";
 import { StatusMark } from "@/components/status-mark";
 import type { Position, Stage, StageStatus } from "@/lib/api";
 import type { WriteOutcome } from "@/lib/documents";
@@ -31,7 +32,8 @@ const STAGE_WORD: Record<Stage, string> = {
   deliver: "delivery",
 };
 
-type Notice = { ok: boolean; text: string };
+/** `signIn`: the API refused the session, so the notice offers Sign in (follow-up 320). */
+type Notice = { ok: boolean; text: string; signIn: boolean };
 
 /**
  * Retry and reprocess (U2, maintainer decision of 2026-12-27). Retry shows only while a stage is
@@ -69,9 +71,10 @@ export function ResultActions({
 
   const finish = (outcome: WriteOutcome, done: (generation: number) => string) => {
     if (outcome.ok) {
-      setNotice({ ok: true, text: done(outcome.document.generation) });
+      setNotice({ ok: true, text: done(outcome.document.generation), signIn: false });
     } else {
-      setNotice({ ok: false, text: outcome.failure.message });
+      const failure = outcome.failure;
+      setNotice({ ok: false, text: failure.message, signIn: failure.kind === "signed_out" });
     }
     // Either way the page reloads: a 409 means it is out of date.
     router.refresh();
@@ -234,6 +237,7 @@ export function ResultActions({
             {notice.text}
           </p>
         ) : null}
+        {notice?.signIn ? <SignInAgain className={buttonClass} /> : null}
       </div>
     </section>
   );

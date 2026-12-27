@@ -1,0 +1,18 @@
+[project]
+name = "intake-browser-check"
+version = "0.1.0"
+description = "Headless browser checks of the web app's screens (dev only; drives the locally installed Chrome, no bundled browser)"
+requires-python = ">=3.12,<3.13"
+dependencies = ["playwright"]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

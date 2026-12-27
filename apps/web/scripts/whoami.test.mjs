@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { accountLabel, accountState, parseWhoAmI } from "../src/lib/whoami.ts";
+import { accountKey, accountLabel, accountState, parseWhoAmI } from "../src/lib/whoami.ts";
 
 const TENANT = "0000000a-0000-4000-8000-00000000000a";
 const SESSION = {
@@ -62,5 +62,22 @@ describe("accountState", () => {
     const state = accountState(200, SESSION);
     assert.equal(state.kind, "signed_in");
     assert.equal(state.who.tenantId, TENANT);
+  });
+});
+
+describe("accountKey (whose upload rows these are)", () => {
+  const who = (actor, displayName) => ({
+    kind: "signed_in",
+    who: { tenantId: "t1", credential: "session", actor, displayName, tenantName: null },
+  });
+  test("a signed-in account is its tenant and actor, else its email", () => {
+    assert.equal(accountKey(who("u1", "a@example.test")), "tenant:t1/actor:u1");
+    assert.equal(accountKey(who(null, "a@example.test")), "tenant:t1/actor:a@example.test");
+    assert.notEqual(accountKey(who("u1", null)), accountKey(who("u2", null)));
+  });
+  test("no session is one fixed key; an ended session or no answer is unknown (negative)", () => {
+    assert.equal(accountKey({ kind: "signed_out" }), "signed-out");
+    assert.equal(accountKey({ kind: "ended" }), null);
+    assert.equal(accountKey({ kind: "unavailable" }), null);
   });
 });

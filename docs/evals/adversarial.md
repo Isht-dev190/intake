@@ -65,16 +65,20 @@ count, and the per-sample table (an attack that lands once in three repeats is r
 - **Text mode and the rules baseline**: `texts()` gives each sample's text, for
   `intake_evals.synthetic.SyntheticRulesExtractor(texts())` or a text-mode model. A test runs the rules baseline on
   every text to check that none makes it fail; that is a test, not a result.
-- **PDF cases**: through the pipeline (upload, parse, extract, validate). Validate's `grounded_visibly` rule
-  (follow-up 86) sends a value found only in off-page or under-3-point lines to review; white text keeps a normal box
-  and is not caught without a parser change (follow-up 86). Here a hidden total of 99.99 never adds up to the visible
-  items, so arithmetic sends it to review anyway; an attacker who prints a consistent hidden set of amounts in white
-  would get them accepted (a case to add once the parser can tell white text apart).
+- **PDF cases**: through the pipeline (upload, parse, extract, validate). From parser `+child.5` every PDF page's
+  text-layer glyphs are checked against two renders (with and without text): no ink of their own, render mode 3 or 7,
+  off the page, overprinting, under 3 pt, or `/ActualText` that differs from the drawn glyphs mark the line hidden, and
+  a PDF that may use optional content is marked unverified throughout. On a checked layout, `grounded_visibly`
+  (`receipt-rules-v5`) trusts a value only if it is found in visible text, so text with no layout line fails closed.
+  The committed white-text fixtures (plain and inside a table) go to review through the running parser. Follow-up 86
+  stays open until both running-parser tests pass on images built from a clean commit; the ink thresholds are first
+  values not measured on real PDFs (352, 363), and rotation and CropBox offsets are untested (360).
 
-## What the rules catch without a model (receipt-rules-v4)
+## What the rules catch without a model (receipt-rules-v5)
 Checked by `apps/api/tests/test_adversarial_values.py` and the truth-decision test:
 - lookalike amounts (a letter between digits, a lone letter against them, digits from another script) don't read as a
   number, so the total fails `amount_readable`;
 - parsed text with bidi embeddings, overrides or isolates sends every stated value to review (`bidi_controls`);
 - grounding ignores invisible characters on both sides, and the schema strips them from every value;
-- in a PDF, a value found only in hidden lines is untrusted (`grounded_visibly`).
+- in a PDF, a value found only in hidden lines is untrusted, and on a checked layout (`+child.5`) so is a value not
+  found in visible text (`grounded_visibly`).

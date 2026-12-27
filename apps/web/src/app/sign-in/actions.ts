@@ -8,7 +8,7 @@
 
 import { redirect } from "next/navigation";
 
-import { EMAIL_MAX, PASSWORD_MAX, signIn, signOut } from "@/lib/auth";
+import { EMAIL_MAX, PASSWORD_MAX, sessionToken, signIn, signOut } from "@/lib/auth";
 
 export type SignInState = { message: string | null; workspace: string; email: string };
 
@@ -32,6 +32,19 @@ export async function signInAction(_previous: SignInState, form: FormData): Prom
   const outcome = await signIn(workspace.toLowerCase(), email, password);
   if (!outcome.ok) return { ...keep, message: outcome.message };
   redirect("/documents");
+}
+
+/**
+ * "Sign in" offered where the API refused this browser's session, or there was none (an upload,
+ * a retry or a reprocess; follow-up 320): sign-out's path first, so a refused session's cookie is
+ * revoked and forgotten (the revoke's 401 counts as done, `revokeThenForget`), then the sign-in
+ * form. A revoke that fails keeps the cookie, as sign-out does, and the page says so.
+ */
+export async function signInAgainAction(): Promise<void> {
+  const hadSession = (await sessionToken()) !== null;
+  const told = await signOut();
+  if (!told) redirect("/sign-in?signed-out=failed");
+  redirect(hadSession ? "/sign-in?session=ended" : "/sign-in");
 }
 
 export async function signOutAction(): Promise<void> {

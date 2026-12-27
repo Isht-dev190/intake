@@ -14,6 +14,7 @@ import {
 import { smallButtonClass } from "@/components/controls";
 import { VIEWS, viewHref } from "@/lib/inbox";
 import { SEQUENCE_TIMEOUT_MS, isPlainKey, isTypingTarget } from "@/lib/keys";
+import { GO_TO, HELP_KEY, KEYBOARD_HELP_EVENT } from "@/lib/shortcuts";
 import {
   THEMES,
   THEME_LABEL,
@@ -24,7 +25,7 @@ import {
   type Theme,
 } from "@/lib/theme";
 
-type Action = { kind: "go"; href: string } | { kind: "theme"; theme: Theme };
+type Action = { kind: "go"; href: string } | { kind: "theme"; theme: Theme } | { kind: "help" };
 type Command = { id: string; label: string; group: string; shortcut?: string; action: Action };
 
 const NAVIGATION: Command[] = [
@@ -75,10 +76,14 @@ const NAVIGATION: Command[] = [
     group: "Go to",
     action: { kind: "go", href: "/design" },
   },
+  {
+    id: "keyboard-help",
+    label: "Show keyboard shortcuts",
+    group: "Help",
+    shortcut: HELP_KEY,
+    action: { kind: "help" },
+  },
 ];
-
-/** Two-key sequences that work on every page (not while typing in a field). */
-const GO_TO: Record<string, string> = { d: "/documents", r: "/review", u: "/runs" };
 
 /**
  * The command palette (Ctrl+K or ⌘K) and the site-wide "g" shortcuts. A native modal
@@ -122,6 +127,7 @@ export function CommandPalette() {
   const run = (command: Command) => {
     close();
     if (command.action.kind === "go") router.push(command.action.href);
+    else if (command.action.kind === "help") window.dispatchEvent(new Event(KEYBOARD_HELP_EVENT));
     else setTheme(command.action.theme);
   };
 
@@ -146,10 +152,9 @@ export function CommandPalette() {
     const previous = pending.current;
     pending.current = null;
     if (previous?.key === "g" && event.timeStamp - previous.at < SEQUENCE_TIMEOUT_MS) {
-      const href = GO_TO[event.key];
-      if (href) {
+      if (Object.hasOwn(GO_TO, event.key)) {
         event.preventDefault();
-        router.push(href);
+        router.push(GO_TO[event.key].href);
       }
       return;
     }

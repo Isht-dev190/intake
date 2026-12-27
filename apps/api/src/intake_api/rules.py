@@ -28,9 +28,13 @@ text itself:
   person another order of characters than the one grounding reads, so every stated value is
   untrusted and the receipt goes to review;
 - `grounded_visibly` (follow-up 86): given the layout (`Layout`, a PDF's lines split into those a
-  person can see and those off the page or too small to read), a value found in a hidden line
-  and in no visible one is untrusted. Text drawn in white, or behind an image, is not caught: it
-  needs the parser (follow-up 86).
+  person can see and those off the page, too small to read, or marked by the parser as holding
+  text no one sees: white or background-coloured, under a shape or an image, clipped,
+  transparent, invisible render mode, overprinted, too small, /ActualText), a value found in
+  hidden text and in no visible text is untrusted; and when the layout is `checked` (a parser
+  from `+child.5` on checked every line), a value found in no visible text at all is untrusted,
+  wherever else it is, so parsed text that no checked line holds (a table's or a picture's,
+  say) fails closed.
 
 Open question for the maintainer (review 1.6): a field that no arithmetic rule could check (an
 item name, or a tax the "included in prices" reading leaves unchecked) is trusted on grounding
@@ -50,12 +54,16 @@ Status = Literal["pass", "fail", "not_applicable"]
 FieldState = Literal["trusted", "untrusted", "absent"]
 Decision = Literal["accepted", "needs_review"]
 
+# v5 (2026-12-27): `grounded_visibly` also counts the text the parser marks as unseen
+# (`parse.Line.hidden`, parser `+child.4`, follow-up 86), and on a `checked` layout (`+child.5`)
+# needs every value in visible text, so a PDF with white or covered text can get another verdict
+# than under v4. Layouts without marks or the check give the same verdicts as v4.
 # v4 (2026-12-26): lookalike amounts are unreadable, grounding ignores invisible characters, and
 # the `bidi_controls` and `grounded_visibly` rules (follow-ups 86, 89).
 # v3 (2026-12-26): a text-mode extraction is grounded only in the whole lines within the
 # extraction's text bound (`validate.grounding_text`), so a long document can get another
 # verdict than under v2. Any change to what a verdict can be is a new version.
-RULES_VERSION: Final = "receipt-rules-v4"
+RULES_VERSION: Final = "receipt-rules-v5"
 MAX_AMOUNT_CHARS: Final = 32  # longer is not a receipt amount, and keeps int() bounded
 AMOUNT_FIELDS: Final = ("subtotal", "tax", "service_charge", "discount", "total", "cash", "change")
 
@@ -72,11 +80,14 @@ _LETTER_AT_START = re.compile(r"^([^\W\d_]+)")
 
 @dataclass(frozen=True)
 class Layout:
-    """A document's parsed lines by visibility (`validate.layout_of`): `visible` holds the text of
-    the lines a person can see, `hidden` the text of those off the page or too small to read."""
+    """A document's parsed lines by visibility (`validate.layout_of`): `visible` holds the text a
+    person can see, `hidden` the text of lines off the page, too small to read, or holding text
+    the parser marked as unseen (the whole line). `checked`: the parser checked every line, so a
+    value must be found in `visible`."""
 
     visible: str
     hidden: str
+    checked: bool = False
 
 
 @dataclass(frozen=True)
@@ -224,12 +235,18 @@ def check(receipt: Receipt, parsed_text: str, *, layout: Layout | None = None) -
         detail = "parsed text holds bidi embedding, override or isolate controls"
         results.append(_check("bidi_controls", present, False, detail))
 
-    if layout is not None and layout.hidden.strip():
+    if layout is not None and (layout.checked or layout.hidden.strip()):
         visible, hidden = _norm(layout.visible), _norm(layout.hidden)
         for path, value in found:
-            if grounded(value, hidden) and not grounded(value, visible):
+            if grounded(value, visible):
+                continue
+            if grounded(value, hidden):
                 detail = "found only in text a person can't see"
-                results.append(_check("grounded_visibly", [path], False, detail))
+            elif layout.checked:
+                detail = "not found in any checked visible line"
+            else:
+                continue
+            results.append(_check("grounded_visibly", [path], False, detail))
 
     for path, value in values:
         name = path.rsplit(".", 1)[-1]

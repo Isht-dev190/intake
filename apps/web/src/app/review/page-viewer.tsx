@@ -79,6 +79,8 @@ export function PageViewer({
       return;
     }
     if (listing.state !== "ready" || listing.list.pages.length === 0) return;
+    // A modal dialog (the palette, the ? help) has the keys while it is open.
+    if (document.querySelector("dialog[open]")) return;
     const next = zoomAfterKey(event.key, zoom);
     if (next !== null) {
       event.preventDefault();

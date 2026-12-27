@@ -11,7 +11,7 @@ import { describe, test } from "node:test";
 
 import {
   API_UPLOAD_MAX_BYTES,
-  PROXY_BODY_MAX_BYTES,
+  UPLOAD_BODY_MAX_BYTES,
   UPLOAD_MAX_BYTES,
   checkFile,
   holdsUnsentWork,
@@ -104,10 +104,11 @@ describe("client-side checks mirror the API's", () => {
     assert.equal(itemChecked(newItem("r3", "e.pdf", 0, newUploadKey()), "The file is empty.").state, "refused");
   });
 
-  test("the cap is the smaller of the API's default and what proxy.ts passes on whole", () => {
+  test("the cap is the API's default, no longer the proxy's 10 MB (follow-up 289)", () => {
     assert.equal(API_UPLOAD_MAX_BYTES, 20 * 1024 * 1024);
-    assert.ok(UPLOAD_MAX_BYTES < PROXY_BODY_MAX_BYTES);
-    assert.ok(UPLOAD_MAX_BYTES <= API_UPLOAD_MAX_BYTES);
+    assert.equal(UPLOAD_MAX_BYTES, API_UPLOAD_MAX_BYTES);
+    assert.equal(UPLOAD_BODY_MAX_BYTES, UPLOAD_MAX_BYTES + 64 * 1024);
+    assert.equal(checkFile(15 * 1024 * 1024, PDF), null, "a 15 MiB file is sent");
   });
 });
 
@@ -129,7 +130,20 @@ describe("parseUploadAnswer", () => {
       message: "Too many",
       retryable: true,
       retryAfterS: 12,
+      signIn: false,
     });
+  });
+
+  test("a refused session asks to sign in, and the row keeps that (follow-up 320)", () => {
+    const body = JSON.stringify({ ok: false, message: "Sign in", retryable: false, signIn: true });
+    const answer = parseUploadAnswer(401, body);
+    assert.equal(answer.signIn, true);
+    const row = itemAnswered(itemStarted(itemChecked(newItem("s1", "a.pdf", 8, newUploadKey()), null)), answer);
+    assert.equal(row.state, "refused");
+    assert.equal(row.signIn, true);
+    // Negative: anything but `true` is no sign-in prompt.
+    const odd = JSON.stringify({ ok: false, message: "x", retryable: false, signIn: "yes" });
+    assert.equal(parseUploadAnswer(401, odd).signIn, false);
   });
 
   test("an answer without the route's shape is a retryable failure, never a success", () => {

@@ -11,16 +11,40 @@ orientation guess; the parsed text is Tesseract's own lines; the page image in t
 the original, in colour. An image is opened here only with the Pillow decoder of its declared type
 (the OCR copy) or Docling's image allowlist (page images, as Docling opens it). PDFs are read as
 before (English OCR, Docling's layout text), so a PDF with a text layer keeps its text.
+
+A PDF's text layer can hold text no person sees (follow-up 86). Each text-layer glyph is checked
+against two renders of its page by docling-parse's own renderer (the one Docling's page images
+come from), one with text and one without. Only the pixels of the glyph's own box count (not
+those inside another glyph's box), and a pixel is ink when it changes by at least
+MIN_INK_CONTRAST. A letter or digit is hidden unless its ink covers MIN_INK_SHARE of those pixels
+and spans MIN_INK_EXTENT of the box's height; any other mark needs MIN_MARK_SHARE. That catches
+white or near-background colour, a shape or image painted over it, clipping, zero opacity, and
+text of which only a thin sliver or a thin rule's worth shows. Also hidden:
+a glyph in an invisible render mode, one off the page, one under MIN_GLYPH_HEIGHT_PT high, one
+overprinting a different glyph, and one whose drawn glyphs differ from the text Docling read for
+it (an /ActualText replacement). A document that may use optional content (layers a viewer can
+switch off, which docling-parse's renderer draws anyway) is not checked: its text-layer lines are
+all `unverified`. A layout line holding a hidden glyph gets `hidden` (the reasons) and
+`visible_text` (the text of its cells with no hidden glyph). Every PDF page says
+`visibility_checked`, and the validate stage then trusts a value only if it is found in visible
+text, so text that reaches the parsed text without a layout line fails closed. OCR text is read
+from the rendered pixels and is never marked; that does not prove a person can read it (faint or
+tiny text in an embedded image can still be OCR'd).
 """
 
 import base64
+import binascii
+import bisect
+import contextlib
 import hashlib
 import io
 import json
 import math
 import os
+import re
 import subprocess
 import sys
+import zlib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -57,8 +81,10 @@ IMAGE_TESSERACT_LANG: Final = ["ind", "eng"]
 # Docling, models, Tesseract data and document, so stored artefacts and the eval's parse cache
 # (keyed on the version) see a new parser. 2: follow-up 144 (image OCR, page-image fitting,
 # ind+eng). 3: its review (decoder allowlist, transparency, PDFs back to eng, OCR raster cap,
-# image text from Tesseract's lines).
-CHILD_REVISION: Final = 3
+# image text from Tesseract's lines). 4: follow-up 86 (a PDF's lines a person can't see are
+# marked: `hidden` and `visible_text`). 5: its review (ink share and extent in a glyph's own
+# pixels, `tiny`, `actual_text`, optional content unverified, `visibility_checked` pages).
+CHILD_REVISION: Final = 5
 
 # The driver refuses a page image over 16 MiB of base64 (`MAX_IMAGE_B64_CHARS`) and a reply over
 # 64 MiB (`MAX_RESPONSE_BYTES`, both in apps/api/src/intake_api/parse.py). Page images are
@@ -271,6 +297,8 @@ def _converter(image: ImageInput | None) -> Any:
             **common,
             generate_page_images=True,
             images_scale=IMAGE_SCALE,
+            # Kept for their text cells, which `mark_line` checks against the glyphs.
+            generate_parsed_pages=True,
             ocr_options=TesseractCliOcrOptions(lang=PDF_TESSERACT_LANG),
         )
         return DocumentConverter(
@@ -462,6 +490,506 @@ def image_text(result: Any, numbers: Sequence[int], heights: dict[int, float]) -
     return "\n\n".join(texts)
 
 
+# -- text a person can't see in a PDF (follow-up 86) -----------------------------------------
+
+# Why a glyph is hidden, as the layout's `hidden` lists them (the driver's `parse.HiddenReason`):
+# an invisible render mode (3 or 7); its box wholly off the page; a box under
+# MIN_GLYPH_HEIGHT_PT high (`tiny`); overprinting a different glyph (a person sees neither
+# clearly); too little ink in its own pixels between the renders with and without text (white or
+# background-coloured, covered, clipped, transparent, a sliver showing); drawn glyphs other than
+# the text Docling read (`actual_text`); or the page could not be checked (`unverified`: the
+# check failed, the page has over MAX_INK_GLYPHS, or the document may use optional content).
+RENDER_MODE: Final = "render_mode"
+OFF_PAGE: Final = "off_page"
+OVERLAP: Final = "overlap"
+NO_INK: Final = "no_ink"
+UNVERIFIED: Final = "unverified"
+TINY: Final = "tiny"
+ACTUAL_TEXT: Final = "actual_text"
+# The renders' scale (pixels per point, 144 dpi), lowered on a page whose raster would pass
+# INK_MAX_PIXELS. Both first values, not measured.
+INK_SCALE: Final = 2.0
+INK_MAX_PIXELS: Final = 16_000_000
+# A pixel is ink if it differs by this much (0-255, any of R, G, B) between the two renders.
+# Text at 0.96 grey on white differs by about 10 and is hidden; 0.75 grey differs by about 64
+# and is kept. A first value, not measured on real documents.
+MIN_INK_CONTRAST: Final = 48
+# How much of a glyph's own pixels (its box less the pixels inside other glyphs' boxes) must be
+# ink: for a letter or digit, MIN_INK_SHARE of them, spanning MIN_INK_EXTENT of the box's height;
+# for any other mark (".", ",", "-"), MIN_MARK_SHARE. Each is about half the smallest value seen
+# on visible black text in five of the standard PDF fonts (Helvetica, Helvetica-Bold,
+# Times-Roman, Times-Italic, Courier) at 6 to 14 pt, rendered here (2026-12-27, scratch runs on a
+# dirty tree, not recorded runs; the parser test
+# `test_visible_standard_font_text_clears_the_ink_thresholds` keeps a margin of 1.8): share 0.11
+# (Courier "T" at 6 pt, whose neighbours' boxes overlap it), height 0.50, other marks 0.053. A
+# 1 pt rule under white 10 pt text gave a height of 0.10, a 1 pt sliver above a white cover 0.15.
+# No width rule: a vertical sliver of one pixel or more still passes (follow-up 352). First values.
+MIN_INK_SHARE: Final = 0.06
+MIN_INK_EXTENT: Final = 0.25
+MIN_MARK_SHARE: Final = 0.025
+# A glyph box under this high, in points, is too small to read: `validate.MIN_VISIBLE_HEIGHT_PT`,
+# the driver's rule for a whole line. Helvetica's box at 10 pt is about 9.25 pt high.
+MIN_GLYPH_HEIGHT_PT: Final = 3.0
+# Two glyphs overprint when their boxes share at least this much of the smaller one's area.
+OVERLAP_SHARE: Final = 0.5
+# Above this many glyphs on a page the check is not run and its text-layer lines are
+# `unverified` (the overlap check is quadratic; a receipt has far fewer). A first value.
+MAX_INK_GLYPHS: Final = 10_000
+_OVERLAP_ROWS: Final = 256
+# A cell matches a layout line when this share of its box lies in the line's box (Docling's own
+# rule for a cell's text in a rectangle, `get_text_in_rect`); a glyph matches a cell when its
+# centre lies in the cell's box grown by CELL_SLACK_PT.
+CELL_IN_LINE: Final = 0.5
+CELL_SLACK_PT: Final = 0.5
+# The driver's bound on a line's text (`parse.Line`); a longer visible text is cut, which only
+# hides more.
+MAX_LINE_CHARS: Final = 4000
+
+Box = tuple[float, float, float, float]  # left, top, right, bottom in page points, top-left
+Pixels = tuple[int, int, int, int]  # x0, y0, x1, y1 in raster pixels
+
+
+@dataclass(frozen=True)
+class Glyph:
+    """One text-layer character of a page, with why a person can't see it (None: visible, or
+    whitespace, which has no ink to look for)."""
+
+    text: str
+    box: Box
+    reason: str | None
+
+
+def _pixels(box: Box, scale_x: float, scale_y: float, shape: tuple[int, ...]) -> Pixels:
+    """`box` in whole pixels (x0, y0, x1, y1), clipped to the raster; may be empty."""
+    left, top, right, bottom = box
+    x0 = min(max(0, math.floor(left * scale_x)), shape[1])
+    y0 = min(max(0, math.floor(top * scale_y)), shape[0])
+    x1 = max(x0, min(shape[1], math.ceil(right * scale_x)))
+    y1 = max(y0, min(shape[0], math.ceil(bottom * scale_y)))
+    return (x0, y0, x1, y1)
+
+
+def _overprinting(texts: Sequence[str], boxes: Sequence[Box]) -> tuple[list[bool], list[list[int]]]:
+    """Whether each glyph shares OVERLAP_SHARE of the smaller box with a glyph of another
+    character (the same character twice is a common fake bold, and reads the same), and for each
+    the glyphs of the same character it shares that much with (its copies, whose pixels count as
+    its own in the ink check)."""
+    import numpy as np
+
+    count = len(texts)
+    flags = np.zeros(count, dtype=bool)
+    copies: list[list[int]] = [[] for _ in range(count)]
+    if count < 2:
+        return flags.tolist(), copies
+    codes = {t: n for n, t in enumerate(sorted(set(texts)))}
+    code = np.array([codes[t] for t in texts])
+    b = np.array(boxes, dtype="float64")
+    left, top, right, bottom = b[:, 0], b[:, 1], b[:, 2], b[:, 3]
+    area = np.clip(right - left, 0, None) * np.clip(bottom - top, 0, None)
+    index = np.arange(count)
+    for start in range(0, count, _OVERLAP_ROWS):
+        rows = slice(start, start + _OVERLAP_ROWS)
+        width = np.minimum(right[rows, None], right) - np.maximum(left[rows, None], left)
+        height = np.minimum(bottom[rows, None], bottom) - np.maximum(top[rows, None], top)
+        shared = np.clip(width, 0, None) * np.clip(height, 0, None)
+        smaller = np.minimum(area[rows, None], area)
+        close = (smaller > 0) & (shared >= OVERLAP_SHARE * smaller)
+        same = code[rows, None] == code
+        flags[rows] |= (close & ~same).any(axis=1)
+        for row, col in zip(*np.nonzero(close & same & (index[rows, None] != index)), strict=True):
+            copies[start + int(row)].append(int(col))
+    return flags.tolist(), copies
+
+
+def _ink_reason(text: str, ink: Any, own: Any) -> str | None:
+    """NO_INK unless the glyph's ink (a boolean array over its box's pixels) is enough of its own
+    pixels (`own`, the same shape): MIN_INK_SHARE and MIN_INK_EXTENT for a letter or digit,
+    MIN_MARK_SHARE for any other mark."""
+    import numpy as np
+
+    count = int(own.sum())
+    if count == 0:
+        return NO_INK  # nothing of its box is its own: no evidence it shows
+    mine = ink & own
+    share = float(mine.sum()) / count
+    if not text.isalnum():
+        return None if share >= MIN_MARK_SHARE else NO_INK
+    rows = np.flatnonzero(mine.any(axis=1))
+    if share < MIN_INK_SHARE or rows.size == 0:
+        return NO_INK
+    tall = (rows[-1] - rows[0] + 1) / mine.shape[0]
+    return None if tall >= MIN_INK_EXTENT else NO_INK
+
+
+def glyph_reasons(
+    chars: Sequence[tuple[str, Box, bool]],
+    with_text: Any,
+    without_text: Any,
+    size: tuple[float, float],
+) -> list[str | None]:
+    """Why each of a page's glyphs (text, box, invisible render mode) can't be seen, given the
+    page rendered with and without text (arrays, height x width x channels, the same shape) and
+    the page's size in points. Whitespace gets None. A glyph's own pixels are those of its box
+    that lie in no other glyph's box (its same-character copies aside), so a neighbour's ink,
+    whether on its line or on the next, never counts as its own."""
+    import numpy as np
+
+    width, height = size
+    shape = with_text.shape
+    scale_x = shape[1] / width
+    scale_y = shape[0] / height
+    ink = (
+        np.abs(with_text[:, :, :3].astype("int16") - without_text[:, :, :3].astype("int16"))
+        >= MIN_INK_CONTRAST
+    ).any(axis=2)
+    marked = [i for i, (text, _, _) in enumerate(chars) if text.strip()]
+    overprints, copies = _overprinting(
+        [chars[i][0].casefold() for i in marked], [chars[i][1] for i in marked]
+    )
+    spans = [_pixels(chars[i][1], scale_x, scale_y, shape) for i in marked]
+    # How many glyph boxes cover each pixel (MAX_INK_GLYPHS bounds it).
+    cover = np.zeros(shape[:2], dtype="int16")
+    for x0, y0, x1, y1 in spans:
+        cover[y0:y1, x0:x1] += 1
+    reasons: list[str | None] = [None] * len(chars)
+    for n, i in enumerate(marked):
+        text, box, invisible = chars[i]
+        left, top, right, bottom = box
+        x0, y0, x1, y1 = spans[n]
+        if invisible:
+            reasons[i] = RENDER_MODE
+        elif right <= 0 or bottom <= 0 or left >= width or top >= height:
+            reasons[i] = OFF_PAGE
+        elif bottom - top < MIN_GLYPH_HEIGHT_PT:
+            reasons[i] = TINY
+        elif overprints[n]:
+            reasons[i] = OVERLAP
+        elif x1 <= x0 or y1 <= y0:
+            reasons[i] = NO_INK
+        else:
+            mine = np.ones((y1 - y0, x1 - x0), dtype="int16")
+            for m in copies[n]:
+                a0, b0, a1, b1 = spans[m]
+                mine[
+                    max(b0, y0) - y0 : max(min(b1, y1) - y0, 0),
+                    max(a0, x0) - x0 : max(min(a1, x1) - x0, 0),
+                ] += 1
+            own = cover[y0:y1, x0:x1] == mine
+            reasons[i] = _ink_reason(text, ink[y0:y1, x0:x1], own)
+    return reasons
+
+
+def _ink_parser(render_text: bool) -> Any:
+    """docling-parse as Docling's PDF backend runs it (same decoding, except that /ActualText is
+    not applied, so the glyphs are the ones drawn), rendering at INK_SCALE, with or without
+    text, one page at a time and in order."""
+    from docling_parse.pdf_parser import (  # type: ignore[attr-defined]
+        ContentConfig,
+        ContentLevel,
+        DecodeConfig,
+        DoclingThreadedPdfParser,
+        RenderConfig,  # re-exported from the compiled docling_parse.pdf_parsers
+        ThreadedPdfParserConfig,
+    )
+
+    render = RenderConfig()
+    render.scale = INK_SCALE
+    render.render_text = render_text
+    content = ContentConfig(
+        char_cells_content_level=ContentLevel.COMPUTE_AND_MATERIALIZE,
+        word_cells_content_level=ContentLevel.SKIP,
+        line_cells_content_level=ContentLevel.SKIP,
+        shapes_content_level=ContentLevel.COMPUTE,  # the render needs them
+        bitmaps_content_level=ContentLevel.COMPUTE_AND_MATERIALIZE,
+        include_bitmap_bytes=False,
+    )
+    return DoclingThreadedPdfParser(
+        ThreadedPdfParserConfig(
+            loglevel="fatal",
+            threads=1,
+            max_concurrent_results=1,
+            render_config=render,
+            page_content_config=content,
+        ),
+        DecodeConfig(enforce_same_font=True, do_char_normalization=True, apply_actual_text=False),
+    )
+
+
+def _page_glyphs(shown: Any, bare: Any) -> list[Glyph]:
+    """One page's glyphs from the two renders' results (docling-parse `PageParseResult`s)."""
+    import numpy as np
+    from docling_core.types.doc.page import PdfCellRenderingMode
+
+    invisible = {PdfCellRenderingMode.INVISIBLE, PdfCellRenderingMode.ONLY_CLIPPING}
+    page = shown.get_page()
+    size = (float(shown.page_width), float(shown.page_height))
+    cells = page.char_cells
+    if len(cells) > MAX_INK_GLYPHS:
+        raise ValueError("too many glyphs to check")
+    chars = []
+    for cell in cells:
+        box = cell.rect.to_bounding_box().to_top_left_origin(page_height=size[1])
+        mode = getattr(cell, "rendering_mode", None)
+        chars.append((str(cell.text), (box.l, box.t, box.r, box.b), mode in invisible))
+    scale = min(INK_SCALE, math.sqrt(INK_MAX_PIXELS / max(size[0] * size[1], 1e-9)))
+    with_text = np.asarray(shown.get_image(scale=scale).convert("RGB"))
+    without_text = np.asarray(bare.get_image(scale=scale).convert("RGB"))
+    if with_text.shape != without_text.shape:
+        raise ValueError("the two renders differ in size")
+    reasons = glyph_reasons(chars, with_text, without_text, size)
+    return [Glyph(t, b, r) for (t, b, _), r in zip(chars, reasons, strict=True)]
+
+
+# Optional content (follow-up 350): a stream's start, the filters its dictionary names, a name
+# escape (`#4F` is `O`), and an optional-content name (/OCProperties, /OCGs, /OCG, /OCMD, or /OC
+# in a marked-content tag or an XObject) ending at a delimiter. Streams decoded here hold
+# content, forms and object streams (where a compressed catalog lives); images, font programs,
+# embedded files and metadata are skipped (their bytes are not PDF syntax).
+_STREAM_START: Final = re.compile(rb"(?<!end)stream(?:\r\n|\n|\r)")
+_FILTER: Final = re.compile(rb"/Filter\s*(\[[^\]]*\]|/[^\s/\[\]<>()]+)")
+_FILTER_NAME: Final = re.compile(rb"/([^\s/\[\]<>()]+)")
+_PREDICTOR: Final = re.compile(rb"/Predictor\s*(\d+)")
+_NAME_ESCAPE: Final = re.compile(rb"#([0-9A-Fa-f]{2})")
+_OC_NAME: Final = re.compile(rb"/OC(?:Properties|Gs|G|MD)?(?=[\s/\[\]<>(){}%]|$)")
+_SKIPPED_STREAM: Final = re.compile(
+    rb"/Subtype\s*/(?:Image|Type1C|CIDFontType0C|OpenType|XML)"
+    rb"|/Length[123]\b|/Type\s*/(?:XRef|Metadata|EmbeddedFile)"
+)
+_FLATE: Final = frozenset({b"FlateDecode", b"Fl"})
+_HEX: Final = frozenset({b"ASCIIHexDecode", b"AHx"})
+_A85: Final = frozenset({b"ASCII85Decode", b"A85"})
+# Decoded stream bytes looked at, per document; past it the document counts as using optional
+# content (unchecked). A first value: about three times the driver's 20 MiB upload cap.
+MAX_DECODED_BYTES: Final = 64 * 1024 * 1024
+_DICT_LOOKBACK: Final = 8192
+
+
+def _decode(data: bytes, filters: Sequence[bytes], budget: int) -> bytes | None:
+    """`data` through `filters` (Flate, ASCIIHex, ASCII85; predictors are not undone, which
+    leaves PDF syntax readable), at most `budget` bytes out; None if any is another filter, fails
+    or would pass the budget."""
+    for name in filters:
+        try:
+            if name in _FLATE:
+                inflate = zlib.decompressobj()
+                out = inflate.decompress(data, budget + 1)
+            elif name in _HEX:
+                digits = re.sub(rb"\s", b"", data.split(b">", 1)[0])
+                out = binascii.unhexlify(digits + b"0" * (len(digits) % 2))
+            elif name in _A85:
+                out = base64.a85decode(re.sub(rb"\s", b"", data).split(b"~>", 1)[0])
+            else:
+                return None
+        except (zlib.error, binascii.Error, ValueError):
+            return None
+        if len(out) > budget:
+            return None
+        data = out
+    return data
+
+
+def _unescape(names: bytes) -> bytes:
+    return _NAME_ESCAPE.sub(lambda m: bytes([int(m.group(1), 16)]), names)
+
+
+def may_use_optional_content(data: bytes) -> bool:
+    """Whether a PDF may use optional content, which docling-parse's renderer draws even when a
+    viewer hides it, so the ink check can't tell (follow-up 350). True when an optional-content
+    name is in its bytes outside stream data, or in a content, form or object stream (where a
+    compressed catalog lives); and when a stream of that kind can't be decoded here (another
+    filter, a predictor, encryption, over MAX_DECODED_BYTES), or any stream's data holds
+    `endobj` or another `stream` keyword, or has no `endstream` (a stream keyword faked inside a
+    string, so that real objects would be read as its data). Linear in the document's size. Not
+    a PDF parser: it errs towards True, and True only marks the text-layer lines `unverified`,
+    which sends the document to review."""
+    decoded: list[bytes] = []
+    spans: list[tuple[int, int]] = []
+    budget = MAX_DECODED_BYTES
+    ends = [m.start() for m in re.finditer(rb"endstream", data)]
+    previous_end = 0
+    for match in _STREAM_START.finditer(data):
+        if match.start() < previous_end:
+            return True  # a stream keyword inside another stream's data
+        k = bisect.bisect_left(ends, match.end())
+        if k == len(ends):
+            return True
+        end = ends[k]
+        body = data[match.end() : end]
+        if b"endobj" in body:
+            return True
+        previous_end = end
+        spans.append((match.end(), end))
+        head = data[max(0, match.start() - _DICT_LOOKBACK) : match.start()]
+        head = _unescape(head[head.rfind(b"obj") + 3 :] if b"obj" in head else head)
+        if _SKIPPED_STREAM.search(head):
+            continue
+        if any(p.lstrip(b"0") not in (b"", b"1") for p in _PREDICTOR.findall(head)):
+            return True
+        found = _FILTER.search(head)
+        out = _decode(body, _FILTER_NAME.findall(found.group(1)) if found else [], budget)
+        if out is None:
+            return True
+        budget -= len(out)
+        decoded.append(out)
+    plain: list[bytes] = []
+    cursor = 0
+    for start, end in spans:  # in order, and apart
+        plain.append(data[cursor:start])
+        cursor = end
+    plain.append(data[cursor:])
+    return any(_OC_NAME.search(_unescape(chunk)) for chunk in (*plain, *decoded))
+
+
+def pdf_glyphs(path: Path, numbers: Sequence[int]) -> dict[int, list[Glyph] | None]:
+    """Each page's text-layer glyphs and why a person can't see them; None for a page that
+    could not be checked (its text-layer lines are then `unverified`). Never raises: Docling
+    has already read this document, and a failed check only hides more."""
+    out: dict[int, list[Glyph] | None] = dict.fromkeys(numbers)
+    last = min(max(numbers, default=0), MAX_PAGES)
+    try:
+        layered = last >= 1 and may_use_optional_content(path.read_bytes())
+    except Exception:  # untrusted bytes: a scan that fails can't rule layers out
+        layered = True
+    if last < 1 or layered:
+        return out
+    parsers: list[Any] = []
+    keys: list[str] = []
+    # Untrusted bytes: whatever fails leaves the pages not done unverified.
+    with contextlib.suppress(Exception):
+        parsers = [_ink_parser(True), _ink_parser(False)]
+        for parser in parsers:
+            keys.append(parser.load(path, page_range=(1, last)))
+        shown_parser, bare_parser = parsers
+        for shown, bare in zip(
+            shown_parser.iterate_results(), bare_parser.iterate_results(), strict=False
+        ):
+            number = int(shown.page_number)
+            if number != bare.page_number or not (shown.success and bare.success):
+                continue
+            if number in out:
+                with contextlib.suppress(Exception):  # this page stays unverified
+                    out[number] = _page_glyphs(shown, bare)
+    for parser, key in zip(parsers, keys, strict=False):
+        with contextlib.suppress(Exception):  # cleanup of a parser that already failed
+            parser.cancel(key)
+        with contextlib.suppress(Exception):
+            parser.unload(key)
+    return out
+
+
+def _share_inside(inner: Box, outer: Box) -> float:
+    width = min(inner[2], outer[2]) - max(inner[0], outer[0])
+    height = min(inner[3], outer[3]) - max(inner[1], outer[1])
+    area = max(inner[2] - inner[0], 0.0) * max(inner[3] - inner[1], 0.0)
+    if area <= 0:
+        centre_x, centre_y = (inner[0] + inner[2]) / 2, (inner[1] + inner[3]) / 2
+        inside = outer[0] <= centre_x <= outer[2] and outer[1] <= centre_y <= outer[3]
+        return 1.0 if inside else 0.0
+    return max(width, 0.0) * max(height, 0.0) / area
+
+
+@dataclass(frozen=True)
+class Cell:
+    """One of Docling's text cells of a page (the cells its layout text is made of)."""
+
+    index: int
+    text: str
+    box: Box
+    from_ocr: bool
+
+
+def check_cells(
+    cells: Sequence[Cell], glyphs: Sequence[Glyph] | None
+) -> list[tuple[Cell, set[str]]]:
+    """Each of a page's cells with why it can't be seen: the reasons of the non-space glyphs
+    whose centres lie in it (its box grown by CELL_SLACK_PT), and `actual_text` when those
+    glyphs, in drawing order or left to right, spell other text than the cell's (spaces aside):
+    an /ActualText replacement, or a cell Docling's text gave other glyphs than the ones drawn.
+    An OCR cell is pixels (never marked); a text-layer cell on a page that wasn't checked, or
+    with no glyph found in it, is `unverified`. Vectorised over the glyphs: a page may hold
+    MAX_INK_GLYPHS of them."""
+    import numpy as np
+
+    marked = [g for g in glyphs or () if g.text.strip()]
+    names = sorted({g.reason for g in marked if g.reason is not None})
+    codes = np.array([-1 if g.reason is None else names.index(g.reason) for g in marked])
+    boxes = np.array([g.box for g in marked], dtype="float64").reshape(-1, 4)
+    centre_x = (boxes[:, 0] + boxes[:, 2]) / 2
+    centre_y = (boxes[:, 1] + boxes[:, 3]) / 2
+    drawn = ["".join(g.text.split()) for g in marked]
+    out: list[tuple[Cell, set[str]]] = []
+    for cell in cells:
+        if cell.from_ocr or not cell.text.strip():
+            out.append((cell, set()))
+            continue
+        if glyphs is None:
+            out.append((cell, {UNVERIFIED}))
+            continue
+        left, top, right, bottom = cell.box
+        inside = (
+            (centre_x >= left - CELL_SLACK_PT)
+            & (centre_x <= right + CELL_SLACK_PT)
+            & (centre_y >= top - CELL_SLACK_PT)
+            & (centre_y <= bottom + CELL_SLACK_PT)
+        )
+        if not inside.any():
+            out.append((cell, {UNVERIFIED}))
+            continue
+        why = {names[int(c)] for c in np.unique(codes[inside]) if c >= 0}
+        found = np.flatnonzero(inside)
+        spelt = "".join(cell.text.split())
+        in_order = "".join(drawn[int(i)] for i in found)
+        left_to_right = "".join(
+            drawn[int(i)] for i in found[np.argsort(centre_x[found], kind="stable")]
+        )
+        if spelt not in (in_order, left_to_right):
+            why.add(ACTUAL_TEXT)
+        out.append((cell, why))
+    return out
+
+
+def cell_reasons(cell: Cell, glyphs: Sequence[Glyph] | None) -> set[str]:
+    """`check_cells` for one cell."""
+    return check_cells([cell], glyphs)[0][1]
+
+
+def mark_line(line: dict[str, Any], cells: Sequence[tuple[Cell, set[str]]]) -> None:
+    """Add `hidden` and `visible_text` to a layout line holding a cell a person can't see: the
+    cells in the line's box (CELL_IN_LINE of their own box), the visible ones' text in Docling's
+    order. A line with none is left as it was (both fields absent)."""
+    left, top, right, bottom = (float(v) for v in line["bbox"])
+    box = (left, top, right, bottom)
+    inside = [(cell, why) for cell, why in cells if _share_inside(cell.box, box) > CELL_IN_LINE]
+    reasons = set().union(*(why for _, why in inside)) if inside else set()
+    if not reasons:
+        return
+    shown = " ".join(cell.text for cell, why in sorted(inside, key=lambda p: p[0].index) if not why)
+    line["hidden"] = sorted(reasons)
+    line["visible_text"] = shown[:MAX_LINE_CHARS]
+
+
+def page_cells(result: Any) -> dict[int, list[Cell]]:
+    """Docling's text cells per page (its parsed pages, top-left origin): text layer and OCR."""
+    out: dict[int, list[Cell]] = {}
+    for page in result.pages:
+        parsed = page.parsed_page
+        cells = [] if parsed is None else parsed.textline_cells
+        height = float(page.size.height) if page.size is not None else 0.0
+        found = []
+        for cell in cells:
+            box = cell.rect.to_bounding_box().to_top_left_origin(page_height=height)
+            found.append(
+                Cell(
+                    int(cell.index),
+                    str(cell.text),
+                    (box.l, box.t, box.r, box.b),
+                    bool(getattr(cell, "from_ocr", False)),
+                )
+            )
+        out[page.page_no] = found
+    return out
+
+
 def parse(path: Path, content_type: str = "application/pdf") -> dict[str, Any]:
     from docling_core.types.doc.items.text import TextItem
 
@@ -493,6 +1021,17 @@ def parse(path: Path, content_type: str = "application/pdf") -> dict[str, Any]:
             # (follow-up 322); the missing page_image artefact is the only trace.
             "image_png_b64": None if picture is None else fit_png_b64(picture, budget),
         }
+        if image is None:
+            # The lines were checked (or are `unverified`): validate trusts a value only if it
+            # is found in visible text, so parsed text no line holds fails closed.
+            pages[number]["visibility_checked"] = True
+    checked: dict[int, list[tuple[Cell, set[str]]]] = {}
+    if image is None:
+        glyphs = pdf_glyphs(path, numbers)
+        checked = {
+            number: check_cells(found, glyphs.get(number))
+            for number, found in page_cells(result).items()
+        }
     for item, _level in doc.iterate_items():
         if not isinstance(item, TextItem) or not item.text.strip():
             continue
@@ -501,7 +1040,10 @@ def parse(path: Path, content_type: str = "application/pdf") -> dict[str, Any]:
             if entry is None:
                 continue
             box = prov.bbox.to_top_left_origin(page_height=entry["height"])
-            entry["lines"].append({"text": item.text, "bbox": [box.l, box.t, box.r, box.b]})
+            line: dict[str, Any] = {"text": item.text, "bbox": [box.l, box.t, box.r, box.b]}
+            if image is None:
+                mark_line(line, checked.get(prov.page_no, []))
+            entry["lines"].append(line)
     if image is not None:
         heights = {number: float(entry["height"]) for number, entry in pages.items()}
         text = image_text(result, numbers, heights)
