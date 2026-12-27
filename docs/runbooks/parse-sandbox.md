@@ -35,16 +35,16 @@ The parser's own tests run inside its image, as CI does (`.github/workflows/ci.y
 `docker compose -f apps/parser/compose.test.yaml run --rm parser-test -q -rA` (network off, the Compose restrictions).
 A test that runs child code in its own (root) process must remove what it writes in `/tmp` itself, before it runs
 the supervisor: the scrub helper runs as the children's user and cannot, and the supervisor's cleanup then recycles
-(`test_child_images.root_scratch`). The test stage installs the dev group (pytest, ruff, mypy) after the runtime's
-virtualenv, so a parser source change re-downloads those wheels when the test image is rebuilt (follow-up 321); the
-runtime image downloads nothing on a source-only change (the apt, `uv sync` and model-fetch layers stay `CACHED`).
-Until that is fixed, a source-only change can be tested in the existing `intake-parser:test` image with the changed
-files mounted read-only over the installed package and the tests (from the repo root; on Git Bash prefix
-`MSYS_NO_PATHCONV=1`):
+(`test_child_images.root_scratch`). The test stage installs the dev group (pytest, ruff, mypy) on top of the
+runtime's virtualenv, so a source change reruns that step, but from BuildKit's uv cache mount: a source-only rebuild
+of `parser-test` downloads nothing (checked 2026-12-28). Only the first build, a lock change or a pruned builder
+cache (`docker builder prune`) fetches the dev wheels again, about 27 MiB from PyPI. The runtime image downloads
+nothing on a source-only change either (the apt, `uv sync` and model-fetch layers stay `CACHED`).
+To skip the rebuild while iterating, run the existing `intake-parser:test` image with the changed files mounted
+read-only over the installed package and the tests (from the repo root; on Git Bash prefix `MSYS_NO_PATHCONV=1`):
 `docker compose -f apps/parser/compose.test.yaml run --rm -v "$PWD/apps/parser/src/intake_parser:/opt/venv/lib/python3.12/site-packages/intake_parser:ro" -v "$PWD/apps/parser/src:/src/src:ro" -v "$PWD/apps/parser/tests:/opt/tests:ro" parser-test -q -rA`
 (for the type check, `--entrypoint python` before `parser-test` and `-m mypy --cache-dir=/dev/null` in place of
-`-q -rA`). A change to
-the lock file or the Dockerfile still needs the rebuild.
+`-q -rA`). Rebuild before you count a result: a change to the lock file or the Dockerfile needs it anyway.
 
 ## Why did a parse fail?
 

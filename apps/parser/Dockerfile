@@ -73,7 +73,12 @@ FROM runtime AS test
 USER root
 COPY --from=uv /uv /usr/local/bin/uv
 COPY apps/parser/pyproject.toml apps/parser/uv.lock /src/
-RUN cd /src && UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --inexact --only-group dev --no-install-project \
+# This layer sits on the runtime's, so every source change reruns it; the cache mount (BuildKit's,
+# shared with the build stage) keeps the dev wheels, so only the first build, a lock change or a
+# pruned builder cache downloads them (follow-up 321). Copy mode: the cache is another filesystem.
+RUN --mount=type=cache,target=/root/.cache/uv cd /src \
+ && UV_PROJECT_ENVIRONMENT=/opt/venv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
+    uv sync --frozen --inexact --only-group dev --no-install-project \
  && rm /usr/local/bin/uv
 COPY apps/parser/tests /opt/tests
 # For the type check in CI (`--entrypoint python ... -m mypy`), against the installed packages.
