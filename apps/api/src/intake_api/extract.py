@@ -3,7 +3,10 @@ image-first and hybrid modes) to a validated receipt, through the provider route
 
 - Document text is untrusted data: it is quoted inside delimiters and the prompt says so.
 - The provider router enforces the data guard (no human-review provider for a non-public
-  document) and the spend guard enforces the per-run and per-day caps, before any call.
+  document) and the spend guard enforces the per-run and per-day caps, before any call: each
+  call's estimate is reserved first (per day in Postgres, `DatabaseSpend`, so concurrent calls
+  in every extract process can't pass the cap together; follow-up 38) and settled once the
+  call's run is recorded.
 - Every model call is recorded in `extraction_runs` with its provenance and cost, whatever
   its outcome. Schema-invalid output gets one repair call in the same job attempt; a second
   invalid output is permanent (ADR 0015).
@@ -24,8 +27,9 @@ image-first and hybrid modes) to a validated receipt, through the provider route
 - Containment (ADR 0015 §2.3; `intake_api.containment`): with `pauses` set (the worker sets
   it), each stage attempt is admitted by the provider pause before it reads its inputs, and
   every call's outcome is reported back; a paused provider defers the document
-  (`ProviderPaused`). The bulkhead caps calls in flight per provider (`ProviderBusy` defers).
-  Neither applies to the rules mode.
+  (`ProviderPaused`); a probe renews its lease as its call starts. The bulkhead caps calls in
+  flight per provider across every extract process (slot leases in Postgres; `ProviderBusy`
+  defers). Neither applies to the rules mode.
 """
 
 import asyncio
@@ -56,6 +60,8 @@ from intake_api.containment import (
     ProviderBulkhead,
     ProviderPauses,
     Ticket,
+    call_lease_s,
+    probe_lease_s,
     quota_wait_s,
 )
 from intake_api.providers import (
@@ -72,6 +78,7 @@ from intake_api.providers import (
     SpendCapReached,
     SpendEstimateOverCap,
     SpendGuard,
+    SpendReservation,
     repair_prompt,
 )
 from intake_api.queue import Deferred, PermanentError, next_utc_midnight
@@ -199,6 +206,14 @@ def repair_request(request: ModelRequest, bad_output: str, problem: str) -> Mode
     )
 
 
+@dataclass
+class _CallCost:
+    """One call's cost once known, and whether its run (with that cost) was recorded."""
+
+    actual: Decimal | None = None
+    recorded: bool = False
+
+
 @dataclass(frozen=True)
 class _Inputs:
     text: str
@@ -243,12 +258,17 @@ class ExtractStage:
             is_public_sample=doc.is_public_sample, preferred=self.preferred_provider
         )
         # Before the inputs are read: a paused provider defers the document at no cost.
-        ticket = await self.pauses.admit(provider.config.name) if self.pauses is not None else None
+        ticket = (
+            await self.pauses.admit(provider.config.name, probe_lease_s(provider.config))
+            if self.pauses is not None
+            else None
+        )
         try:
             inputs = await self._inputs(job)
             request = model_request(mode, inputs.text, inputs.images, thinking=self.thinking)
             # One slot for the first call and its repair: a repair never queues behind others.
-            async with self.bulkhead.slot(provider.config):
+            # A lease in Postgres: the cap holds across every extract process (follow-up 104).
+            async with self.bulkhead.slot(provider.config, self.sessions):
                 receipt, bad_output, problem = await self._call(
                     job, provider, request, inputs, repair=0, ticket=ticket
                 )
@@ -315,7 +335,31 @@ class ExtractStage:
         classifies them). The outcome is reported to the provider pause: a transient error as a
         failure, any answer (a refusal too) as health."""
         cfg = provider.config
-        await self.spend.check(estimate_usd(cfg, request))
+        reservation = await self.spend.reserve(estimate_usd(cfg, request))
+        cost = _CallCost()
+        try:
+            return await self._reserved_call(job, provider, request, inputs, repair, ticket, cost)
+        finally:
+            # The database hold is dropped only once the call's run (with its cost) is recorded.
+            # When the record failed, or the call was cut off (its cost unknown, and on a priced
+            # provider possibly billed), the hold stays until it expires (`SPEND_HOLD_S`), so
+            # the per-day cap counts the call for that long. Past the expiry a call whose cost
+            # was never recorded is not counted: the record is the only lasting count.
+            await self._settle(reservation, cost.actual, keep_hold=not cost.recorded)
+
+    async def _reserved_call(
+        self,
+        job: StageJob,
+        provider: Provider,
+        request: ModelRequest,
+        inputs: _Inputs,
+        repair: int,
+        ticket: Ticket | None,
+        cost: _CallCost,
+    ) -> tuple[Receipt | None, str, str]:
+        """`_call` within its spend reservation; the call's cost, once known, goes in `cost`,
+        which also says whether the call's run was recorded."""
+        cfg = provider.config
         record: dict[str, Any] = {
             "provider": cfg.name,
             "model_requested": cfg.model,
@@ -324,6 +368,9 @@ class ExtractStage:
             "max_output_tokens": cfg.max_output_tokens,
             "input_truncated": inputs.truncated,
         }
+        if ticket is not None and ticket.probe is not None:
+            # The probe's call starts now: its lease covers the whole call (follow-up 107).
+            await self._contain(ticket, lambda p: p.calling(ticket, call_lease_s(cfg)))
         try:
             completion = await provider.complete(request)
         except asyncio.CancelledError:
@@ -342,6 +389,7 @@ class ExtractStage:
             await self._record(
                 job, record | {"outcome": outcome, "error_class": type(exc).__name__}
             )
+            cost.recorded = True
             if ticket is not None and isinstance(exc, ProviderUnavailableError):
                 unavailable = exc
                 await self._contain(ticket, lambda p: p.failed(ticket, unavailable))
@@ -350,13 +398,14 @@ class ExtractStage:
             raise
         if ticket is not None:
             await self._contain(ticket, lambda p: p.answered(ticket))
-        await self.spend.record(completion.cost_usd)
+        cost.actual = completion.cost_usd
         record |= _provenance(completion)
         receipt, problem = validate_completion(completion)
         if receipt is None:
             await self._record(
                 job, record | {"outcome": "invalid", "error_class": "SchemaValidation"}
             )
+            cost.recorded = True
             log.warning(
                 "model output invalid (%s)%s",
                 problem[:200],
@@ -365,7 +414,20 @@ class ExtractStage:
             )
             return None, completion.text, problem
         await self._record(job, record | {"outcome": "valid", "output": receipt.model_dump()})
+        cost.recorded = True
         return receipt, "", ""
+
+    async def _settle(
+        self, reservation: SpendReservation, actual: Decimal | None, *, keep_hold: bool
+    ) -> None:
+        """Best effort, shielded from a cancel: a hold the database keeps expires on its own
+        (`SPEND_HOLD_S`), and a failure here never changes the document's outcome."""
+        try:
+            await asyncio.shield(self.spend.settle(reservation, actual, keep_hold=keep_hold))
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            log.warning("spend reservation settle failed (%s); it expires", type(error).__name__)
 
     async def _contain(
         self, ticket: Ticket, report: Callable[[ProviderPauses], Awaitable[None]]
@@ -549,13 +611,44 @@ async def _pages(session: AsyncSession, document_id: UUID, generation: int) -> l
     return [dict(r._mapping) for r in rows]
 
 
-def spent_today(sessions: async_sessionmaker[AsyncSession]) -> "SpentToday":
-    """Today's recorded model spend across all tenants (UTC day), through the definer function
-    only `extract` may call (migration 0003): the per-day cap is global, not per tenant."""
+# How long a spend hold outlives a worker that died before settling it: twice the stage
+# timeout, which no call outlives. A first value.
+SPEND_HOLD_S: Final = 600
 
-    async def total() -> Decimal:
-        async with sessions() as session, session.begin():
+
+@dataclass(frozen=True)
+class DatabaseSpend:
+    """The per-day spend in Postgres (a `providers.SpendLedger`), through definer functions only
+    `extract` may call: today's recorded spend across all tenants (UTC day; migration 0003), and
+    holds on it (migration 0022) that make the per-day check and charge one step across every
+    extract process. The per-day cap is global, not per tenant."""
+
+    sessions: async_sessionmaker[AsyncSession]
+    hold_s: int = SPEND_HOLD_S
+
+    async def __call__(self) -> Decimal:
+        async with self.sessions() as session, session.begin():
             value = (await session.execute(text("SELECT intake_model_spend_today()"))).scalar_one()
         return Decimal(value)
 
-    return total
+    async def reserve(self, estimated_usd: Decimal, per_day_cap_usd: Decimal) -> UUID | None:
+        async with self.sessions() as session, session.begin():
+            held = (
+                await session.execute(
+                    text("SELECT intake_reserve_model_spend(:estimate, :cap, :hold_s)"),
+                    {"estimate": estimated_usd, "cap": per_day_cap_usd, "hold_s": self.hold_s},
+                )
+            ).scalar_one()
+        return None if held is None else UUID(str(held))
+
+    async def settle(self, reservation: UUID) -> None:
+        async with self.sessions() as session, session.begin():
+            await session.execute(
+                text("SELECT intake_settle_model_spend(:id)"), {"id": reservation}
+            )
+
+
+def spent_today(sessions: async_sessionmaker[AsyncSession]) -> DatabaseSpend:
+    """Today's recorded model spend, with holds (`DatabaseSpend`): the extract worker's spend
+    guard gets this, so its per-day cap is reserved atomically."""
+    return DatabaseSpend(sessions)

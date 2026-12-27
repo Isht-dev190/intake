@@ -202,14 +202,23 @@ DRIVE_COMMAND = "drive"
 # poller, its target rows are its schedule, lease and dead letter. `--once` runs one round.
 SHEETS_COMMAND = "sheets"
 
+# `intake-worker imap` (S6.3, ADR 0022 amendment): the IMAP mailbox poller. Like the Drive
+# poller it is the API service's own process (the `api` role, the API's object-store keys); the
+# mailbox config and passwords come from its own folder (`INTAKE_IMAP_CONFIG_DIR`), which the
+# API itself never mounts. The mailbox rows are its cursor, lease and dead letter.
+IMAP_COMMAND = "imap"
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="intake-worker")
     parser.add_argument(
-        "queue", choices=[*STAGE_ROLES, "maintenance", DRIVE_COMMAND, SHEETS_COMMAND]
+        "queue",
+        choices=[*STAGE_ROLES, "maintenance", DRIVE_COMMAND, SHEETS_COMMAND, IMAP_COMMAND],
     )
     parser.add_argument("--concurrency", type=int, default=1)
-    parser.add_argument("--once", action="store_true", help="drive, sheets: one round, then exit")
+    parser.add_argument(
+        "--once", action="store_true", help="drive, sheets, imap: one round, then exit"
+    )
     args = parser.parse_args()
     # psycopg's async mode can't run on Windows' default ProactorEventLoop.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
@@ -221,4 +230,8 @@ def main() -> None:
         from intake_api.sheets import run_exporter
 
         raise SystemExit(asyncio.run(run_exporter(once=args.once), loop_factory=loop_factory))
+    if args.queue == IMAP_COMMAND:
+        from intake_api.imap import run_poller as run_imap_poller
+
+        raise SystemExit(asyncio.run(run_imap_poller(once=args.once), loop_factory=loop_factory))
     asyncio.run(run(args.queue, args.concurrency), loop_factory=loop_factory)

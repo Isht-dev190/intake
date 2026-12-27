@@ -147,8 +147,10 @@ receiver (the `POST /webhooks` description says so).
 **Email intake** (`email_intake.py`; D22, ADR 0022 proposed). `POST /emails` takes one raw `.eml` message. Each
 attachment of an accepted type goes through `documents.store_document` exactly like an upload, with an idempotency key
 built from hashes of the Message-ID and the attachment. The body, sender, recipients and subject are neither stored
-nor logged, and structural limits are checked before the message is decoded. IMAP polling is planned to feed the same
-function.
+nor logged, and structural limits are checked before the message is decoded. The IMAP poller (`imap.py`,
+`intake-worker imap`, ADR 0022 amendment, migration 0023) feeds the same functions from one mailbox per tenant: IMAPS
+only, a cursor of UIDVALIDITY and the last UID, an optional sender allow-list, and a new mailbox starts at the folder's
+next UID. It has never reached a real mail server (follow-up 193).
 
 **Maintenance** (`maintenance.py`, `containment.alert_queue_age`, `worker.register_maintenance`; ADR 0011, ADR 0015).
 Periodic jobs as the `maintenance` role: the sweeper re-enqueues a stage that has no live job, or marks it dead when

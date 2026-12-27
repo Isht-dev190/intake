@@ -17,7 +17,8 @@
   per-provider bulkhead are in `intake_api.containment`.
 - `ProviderRouter` is the data guard in code (ADR 0004): a provider flagged
   `allows_human_review` is refused for any document that is not a public sample.
-- `SpendGuard` enforces the per-run and per-day model-spend caps (CLAUDE.md §5).
+- `SpendGuard` enforces the per-run and per-day model-spend caps (CLAUDE.md §5), reserving a
+  call's estimate before it and settling after (follow-up 38).
 - The Gemini key lives only in `GeminiProvider`, as a `SecretStr`, and reaches the request
   header through `_GoogleKeyAuth.auth_flow`. It is never put in a URL, a log line, an exception
   message, a repr, or a plain local of this module's frames. Every httpx exception is caught
@@ -41,7 +42,8 @@ from collections.abc import Awaitable, Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Final, Literal, Protocol
+from typing import Any, Final, Literal, Protocol, runtime_checkable
+from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
@@ -751,18 +753,49 @@ class ProviderRouter:
 # --- Spend caps -------------------------------------------------------------------------------
 
 
+@runtime_checkable
+class SpendLedger(Protocol):
+    """Today's recorded spend (called), with reservations held where every process sees them
+    (`extract.DatabaseSpend`, migration 0022). `reserve` returns a reservation's id, or None
+    when today's spend plus every live reservation plus `estimated_usd` would pass
+    `per_day_cap_usd`; the check and the reservation are one step."""
+
+    async def __call__(self) -> Decimal: ...
+
+    async def reserve(self, estimated_usd: Decimal, per_day_cap_usd: Decimal) -> UUID | None: ...
+
+    async def settle(self, reservation: UUID) -> None: ...
+
+
+@dataclass
+class SpendReservation:
+    """A call's estimate, held against the caps from before the call until `SpendGuard.settle`."""
+
+    estimated_usd: Decimal
+    ledger_id: UUID | None
+    settled: bool = False
+
+
 class SpendGuard:
     """Per-run and per-day model-spend caps (CLAUDE.md §5), checked before every call.
 
-    - `check(estimated)` refuses a call whose estimate would take this run, or today, past its
-      cap. A cap of 0 allows only free calls: the $0 budget. An estimate above a cap on its
-      own raises `SpendEstimateOverCap` (permanent); otherwise `SpendCapReached` (it may pass
-      once the total drops: a new day, or a new run).
-    - `record(actual)` adds a call's recorded cost to this run's total.
-    - `spent_today()` returns today's spend as recorded in the database, including this run's
-      calls once they are recorded there.
-    - Check-then-call is not atomic: concurrent calls in one run can each pass the check, so the
-      caps can be passed by up to (concurrency - 1) calls' cost.
+    - `reserve(estimated)` refuses a call whose estimate would take this run, or today, past its
+      cap, and otherwise holds the estimate against both caps until `settle(reservation,
+      actual)`, which adds the call's recorded cost (None: unknown, nothing added) to this run's
+      total and drops the hold. A cap of 0 allows only free calls: the $0 budget. An estimate
+      above a cap on its own raises `SpendEstimateOverCap` (permanent); otherwise
+      `SpendCapReached` (it may pass once the total drops: a new day, or a new run).
+    - Atomic (follow-up 38): the per-run hold is taken before anything awaits, so concurrent
+      calls in one process can't pass the per-run cap together. When `spent_today` is a
+      `SpendLedger` (the extract worker's `extract.spent_today`), the per-day check and its hold
+      are one step in Postgres, across every extract process. The hold is dropped once the
+      call's cost is recorded; when it was not (the record failed, the call was cut off), or the
+      worker was killed, the hold stays until it expires, and after that such a call is not
+      counted (its cost is unknown).
+      With a plain function for `spent_today` (the eval harness) the per-day check reads it and
+      holds nothing.
+    - `check(estimated)` and `record(actual)`: the older, non-atomic pair (check-then-call),
+      kept for the eval harness, which calls one sample at a time.
     - The caps are only as good as the configured prices: costs come from
       `gemini_cost_per_1k_*`, which default to 0 (the free tier). A paid key with the prices
       left at 0 records every call as $0, and no cap ever trips.
@@ -780,9 +813,12 @@ class SpendGuard:
         self.per_run_cap_usd = per_run_cap_usd
         self.per_day_cap_usd = per_day_cap_usd
         self._spent_today = spent_today
+        self._ledger = spent_today if isinstance(spent_today, SpendLedger) else None
         self.run_spent_usd = Decimal(0)
+        # Estimates of this run's calls in flight (reserved, not settled).
+        self.run_held_usd = Decimal(0)
 
-    async def check(self, estimated_usd: Decimal) -> None:
+    def _refuse_run(self, estimated_usd: Decimal) -> None:
         if estimated_usd < 0:
             raise ValueError("a cost estimate must not be negative")
         if estimated_usd > min(self.per_run_cap_usd, self.per_day_cap_usd):
@@ -791,12 +827,53 @@ class SpendGuard:
                 f"estimated ${estimated_usd} is above the per-run cap of ${self.per_run_cap_usd}"
                 f" or the per-day cap of ${self.per_day_cap_usd}"
             )
-        if self.run_spent_usd + estimated_usd > self.per_run_cap_usd:
+        if self.run_spent_usd + self.run_held_usd + estimated_usd > self.per_run_cap_usd:
             log.warning("spend cap: per-run cap reached")
             raise SpendCapReached(f"per-run model-spend cap of ${self.per_run_cap_usd} reached")
+
+    def _day_reached(self) -> SpendCapReached:
+        log.warning("spend cap: per-day cap reached")
+        return SpendCapReached(f"per-day model-spend cap of ${self.per_day_cap_usd} reached")
+
+    async def reserve(self, estimated_usd: Decimal) -> SpendReservation:
+        self._refuse_run(estimated_usd)
+        # Held before the first await: no other call in this process can pass in between.
+        self.run_held_usd += estimated_usd
+        try:
+            ledger_id: UUID | None = None
+            if self._ledger is not None:
+                ledger_id = await self._ledger.reserve(estimated_usd, self.per_day_cap_usd)
+                if ledger_id is None:
+                    raise self._day_reached()
+            elif await self._spent_today() + estimated_usd > self.per_day_cap_usd:
+                raise self._day_reached()
+        except BaseException:
+            self.run_held_usd -= estimated_usd
+            raise
+        return SpendReservation(estimated_usd, ledger_id)
+
+    async def settle(
+        self, reservation: SpendReservation, actual_usd: Decimal | None, *, keep_hold: bool = False
+    ) -> None:
+        """Once per reservation (later calls do nothing). The in-process part is done before
+        anything awaits; the database hold is dropped last. With `keep_hold` (the call's cost
+        was not recorded: the record failed, or the call was cut off) the database hold is left
+        to expire, so the per-day cap keeps counting the call until then."""
+        if reservation.settled:
+            return
+        if actual_usd is not None and actual_usd < 0:
+            raise ValueError("a recorded cost must not be negative")
+        reservation.settled = True
+        self.run_held_usd -= reservation.estimated_usd
+        if actual_usd is not None:
+            self.run_spent_usd += actual_usd
+        if reservation.ledger_id is not None and self._ledger is not None and not keep_hold:
+            await self._ledger.settle(reservation.ledger_id)
+
+    async def check(self, estimated_usd: Decimal) -> None:
+        self._refuse_run(estimated_usd)
         if await self._spent_today() + estimated_usd > self.per_day_cap_usd:
-            log.warning("spend cap: per-day cap reached")
-            raise SpendCapReached(f"per-day model-spend cap of ${self.per_day_cap_usd} reached")
+            raise self._day_reached()
 
     async def record(self, actual_usd: Decimal) -> None:
         if actual_usd < 0:

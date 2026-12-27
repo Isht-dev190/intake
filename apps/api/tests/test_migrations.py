@@ -13,6 +13,7 @@ import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from psycopg import sql
 from pydantic import SecretStr
 
@@ -330,4 +331,7 @@ def test_a_database_at_0019_upgrades_in_place_and_keeps_its_drive_connection(
                 " 'pending')",
                 (tenant,),
             )
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0021",)
+        # The script's own head, never a literal: each new migration would break a literal.
+        heads = ScriptDirectory.from_config(cfg).get_heads()
+        assert len(heads) == 1
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == (heads[0],)

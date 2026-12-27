@@ -187,3 +187,15 @@ Environment switches for this mode: `INTAKE_GEMINI_MODEL` (required), `INTAKE_EV
 record, a failure record `stopped-eval-<id>.json` (re-run after the quota resets to resume).
 
 Model choice (2026-12-26, three smoke calls on single public CORD receipts, no record): `gemini-3.7-flash` timed out twice and then answered HTTP 503 on every retry; `gemini-3.5-flash` answered but the reply named `gemini-3.6-flash` as the serving model, so the alias is not a pin; `gemini-3.6-flash` answered as itself. The Eval 0 config requests `gemini-3.6-flash`, and every record keeps both the requested and the served model.
+
+## Label audit and opt-in label exclusions (3.1)
+- `uv run --no-sync python -m intake_evals audit-labels` (from `apps/api`) checks the CORD v2 dev and test labels for
+  internal consistency. It makes no model call and needs no stack. It writes `docs/runs/label-audit-<id>.json`, and
+  `--verify RECORD` re-runs the checks and compares (`docs/evals/label-audit.md`). The audit does not change any run:
+  the overlay stays `audited: false`, so records still print "labels unaudited".
+- A run config may set `"label_exclusions": "<version>"` (default `null`: nothing excluded). The run then drops the
+  samples listed in `evals/configs/label-exclusions-<version>.json` before `prepare` and before any call. A listed
+  sample whose label sha256 differs from the list's stops the run. The record carries the list's version and sha256 in
+  `configuration` and the dropped ids in `notes`. No committed config opts in. Whether published runs may opt in is
+  the maintainer's call; until then a test-split run that opts in stops, and `publish` refuses a record that used
+  exclusions (follow-ups 188, 214).

@@ -21,6 +21,7 @@ from intake_api import (
 from intake_api.blobstore import BlobStore, open_s3
 from intake_api.db import create_engine
 from intake_api.drive import router as drive_router
+from intake_api.eval_results import router as eval_results_router
 from intake_api.observability import SentryContext
 from intake_api.sessions import router as sessions_router
 from intake_api.settings import Settings, get_settings
@@ -61,6 +62,7 @@ def create_app(settings: Settings | None = None, *, blobstore: BlobStore | None 
     app.include_router(sessions_router)
     app.include_router(drive_router)  # S6.2 Google Drive intake (ADR 0024)
     app.include_router(sheets_router)  # S6.5 Google Sheets export (ADR 0025)
+    app.include_router(eval_results_router)  # S4.6 published eval results (migration 0024)
     # A 422 that echoes no request input (follow-up 138).
     app.add_exception_handler(RequestValidationError, documents.request_validation_error)
     return app

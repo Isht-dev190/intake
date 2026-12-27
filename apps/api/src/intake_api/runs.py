@@ -6,7 +6,9 @@
   per stage the p50 and p95 duration of its succeeded runs; model calls per provider and model
   with token, cost and latency totals. Every figure is computed by Postgres from the rows in
   the window (`percentile_cont`), with the number of rows behind it, so a percentile of three
-  runs reads as such.
+  runs reads as such. It also carries `providers`: each model provider whose pause no success
+  has cleared yet (`containment.ProviderState`: state, the pause's end, an error class; ADR
+  0015, follow-up 105). Provider health is global, not the tenant's, and holds no tenant data.
 - `GET /runs/models`: the tenant's extraction runs (model calls), newest first, in keyset
   pages: what `extraction_runs` records, without the model's output (document data).
 
@@ -27,6 +29,7 @@ from pydantic import BaseModel
 from sqlalchemy import ColumnElement, Float, Select, cast, extract, func, select, tuple_
 from sqlalchemy.exc import DBAPIError
 
+from intake_api.containment import ProviderState, provider_states
 from intake_api.documents import Tenant, _db_error, _parse_cursor
 from intake_api.schema import documents, extraction_runs, stage_runs
 from intake_api.tenancy import tenant_session
@@ -177,6 +180,9 @@ class RunSummary(BaseModel):
     counts: list[OutcomeCount]
     durations: list[StageDuration]
     models: list[ModelTotals]
+    # Now, not over the window: providers paused, being probed, or whose pause has ended with
+    # no probe yet (the next call probes). [] when every provider is healthy.
+    providers: list[ProviderState]
 
 
 def _percentile(fraction: float, expr: ColumnElement[Any]) -> ColumnElement[Any]:
@@ -222,6 +228,7 @@ async def summary(
                 )
             ).all()
             models = (await session.execute(_model_totals(start))).all()
+            providers = await provider_states(session)
     except DBAPIError as exc:
         raise _db_error(exc, "run summary") from exc
     return RunSummary(
@@ -231,6 +238,7 @@ async def summary(
         counts=[OutcomeCount.model_validate(r._asdict()) for r in counts],
         durations=[StageDuration.model_validate(r._asdict()) for r in durations],
         models=[ModelTotals.model_validate(r._asdict()) for r in models],
+        providers=providers,
     )
 
 

@@ -179,3 +179,27 @@ The API never does that; migration 0009 makes the database refuse it too:
 Other roles are unchanged: `importer` still creates and reads public samples, the stage roles still process them.
 A tenant table added later needs the same policy in its own migration; `tests/test_rls_matrix.py` fails without it.
 The general limit (any role can set any ordinary tenant) stays open as follow-up 65.
+
+## Amendment 2026-12-27: global tables that hold no tenant data (proposed; awaiting the maintainer)
+
+The exceptions above named only Procrastinate's tables and `tenants`. Four later tables have no `tenant_id` and no
+RLS, because each holds one fact for the whole project, the same for every tenant, and no document, receipt, address,
+filename or text from a document. `tests/test_rls_matrix.py` (`NON_TENANT_TABLES`) lists them with this amendment as
+the reason, and fails on any other table without forced RLS.
+
+| Table | Migration | What a row is | Grants (no other service role has any) |
+|---|---|---|---|
+| `provider_pauses` | 0014, 0022 | one model provider's health: failures in a row, the pause's end, an error class | `extract`: SELECT, INSERT, UPDATE on every column but the key; `api`: SELECT on `provider`, `paused_until`, `reason`, `probe_until` |
+| `provider_slots` | 0022 | one lease of the per-provider bulkhead (provider, slot number, lease token and end) | `extract`: SELECT, INSERT, UPDATE on the lease columns only |
+| `model_spend_reservations` | 0022 | a hold on the global per-day model-spend cap (an estimate and its expiry) | none directly; `extract` reaches it only through the `SECURITY DEFINER` functions `intake_reserve_model_spend` and `intake_settle_model_spend` |
+| `eval_results` | 0024 | a published eval summary of a public-dataset run (run ID, hashes, versions, counts, rates) | `importer`: SELECT, INSERT; `api`: SELECT (every tenant's caller reads the same rows); no role may UPDATE or DELETE |
+
+Options considered: a `tenant_id` on each with a policy that every tenant may read (it would hold no real tenant, and
+the policy would be a bypass under another name); putting them in the `public-samples` tenant (the API may never read
+that tenant, migration 0009; follow-up 123 is the open read-path decision); naming them as global here (chosen). A new
+table belongs here only if it holds no tenant data; anything with a row per tenant or per document gets RLS from its
+first migration.
+
+**Consequence:** a tenant's API caller learns provider health (also on the unauthenticated `/healthz/ready`, follow-up
+180) and the published eval results, both of which are project facts. Revisit when a global table would need a tenant's
+data, or `eval_results` gets a withdrawal (follow-up 204).

@@ -25,9 +25,17 @@
   baseline's configuration; prints "skipped: no recorded baseline" when none is pinned. Failure
   records (`stopped-eval-*.json`) are listed as skipped, never scored; exit 2 if one is malformed
   or a test fixture.
+- `publish RECORD.json [--historical]`: copy a re-scored record's summary into the database for
+  the /runs accuracy panel, as the importer role (`intake_evals.publish`); exit 2 if refused.
 - `gate-changes --base REF`: warns (exit 0, a workflow warning in Actions) when the diff from
   the merge base with REF changes extraction code (`gate.EXTRACTION_PATHS`) and adds no
   `docs/runs/eval-*.json`; exit 2 if git cannot give the diff (follow-up 103).
+- `audit-labels [--splits dev test] [--out-dir DIR] [--exclusions-out PATH --exclusions-version
+  V]`: the deterministic CORD v2 label audit (`intake_evals.audit`, docs/evals/label-audit.md):
+  writes `docs/runs/label-audit-<id>.json`, and with the two flags the opt-in exclusion list;
+  `--verify RECORD` re-runs a record's checks: exit 1 if the findings differ, 2 refused.
+  A run config with `"label_exclusions": "<version>"` drops the listed samples before any call
+  (`intake_evals.label_exclusions`; null, the default, drops none).
 """
 
 from __future__ import annotations
@@ -40,6 +48,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from intake_evals import label_exclusions
+from intake_evals.audit import add_command as add_audit_command
 from intake_evals.gate import (
     GATE_CONFIG,
     GateRefused,
@@ -67,6 +77,7 @@ from intake_evals.harness import (
     summary_lines,
     write_record,
 )
+from intake_evals.publish import add_command as add_publish_command
 from intake_evals.winner import choose
 
 
@@ -80,11 +91,18 @@ def _resolve(spec: str) -> Any:
 def _run(args: argparse.Namespace) -> int:
     config = RunConfig.from_json(json.loads(Path(args.config).read_text(encoding="utf-8")))
     sample_set = _resolve(args.samples)()
-    samples = list(sample_set)
+    # Opt-in label exclusions (off unless the config names a list; docs/evals/label-audit.md):
+    # dropped before `prepare`, so an excluded document is never parsed or sent to a model.
+    try:
+        samples, excluded = label_exclusions.exclusion_fields(
+            config.label_exclusions, config.label_exclusions_sha256, list(sample_set)
+        )
+    except (label_exclusions.LabelExclusionError, OSError, ValueError) as exc:
+        raise SystemExit(f"{args.config}: {exc}") from exc
     extractor = _resolve(args.extractor)()
     # Optional hooks (intake_evals.adapters): the samples say which snapshot they came from, and
     # `prepare` does the untimed work (parsing) before the repeats and reports what it used.
-    found = [getattr(sample_set, "run_fields", {})]
+    found = [getattr(sample_set, "run_fields", {}), excluded]
     prepare = getattr(extractor, "prepare", None)
     try:
         if callable(prepare):
@@ -233,6 +251,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     changes.add_argument("--base", required=True, help="the ref the change is merged into")
     changes.set_defaults(func=_gate_changes)
+    add_publish_command(sub)  # `publish RECORD [--historical]` (intake_evals.publish)
+    add_audit_command(sub)  # `audit-labels` (intake_evals.audit)
     args = parser.parse_args(argv)
     result: int = args.func(args)
     return result

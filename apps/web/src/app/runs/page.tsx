@@ -4,6 +4,8 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { buttonClass, inputClass } from "@/components/controls";
+import { StatusMark } from "@/components/status-mark";
+import { Timestamp } from "@/components/timestamp";
 import { ApiError } from "@/lib/api";
 import {
   STAGES,
@@ -13,6 +15,7 @@ import {
   filterHref,
   getRunSummary,
   isFiltered,
+  listEvalResults,
   listModelCalls,
   listStageRuns,
   newerHref,
@@ -20,6 +23,7 @@ import {
   olderHref,
   parseRunsQuery,
   windowLabel,
+  type EvalResultPage,
   type ModelCallPage,
   type RunSummary,
   type RunsQuery,
@@ -28,6 +32,7 @@ import {
 } from "@/lib/runs";
 
 import { AccuracyPanel } from "./accuracy-panel";
+import { providerMark, providerStatuses } from "./evals";
 import { SummaryPanel } from "./summary-panel";
 import { ModelCallsTable, StageRunsTable } from "./tables";
 
@@ -79,13 +84,19 @@ function PanelError({ failed, resetHref }: { failed: { badCursor: boolean; messa
   );
 }
 
+const PAGER_LABEL: Record<Table, string> = {
+  stages: "Stage run pages",
+  models: "Model call pages",
+  evals: "Eval result pages",
+};
+
 function Pager({ query, table, next }: { query: RunsQuery; table: Table; next: string | null }) {
   const paging = query[table];
   const newer = newerHref(query, table);
   const newest = newestHref(query, table);
   if (paging.before === null && next === null) return null;
   return (
-    <nav aria-label={table === "stages" ? "Stage run pages" : "Model call pages"} className="flex gap-4">
+    <nav aria-label={PAGER_LABEL[table]} className="flex gap-4">
       {paging.before !== null && newer !== newest ? <Link href={newest}>Newest</Link> : null}
       {newer ? <Link href={newer}>Newer</Link> : null}
       {next ? <Link href={olderHref(query, table, next)}>Older</Link> : null}
@@ -245,6 +256,38 @@ function ModelCallsPanel({ query, page }: { query: RunsQuery; page: Loaded<Model
   );
 }
 
+/**
+ * Model provider health now (S2.3's `providers` on the summary), when the API reports it: an
+ * API without the field shows nothing here. Global, not this workspace's.
+ */
+function ProviderLine({ summary }: { summary: RunSummary }) {
+  const statuses = providerStatuses(summary);
+  if (statuses === null) return null;
+  if (statuses.length === 0) {
+    return (
+      <p className="text-small">
+        <StatusMark mark={{ symbol: "✓", label: "Model providers: none paused", tone: "ok" }} />
+      </p>
+    );
+  }
+  return (
+    <ul className="flex flex-col gap-1 text-small" aria-label="Model providers with a pause not yet cleared">
+      {statuses.map((s) => (
+        <li key={s.provider} className="flex flex-wrap items-baseline gap-x-2">
+          <StatusMark mark={providerMark(s)} />
+          {s.pausedUntil ? (
+            <span className="text-muted">
+              {s.state === "paused" || s.state === null ? "until" : "pause ended"}{" "}
+              <Timestamp iso={s.pausedUntil} />
+            </span>
+          ) : null}
+          {s.reason ? <code className="text-muted">{s.reason}</code> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function SummarySection({ query, summary }: { query: RunsQuery; summary: Loaded<RunSummary> }) {
   return (
     <Panel
@@ -252,6 +295,7 @@ function SummarySection({ query, summary }: { query: RunsQuery; summary: Loaded<
       title={`Summary · ${windowLabel(query.hours).toLowerCase()}`}
       aside={<span className="text-small text-muted">Computed by the database from the rows in the window.</span>}
     >
+      {summary.ok ? <ProviderLine summary={summary.data} /> : null}
       {summary.ok ? (
         <SummaryPanel summary={summary.data} />
       ) : (
@@ -261,15 +305,44 @@ function SummarySection({ query, summary }: { query: RunsQuery; summary: Loaded<
   );
 }
 
+function AccuracySection({ query, page }: { query: RunsQuery; page: Loaded<EvalResultPage> }) {
+  const reset = newestHref(query, "evals");
+  return (
+    <Panel
+      id="accuracy-heading"
+      title="Accuracy"
+      aside={
+        <span className="text-small text-muted">
+          Project-level, from published eval run records on a public dataset: the same for every
+          workspace, not measured on your documents.
+        </span>
+      }
+    >
+      {page.ok ? (
+        <>
+          <AccuracyPanel runs={page.data.items} olderPage={query.evals.before !== null} />
+          <Pager query={query} table="evals" next={page.data.next_before} />
+        </>
+      ) : (
+        <PanelError failed={page} resetHref={reset} />
+      )}
+    </Panel>
+  );
+}
+
 export default async function RunsPage({ searchParams }: PageProps<"/runs">) {
   const query = parseRunsQuery(await searchParams);
-  const [summary, stages, models] = await Promise.all([
+  const [summary, stages, models, evals] = await Promise.all([
     load(getRunSummary(query)),
     load(listStageRuns(query)),
     load(listModelCalls(query)),
+    load(listEvalResults(query)),
   ]);
   // Nothing loaded and not for a bad link: the API is down. error.tsx says so plainly.
-  if (!summary.ok && !stages.ok && !models.ok && !stages.badCursor && !models.badCursor) {
+  if (
+    !summary.ok &&
+    [stages, models, evals].every((r) => !r.ok && !r.badCursor)
+  ) {
     throw new ApiError(summary.message, null);
   }
 
@@ -286,10 +359,7 @@ export default async function RunsPage({ searchParams }: PageProps<"/runs">) {
       <SummarySection query={query} summary={summary} />
       <StageRunsPanel query={query} page={stages} />
       <ModelCallsPanel query={query} page={models} />
-      <Panel id="accuracy-heading" title="Accuracy">
-        {/* No API serves eval results yet (lib/runs.ts EvalRunSummary): always empty for now. */}
-        <AccuracyPanel runs={[]} />
-      </Panel>
+      <AccuracySection query={query} page={evals} />
     </main>
   );
 }

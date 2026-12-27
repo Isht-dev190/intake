@@ -66,7 +66,7 @@ export default function ShowcaseRunsPage() {
         )}
       </Panel>
       <Panel id="accuracy-heading" title="Accuracy">
-        {/* No eval run is recorded yet (lib/runs.ts EvalRunSummary), so this is always empty. */}
+        {/* The snapshot carries no published eval result (lib/runs.ts EvalResult): empty. */}
         <AccuracyPanel runs={[]} />
       </Panel>
     </main>

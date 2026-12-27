@@ -62,3 +62,61 @@ Option 3.
 IMAP lands (it needs a mailbox cursor, likely option 4's table without the PII columns); the review UI needs message
 context; tenants report skipped inline photos; idempotency keys get an expiry (follow-up 90); or a drop-folder client
 is built (D22).
+
+## Amendment 2026-12-27: IMAP polling (proposed; awaiting the maintainer)
+
+**Context.** The revisit trigger above: IMAP is built (S6.3, `intake_api.imap`, migration 0023,
+`docs/runbooks/imap.md`), tested with a scripted session and a scripted server on 127.0.0.1 only; it has never
+reached a real mail server (follow-up 193). Mail is untrusted data, and so is everything a server answers.
+
+**Options.**
+1. **No poller (simplest):** a person exports `.eml` files and runs `scripts/email_drop.py`. Nothing new to run, but
+   no unattended channel.
+2. **A poller posting to `POST /emails` with an API key.** Reuses the route whole, but needs a key in the poller,
+   an HTTP hop per message, and a per-mailbox cursor that the API can't see.
+3. **A poller in the API service calling `plan_message` and `store_attachments` directly** (the functions the route
+   uses, extracted for it), with the cursor and the per-message decisions in two tenant tables.
+4. As 3, with mailbox credentials in the database, encrypted like no other secret here (no key-management exists).
+5. IMAP IDLE (push) instead of polling. Lower latency, but a held connection per mailbox and a reconnect loop; a
+   receipt arriving minutes later costs nothing.
+
+**Decision: option 3.**
+- **Process and credentials:** `intake-worker imap` (Compose profile `imap`), the API service's second process as
+  the Drive poller is (role `api`, the API's object-store keys). The server, account and password live in its own
+  folder (`INTAKE_IMAP_CONFIG_DIR`: `mailboxes.json` and one password file per mailbox), mounted into that container
+  only: neither the database nor the API process holds them. One mailbox per tenant.
+- **Transport:** IMAPS only (implicit TLS; certificate and host name verified, TLS 1.2 or later; imaplib's own default
+  context verifies neither, so it is never used). No STARTTLS. Plain IMAP only as a test mode refused for anything but
+  a loopback IP literal. `LOGIN` only (no OAuth2). Every command has a byte budget for its whole answer (a literal
+  announced over it is refused before a byte is read), lines are capped, and a watchdog shuts the socket at the pass
+  deadline (a server dripping bytes can't hold a pass open).
+- **Cursor:** UIDVALIDITY and the last UID decided on, plus a hash of (host, port, account, folder). A change of either
+  resets the cursor to 0; a message already decided on is recognised by its message key (as in the documents' keys:
+  `m-<sha256 of the Message-ID>`, or `r-<sha256 of the message>` without one) and its RFC822.SIZE, from a header-only
+  fetch, and skipped unfetched. The size is part of the match, so a reused Message-ID hides a different message only
+  if it also has exactly the same size (it is then skipped unread, as a copy). A new source starts at the folder's
+  UIDNEXT (`start: new`, the default), so mail already in the folder is never read; `start: all` reads it.
+- **Per message:** RFC822.SIZE checked against `max_message_bytes` (default the email cap) before the body is fetched
+  (`BODY.PEEK`, so fetching marks nothing read); then `plan_message`, the same write charge (against the tenant's
+  counter: the poller has no caller of its own), `store_attachments` with the same keys, so a message that arrives
+  by both `POST /emails` and IMAP is one document. The decision and the cursor move are one transaction, fenced by
+  the pass's lease; the flag or move comes after it. Refused messages are recorded once with a reason and left
+  unread. At most `max_messages_per_pass` per pass; UIDs are searched in bounded windows.
+- **Senders:** unlike `POST /emails` (which needs a key), a mailbox takes mail from anyone who knows its address. An
+  optional `allowed_sender_domains` per mailbox takes a message only if its `From` and `Return-Path` each name one
+  address in a listed domain; others are refused (`sender_not_allowed`) before any write is charged. Neither header is
+  authenticated by the poller, so a forged listed domain passes (follow-up 209). Threat model: section 3.14.
+- **Failures:** as the Drive poller: backoff with full jitter, a dead letter after `max_failures` in a row or at once
+  for what can't succeed (a refused login is never retried, so a wrong password can't lock the account), reported to
+  Sentry once, re-armed by `python -m intake_api.imap retry`. One mailbox's failure never stops another's pass.
+
+**Consequences.**
+- Migration 0023 adds `imap_mailboxes` and `imap_messages`, holding no address, subject or body: hashes, sizes, UIDs,
+  counts and outcomes. `imap_messages` grows by a row per message and is never pruned (follow-up 199).
+- An IMAP mailbox shares the tenant's write limit with its API keys and can use all of it (follow-up 200).
+- A recorded message whose flag or move then failed stays unflagged (counted, logged, not retried; follow-up 196).
+- Status is a CLI only; there is no screen and no alert when a mailbox stops (follow-up 197).
+- Every number (budgets, the per-pass bound, the search window, the intervals) is a first value, not measured.
+
+**Revisit when** the first real run (follow-up 193) shows a server answering differently; a tenant needs OAuth2
+(Gmail, Microsoft 365 without app passwords); more than one mailbox per tenant is wanted; or latency matters (IDLE).

@@ -1,0 +1,744 @@
+"""IMAP mailbox intake (S6.3, ADR 0022 amendment) against real Postgres and SeaweedFS, with the
+mail server replaced by a scripted session: no connection leaves the machine. Every message,
+address and password here is synthetic (example.com / example.test)."""
+
+import random
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import psycopg
+import pytest
+
+from intake_api.blobstore import BlobUnavailableError, S3BlobStore
+from intake_api.imap import (
+    FolderState,
+    ImapError,
+    ImapSettings,
+    MailboxConfig,
+    MailboxPoller,
+    MessageMeta,
+    ResponseTooLarge,
+    header_key,
+    retry_mailbox,
+    sender_allowed,
+)
+from tests.conftest import SessionsFor, api_settings
+from tests.test_email_intake import PDF, PNG, _attachment, _message
+
+pytestmark = pytest.mark.anyio
+
+PASSWORD = "synthetic-imap-password"  # noqa: S105 (a synthetic test value)
+
+
+def _receipt(n: int, *, message_id: str | None = "default") -> bytes:
+    mid = f"<receipt-{n}@example.com>" if message_id == "default" else message_id
+    return _message(_attachment(PNG + str(n).encode(), filename=f"r{n}.png"), message_id=mid)
+
+
+def _header_fields(raw: bytes) -> bytes:
+    """What a server answers for BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]: those lines, as stored."""
+    head = raw.split(b"\n\n", 1)[0].split(b"\n")
+    out: list[bytes] = []
+    keep = False
+    for line in head:
+        if line[:1] in (b" ", b"\t"):
+            if keep:
+                out.append(line)
+            continue
+        keep = line.lower().startswith(b"message-id:")
+        if keep:
+            out.append(line)
+    return b"".join(line + b"\r\n" for line in out) + b"\r\n"
+
+
+@dataclass
+class FakeServer:
+    """One folder of one account, scripted. UIDs ascend from 1 as a server assigns them."""
+
+    uidvalidity: int = 1001
+    messages: dict[int, bytes] = field(default_factory=dict)
+    sizes: dict[int, int] = field(default_factory=dict)  # RFC822.SIZE answers other than len
+    flags: dict[int, set[str]] = field(default_factory=dict)
+    moved: dict[int, str] = field(default_factory=dict)
+    next_uid: int = 1
+    # Raised by connect, in order (then connect succeeds).
+    connect_errors: list[ImapError] = field(default_factory=list)
+    logins: list[str] = field(default_factory=list)
+    meta_fetches: list[int] = field(default_factory=list)
+    body_fetches: list[int] = field(default_factory=list)
+    searches: list[tuple[int, int | None]] = field(default_factory=list)
+    selected_readonly: list[bool] = field(default_factory=list)
+    closed: int = 0
+
+    def add(self, raw: bytes) -> int:
+        uid = self.next_uid
+        self.next_uid += 1
+        self.messages[uid] = raw
+        self.flags[uid] = set()
+        return uid
+
+    def renumber(self, uidvalidity: int) -> None:
+        """The server rebuilt the folder (RFC 3501 §2.3.1.1): same messages, new UIDs."""
+        old = [self.messages[u] for u in sorted(self.messages)]
+        self.uidvalidity = uidvalidity
+        self.messages, self.flags, self.sizes, self.moved = {}, {}, {}, {}
+        self.next_uid = 1
+        for raw in old:
+            self.add(raw)
+
+    def connect(
+        self, mailbox: MailboxConfig, password: str, settings: ImapSettings, deadline: float
+    ) -> "FakeSession":
+        if self.connect_errors:
+            raise self.connect_errors.pop(0)
+        self.logins.append(password)
+        return FakeSession(self)
+
+
+@dataclass
+class FakeSession:
+    server: FakeServer
+
+    def select(self, folder: str, readonly: bool) -> FolderState:
+        self.server.selected_readonly.append(readonly)
+        return FolderState(self.server.uidvalidity, self.server.next_uid)
+
+    def search(self, low: int, high: int | None) -> list[int]:
+        self.server.searches.append((low, high))
+        top = high if high is not None else self.server.next_uid
+        return [u for u in sorted(self.server.messages) if low <= u <= top]
+
+    def fetch_meta(self, uid: int) -> MessageMeta | None:
+        self.server.meta_fetches.append(uid)
+        raw = self.server.messages.get(uid)
+        if raw is None:
+            return None
+        return MessageMeta(self.server.sizes.get(uid, len(raw)), _header_fields(raw))
+
+    def fetch_message(self, uid: int, max_bytes: int) -> bytes | None:
+        self.server.body_fetches.append(uid)
+        raw = self.server.messages.get(uid)
+        if raw is not None and len(raw) > max_bytes:
+            raise ResponseTooLarge
+        return raw
+
+    def mark_seen(self, uid: int) -> None:
+        self.server.flags[uid].add("\\Seen")
+
+    def move(self, uid: int, folder: str) -> None:
+        self.server.moved[uid] = folder
+
+    def close(self) -> None:
+        self.server.closed += 1
+
+
+class DownStore:
+    """An object store that is unreachable."""
+
+    async def put(self, bucket: str, key: str, data: bytes, content_type: str) -> None:
+        raise BlobUnavailableError("synthetic outage")
+
+
+def _mailbox(tenant: UUID, name: str = "receipts", **overrides: Any) -> MailboxConfig:
+    values: dict[str, Any] = {
+        "name": name,
+        "tenant_id": tenant,
+        "host": "imap.example.test",
+        "username": "receipts@example.test",
+        "password_file": "password",
+        # The tests put mail in the folder before the first pass; the default (`new`) would
+        # skip it (test_start_new_never_reads_mail_already_in_the_folder).
+        "start": "all",
+    }
+    return MailboxConfig(**(values | overrides))
+
+
+@pytest.fixture
+def config_dir(tmp_path: Path) -> Path:
+    (tmp_path / "password").write_text(PASSWORD + "\n", encoding="utf-8", newline="\n")
+    return tmp_path
+
+
+Make = Callable[..., MailboxPoller]
+
+
+@pytest.fixture
+def make_poller(
+    sessions_for: SessionsFor, store_for: Callable[[str], S3BlobStore], config_dir: Path
+) -> Make:
+    def make(server: FakeServer, store: Any = None, **overrides: Any) -> MailboxPoller:
+        imap_fields = {
+            k: overrides.pop(k) for k in list(overrides) if k in ImapSettings.model_fields
+        }
+        return MailboxPoller(
+            sessions_for("api"),
+            store if store is not None else store_for("api"),
+            api_settings(**overrides),
+            ImapSettings(config_dir=config_dir, **imap_fields),
+            connector=server.connect,
+            rng=random.Random(7),
+        )
+
+    return make
+
+
+def _row(admin: psycopg.Connection, tenant: UUID) -> dict[str, Any]:
+    cursor = admin.execute(
+        "SELECT status, uidvalidity, last_uid, consecutive_failures, last_error_class,"
+        " cursor_resets, messages_taken, messages_refused, documents_created, poll_lease,"
+        " next_poll_at <= now() AS due FROM imap_mailboxes WHERE tenant_id = %s",
+        (tenant,),
+    )
+    row = cursor.fetchone()
+    assert row is not None and cursor.description is not None
+    return dict(zip([d.name for d in cursor.description], row, strict=True))
+
+
+def _messages(admin: psycopg.Connection, tenant: UUID) -> list[tuple[Any, ...]]:
+    return admin.execute(
+        "SELECT uidvalidity, uid, outcome, reason, documents_created FROM imap_messages"
+        " WHERE tenant_id = %s ORDER BY uidvalidity, uid",
+        (tenant,),
+    ).fetchall()
+
+
+def _documents(admin: psycopg.Connection, tenant: UUID) -> list[tuple[Any, ...]]:
+    return admin.execute(
+        "SELECT source, filename, idempotency_key FROM documents WHERE tenant_id = %s"
+        " ORDER BY created_at, filename",
+        (tenant,),
+    ).fetchall()
+
+
+def _make_due(admin: psycopg.Connection, tenant: UUID) -> None:
+    admin.execute("UPDATE imap_mailboxes SET next_poll_at = now() WHERE tenant_id = %s", (tenant,))
+
+
+async def test_a_pass_takes_new_messages_once_flags_them_and_a_re_poll_fetches_nothing(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    first = server.add(_receipt(1))
+    second = server.add(_message(_attachment(PNG + b"2"), _attachment(PDF, "application/pdf")))
+    poller = make_poller(server)
+
+    report = await poller.poll(_mailbox(tenant))
+
+    assert (report.outcome, report.taken, report.created) == ("ok", 2, 3)
+    assert server.logins == [PASSWORD]
+    assert server.closed == 1
+    assert server.selected_readonly == [False]
+    documents = _documents(admin_sql, tenant)
+    assert len(documents) == 3
+    assert {d[0] for d in documents} == {"email"}
+    assert all(d[2].startswith("email:m-") for d in documents)
+    assert server.flags[first] == {"\\Seen"} and server.flags[second] == {"\\Seen"}
+    row = _row(admin_sql, tenant)
+    assert (row["status"], row["uidvalidity"], row["last_uid"]) == ("active", 1001, 2)
+    assert (row["messages_taken"], row["documents_created"], row["poll_lease"]) == (2, 3, None)
+    assert row["due"] is False
+    assert _messages(admin_sql, tenant) == [
+        (1001, 1, "taken", None, 1),
+        (1001, 2, "taken", None, 2),
+    ]
+
+    _make_due(admin_sql, tenant)
+    again = await poller.poll(_mailbox(tenant))
+    assert (again.outcome, again.taken, again.created) == ("ok", 0, 0)
+    assert server.body_fetches == [first, second]  # nothing fetched twice
+    assert server.meta_fetches == [first, second]
+    assert len(_documents(admin_sql, tenant)) == 3
+
+
+async def test_a_uidvalidity_change_resets_the_cursor_without_duplicates_or_body_fetches(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    server.add(_receipt(1))
+    server.add(_message(message_id="<no-receipt@example.com>"))  # refused: no attachments
+    poller = make_poller(server)
+    assert (await poller.poll(_mailbox(tenant))).taken == 1
+
+    server.renumber(2002)  # the same two messages, now UIDs 1 and 2 under a new UIDVALIDITY
+    new = server.add(_receipt(3))
+    server.body_fetches.clear()
+    _make_due(admin_sql, tenant)
+    report = await poller.poll(_mailbox(tenant))
+
+    assert report.cursor_reset is True
+    assert (report.taken, report.duplicates, report.created) == (1, 2, 1)
+    assert sum(report.refused.values()) == 0  # the refused one is not recorded twice
+    assert server.body_fetches == [new]  # known messages are recognised from their headers
+    assert len(_documents(admin_sql, tenant)) == 2
+    row = _row(admin_sql, tenant)
+    assert (row["uidvalidity"], row["last_uid"], row["cursor_resets"]) == (2002, 3, 1)
+    assert (row["messages_taken"], row["messages_refused"]) == (2, 1)
+    assert _messages(admin_sql, tenant) == [
+        (1001, 1, "taken", None, 1),
+        (1001, 2, "refused", "no_attachments", 0),
+        (2002, 3, "taken", None, 1),
+    ]
+    assert server.flags[1] == {"\\Seen"}  # the taken copy is flagged again under its new UID
+    assert server.flags[2] == set()  # the refused one stays unread for a person
+
+
+async def test_config_pointing_the_name_at_another_folder_resets_the_cursor(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    server.add(_receipt(1))
+    poller = make_poller(server)
+    await poller.poll(_mailbox(tenant))
+    _make_due(admin_sql, tenant)
+
+    report = await poller.poll(_mailbox(tenant, folder="Receipts"))
+
+    assert report.cursor_reset is True
+    assert (report.duplicates, report.created) == (1, 0)
+    assert _row(admin_sql, tenant)["cursor_resets"] == 1
+
+
+async def test_an_oversize_message_is_refused_without_fetching_it_and_recorded_once(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    big = server.add(_receipt(1))
+    small = server.add(_receipt(2))
+    server.sizes[big] = 10_000_000
+    poller = make_poller(server, max_message_bytes=1_000_000)
+
+    report = await poller.poll(_mailbox(tenant))
+
+    assert dict(report.refused) == {"too_large": 1}
+    assert report.taken == 1
+    assert server.body_fetches == [small]
+    assert server.flags[big] == set()
+    assert _messages(admin_sql, tenant)[0] == (1001, big, "refused", "too_large", 0)
+
+    server.renumber(1002)
+    server.sizes[1] = 10_000_000
+    server.body_fetches.clear()
+    _make_due(admin_sql, tenant)
+    again = await poller.poll(_mailbox(tenant))
+    assert sum(again.refused.values()) == 0 and again.duplicates == 2
+    assert server.body_fetches == []
+    assert [m[2] for m in _messages(admin_sql, tenant)] == ["refused", "taken"]
+
+
+async def test_a_server_sending_more_than_the_cap_is_refused_and_the_pass_stops(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """RFC822.SIZE says small, the bytes are not: the capped read refuses it (the real session
+    raises ResponseTooLarge before reading a literal over its budget, test_imap_transport)."""
+    tenant = new_tenant()
+    server = FakeServer()
+    liar = server.add(_receipt(1))
+    after = server.add(_receipt(2))
+    server.sizes[liar] = 100
+    poller = make_poller(server, max_message_bytes=200)
+
+    report = await poller.poll(_mailbox(tenant))
+
+    assert report.outcome == "partial"  # the connection is unusable after a refused answer
+    assert dict(report.refused) == {"too_large": 1}
+    assert _row(admin_sql, tenant)["last_uid"] == liar
+    assert _row(admin_sql, tenant)["due"] is True
+    server.sizes.clear()
+    poller.imap = poller.imap.model_copy(update={"max_message_bytes": None})
+    again = await poller.poll(_mailbox(tenant))
+    assert (again.outcome, again.taken) == ("ok", 1)
+    assert server.body_fetches == [liar, after]
+
+
+async def test_messages_the_intake_refuses_are_recorded_once_with_their_reason(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    server.add(_message(message_id="<a@example.com>"))
+    server.add(_message(_attachment(b"not a receipt", "text/csv", "x.csv"), message_id="<b@x>"))
+    server.add(b"\xff" * 40 + b"\n")  # no header, no Message-ID: keyed by its bytes
+    poller = make_poller(server)
+
+    report = await poller.poll(_mailbox(tenant))
+
+    assert report.taken == 0
+    assert dict(report.refused) == {"no_attachments": 2, "no_accepted_attachment": 1}
+    assert [m[3] for m in _messages(admin_sql, tenant)] == [
+        "no_attachments",
+        "no_accepted_attachment",
+        "no_attachments",
+    ]
+    assert all(flags == set() for flags in server.flags.values())
+    keys = admin_sql.execute(
+        "SELECT message_key FROM imap_messages WHERE tenant_id = %s ORDER BY uid", (tenant,)
+    ).fetchall()
+    assert keys[0][0].startswith("m-") and keys[2][0].startswith("r-")
+
+    server.renumber(1002)
+    server.body_fetches.clear()
+    _make_due(admin_sql, tenant)
+    again = await poller.poll(_mailbox(tenant))
+    assert sum(again.refused.values()) == 0 and again.duplicates == 3
+    assert server.body_fetches == [3]  # only the one without a Message-ID is read again
+    assert len(_messages(admin_sql, tenant)) == 3
+
+
+async def test_a_reused_message_id_with_other_content_is_still_read(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """A copy (same Message-ID, same size) is skipped unread; a message reusing the Message-ID
+    with a different attachment is fetched and its attachment becomes a document (ADR 0022:
+    a reused Message-ID can't hide a different attachment)."""
+    tenant = new_tenant()
+    server = FakeServer()
+    original = _receipt(1, message_id="<same@example.com>")
+    server.add(original)
+    server.add(original)
+    spoof = server.add(_receipt(22, message_id="<same@example.com>"))
+    poller = make_poller(server)
+
+    report = await poller.poll(_mailbox(tenant))
+
+    assert (report.taken, report.duplicates, report.created) == (2, 1, 2)
+    assert server.body_fetches == [1, spoof]
+    assert len(_documents(admin_sql, tenant)) == 2
+
+
+async def test_a_pass_is_bounded_and_the_next_one_goes_on_at_once(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    for n in range(5):
+        server.add(_receipt(n))
+    poller = make_poller(server, max_messages_per_pass=2)
+
+    first = await poller.poll(_mailbox(tenant))
+    assert (first.outcome, first.taken) == ("partial", 2)
+    row = _row(admin_sql, tenant)
+    assert (row["last_uid"], row["due"], row["poll_lease"]) == (2, True, None)
+    assert [(await poller.poll(_mailbox(tenant))).outcome for _ in range(2)] == ["partial", "ok"]
+    assert len(_documents(admin_sql, tenant)) == 5
+
+
+async def test_an_empty_sparse_uid_range_moves_the_cursor_to_uidnext(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer(next_uid=50_000)  # UIDs 1-49,999 were used and expunged long ago
+    poller = make_poller(server, search_window=10_000, max_search_windows=3)
+
+    first = await poller.poll(_mailbox(tenant))
+    assert first.outcome == "partial"  # three windows searched, two more to go
+    assert _row(admin_sql, tenant)["last_uid"] == 30_000
+    uid = server.add(_receipt(1))
+    second = await poller.poll(_mailbox(tenant))
+    assert (second.outcome, second.taken) == ("ok", 1)
+    assert _row(admin_sql, tenant)["last_uid"] == uid
+    assert server.searches[:3] == [(1, 10_000), (10_001, 20_000), (20_001, 30_000)]
+
+
+async def test_move_after_success_and_none_selects_read_only(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    uid = server.add(_receipt(1))
+    poller = make_poller(server)
+    await poller.poll(_mailbox(tenant, after="move", move_to="Processed"))
+    assert server.moved == {uid: "Processed"}
+    assert server.flags[uid] == set()
+
+    other = new_tenant()
+    server2 = FakeServer()
+    uid2 = server2.add(_receipt(2))
+    await make_poller(server2).poll(_mailbox(other, after="none"))
+    assert server2.selected_readonly == [True]
+    assert server2.flags[uid2] == set() and server2.moved == {}
+
+
+async def test_login_refused_dead_letters_at_once_and_retry_re_arms(
+    make_poller: Make,
+    sessions_for: SessionsFor,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer(connect_errors=[ImapError("LoginRefused", transient=False)])
+    server.add(_receipt(1))
+    poller = make_poller(server)
+
+    report = await poller.poll(_mailbox(tenant))
+    assert (report.outcome, report.error_class) == ("failed", "LoginRefused")
+    row = _row(admin_sql, tenant)
+    assert (row["status"], row["last_error_class"], row["consecutive_failures"]) == (
+        "failed",
+        "LoginRefused",
+        1,
+    )
+    _make_due(admin_sql, tenant)
+    assert (await poller.poll(_mailbox(tenant))).outcome == "not_due"  # never tried again
+
+    assert await retry_mailbox(sessions_for("api"), _mailbox(tenant)) is True
+    assert await retry_mailbox(sessions_for("api"), _mailbox(tenant)) is False
+    again = await poller.poll(_mailbox(tenant))
+    assert (again.outcome, again.taken) == ("ok", 1)
+    assert _row(admin_sql, tenant)["consecutive_failures"] == 0
+
+
+async def test_transient_failures_back_off_then_dead_letter(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer(
+        connect_errors=[ImapError("ConnectFailed", transient=True) for _ in range(3)]
+    )
+    poller = make_poller(server, max_failures=3)
+
+    outcomes = []
+    for _ in range(3):
+        outcomes.append((await poller.poll(_mailbox(tenant))).outcome)
+        row = _row(admin_sql, tenant)
+        if row["status"] == "active":
+            assert row["due"] is False  # backed off
+        _make_due(admin_sql, tenant)
+    assert outcomes == ["retrying", "retrying", "failed"]
+    assert _row(admin_sql, tenant)["consecutive_failures"] == 3
+
+
+async def test_an_unreadable_password_file_dead_letters_without_connecting(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    missing = _mailbox(tenant, password_file="missing")  # noqa: S106 (a file name)
+    report = await make_poller(server).poll(missing)
+    assert (report.outcome, report.error_class) == ("failed", "PasswordUnreadable")
+    assert server.logins == []
+
+
+async def test_one_failing_mailbox_does_not_stop_another(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    bad, good = new_tenant(), new_tenant()
+    server = FakeServer(connect_errors=[ImapError("TlsCertificateRefused", transient=False)])
+    server.add(_receipt(1))
+    poller = make_poller(server)
+
+    reports = await poller.poll_all([_mailbox(bad, "bad"), _mailbox(good, "good")])
+
+    assert {name: r.outcome for name, r in reports.items()} == {"bad": "failed", "good": "ok"}
+    assert len(_documents(admin_sql, bad)) == 0
+    assert len(_documents(admin_sql, good)) == 1
+    # Each tenant's rows are its own (RLS: test_rls_matrix covers the tables generically).
+    assert _row(admin_sql, bad)["status"] == "failed"
+    assert _row(admin_sql, good)["status"] == "active"
+
+
+async def test_a_mailbox_for_a_tenant_that_does_not_exist_is_skipped(
+    make_poller: Make,
+) -> None:
+    report = await make_poller(FakeServer()).poll(
+        _mailbox(UUID("0000dead-0000-4000-8000-000000000000"))
+    )
+    assert report.outcome == "no_tenant"
+
+
+async def test_the_tenant_write_limit_stops_the_pass_before_anything_is_created(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    server.add(_message(_attachment(PNG + b"a"), _attachment(PDF, "application/pdf")))
+    poller = make_poller(server, rate_limit_tenant_writes=1)
+
+    report = await poller.poll(_mailbox(tenant))
+
+    assert report.outcome == "rate_limited"
+    assert _documents(admin_sql, tenant) == []
+    row = _row(admin_sql, tenant)
+    assert (row["last_uid"], row["due"], row["consecutive_failures"]) == (0, False, 0)
+    assert _messages(admin_sql, tenant) == []
+    hits = admin_sql.execute(
+        "SELECT hits FROM rate_limits WHERE tenant_id = %s AND scope = 'tenant'", (tenant,)
+    ).fetchone()
+    assert hits in (None, (0,))  # all or nothing: the refused charge of two was rolled back
+
+
+async def test_a_store_outage_backs_off_and_leaves_the_message_for_the_next_pass(
+    make_poller: Make,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    server.add(_receipt(1))
+
+    down = await make_poller(server, store=DownStore()).poll(_mailbox(tenant))
+    assert (down.outcome, down.error_class) == ("retrying", "StoreUnavailable")
+    assert _row(admin_sql, tenant)["last_uid"] == 0
+    assert _messages(admin_sql, tenant) == []
+
+    _make_due(admin_sql, tenant)
+    up = await make_poller(server).poll(_mailbox(tenant))
+    assert (up.outcome, up.taken) == ("ok", 1)
+
+
+async def test_a_claimed_mailbox_is_not_polled_by_a_second_pass(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    server.add(_receipt(1))
+    poller = make_poller(server)
+    mailbox_id = await poller._ensure(_mailbox(tenant))
+    assert mailbox_id is not None
+    claim = await poller._claim(tenant, mailbox_id)
+    assert claim is not None
+
+    assert (await poller.poll(_mailbox(tenant))).outcome == "not_due"
+    assert server.logins == []
+
+
+async def test_a_message_sent_by_post_emails_and_read_by_imap_is_one_document(
+    make_poller: Make,
+    client_for: Any,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+) -> None:
+    tenant = new_tenant()
+    raw = _receipt(1)
+    async with client_for(api_settings(dev_tenant_id=tenant)) as client:
+        sent = await client.post("/emails", content=raw, headers={"Content-Type": "message/rfc822"})
+    assert sent.status_code == 201
+    server = FakeServer()
+    server.add(raw)
+
+    report = await make_poller(server).poll(_mailbox(tenant))
+
+    assert (report.replayed, report.created) == (1, 0)
+    assert len(_documents(admin_sql, tenant)) == 1
+    assert _messages(admin_sql, tenant) == [(1001, 1, "replayed", None, 0)]
+
+
+def test_header_key_matches_the_key_the_whole_message_gets() -> None:
+    from intake_api.email_intake import plan_message
+    from intake_api.imap import message_key
+
+    for raw in (
+        _receipt(1),
+        _receipt(2, message_id="<folded\n @example.com>"),
+    ):
+        assert header_key(_header_fields(raw)) == message_key(plan_message(raw, 1024 * 1024))
+    two_ids = _message(_attachment(PNG), headers="Message-ID: <x@y>\n")
+    assert header_key(_header_fields(two_ids)) is None
+
+
+# -- review of 2026-12-27 (Medium: no sender control; Low: a first pass read the whole folder) --
+
+
+async def test_start_new_never_reads_mail_already_in_the_folder(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """The default: a new mailbox starts at UIDNEXT, so years of mail already in the folder are
+    neither fetched nor charged; mail that arrives later is taken."""
+    tenant = new_tenant()
+    server = FakeServer()
+    server.add(_receipt(1))
+    server.add(_receipt(2))
+    poller = make_poller(server)
+    mailbox = _mailbox(tenant, start="new")
+    assert MailboxConfig.model_fields["start"].default == "new"
+
+    report = await poller.poll(mailbox)
+
+    assert (report.outcome, report.taken, report.created) == ("ok", 0, 0)
+    assert server.meta_fetches == [] and server.body_fetches == []
+    assert _row(admin_sql, tenant)["last_uid"] == 2
+    assert _documents(admin_sql, tenant) == []
+
+    late = server.add(_receipt(3))
+    _make_due(admin_sql, tenant)
+    again = await poller.poll(mailbox)
+    assert (again.taken, again.created) == (1, 1)
+    assert server.body_fetches == [late]
+
+
+def _from(raw: bytes, sender: bytes) -> bytes:
+    return raw.replace(b"sender@example.com", sender, 1)
+
+
+async def test_the_sender_allow_list_refuses_other_senders_before_any_write(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    ok = "Return-Path: <bounce@example.com>\n"
+    allowed = server.add(_message(_attachment(PNG + b"1"), message_id="<1@x>", headers=ok))
+    refused = [
+        # no Return-Path
+        server.add(_message(_attachment(PNG + b"2"), message_id="<2@x>")),
+        # Return-Path in another domain
+        server.add(
+            _message(
+                _attachment(PNG + b"3"),
+                message_id="<3@x>",
+                headers="Return-Path: <x@evil.example>\n",
+            )
+        ),
+        # From in another domain (a subdomain is another domain)
+        server.add(
+            _from(
+                _message(_attachment(PNG + b"4"), message_id="<4@x>", headers=ok),
+                b"sender@mail.example.com",
+            )
+        ),
+        # two From addresses
+        server.add(
+            _from(
+                _message(_attachment(PNG + b"5"), message_id="<5@x>", headers=ok),
+                b"sender@example.com>, <other@evil.example",
+            )
+        ),
+        # the null sender (a bounce)
+        server.add(
+            _message(_attachment(PNG + b"6"), message_id="<6@x>", headers="Return-Path: <>\n")
+        ),
+    ]
+    poller = make_poller(server)
+
+    report = await poller.poll(_mailbox(tenant, allowed_sender_domains=("example.com",)))
+
+    assert (report.taken, report.created) == (1, 1)
+    assert dict(report.refused) == {"sender_not_allowed": len(refused)}
+    assert [m[2:4] for m in _messages(admin_sql, tenant)] == [("taken", None)] + [
+        ("refused", "sender_not_allowed")
+    ] * len(refused)
+    assert len(_documents(admin_sql, tenant)) == 1
+    assert server.flags[allowed] == {"\\Seen"}
+    assert all(server.flags[uid] == set() for uid in refused)  # left for a person to see
+    row = _row(admin_sql, tenant)
+    assert (row["messages_taken"], row["messages_refused"]) == (1, len(refused))
+    # Without the list every one of them is taken, as before.
+    other = new_tenant()
+    open_report = await make_poller(server).poll(_mailbox(other, name="open"))
+    assert (open_report.taken, sum(open_report.refused.values())) == (1 + len(refused), 0)
+
+
+def test_sender_domains_must_be_listed_as_lowercase_domain_names() -> None:
+    tenant = UUID(int=7)
+    for bad in ((), ("Example.com",), ("example",), ("*.example.com",), ("a@example.com",)):
+        with pytest.raises(ValueError):
+            _mailbox(tenant, allowed_sender_domains=bad)
+    raw = _message(_attachment(PNG), headers="Return-Path: <b@example.com>\n")
+    assert sender_allowed(raw, ("example.com",))
+    assert not sender_allowed(raw, ("example.org",))
+    assert not sender_allowed(b"\xff\xfe not a message", ("example.com",))

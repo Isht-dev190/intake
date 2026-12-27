@@ -39,7 +39,8 @@ DML = ("SELECT", "INSERT", "UPDATE", "DELETE")
 # Privileges no service role should hold on a tenant table: TRUNCATE ignores RLS entirely, and
 # the others let a role build objects or run maintenance that RLS does not govern.
 NEVER_HELD = ("TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN")
-# Tables without tenant policies, each with the reason (ADR 0017's named exceptions).
+# Tables without tenant policies, each with the reason (ADR 0017's named exceptions; the global
+# tables from provider_pauses down are named in its amendment of 2026-12-27).
 NON_TENANT_TABLES = {
     "tenants": "the tenant list; only maintenance reads it",
     "alembic_version": "migration bookkeeping; no service has any right on it",
@@ -49,6 +50,12 @@ NON_TENANT_TABLES = {
     "procrastinate_periodic_defers": "maintenance's periodic task bookkeeping",
     # Migration 0014 (S2.3): one row per model provider, global by nature; no tenant data.
     "provider_pauses": "the provider pause: provider health is one fact for every tenant",
+    # Migration 0022 (S2.3): a provider's slots and the per-day spend cap are global too.
+    "provider_slots": "the per-provider bulkhead's slot leases, shared by every extract worker",
+    "model_spend_reservations": "holds on the global per-day spend cap; no tenant data",
+    # Migration 0024 (S4.6): the /runs accuracy panel's published eval summaries.
+    "eval_results": "published eval summaries of public-dataset runs; project-level, no tenant "
+    "data (migration 0024)",
 }
 # Follow-up 42, closed by migration 0011: these keys named only the parent's `id`, which
 # Postgres checks with RLS off, so a row could link to another tenant's row. Now composite.
@@ -853,6 +860,52 @@ def _check_spend(world: World, function: str) -> list[str]:
     return problems
 
 
+def _check_spend_holds(world: World, function: str) -> list[str]:
+    """Migration 0022 (follow-up 38): holds on the global per-day cap. Only `extract` may call
+    either function; they take no tenant input and hold no tenant data, so the tenant set
+    changes nothing (a hold taken under A is settled under B)."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["extract"]:
+        problems.append(f"{function} callers: {callers}")
+    reserve = "SELECT intake_reserve_model_spend(0, 1000000000, 60)"
+    for role in SERVICE_ROLES:
+        if role in callers:
+            continue
+        with as_tenant(world.conns[role], world.a), pytest.raises(errors.InsufficientPrivilege):
+            world.conns[role].execute(reserve)
+    if "extract" not in callers:
+        return problems
+    conn = world.conns["extract"]
+
+    def held(hold: object) -> int:
+        row = world.admin.execute(
+            "SELECT count(*) AS n FROM model_spend_reservations WHERE id = %s", (hold,)
+        ).fetchone()
+        assert row is not None
+        return int(row["n"])
+
+    # Committed, not rolled back like `as_tenant`: a hold has to exist to be settled. A $0 hold.
+    try:
+        for taken, settled in ((world.a, world.b), (world.b, NO_TENANT), (NO_TENANT, world.a)):
+            if taken is not NO_TENANT:
+                conn.execute(SET_TENANT, (str(taken),))
+            row = conn.execute(reserve).fetchone()
+            conn.commit()
+            if row is None or row[0] is None or held(row[0]) != 1:
+                problems.append(f"no hold under {taken}")
+                continue
+            if settled is not NO_TENANT:
+                conn.execute(SET_TENANT, (str(settled),))
+            conn.execute("SELECT intake_settle_model_spend(%s)", (row[0],))
+            conn.commit()
+            if held(row[0]) != 0:
+                problems.append(f"a hold taken under {taken} was not settled under {settled}")
+    finally:
+        conn.rollback()
+    return problems
+
+
 def _check_retry_public_sample(world: World, function: str) -> list[str]:
     """Migration 0016 (follow-up 63): only `importer` may call it, only with public-samples set,
     and it never revives another tenant's dead document, whatever tenant is named."""
@@ -1064,6 +1117,8 @@ DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_release_idempotency_key": _check_release_key,  # migration 0017
     "intake_drive_due": _check_drive_due,  # migration 0019
     "intake_sheets_due": _check_sheets_due,  # migration 0021
+    "intake_reserve_model_spend": _check_spend_holds,  # migration 0022
+    "intake_settle_model_spend": _check_spend_holds,  # migration 0022
 }
 
 

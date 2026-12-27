@@ -7,6 +7,7 @@ are written by the tools that ran them and are never edited by hand; a correctio
 - `eval-*.json`: eval runs (`python -m intake_evals run`, `docs/evals/running.md`). Each holds the truth values of
   the samples it ran on and every model output for them.
 - `stopped-eval-*.json`: failure records of eval runs that stopped before finishing (quota, a cache error; follow-up 175). Not results: no accuracy, latency, tokens or cost; `score`, `winner`, `gate` and `gate-ci` refuse or skip them.
+- `label-audit-*.json`: label audits of the CORD v2 ground truth (`python -m intake_evals audit-labels`, `docs/evals/label-audit.md`). They are deterministic checks of the labels, with no model call: not results, and never scored or gated. They quote CORD label values, so the licence section below applies to them as it does to `eval-*` records, and each one carries its `attribution` field.
 
 ## Licence of `eval-*` records
 The repository's licence (FSL-1.1-ALv2, `LICENSE`, ADR 0005) covers the project's own work. It does not cover the

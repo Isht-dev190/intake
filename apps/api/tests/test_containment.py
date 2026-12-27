@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -22,8 +22,8 @@ from intake_api.containment import (
     PAUSE_AFTER_FAILURES,
     PAUSE_BASE_S,
     PAUSE_CAP_S,
+    PROBE_JITTER_S,
     PROBE_LEASE_S,
-    PROBE_RECHECK_S,
     RESUME_JITTER_S,
     ProviderBulkhead,
     ProviderPauses,
@@ -338,8 +338,9 @@ async def test_only_one_caller_probes_when_the_pause_ends(
     for _ in range(3):
         with pytest.raises(Deferred) as deferred:
             await p.admit(name)
-        wait = (deferred.value.until - datetime.now(UTC)).total_seconds()
-        assert PROBE_RECHECK_S - 5 <= wait <= PROBE_RECHECK_S * 1.5
+        # Follow-up 107: the others wait out the probe's lease (plus jitter), not 30 s each.
+        late = (deferred.value.until - row["probe_until"]).total_seconds()
+        assert 0 <= late <= PROBE_JITTER_S
     # The probe's lease, left by a worker that died, expires: the next caller probes.
     admin_sql.execute(
         "UPDATE provider_pauses SET probe_until = now() - interval '1 second' WHERE provider = %s",

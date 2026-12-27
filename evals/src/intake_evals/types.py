@@ -19,13 +19,16 @@ class Sample:
     """One labelled document: the image the extractor sees and the ground truth it is scored on.
 
     `truth` is the dataset label mapped to the receipt schema (for CORD v2 via
-    `intake_schemas.receipt.CORD_V2_FIELDS`), values as printed.
+    `intake_schemas.receipt.CORD_V2_FIELDS`), values as printed. `label_sha256` is the sha256 of
+    the label as released (`audit.label_sha256`; None where no released label exists, as for
+    hand-written samples): opt-in label exclusions match on it (`intake_evals.label_exclusions`).
     """
 
     id: str
     split: str
     image_path: Path
     truth: Receipt
+    label_sha256: str | None = None
 
 
 @dataclass(frozen=True)

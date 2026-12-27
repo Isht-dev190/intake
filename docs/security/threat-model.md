@@ -166,8 +166,9 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   (`api/test_providers.py::test_unpinned_models_and_plain_http_gemini_are_rejected`, `::test_ollama_fetches_the_digest_on_every_call`).
 - **Residual**: the Ollama exposure controls in ADR 0004 (Tailscale-IP bind, tags-only ACL committed to the repo,
   host firewall, a probe from outside the tailnet) are not built or verified yet (follow-up 88). Ollama itself has no
-  authentication: any device the ACL lets through can use or replace models. The spend check isn't atomic
-  (follow-up 38); a missing digest weakens provenance (follow-up 36); Gemini's temperature behaviour is unchecked
+  authentication: any device the ACL lets through can use or replace models. The per-day spend cap is reserved
+  atomically before each call (a hold row in `model_spend_reservations`, migration 0022); the per-run cap spans the
+  extract worker's life (follow-up 177); a missing digest weakens provenance (follow-up 36); Gemini's temperature behaviour is unchecked
   (follow-up 37); the eval reader holds the extract role's credential (follow-up 61); imports queue extract for every
   CORD document (follow-up 64).
 
@@ -239,7 +240,8 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
 
 ### 3.11 Email intake (client → API, S6.3, ADR 0022)
 Boundary: client → API, `POST /emails` with a raw `.eml` (`apps/api/src/intake_api/email_intake.py`). The message is
-untrusted data from an outside sender, relayed by a tenant's own client. IMAP is not built (no test mailbox).
+untrusted data from an outside sender, relayed by a tenant's own client. IMAP polling feeds the same functions
+(section 3.14).
 - **S**: a spoofed or reused Message-ID. Keys are per tenant and include the attachment's hash, so it can neither
   hide a different attachment nor reach another tenant; client upload keys may not use the `email:` prefix
   (`api/test_email_intake.py::test_same_message_id_with_other_attachment_bytes_is_a_new_document`,
@@ -353,6 +355,32 @@ Google (follow-up 147).
   `intake_drive_due` tells `api` which tenants have a due connection or a pending revoke (IDs only); the poller runs as
   `intake-worker drive` (§8); the web screen has not been opened in a browser or connected to Google (follow-up 149).
 
+### 3.14 IMAP polling (mail server → IMAP poller, S6.3, ADR 0022 amendment)
+Boundary: an IMAP server (TLS) → `intake-worker imap` (`apps/api/src/intake_api/imap.py`), which runs as the `api` role
+and hands each message to `email_intake.plan_message` and `store_attachments`, so everything in section 3.11 applies to
+the message itself. Tested with a scripted session and a scripted server on 127.0.0.1 only (follow-up 193).
+- **S (outside sender)**: unlike `POST /emails`, which needs a tenant's key, a mailbox takes mail from anyone who knows
+  its address. An optional per-mailbox `allowed_sender_domains` takes a message only if its `From` and `Return-Path`
+  each name one address in a listed domain; anything else (no Return-Path, two From addresses, the null sender, a
+  subdomain) is refused as `sender_not_allowed` before any write is charged, and left unread
+  (`api/test_imap.py::test_the_sender_allow_list_refuses_other_senders_before_any_write`,
+  `::test_sender_domains_must_be_listed_as_lowercase_domain_names`). Neither header is authenticated by the poller:
+  a sender forging a listed domain passes, and the list is off unless configured (follow-up 209).
+- **D (flood and backlog)**: at most `max_messages_per_pass` (25) messages a pass and the tenant's write limit per
+  message; a refused message is recorded once and never retried. A new mailbox starts at UIDNEXT by default, so a
+  folder's existing backlog is never read (`::test_start_new_never_reads_mail_already_in_the_folder`). Residual: a
+  flood from an allowed (or forged) sender, or with no list, uses the tenant's whole write budget, so its API keys get
+  429s (follow-up 200), and queues parse and extract work for every accepted attachment.
+- **T/D (hostile server)**: every command has a byte budget for its whole answer, lines are capped, a watchdog closes
+  the socket at the pass deadline, and UIDs and sizes are bounded integers; a FETCH answer counts only for the UID asked
+  for (`api/test_imap_transport.py`). Values sent to the server are validated config and integers, so neither a
+  message nor an answer can inject a command. IMAPS only, certificate and host name verified, no STARTTLS.
+- **I (credentials)**: the server, account and password live only in the poller's folder (`infra/local/credentials/imap/`,
+  mounted into the `imap-poller` container only), never in the database, logs or the API process. Residual: the poller
+  also mounts the whole API credentials folder, Google OAuth client file included, which it never uses (follow-up 210).
+- **R**: each decision is a row of `imap_messages` (hashes, sizes, UIDs, outcome, reason; no address, subject or
+  body), never pruned (follow-up 199).
+
 ## 4. Prompt injection in documents
 
 **What an attacker can put in a receipt.** Any text in the PDF text layer or the image: instructions to the model
@@ -411,8 +439,8 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   document dead (`api/test_providers.py::test_gemini_blocked_prompt_is_refused`). It costs one document, not the queue.
 
 ## 5. Out of scope for this version
-Deployed hosting (S8; the export into a static site is section 3.12), IMAP polling (S6; email by `POST /emails` is
-section 3.11), encryption of OAuth refresh tokens and webhook secrets at rest (D34: they are plaintext in tables only
+Deployed hosting (S8; the export into a static site is section 3.12), IMAP against a real mail server (never reached:
+follow-up 193; the poller is section 3.14), encryption of OAuth refresh tokens and webhook secrets at rest (D34: they are plaintext in tables only
 one role can read; Drive intake is §3.13 and §8, the Sheets export §9), Sentry's own project settings and what
 Sentry stores (the scrubbing before an event leaves is in the 7.1 runbook, never sent to a real Sentry, follow-up
 153), denial of service beyond the caps above, and a malicious operator.

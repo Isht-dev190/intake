@@ -3,7 +3,7 @@ filters, keyset pages and figures computed from the rows."""
 
 from collections.abc import Callable
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import psycopg
@@ -198,6 +198,30 @@ async def test_an_empty_tenant_gets_empty_pages_and_an_empty_summary(
     assert summary["window_hours"] == 6
     assert (summary["counts"], summary["durations"], summary["models"]) == ([], [], [])
     assert summary["window_start"] < summary["window_end"]
+    assert isinstance(summary["providers"], list)
+
+
+async def test_the_summary_carries_the_provider_pauses(
+    client_for: ClientFor, new_tenant: NewTenant, admin_sql: psycopg.Connection
+) -> None:
+    """Follow-up 105: provider health is global, so every tenant's summary shows it; an entry
+    carries the state, the pause's end and an error class, never a provider message."""
+    name = f"runs-{uuid4().hex[:10]}"
+    admin_sql.execute(
+        "INSERT INTO provider_pauses (provider, consecutive_failures, pauses, paused_until,"
+        " reason, probe_token, probe_until) VALUES (%s, 3, 2, now() - interval '5 seconds',"
+        " 'ProviderUnavailableError 429', gen_random_uuid(), now() + interval '1 minute')",
+        (name,),
+    )
+    try:
+        async with client_for(api_settings(dev_tenant_id=new_tenant())) as client:
+            summary = await _get(client, "/runs/summary")
+        [entry] = [p for p in summary["providers"] if p["provider"] == name]
+        assert entry["state"] == "probing"
+        assert entry["reason"] == "ProviderUnavailableError 429"
+        assert set(entry) == {"provider", "state", "paused_until", "reason"}
+    finally:
+        admin_sql.execute("DELETE FROM provider_pauses WHERE provider = %s", (name,))
 
 
 async def test_summary_counts_and_percentiles_come_from_the_rows_in_the_window(

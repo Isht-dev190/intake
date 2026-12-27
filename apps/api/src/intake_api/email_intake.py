@@ -2,7 +2,8 @@
 (`Content-Type: message/rfc822`). Each attachment whose bytes are an accepted receipt format
 (the upload allow-list, `intake_api.uploads`) becomes a document in the caller's tenant with
 `source = 'email'`, stored and queued exactly as an upload is (`documents.store_document`).
-IMAP polling comes later and will feed the same function.
+The IMAP poller (`intake_api.imap`) feeds the same planning and storing functions
+(`plan_message`, `store_attachments`).
 
 What is kept (PII minimisation, ADR 0022): the attachment's bytes, its cleaned filename and its
 sniffed type, plus an idempotency key `email:m-<sha256 of the Message-ID>:<sha256 of the
@@ -60,13 +61,15 @@ from email.errors import MessageError
 from email.message import EmailMessage, Message
 from email.parser import BytesParser
 from typing import Any, Final, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from intake_api import logs
-from intake_api.blobstore import sha256_hex
+from intake_api.blobstore import BlobStore, sha256_hex
 from intake_api.documents import (
     RESERVED_KEY_PREFIX,
     DocumentOut,
@@ -149,11 +152,20 @@ class EmailIntakeOut(BaseModel):
     skipped: list[SkippedPart]
 
 
-class _Refused(Exception):
+class EmailRefused(Exception):
+    """The message is refused whole (`status_code`, `detail` as the route answers it)."""
+
     def __init__(self, status_code: int, detail: Any) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+
+
+_Refused = EmailRefused  # the name the parse-bound tests import
+
+
+class KeyClash(Exception):
+    """An attachment's key is held by a document with other bytes: never attached to it."""
 
 
 @dataclass
@@ -165,7 +177,7 @@ class _Attachment:
 
 
 @dataclass
-class _Plan:
+class EmailPlan:
     keyed_by: Literal["message_id", "raw_message"]
     message_key: str
     attachments: list[_Attachment] = field(default_factory=list)
@@ -220,14 +232,22 @@ def _check_headers(part: Message) -> None:
         raise _Refused(422, f"a part's header block is larger than {MAX_HEADER_BYTES} bytes")
 
 
-def _message_key(message: Message, raw: bytes) -> tuple[Literal["message_id", "raw_message"], str]:
-    # The raw value, so the structured header parser never runs on it; folding is normalised.
+def message_id_digest(message: Message) -> str | None:
+    """SHA-256 hex of the message's one usable Message-ID, or None (none, several, or too long).
+    The raw value, so the structured header parser never runs on it; folding is normalised.
+    The IMAP poller calls it on a header-only fetch, so both see the same key."""
     ids = [value for name, value in message.raw_items() if name.lower() == "message-id"]
     if len(ids) == 1:
         value = " ".join(ids[0].split())
         if 0 < len(value) <= _MAX_MESSAGE_ID_CHARS:
-            digest = hashlib.sha256(value.encode("utf-8", "surrogateescape")).hexdigest()
-            return "message_id", digest
+            return hashlib.sha256(value.encode("utf-8", "surrogateescape")).hexdigest()
+    return None
+
+
+def _message_key(message: Message, raw: bytes) -> tuple[Literal["message_id", "raw_message"], str]:
+    digest = message_id_digest(message)
+    if digest is not None:
+        return "message_id", digest
     return "raw_message", sha256_hex(raw)
 
 
@@ -288,7 +308,7 @@ def _decode(
     return (content_type, data), None
 
 
-def plan_message(raw: bytes, max_attachment_bytes: int) -> _Plan:
+def plan_message(raw: bytes, max_attachment_bytes: int) -> EmailPlan:
     """Parse one message under the limits and decide what each leaf part becomes. Pure CPU work
     on untrusted bytes; touches neither the database nor the object store."""
     _precheck(raw)
@@ -297,7 +317,7 @@ def plan_message(raw: bytes, max_attachment_bytes: int) -> _Plan:
         if not isinstance(message, EmailMessage):
             raise _Refused(422, "the message could not be parsed")
         _check_headers(message)
-        plan = _Plan(*_message_key(message, raw))
+        plan = EmailPlan(*_message_key(message, raw))
         candidates: list[tuple[int, EmailMessage, str | None, str]] = []
         for number, part, in_related in _leaves(message):
             ctype = part.get_content_type()
@@ -359,7 +379,7 @@ def plan_message(raw: bytes, max_attachment_bytes: int) -> _Plan:
     return plan
 
 
-def idempotency_key(plan: _Plan, attachment: _Attachment) -> str:
+def idempotency_key(plan: EmailPlan, attachment: _Attachment) -> str:
     kind = "m" if plan.keyed_by == "message_id" else "r"
     return f"{RESERVED_KEY_PREFIX}{kind}-{plan.message_key}:{sha256_hex(attachment.data)}"
 
@@ -389,6 +409,37 @@ async def _read_body(request: Request, max_bytes: int) -> bytes:
     if size == 0:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "the email is empty")
     return b"".join(chunks)
+
+
+async def store_attachments(
+    sessions: async_sessionmaker[AsyncSession], store: BlobStore, tenant_id: UUID, plan: EmailPlan
+) -> list[EmailDocument]:
+    """Store each planned attachment as a document (`documents.store_document`), each in its
+    own transaction, keyed by `idempotency_key`. Shared by `POST /emails` and the IMAP poller.
+    Raises IntakeError (the documents stored before it stay; a retry replays them) and KeyClash
+    (the key is held by other bytes: a bug, as the key holds the hash)."""
+    results: list[EmailDocument] = []
+    for attachment in plan.attachments:
+        # One document per attachment: each one's lines carry its id, and the next
+        # attachment's don't (follow-up 116).
+        with logs.bound():
+            document, created = await store_document(
+                sessions,
+                store,
+                tenant_id,
+                attachment.data,
+                attachment.content_type,
+                filename=attachment.filename or f"email-part-{attachment.part}",
+                source=SOURCE,
+                idempotency_key=idempotency_key(plan, attachment),
+            )
+            logs.bind(document_id=document.id)
+            if document.sha256 != sha256_hex(attachment.data):
+                raise KeyClash
+            results.append(EmailDocument(part=attachment.part, created=created, document=document))
+            if created:
+                log.info("document received")
+    return results
 
 
 _EMAIL_BODY: dict[str, Any] = {
@@ -445,30 +496,14 @@ async def submit_email(
         raise intake_http_error(exc) from exc
     await enforce_write_limit(request, tenant_id, writes=len(keys - held) - 1)
 
-    results: list[EmailDocument] = []
-    for attachment in plan.attachments:
-        # One document per attachment: each one's lines carry its id, and the next
-        # attachment's don't (follow-up 116).
-        with logs.bound():
-            try:
-                document, created = await store_document(
-                    request.app.state.sessions,
-                    request.app.state.blobstore,
-                    tenant_id,
-                    attachment.data,
-                    attachment.content_type,
-                    filename=attachment.filename or f"email-part-{attachment.part}",
-                    source=SOURCE,
-                    idempotency_key=idempotency_key(plan, attachment),
-                )
-            except IntakeError as exc:
-                raise intake_http_error(exc) from exc
-            logs.bind(document_id=document.id)
-            if document.sha256 != sha256_hex(attachment.data):  # the key holds the hash: a bug
-                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "idempotency key clash")
-            results.append(EmailDocument(part=attachment.part, created=created, document=document))
-            if created:
-                log.info("document received")
+    try:
+        results = await store_attachments(
+            request.app.state.sessions, request.app.state.blobstore, tenant_id, plan
+        )
+    except IntakeError as exc:
+        raise intake_http_error(exc) from exc
+    except KeyClash as exc:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "idempotency key clash") from exc
     created_count = sum(r.created for r in results)
     if created_count == 0:
         response.status_code = status.HTTP_200_OK

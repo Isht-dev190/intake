@@ -167,6 +167,10 @@ class RunConfig:
     overlay_version: str | None = None
     overlay_sha256: str | None = None  # `Overlay.sha256()`: catches an edit without a version bump
     labels_audited: bool | None = None  # the overlay's `audited`; anything but True is unaudited
+    # Opt-in label exclusions (`intake_evals.label_exclusions`, docs/evals/label-audit.md): the
+    # list's version, or None (the default: nothing excluded); the CLI fills its sha256.
+    label_exclusions: str | None = None
+    label_exclusions_sha256: str | None = None
     sample_seed: int | None = None
     repeats: int = 3
     notes: str = ""

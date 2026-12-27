@@ -1,6 +1,7 @@
 /**
  * The runs dashboard (S4.6): server-side reads of GET /runs/stages, /runs/summary and
- * /runs/models (apps/api/src/intake_api/runs.py), its URL state, and words for run outcomes.
+ * /runs/models (apps/api/src/intake_api/runs.py) and of GET /runs/evals, the published eval
+ * results (apps/api/src/intake_api/eval_results.py), its URL state, and words for run outcomes.
  *
  * Every figure the page shows comes from these responses, which Postgres computes from the
  * tenant's rows. Nothing here makes up or rounds a number into a claim: durations and costs are
@@ -61,6 +62,9 @@ export type RunSummary = {
   counts: OutcomeCount[];
   durations: StageDuration[];
   models: ModelTotals[];
+  // Added to the API by S2.3 (runs.py `RunSummary.providers`); an older API has no such field,
+  // so it is read defensively (app/runs/evals.ts `providerStatuses`), never trusted as typed.
+  providers?: unknown;
 };
 
 export type ModelCall = {
@@ -93,24 +97,52 @@ export type ModelCall = {
 export type ModelCallPage = { items: ModelCall[]; next_before: string | null };
 
 /**
- * One eval run as its record states it (evals/src/intake_evals/harness.py `compute_results`).
- * No API serves these yet: eval records are files in docs/runs/, and the UI reads the database
- * only, so the accuracy panel is always given an empty list for now. The shape is here so the
- * panel is designed for real records, with spread, not for a made-up sample.
+ * One published eval result (GET /runs/evals; eval_results.py `EvalResultOut`): a run record's
+ * summary copied into the database by `python -m intake_evals publish` after the harness
+ * re-scored the record and found its results unchanged (or marked `historical`, for a retired
+ * version, not re-scored). Every number is the record's own; nothing here computes one.
  */
-export type RateSpread = { mean: number; spread: number; best: number; worst: number };
-export type EvalRunSummary = {
+export type Fraction = { num: number; den: number; value: number };
+/** intake_evals.metrics `mean_and_spread`: the mean, best minus worst, and the two ends. */
+export type RateSpread = { mean: Fraction; spread: Fraction; best: number; worst: number };
+export type RepeatRate = { repeat: number; field_accuracy: Fraction | null };
+export type EvalResult = {
+  id: string;
   run_id: string;
-  date: string;
+  record_sha256: string;
+  run_date: string;
   purpose: string;
-  labels_audited: boolean;
-  model_requested: string;
+  split: string;
+  config_name: string;
+  provider: string;
+  model_requested: string | null;
+  model_digest_requested: string | null;
+  models_served: string[];
   input_mode: string;
-  docs: number;
+  thinking: boolean;
+  prompt_sha256: string | null;
+  parser_version: string | null;
+  pipeline_sha: string;
+  working_tree_dirty: boolean;
+  metric_version: string;
+  normalisation_version: string;
+  schema_version: string;
+  schema_sha256: string;
+  dataset: string;
+  dataset_revision: string | null;
+  overlay_version: string | null;
+  labels_audited: boolean;
+  sample_count: number;
   repeats: number;
   field_accuracy: RateSpread | null;
   fully_correct: RateSpread | null;
+  field_accuracy_per_repeat: RepeatRate[];
+  failed_calls: number;
+  historical: boolean;
+  published_at: string;
 };
+
+export type EvalResultPage = { items: EvalResult[]; next_before: string | null };
 
 // -- reads ---------------------------------------------------------------------------------
 
@@ -123,6 +155,7 @@ async function required<T>(path: string): Promise<T> {
 
 export const STAGE_PAGE_SIZE = 50;
 export const MODEL_PAGE_SIZE = 25;
+export const EVAL_PAGE_SIZE = 10;
 
 export function listStageRuns(query: RunsQuery): Promise<StageRunPage> {
   const params = new URLSearchParams({ limit: String(STAGE_PAGE_SIZE) });
@@ -140,6 +173,12 @@ export function listModelCalls(query: RunsQuery): Promise<ModelCallPage> {
   const params = new URLSearchParams({ limit: String(MODEL_PAGE_SIZE) });
   if (query.models.before) params.set("before", query.models.before);
   return required<ModelCallPage>(`/runs/models?${params}`);
+}
+
+export function listEvalResults(query: RunsQuery): Promise<EvalResultPage> {
+  const params = new URLSearchParams({ limit: String(EVAL_PAGE_SIZE) });
+  if (query.evals.before) params.set("before", query.evals.before);
+  return required<EvalResultPage>(`/runs/evals?${params}`);
 }
 
 // -- URL state -----------------------------------------------------------------------------
@@ -181,6 +220,7 @@ export type RunsQuery = {
   outcome: StageOutcome | null;
   stages: Paging;
   models: Paging;
+  evals: Paging;
 };
 
 type Params = Record<string, string | string[] | undefined>;
@@ -213,6 +253,7 @@ export function parseRunsQuery(params: Params): RunsQuery {
     outcome: member(STAGE_OUTCOMES, one(params, "outcome")),
     stages: paging(params, "before", "trail"),
     models: paging(params, "mbefore", "mtrail"),
+    evals: paging(params, "ebefore", "etrail"),
   };
 }
 
@@ -228,6 +269,7 @@ function href(query: RunsQuery): string {
   for (const [paging, before, trail] of [
     [query.stages, "before", "trail"],
     [query.models, "mbefore", "mtrail"],
+    [query.evals, "ebefore", "etrail"],
   ] as const) {
     if (paging.before) {
       params.set(before, paging.before);
@@ -240,7 +282,8 @@ function href(query: RunsQuery): string {
 
 const NEWEST: Paging = { before: null, trail: [] };
 
-/** The same view with other filters: both tables go back to their newest page. */
+/** The same view with other filters: the run tables go back to their newest page; the eval
+ * results, which no filter applies to, keep theirs. */
 export function filterHref(
   query: RunsQuery,
   change: Partial<Pick<RunsQuery, "hours" | "stage" | "outcome">>,
@@ -248,7 +291,7 @@ export function filterHref(
   return href({ ...query, ...change, stages: NEWEST, models: NEWEST });
 }
 
-export type Table = "stages" | "models";
+export type Table = "stages" | "models" | "evals";
 
 /** The newest page of one table; the other keeps its page. */
 export function newestHref(query: RunsQuery, table: Table): string {

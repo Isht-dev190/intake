@@ -247,6 +247,59 @@ EXPECTED_UPDATE_COLUMNS[("deliver", "sheet_exports")] = {
 }
 FORCED_RLS_TABLES |= {"sheets_targets", "sheets_tokens", "sheets_oauth_states", "sheet_exports"}
 
+# Migration 0022: provider containment across processes (S2.3; follow-ups 38, 104, 105). Global
+# tables (no RLS; test_rls_matrix.NON_TENANT_TABLES). `extract` leases provider slots; nobody has
+# a right on `model_spend_reservations` (only its definer functions touch it); `api` reads four
+# columns of the provider pause for readiness and the runs summary.
+EXPECTED_TABLE |= {("extract", "provider_slots", p) for p in ("SELECT", "INSERT")}
+EXPECTED_UPDATE_COLUMNS[("extract", "provider_slots")] = {
+    "lease_token",
+    "lease_until",
+    "updated_at",
+}
+EXPECTED_SELECT_COLUMNS[("api", "provider_pauses")] = {
+    "provider",
+    "paused_until",
+    "reason",
+    "probe_until",
+}
+
+# Migration 0024: published eval results (S4.6, follow-up 97). Project-level, not tenant-owned
+# (no RLS; listed in test_rls_matrix.NON_TENANT_TABLES). Append-only: `importer` (the publish
+# CLI) inserts, the API reads; no role updates or deletes a published row.
+EXPECTED_TABLE |= {
+    ("api", "eval_results", "SELECT"),
+    ("importer", "eval_results", "SELECT"),
+    ("importer", "eval_results", "INSERT"),
+}
+
+# Migration 0023: IMAP mailbox intake (S6.3, ADR 0022 amendment). Only `api` (its IMAP poller
+# process): the cursor rows and the message records; no role deletes either.
+EXPECTED_TABLE |= {
+    ("api", "imap_mailboxes", "SELECT"),
+    ("api", "imap_mailboxes", "INSERT"),
+    ("api", "imap_messages", "SELECT"),
+    ("api", "imap_messages", "INSERT"),
+}
+EXPECTED_UPDATE_COLUMNS[("api", "imap_mailboxes")] = {
+    "source_hash",
+    "uidvalidity",
+    "last_uid",
+    "status",
+    "next_poll_at",
+    "poll_lease",
+    "consecutive_failures",
+    "last_error_class",
+    "cursor_resets",
+    "messages_taken",
+    "messages_refused",
+    "documents_created",
+    "updated_at",
+    "last_polled_at",
+    "last_success_at",
+}
+FORCED_RLS_TABLES |= {"imap_mailboxes", "imap_messages"}
+
 
 @pytest.fixture
 def admin(db: Db) -> Iterator[psycopg.Connection]:
@@ -324,6 +377,12 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
     assert all(can_execute(r, enqueue) for r in SERVICE_ROLES)
     spend = "intake_model_spend_today()"
     assert [r for r in SERVICE_ROLES if can_execute(r, spend)] == ["extract"]
+    # Migration 0022: the spend holds (follow-up 38).
+    for signature in (
+        "intake_reserve_model_spend(numeric, numeric, integer)",
+        "intake_settle_model_spend(uuid)",
+    ):
+        assert [r for r in SERVICE_ROLES if can_execute(r, signature)] == ["extract"], signature
     # Migration 0016: the operator retry for public samples (follow-up 63).
     retry = "intake_retry_public_sample(uuid, integer)"
     assert [r for r in SERVICE_ROLES if can_execute(r, retry)] == ["importer"]
@@ -372,7 +431,9 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
         "intake_model_spend_today()",
         "intake_release_idempotency_key(text)",  # migration 0017 (follow-up 90)
+        "intake_reserve_model_spend(numeric,numeric,integer)",  # migration 0022 (follow-up 38)
         "intake_retry_public_sample(uuid,integer)",  # migration 0016
+        "intake_settle_model_spend(uuid)",  # migration 0022 (follow-up 38)
         "intake_sheets_due(integer)",  # migration 0021 (Sheets exporter)
     ]
     for signature, config in definers:

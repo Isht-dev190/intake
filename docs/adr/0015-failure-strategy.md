@@ -188,3 +188,26 @@ is a first value, not measured, to be tuned from the 2.4 drills.
   - no retry budget;
   - the probe re-check writes a deferred stage run per waiting document every 30 s while a probe
     runs. Measure it in the 2.4 drill.
+
+## Amendment 2026-12-27: containment across processes (follow-ups 38, 104, 105, 107)
+Built on branch `s1-vertical-slice` with scripted providers only; no drill has measured it yet. Every number is a first
+value, not measured. None of this changes the decision above; it changes how the outcome of 2026-12-25 behaves.
+- **Bulkhead shared by every extract worker (104):** the per-provider cap (`INTAKE_*_MAX_CONCURRENCY`) is now a cap
+  across processes. Each call holds one of the provider's slot leases in `provider_slots` (migration 0022), taken and
+  released in short transactions, never held in an open one. A lease lasts 300 s (the stage timeout), so a killed
+  worker's slot frees itself. A job still waits up to 10 s, polling every 0.5 to 1 s, then defers (`ProviderBusy`).
+- **Waiting out a probe (107):** while one caller probes a provider whose pause has ended, the others defer to the end
+  of its lease plus 0 to 15 s, instead of re-checking every 30 to 45 s. The lease is sized to the probe: 60 s for its
+  inputs and bulkhead wait, plus one call's timeout, plus 15 s; it is reset to one call's timeout plus 15 s as the call
+  starts (at most 300 s). So each waiting document usually writes one deferred stage run per probe (two if the probe's
+  call started more than 60 s after it took the lease). Nothing wakes the others early when the probe succeeds: with
+  Ollama's 120 s timeout a document that deferred before the probe's call started can wait about 3.5 min, even after a
+  quick success (follow-up 178).
+- **Spend cap reserved before the call (38):** the extract stage holds each call's estimate against the per-run cap in
+  process and against the per-day cap in Postgres (`intake_reserve_model_spend`, a definer function taking a table
+  lock), and settles the hold once the call's run is recorded. Concurrent calls in any number of extract processes can
+  no longer pass the per-day cap together. A hold left by a killed worker expires after 600 s. The eval harness keeps
+  the older check-then-call (one sample at a time, one guard per run).
+- **Shown (105):** `/healthz/ready` and `GET /runs/summary` carry `providers`: each provider whose pause no success has
+  cleared, with its state (`paused`, `probing`, `pause_ended`), the pause's end and an error class. A paused or probing
+  provider makes readiness `degraded` with HTTP 200; it never fails it. `api` reads four columns of `provider_pauses`.

@@ -356,7 +356,8 @@ def load_split(
             for correction in corrections.pop(sid, []):
                 receipt = apply_correction(receipt, correction)
             dropped.update(mapped.dropped)
-            samples.append(Sample(sid, split, base / record["image"], receipt))
+            label_sha256 = hashlib.sha256(record["ground_truth"].encode("utf-8")).hexdigest()
+            samples.append(Sample(sid, split, base / record["image"], receipt, label_sha256))
 
     # Ids carry their split. An overlay entry for this split that matched nothing is a typo, and
     # a correction to an excluded document is a contradiction: both fail loudly.

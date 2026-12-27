@@ -280,6 +280,55 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # The IMAP mailbox poller (S6.3, ADR 0022 amendment): the API service's second process, as the
+  # Drive poller is (database role `api`, the API's object-store keys), plus its own folder with
+  # mailboxes.json and the mailbox passwords, which no other service mounts. Opt-in: `docker
+  # compose --profile imap up -d imap-poller` (docs/runbooks/imap.md); a plain `docker compose
+  # up` doesn't start it. On the default network only: it connects to the mail server (IMAPS).
+  imap-poller:
+    profiles: [imap]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: intake-api:dev
+    command: ["intake-worker", "imap"]
+    networks: [default]
+    environment:
+      INTAKE_DATABASE_URL: postgresql+psycopg://api@db:5432/intake
+      INTAKE_S3_ENDPOINT_URL: http://objects:8333
+      INTAKE_CREDENTIALS_DIR: /run/intake/credentials
+      INTAKE_IMAP_CONFIG_DIR: /run/intake/imap
+      INTAKE_SENTRY_DSN_WORKER: ${INTAKE_SENTRY_DSN_WORKER:-}
+      INTAKE_RELEASE: ${INTAKE_RELEASE:-unknown}
+    volumes:
+      - type: bind
+        source: ./infra/local/credentials/api
+        target: /run/intake/credentials
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./infra/local/credentials/imap
+        target: /run/intake/imap
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # One message at a time: up to the email cap (30 MiB) and its decoded attachments, held in
+    # memory while it is planned and stored. A first value, not measured.
+    mem_limit: 512m
+    pids_limit: 64
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+    restart: unless-stopped
+
 networks:
   # Internal: no route out, and no published ports. Exactly two members: parser, parse-driver.
   parse:

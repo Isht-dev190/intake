@@ -1,0 +1,335 @@
+"""Publish an eval run record's summary into the database for the /runs accuracy panel (S4.6,
+follow-up 97): `python -m intake_evals publish RECORD.json [--historical]` (from apps/api).
+
+The UI reads the database only (CLAUDE.md §5) and eval results are run records in
+`docs/runs/`, so this copies one record's summary into `eval_results` (migration 0024) as the
+`importer` role (`load_settings("importer")`, the role that loads public datasets). Every value
+is copied from the record, never computed afresh: the one computation is the harness's own
+re-score (`harness.rescore`), which must give back exactly the results the record stores.
+
+Refused (exit 2, nothing written; `PublishRefused`):
+- a stopped run's failure record (`stopped-eval-*`), or any file that is not an `eval-run-v1`
+  record;
+- a run that used opt-in label exclusions (`configuration.label_exclusions`): the table and
+  the page can't show them yet (follow-up 188);
+- a test fixture (`harness.is_fixture`), or a purpose its split does not allow
+  (`harness.PURPOSE_FOR_SPLIT`), or fewer than `harness.MIN_REPEATS` repeats;
+- a record whose re-scored results differ from its stored ones, or that names an unknown version;
+- a record of a retired metric, normalisation or schema version, unless `--historical` says so
+  (it is then published without a re-score, which the current code cannot do, and the row and
+  the page say it is historical); `--historical` on a current record is refused too;
+- a record that is not traceable: not a file in `docs/runs/` named `<run_id>.json`, not
+  committed with no local change, or with no row in the PROJECT.md results registry (§12).
+
+Idempotent by run ID and the sha256 of the record file's bytes: the same record again writes
+nothing (exit 0, "unchanged"); another file with the same run ID is refused (exit 2).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import subprocess
+import sys
+from collections.abc import Callable, Mapping
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final
+
+from intake_evals.harness import (
+    MIN_REPEATS,
+    PURPOSE_FOR_SPLIT,
+    RECORD_FORMAT,
+    REPO_ROOT,
+    RUNS_DIR,
+    NotRescorable,
+    StoppedRunRecord,
+    UnknownVersion,
+    is_fixture,
+    is_stopped,
+    rescore,
+    version_differences,
+)
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+REGISTRY: Final = REPO_ROOT / "docs" / "PROJECT.md"
+SERVICE: Final = "importer"
+
+
+class PublishRefused(ValueError):
+    """The record can't be published; nothing was written."""
+
+
+def record_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _versions(record: Mapping[str, Any], historical: bool) -> None:
+    try:
+        differences = version_differences(record)
+    except UnknownVersion as exc:
+        raise PublishRefused(str(exc)) from exc
+    if differences and not historical:
+        raise PublishRefused(
+            f"{record.get('run_id')}: recorded under {'; '.join(differences)}: the current code "
+            "can't re-score it; pass --historical to publish it marked as historical"
+        )
+    if historical and not differences:
+        raise PublishRefused(
+            f"{record.get('run_id')}: --historical is for records of a retired version; this "
+            "one is current and is published re-scored"
+        )
+
+
+def _rescored(record: Mapping[str, Any]) -> None:
+    try:
+        _, same = rescore(record)
+    except (NotRescorable, UnknownVersion, StoppedRunRecord) as exc:
+        raise PublishRefused(str(exc)) from exc
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PublishRefused(
+            f"{record.get('run_id')}: the record can't be re-scored: {exc}"
+        ) from exc
+    if not same:
+        raise PublishRefused(
+            f"{record.get('run_id')}: the re-scored results differ from the stored ones: the "
+            "record was edited or the scoring changed without a version bump"
+        )
+
+
+def published_row(record: Mapping[str, Any], sha256: str, *, historical: bool) -> dict[str, Any]:
+    """The `eval_results` row for a record, every value copied from it. Raises `PublishRefused`."""
+    run_id = record.get("run_id")
+    if is_stopped(record):
+        raise PublishRefused(f"{run_id} is the failure record of a stopped run: not a result")
+    if record.get("record_format") != RECORD_FORMAT:
+        raise PublishRefused(f"{run_id}: not an {RECORD_FORMAT} record")
+    try:
+        config = record["configuration"]
+        summary = record["results"]["summary"]
+        per_repeat = record["results"]["per_repeat"]
+        if is_fixture(record):
+            raise PublishRefused(f"{run_id} is a test fixture: never a result")
+        # Opt-in label exclusions drop samples before a run, and eval_results has no column or
+        # mark for them, so such a run would read as one on the full sample (CLAUDE.md §4).
+        # Refused until exclusions are accepted (follow-up 188) and the table and page show them.
+        if config.get("label_exclusions") is not None or (
+            config.get("label_exclusions_sha256") is not None
+        ):
+            raise PublishRefused(
+                f"{run_id}: the run used label exclusions, which the published row can't show "
+                "yet (follow-up 188)"
+            )
+        split, purpose = config["split"], record["purpose"]
+        if PURPOSE_FOR_SPLIT.get(split) != purpose or config.get("purpose") != purpose:
+            raise PublishRefused(f"{run_id}: purpose {purpose!r} is not the {split!r} split's")
+        _versions(record, historical)
+        if not historical:
+            _rescored(record)
+        repeats = len(record["repeats"])
+        if repeats < MIN_REPEATS or summary["repeats"] != repeats or len(per_repeat) != repeats:
+            raise PublishRefused(
+                f"{run_id}: {repeats} repeat(s); a published result needs at least {MIN_REPEATS}"
+            )
+        if summary["docs"] != len(record["samples"]):
+            raise PublishRefused(f"{run_id}: the summary's document count is not the sample's")
+        run_date = datetime.fromisoformat(record["date"])
+        if run_date.tzinfo is None:
+            raise PublishRefused(f"{run_id}: the record's date has no time zone")
+        row = {
+            "run_id": run_id,
+            "record_sha256": sha256,
+            "run_date": run_date,
+            "purpose": purpose,
+            "split": split,
+            "config_name": config["name"],
+            "provider": config["provider"],
+            "model_requested": config.get("model_requested"),
+            "model_digest_requested": config.get("model_digest_requested"),
+            "models_served": list(summary["model_served"]),
+            "input_mode": config["input_mode"],
+            "thinking": bool(config["thinking"]),
+            "prompt_sha256": config.get("prompt_sha256"),
+            "parser_version": config.get("parser_version"),
+            "pipeline_sha": record["pipeline_sha"],
+            "working_tree_dirty": record["working_tree_dirty"] is not False,
+            "metric_version": record["metric_version"],
+            "normalisation_version": record["normalisation_version"],
+            "schema_version": record["schema"]["version"],
+            "schema_sha256": record["schema"]["sha256"],
+            "dataset": config["dataset"],
+            "dataset_revision": config.get("dataset_revision"),
+            "overlay_version": config.get("overlay_version"),
+            # CLAUDE.md §4: anything but an explicit True is unaudited.
+            "labels_audited": config.get("labels_audited") is True,
+            "sample_count": summary["docs"],
+            "repeats": repeats,
+            "field_accuracy": summary["field_accuracy"],
+            "fully_correct": summary["fully_correct"],
+            "field_accuracy_per_repeat": [
+                {"repeat": r["repeat"], "field_accuracy": r["field_accuracy"]} for r in per_repeat
+            ],
+            "failed_calls": summary["failed_calls"],
+            "historical": historical,
+        }
+    except (KeyError, TypeError, ValueError) as exc:
+        if isinstance(exc, PublishRefused):
+            raise
+        raise PublishRefused(f"{run_id}: malformed record ({type(exc).__name__}: {exc})") from exc
+    _check_shapes(row)
+    return row
+
+
+def _check_shapes(row: Mapping[str, Any]) -> None:
+    """The row as the API will serve it: refuse here what `GET /runs/evals` could not read."""
+    from pydantic import ValidationError
+
+    from intake_api.eval_results import PUBLISHED_COLUMNS, RateSpread, RepeatRate
+
+    if set(row) != PUBLISHED_COLUMNS:
+        raise PublishRefused(f"{row['run_id']}: the row's columns are not the table's")
+    try:
+        for key in ("field_accuracy", "fully_correct"):
+            if row[key] is not None:
+                RateSpread.model_validate(row[key])
+        for rate in row["field_accuracy_per_repeat"]:
+            RepeatRate.model_validate(rate)
+    except ValidationError as exc:
+        raise PublishRefused(f"{row['run_id']}: a rate is not in the record format") from exc
+
+
+# -- traceability -------------------------------------------------------------------------
+
+
+def git_unchanged(path: Path) -> bool:
+    """The file is tracked by git and has no change against HEAD (staged or not)."""
+    try:
+        relative = path.resolve().relative_to(REPO_ROOT)
+    except ValueError:
+        return False
+    for command in (
+        ["git", "ls-files", "--error-unmatch", "--", str(relative)],
+        ["git", "diff", "--quiet", "HEAD", "--", str(relative)],
+    ):
+        try:
+            done = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, check=False)  # noqa: S603
+        except OSError:
+            return False
+        if done.returncode != 0:
+            return False
+    return True
+
+
+def in_registry(run_id: str, registry: Path = REGISTRY) -> bool:
+    """The PROJECT.md results registry (§12) has a row for this run ID."""
+    prefix = f"| {run_id} |"
+    return any(
+        line.startswith(prefix) for line in registry.read_text(encoding="utf-8").splitlines()
+    )
+
+
+def check_traceable(
+    path: Path,
+    run_id: str,
+    *,
+    runs_dir: Path = RUNS_DIR,
+    registered: Callable[[str], bool] = in_registry,
+    committed: Callable[[Path], bool] = git_unchanged,
+) -> None:
+    """Refuse a record whose numbers would not trace to a recorded run (CLAUDE.md §4)."""
+    if path.resolve().parent != runs_dir.resolve() or path.name != f"{run_id}.json":
+        raise PublishRefused(f"{path}: a published record is {runs_dir}/<run_id>.json")
+    if not committed(path):
+        raise PublishRefused(f"{path}: not committed, or changed since the last commit")
+    if not registered(run_id):
+        raise PublishRefused(f"{run_id}: no row in the PROJECT.md results registry (§12)")
+
+
+def load_for_publish(
+    path: Path,
+    *,
+    historical: bool = False,
+    runs_dir: Path = RUNS_DIR,
+    registered: Callable[[str], bool] = in_registry,
+    committed: Callable[[Path], bool] = git_unchanged,
+) -> dict[str, Any]:
+    """Read, check and convert one record file: the row to insert. Raises `PublishRefused`."""
+    try:
+        data = path.read_bytes()
+        record = json.loads(data.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PublishRefused(f"{path}: can't read a JSON record ({type(exc).__name__})") from exc
+    if not isinstance(record, dict):
+        raise PublishRefused(f"{path}: not a JSON object")
+    row = published_row(record, record_sha256(data), historical=historical)
+    check_traceable(
+        path, str(row["run_id"]), runs_dir=runs_dir, registered=registered, committed=committed
+    )
+    return row
+
+
+# -- the write ----------------------------------------------------------------------------
+
+
+async def publish_row(sessions: async_sessionmaker[AsyncSession], row: dict[str, Any]) -> str:
+    """Insert in one transaction: "inserted" or "unchanged". Raises `PublishRefused` when the
+    run ID is already published from another file, or when a table CHECK refuses a value the
+    record holds (an identifier, hash or count `_check_shapes` does not repeat)."""
+    from sqlalchemy.exc import IntegrityError
+
+    from intake_api.eval_results import PublishConflictError, insert_result
+
+    try:
+        async with sessions() as session, session.begin():
+            return await insert_result(session, row)
+    except PublishConflictError as exc:
+        raise PublishRefused(str(exc)) from exc
+    except IntegrityError as exc:
+        constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+        raise PublishRefused(
+            f"{row.get('run_id')}: the database refused the row (constraint {constraint}): a "
+            "record value is not in the table's format; nothing was written"
+        ) from exc
+
+
+async def _publish(row: dict[str, Any]) -> str:
+    from intake_api.db import create_engine
+    from intake_api.settings import load_settings
+    from intake_api.tenancy import session_factory
+
+    engine = create_engine(load_settings(SERVICE).database_url)
+    try:
+        return await publish_row(session_factory(engine), row)
+    finally:
+        await engine.dispose()
+
+
+def _run(args: argparse.Namespace) -> int:
+    try:
+        row = load_for_publish(Path(args.record), historical=args.historical)
+        # psycopg's async driver needs a selector loop on Windows (as in intake_api.importer).
+        loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+        outcome = asyncio.run(_publish(row), loop_factory=loop_factory)
+    except PublishRefused as exc:
+        print(f"publish: refused: {exc}", file=sys.stderr)
+        return 2
+    labels = "labels audited" if row["labels_audited"] else "labels unaudited"
+    kind = "historical, not re-scored" if row["historical"] else "re-scored, results unchanged"
+    print(f"{row['run_id']}: {outcome} ({kind}; {labels}; sha256 {row['record_sha256']})")
+    return 0
+
+
+def add_command(sub: Any) -> None:
+    """Register `publish` on the CLI's subparsers (`intake_evals.__main__`)."""
+    cmd = sub.add_parser("publish", help="copy a re-scored record's summary into the database")
+    cmd.add_argument("record", help="docs/runs/eval-<id>.json")
+    cmd.add_argument(
+        "--historical",
+        action="store_true",
+        help="publish a record of a retired version without a re-score, marked historical",
+    )
+    cmd.set_defaults(func=_run)

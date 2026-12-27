@@ -1,0 +1,19 @@
+{
+  "format": "label-exclusions-v1",
+  "dataset": "naver-clova-ix/cord-v2",
+  "revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "version": "v1",
+  "source_run_id": "label-audit-20261227-075334-959-46cc",
+  "check_version": "label-audit-v1",
+  "note": "Opt-in, off by default: a run config uses it only with \"label_exclusions\": \"v1\" (docs/evals/label-audit.md). Never applied to an existing record.",
+  "entries": [
+    {
+      "id": "cord-v2-test-0071",
+      "label_sha256": "1337712d721b73338659f1d16e6ac646a5daa487c11594e6f571f31534023a0e",
+      "checks": [
+        "payment_arithmetic"
+      ],
+      "reason": "label-audit-v1 found labelled values that contradict each other (payment_arithmetic) and no explanation it knows; not checked against the image: a label error or a receipt quirk"
+    }
+  ]
+}

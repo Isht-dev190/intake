@@ -19,12 +19,18 @@ Provider pause
 - While it is paused, `admit` raises `Deferred` (reason `ProviderPaused`) for the pause's end
   plus a random 0 to `RESUME_JITTER_S`: the document waits without using an attempt and without
   calling the provider.
-- Once the pause has ended, the first caller takes the probe lease and makes the call; every
-  other caller defers for `PROBE_RECHECK_S` (plus jitter). The probe's success ends the pause;
-  its transient failure pauses again with exponential backoff (`PAUSE_BASE_S` x 2^(pauses - 1),
-  capped at `PAUSE_CAP_S`), or for the quota wait on a 429. A probe that ends with no outcome
-  (cancelled, a spend cap, a bug) releases its lease, so the next caller probes; a lease left by
-  a dead worker expires after `PROBE_LEASE_S`.
+- Once the pause has ended, the first caller takes the probe lease and makes the call. Its
+  lease covers what the probe does before its outcome is known: `probe_lease_s(config)`, the
+  inputs and the bulkhead wait (`PROBE_PREP_S`) plus one call (the provider's timeout) plus
+  `PROBE_REPORT_S`, at most `PROBE_LEASE_S`; right before the call, `calling` sets the lease to
+  end one call's timeout plus `PROBE_REPORT_S` from then, so it never runs out while the call is
+  live. Every other caller defers to the lease's end plus a random 0 to `PROBE_JITTER_S`
+  (follow-up 107: one deferred stage run per waiting document per probe, instead of one every
+  30 to 45 s). Nothing wakes them early when the probe succeeds: they wait out the lease. The
+  probe's success ends the pause; its transient failure pauses again with exponential backoff
+  (`PAUSE_BASE_S` x 2^(pauses - 1), capped at `PAUSE_CAP_S`), or for the quota wait on a 429.
+  A probe that ends with no outcome (cancelled, a spend cap, a bug) releases its lease, so the
+  next caller probes; a lease left by a dead worker expires at its end.
 - Any answer counts as health: a reply, valid or not, and a refusal (a 4xx other than 408/429).
   A reply that breaks the protocol is neutral. Any success ends a pause, even one from a call
   admitted before the pause began.
@@ -44,11 +50,24 @@ Bulkheads
 - Per stage: one queue and one worker process per stage, each with its own `--concurrency`
   (ADR 0012). Procrastinate 3.12 limits concurrency per worker; it has no cap per queue across
   workers.
-- Per provider: `ProviderBulkhead` caps the calls in flight to each provider within one worker
-  process (`ProviderConfig.max_concurrency`; None means no cap beyond the worker's). A job waits
-  at most `BUSY_WAIT_S` for a slot, then defers (`ProviderBusy`) for `BUSY_RETRY_S` plus
-  jitter. The wait fits the stage timeout: 10 s plus two calls of at most 140 s is under 300 s.
-  With several extract worker processes the cap is per process.
+- Per provider: `ProviderBulkhead` caps the calls in flight to each provider
+  (`ProviderConfig.max_concurrency`; None means no cap beyond the worker's). Given the extract
+  sessions, the cap is shared by every extract worker process (follow-up 104): a call holds one
+  of the provider's slot leases in `provider_slots` (migration 0022), taken and released in
+  short transactions, so no transaction is open while the call runs. A lease lasts
+  `SLOT_LEASE_S` (the stage timeout, which the call can't outlive), so a killed worker's slot
+  frees itself. Within one process an in-process semaphore comes first, so a process never
+  polls the database for a slot it holds itself. A job waits at most `BUSY_WAIT_S` for a slot
+  (polling every `SLOT_POLL_S` plus jitter for a database lease), then defers (`ProviderBusy`)
+  for `BUSY_RETRY_S` plus jitter. The wait fits the stage timeout: 10 s plus two calls of at
+  most 140 s is under 300 s. Without sessions (tests, a caller with no database) the cap is per
+  process. Lowering a cap takes effect at once: slots numbered past it are never taken.
+
+Provider state (follow-up 105)
+- `provider_states` reads the pauses not yet cleared by a success, for `/healthz/ready` and
+  `GET /runs/summary`, as `api` (a SELECT on four columns, migration 0022): the provider, its
+  state (`paused`; `probing`, a live probe lease; `pause_ended`, the next call probes), the
+  pause's end and the reason (an error class and HTTP status, never a provider message).
 
 Queue age
 - `queue_ages` is the age of each stage's oldest job that is due and not started;
@@ -60,14 +79,16 @@ import asyncio
 import contextlib
 import logging
 import random
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Final, Literal
 from uuid import UUID, uuid4
 
+from pydantic import BaseModel
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
 from intake_api.providers import ProviderConfig, ProviderUnavailableError
 from intake_api.queue import STAGES, Deferred
@@ -78,12 +99,19 @@ PAUSE_AFTER_FAILURES: Final = 3  # N in ADR 0015
 FAILURE_WINDOW_S: Final = 600.0
 PAUSE_BASE_S: Final = 60.0
 PAUSE_CAP_S: Final = 3600.0
-# As long as a stage may run (StageRunner's timeout), so a live probe never loses its lease.
+# The longest probe lease: as long as a stage may run (StageRunner's timeout).
 PROBE_LEASE_S: Final = 300.0
-PROBE_RECHECK_S: Final = 30.0
+# A probe's work before its call (the inputs, the bulkhead wait) and after it (the report).
+PROBE_PREP_S: Final = 60.0
+PROBE_REPORT_S: Final = 15.0
+# Callers waiting on a probe resume up to this long after its lease ends.
+PROBE_JITTER_S: Final = 15.0
 RESUME_JITTER_S: Final = 60.0
 BUSY_WAIT_S: Final = 10.0
 BUSY_RETRY_S: Final = 30.0
+# A slot lease: the stage timeout, which a call holding the slot can't outlive.
+SLOT_LEASE_S: Final = 300.0
+SLOT_POLL_S: Final = 0.5
 QUEUE_AGE_ALERT: Final = timedelta(minutes=15)
 
 # How long a quota or rate limit (HTTP 429) holds things up: the provider's Retry-After, kept
@@ -102,6 +130,16 @@ def quota_wait_s(retry_after_s: float | None) -> float:
 def backoff_s(pauses: int) -> float:
     """The length of the `pauses`-th pause in a row (from 1)."""
     return min(PAUSE_CAP_S, PAUSE_BASE_S * 2 ** max(pauses - 1, 0))
+
+
+def probe_lease_s(config: ProviderConfig) -> float:
+    """The probe lease taken at admission: the work before the call, one call, the report."""
+    return min(PROBE_LEASE_S, PROBE_PREP_S + config.timeout_s + PROBE_REPORT_S)
+
+
+def call_lease_s(config: ProviderConfig) -> float:
+    """The probe lease from the moment its call starts: one call and the report."""
+    return min(PROBE_LEASE_S, config.timeout_s + PROBE_REPORT_S)
 
 
 # --- Provider pause ---------------------------------------------------------------------------
@@ -162,6 +200,11 @@ _RELEASE = text("""
     UPDATE provider_pauses SET probe_token = NULL, probe_until = NULL, updated_at = now()
     WHERE provider = :provider AND probe_token = :token
 """)
+_RENEW = text("""
+    UPDATE provider_pauses
+    SET probe_until = now() + make_interval(secs => :lease_s), updated_at = now()
+    WHERE provider = :provider AND probe_token = :token
+""")
 
 
 @dataclass
@@ -175,8 +218,11 @@ class ProviderPauses:
     failure_window: timedelta = timedelta(seconds=FAILURE_WINDOW_S)
     rng: random.Random = field(default_factory=random.Random, compare=False, repr=False)
 
-    async def admit(self, provider: str) -> Ticket:
-        """A ticket to call `provider`, or `Deferred` while it is paused or being probed."""
+    async def admit(self, provider: str, lease_s: float = PROBE_LEASE_S) -> Ticket:
+        """A ticket to call `provider`, or `Deferred` while it is paused or being probed. A
+        caller that becomes the probe holds the lease for `lease_s` (`probe_lease_s`)."""
+        if not 0 < lease_s <= PROBE_LEASE_S:
+            raise ValueError(f"a probe lease must be over 0 and at most {PROBE_LEASE_S} s")
         ctx = {"provider": provider}
         async with self.sessions() as session, session.begin():
             row = (await session.execute(_ADMIT, {"provider": provider})).one_or_none()
@@ -188,14 +234,30 @@ class ProviderPauses:
                 jitter = timedelta(seconds=self.rng.uniform(0, RESUME_JITTER_S))
                 raise Deferred(row.paused_until + jitter, "ProviderPaused")
             if row.probe_token is not None and row.probe_until > row.now:
-                wait = PROBE_RECHECK_S + self.rng.uniform(0, PROBE_RECHECK_S / 2)
-                raise Deferred(row.now + timedelta(seconds=wait), "ProviderPaused")
+                # Wait out the probe (follow-up 107): by the lease's end it has an outcome.
+                jitter = timedelta(seconds=self.rng.uniform(0, PROBE_JITTER_S))
+                raise Deferred(row.probe_until + jitter, "ProviderPaused")
             token = uuid4()
             await session.execute(
-                _TAKE_LEASE, {"provider": provider, "token": token, "lease_s": PROBE_LEASE_S}
+                _TAKE_LEASE, {"provider": provider, "token": token, "lease_s": lease_s}
             )
         log.info("provider pause over: probing", extra=ctx)
         return Ticket(provider, token, row.pause_epoch)
+
+    async def calling(self, ticket: Ticket, lease_s: float) -> None:
+        """The probe's call starts now: its lease ends `lease_s` (`call_lease_s`) from now, so
+        it covers the whole call however long the work before it took. A lease another caller
+        has taken over meanwhile is left alone, and this ticket is no longer the probe."""
+        if ticket.probe is None:
+            return
+        if not 0 < lease_s <= PROBE_LEASE_S:
+            raise ValueError(f"a probe lease must be over 0 and at most {PROBE_LEASE_S} s")
+        async with self.sessions() as session, session.begin():
+            renewed = await session.execute(
+                _RENEW, {"provider": ticket.provider, "token": ticket.probe, "lease_s": lease_s}
+            )
+        if renewed.rowcount == 0:  # type: ignore[attr-defined]
+            ticket.probe = None
 
     async def answered(self, ticket: Ticket) -> None:
         """The provider answered (a reply, or a refusal): its failures and any pause are
@@ -281,34 +343,196 @@ class ProviderPauses:
 # --- Bulkhead ---------------------------------------------------------------------------------
 
 
+# One slot: the lowest-numbered free one below the cap. SKIP LOCKED: two workers asking at once
+# never wait on each other's row, and never both take it.
+_ENSURE_SLOTS = text("""
+    INSERT INTO provider_slots (provider, slot)
+    SELECT :provider, s FROM generate_series(0, :cap - 1) AS s
+    ON CONFLICT (provider, slot) DO NOTHING
+""")
+_TAKE_SLOT = text("""
+    UPDATE provider_slots p
+    SET lease_token = :token, lease_until = now() + make_interval(secs => :lease_s),
+        updated_at = now()
+    FROM (
+      SELECT provider, slot FROM provider_slots
+      WHERE provider = :provider AND slot < :cap
+        AND (lease_until IS NULL OR lease_until <= now())
+      ORDER BY slot LIMIT 1
+      FOR UPDATE SKIP LOCKED
+    ) free
+    WHERE p.provider = free.provider AND p.slot = free.slot
+    RETURNING p.slot
+""")
+_FREE_SLOT = text("""
+    UPDATE provider_slots SET lease_token = NULL, lease_until = NULL, updated_at = now()
+    WHERE provider = :provider AND slot = :slot AND lease_token = :token
+""")
+
+
+@dataclass(frozen=True)
+class SlotLease:
+    provider: str
+    slot: int
+    token: UUID
+
+
 @dataclass
 class ProviderBulkhead:
-    """Caps the calls in flight to each provider within this process."""
+    """Caps the calls in flight to each provider: in this process, and across every extract
+    worker process when `slot` is given the extract sessions (see the module docstring)."""
 
     wait_s: float = BUSY_WAIT_S
     retry_s: float = BUSY_RETRY_S
+    lease_s: float = SLOT_LEASE_S
+    poll_s: float = SLOT_POLL_S
     rng: random.Random = field(default_factory=random.Random, compare=False, repr=False)
     _slots: dict[str, asyncio.Semaphore] = field(default_factory=dict, init=False, repr=False)
 
     @contextlib.asynccontextmanager
-    async def slot(self, config: ProviderConfig) -> AsyncIterator[None]:
+    async def slot(
+        self,
+        config: ProviderConfig,
+        sessions: async_sessionmaker[AsyncSession] | None = None,
+    ) -> AsyncIterator[None]:
         """Hold one of the provider's slots for the block; `Deferred` (`ProviderBusy`) if none
-        frees up within `wait_s`."""
-        if config.max_concurrency is None:
+        frees up within `wait_s`. With `sessions` (as `extract`), the slot is also a lease in
+        `provider_slots`, shared by every extract worker."""
+        cap = config.max_concurrency
+        if cap is None:
             yield
             return
-        slots = self._slots.setdefault(config.name, asyncio.Semaphore(config.max_concurrency))
+        deadline = asyncio.get_running_loop().time() + self.wait_s
+        slots = self._slots.setdefault(config.name, asyncio.Semaphore(cap))
         try:
-            async with asyncio.timeout(self.wait_s):
+            async with asyncio.timeout_at(deadline):
                 await slots.acquire()
         except TimeoutError:
-            log.info("provider busy: deferring", extra={"provider": config.name})
-            wait = self.retry_s + self.rng.uniform(0, self.retry_s)
-            raise Deferred(datetime.now(UTC) + timedelta(seconds=wait), "ProviderBusy") from None
+            raise self._busy(config) from None
+        lease: SlotLease | None = None
         try:
+            if sessions is not None:
+                lease = await self._lease(sessions, config.name, cap, deadline)
+                if lease is None:
+                    raise self._busy(config)
             yield
         finally:
-            slots.release()
+            # Nested, so the in-process permit is released even if a second cancel lands while
+            # the database lease is being freed (`_free` re-raises CancelledError).
+            try:
+                if sessions is not None and lease is not None:
+                    await self._free(sessions, lease)
+            finally:
+                slots.release()
+
+    def _busy(self, config: ProviderConfig) -> Deferred:
+        log.info("provider busy: deferring", extra={"provider": config.name})
+        wait = self.retry_s + self.rng.uniform(0, self.retry_s)
+        return Deferred(datetime.now(UTC) + timedelta(seconds=wait), "ProviderBusy")
+
+    async def _lease(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        provider: str,
+        cap: int,
+        deadline: float,
+    ) -> SlotLease | None:
+        """A slot lease, polling until `deadline` (an event-loop time); None if none frees.
+        Each try is one short transaction: none stays open while waiting or while the slot is
+        held."""
+        loop = asyncio.get_running_loop()
+        token = uuid4()
+        params = {"provider": provider, "cap": cap, "token": token, "lease_s": self.lease_s}
+        ensured = False
+        while True:
+            async with sessions() as session, session.begin():
+                if not ensured:
+                    await session.execute(_ENSURE_SLOTS, params)
+                    ensured = True
+                slot = (await session.execute(_TAKE_SLOT, params)).scalar_one_or_none()
+            if slot is not None:
+                return SlotLease(provider, slot, token)
+            pause = self.poll_s + self.rng.uniform(0, self.poll_s)
+            if loop.time() + pause > deadline:
+                return None
+            await asyncio.sleep(pause)
+
+    async def _free(self, sessions: async_sessionmaker[AsyncSession], lease: SlotLease) -> None:
+        """Best effort, shielded from a cancel: a lease left behind expires on its own."""
+
+        async def free() -> None:
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    _FREE_SLOT,
+                    {"provider": lease.provider, "slot": lease.slot, "token": lease.token},
+                )
+
+        try:
+            await asyncio.shield(free())
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            log.warning(
+                "provider slot release failed (%s); the lease expires",
+                type(error).__name__,
+                extra={"provider": lease.provider},
+            )
+
+
+# --- Provider state (follow-up 105) -----------------------------------------------------------
+
+# An error class name and an optional HTTP status, as `ProviderPauses.failed` writes `reason`;
+# anything else in the column is not shown.
+_REASON = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}(?: [1-5][0-9]{2})?")
+
+_STATES = text("""
+    SELECT provider, paused_until, reason, probe_until, now() AS now
+    FROM provider_pauses WHERE paused_until IS NOT NULL
+    ORDER BY provider
+""")
+
+ProviderStateName = Literal["paused", "probing", "pause_ended"]
+
+
+class ProviderState(BaseModel):
+    """A provider whose pause no success has cleared yet (readable by `api`, migration 0022)."""
+
+    provider: str
+    # paused: calls defer until `paused_until`. probing: the pause is over and one call is
+    # testing the provider while the others wait. pause_ended: the pause is over and no probe
+    # is running; the next call probes.
+    state: ProviderStateName
+    paused_until: datetime
+    # The error class and HTTP status that started or extended the pause, such as
+    # "ProviderUnavailableError 503"; never a provider message.
+    reason: str | None
+
+
+def degrades(states: list[ProviderState]) -> bool:
+    """Processing is held up: some provider's calls are being deferred (paused, or waiting on a
+    probe). A provider whose pause has ended with no probe running takes calls again."""
+    return any(s.state != "pause_ended" for s in states)
+
+
+async def provider_states(conn: AsyncConnection | AsyncSession) -> list[ProviderState]:
+    """Every provider with a pause not yet cleared by a success, by the database clock. Runs as
+    `api` (four columns) or `extract`."""
+    states: list[ProviderState] = []
+    for r in (await conn.execute(_STATES)).all():
+        state: ProviderStateName
+        if r.paused_until > r.now:
+            state = "paused"
+        elif r.probe_until is not None and r.probe_until > r.now:
+            state = "probing"
+        else:
+            state = "pause_ended"
+        reason = r.reason if r.reason is not None and _REASON.fullmatch(r.reason) else None
+        states.append(
+            ProviderState(
+                provider=r.provider, state=state, paused_until=r.paused_until, reason=reason
+            )
+        )
+    return states
 
 
 # --- Queue age --------------------------------------------------------------------------------
