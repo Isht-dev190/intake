@@ -1,8 +1,8 @@
 # Label audit of CORD v2 (section 3.1, ADR 0016)
 
-Status: built; **one recorded run, on a dirty tree** (`label-audit-20261227-075334-959-46cc`, commit `b6a9b54`,
-`working_tree_dirty: true` because parallel tracks were editing other files). The lead re-runs it on a clean commit.
-Every count below is copied from that record's `summary` and `documents`. No other number here is a result.
+Status: built; two recorded runs with equal findings: `label-audit-20261227-084103-199-ffea` (commit `e45fcd3`,
+clean tree; the one to cite) and the earlier `label-audit-20261227-075334-959-46cc` (commit `b6a9b54`, dirty tree).
+Every count below is copied from those records' `summary` and `documents`. No other number here is a result.
 
 ## What it is, and what it is not
 - `python -m intake_evals audit-labels` (`intake_evals.audit`, check version `label-audit-v1`) reads each dev and test
