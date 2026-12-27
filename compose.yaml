@@ -201,8 +201,9 @@ services:
     restart: unless-stopped
 
   # The Google Drive poller (S6.2, ADR 0024 P4; follow-up 146): the API service's second
-  # process, so it holds the API's credentials (database role `api`, the API's object-store
-  # keys and its OAuth client file, google_oauth_client.json) and no other service's. Opt-in:
+  # process, so it holds the API's credentials it uses (database role `api`, the API's
+  # object-store keys and its OAuth client file, google_oauth_client.json), mounted file by
+  # file (follow-up 210; `devsetup.DRIVE_POLLER_FILES`), and no other service's. Opt-in:
   # `docker compose --profile drive up -d drive-poller` (docs/runbooks/google-drive.md); a
   # plain `docker compose up` doesn't start it. On the default network only: it calls Google.
   drive-poller:
@@ -221,8 +222,26 @@ services:
       INTAKE_RELEASE: ${INTAKE_RELEASE:-unknown}
     volumes:
       - type: bind
-        source: ./infra/local/credentials/api
-        target: /run/intake/credentials
+        source: ./infra/local/credentials/api/intake_database_password
+        target: /run/intake/credentials/intake_database_password
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./infra/local/credentials/api/intake_s3_access_key_id
+        target: /run/intake/credentials/intake_s3_access_key_id
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./infra/local/credentials/api/intake_s3_secret_access_key
+        target: /run/intake/credentials/intake_s3_secret_access_key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./infra/local/credentials/api/google_oauth_client.json
+        target: /run/intake/credentials/google_oauth_client.json
         read_only: true
         bind:
           create_host_path: false
@@ -281,8 +300,9 @@ services:
     restart: unless-stopped
 
   # The IMAP mailbox poller (S6.3, ADR 0022 amendment): the API service's second process, as the
-  # Drive poller is (database role `api`, the API's object-store keys), plus its own folder with
-  # mailboxes.json and the mailbox passwords, which no other service mounts. Opt-in: `docker
+  # Drive poller is (database role `api`, the API's object-store keys: those three files only,
+  # not the OAuth client file; follow-up 210, `devsetup.IMAP_POLLER_FILES`), plus its own folder
+  # with mailboxes.json and the mailbox passwords, which no other service mounts. Opt-in: `docker
   # compose --profile imap up -d imap-poller` (docs/runbooks/imap.md); a plain `docker compose
   # up` doesn't start it. On the default network only: it connects to the mail server (IMAPS).
   imap-poller:
@@ -302,8 +322,20 @@ services:
       INTAKE_RELEASE: ${INTAKE_RELEASE:-unknown}
     volumes:
       - type: bind
-        source: ./infra/local/credentials/api
-        target: /run/intake/credentials
+        source: ./infra/local/credentials/api/intake_database_password
+        target: /run/intake/credentials/intake_database_password
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./infra/local/credentials/api/intake_s3_access_key_id
+        target: /run/intake/credentials/intake_s3_access_key_id
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./infra/local/credentials/api/intake_s3_secret_access_key
+        target: /run/intake/credentials/intake_s3_secret_access_key
         read_only: true
         bind:
           create_host_path: false

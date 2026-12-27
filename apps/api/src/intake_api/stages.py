@@ -31,7 +31,7 @@ from uuid import UUID
 from sqlalchemy import Interval, ScalarSelect, func, insert, select, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from intake_api import logs
+from intake_api import logs, observability
 from intake_api.queue import (
     MAX_DEFERRED_WAIT,
     DeferralLimitReached,
@@ -215,7 +215,10 @@ class StageRunner:
         with logs.bound(
             tenant_id=tenant_id, document_id=document_id, stage=self.stage, job_id=job.job_id
         ):
-            return await self._run(job, tenant_id, document_id, generation)
+            outcome = await self._run(job, tenant_id, document_id, generation)
+            # On the job's trace span, if one is open (`observability.stage_span`, S7.2).
+            observability.note_stage_outcome(outcome)
+            return outcome
 
     async def _run(
         self, job: JobInfo, tenant_id: UUID, document_id: UUID, generation: int

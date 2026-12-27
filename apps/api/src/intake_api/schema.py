@@ -469,3 +469,51 @@ sheet_exports = Table(
     ),
     ForeignKeyConstraint(["tenant_id", "document_id"], ["documents.tenant_id", "documents.id"]),
 )
+
+# -- migration 0023 (IMAP mailbox intake, S6.3; ADR 0022 amendment) ----------------------------
+# Each configured mailbox's cursor and poll schedule (`intake_api.imap`). No server, account or
+# password: a mailbox is its config's slug.
+imap_mailboxes = Table(
+    "imap_mailboxes",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, ForeignKey("tenants.id"), nullable=False),
+    Column("name", Text, nullable=False),
+    Column("source_hash", BYTEA),
+    Column("uidvalidity", BigInteger),
+    Column("last_uid", BigInteger, nullable=False, server_default=FetchedValue()),
+    Column("status", Text, nullable=False, server_default=FetchedValue()),
+    Column("next_poll_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("poll_lease", Uuid),
+    Column("consecutive_failures", Integer, nullable=False, server_default=FetchedValue()),
+    Column("last_error_class", Text),
+    Column("cursor_resets", Integer, nullable=False, server_default=FetchedValue()),
+    Column("messages_taken", Integer, nullable=False, server_default=FetchedValue()),
+    Column("messages_refused", Integer, nullable=False, server_default=FetchedValue()),
+    Column("documents_created", Integer, nullable=False, server_default=FetchedValue()),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("last_polled_at", DateTime(timezone=True)),
+    Column("last_success_at", DateTime(timezone=True)),
+)
+
+# One row per message a pass decided on: hashes, sizes, UIDs and the outcome; nothing from the
+# message itself.
+imap_messages = Table(
+    "imap_messages",
+    metadata,
+    Column("tenant_id", Uuid, primary_key=True),
+    Column("mailbox_id", Uuid, primary_key=True),
+    Column("uidvalidity", BigInteger, primary_key=True),
+    Column("uid", BigInteger, primary_key=True),
+    Column("message_key", Text),
+    Column("size_bytes", BigInteger, nullable=False),
+    Column("outcome", Text, nullable=False),
+    Column("reason", Text),
+    Column("documents_created", Integer, nullable=False, server_default=FetchedValue()),
+    Column("parts_skipped", Integer, nullable=False, server_default=FetchedValue()),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    ForeignKeyConstraint(
+        ["tenant_id", "mailbox_id"], ["imap_mailboxes.tenant_id", "imap_mailboxes.id"]
+    ),
+)

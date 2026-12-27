@@ -18,6 +18,7 @@ FILTERS: dict[str, list[str]] = {
         "scripts/fetch_cord.py",
         "scripts/parse_soak.py",
         "scripts/fault_drill.py",
+        "scripts/probe_ollama.py",
         # Read by apps/api/tests/test_n8n_example.py.
         "examples/n8n",
         "ruff.toml",
@@ -29,7 +30,8 @@ FILTERS: dict[str, list[str]] = {
     "frontend": ["apps/web", ".github/workflows/ci.yml"],
     # compose.yaml: the parser job runs the tests with its `parser` service's sandbox flags.
     "parser": ["apps/parser", ".dockerignore", "compose.yaml", ".github/workflows/ci.yml"],
-    "ci": [".github", "scripts/ci"],
+    # The probe's tests and the Tailscale policy's callers live under scripts/ci (follow-up 225).
+    "ci": [".github", "scripts/ci", "scripts/probe_ollama.py", "infra/tailscale"],
 }
 
 

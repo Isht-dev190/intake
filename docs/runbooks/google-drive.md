@@ -60,8 +60,9 @@ docker compose --profile drive up -d --build drive-poller
 docker compose logs -f drive-poller
 ```
 
-It mounts `infra/local/credentials/api` read-only (the same folder as the API on the host) and connects to the
-database as `api`. Run either the host poller or the Compose one; two pollers are safe (each poll is claimed with a
+It mounts four files of `infra/local/credentials/api` read-only, one bind each (the API's database password, its
+object-store keys and `google_oauth_client.json`; `devsetup.DRIVE_POLLER_FILES`), and connects to the database as
+`api`. A missing file stops `docker compose up` with a bind error (the mounts never create a host path). Run either the host poller or the Compose one; two pollers are safe (each poll is claimed with a
 lease), but one is enough.
 
 Then, in the browser:

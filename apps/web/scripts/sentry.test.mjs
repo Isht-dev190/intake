@@ -11,8 +11,21 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 
-import { NOT_SENT, cleanText, failClosed, scrubEvent, scrubSpan } from "../src/lib/sentry-scrub.ts";
-import { sentryPublicEnv, webDsnFromFile } from "../src/lib/sentry-env.ts";
+import {
+  NOT_SENT,
+  cleanName,
+  cleanText,
+  failClosed,
+  scrubEvent,
+  scrubSpan,
+} from "../src/lib/sentry-scrub.ts";
+import { sentryPublicEnv, valueFromFile, webDsnFromFile } from "../src/lib/sentry-env.ts";
+import {
+  apiPropagationTargets,
+  hourlyBudget,
+  tracesRate,
+  tracesSamplerFor,
+} from "../src/lib/sentry-trace.ts";
 
 const hex = (n) => randomBytes(n).toString("hex");
 const fakeDsn = () => `https://${hex(16)}@o0.ingest.invalid/${Date.now() % 100000}`;
@@ -141,7 +154,7 @@ describe("sentryPublicEnv", () => {
       NEXT_PUBLIC_INTAKE_SENTRY_DSN: "",
       NEXT_PUBLIC_INTAKE_ENVIRONMENT: "local",
       NEXT_PUBLIC_INTAKE_RELEASE: "unknown",
-      NEXT_PUBLIC_INTAKE_SENTRY_TRACES_SAMPLE_RATE: "0.1",
+      NEXT_PUBLIC_INTAKE_SENTRY_TRACES_SAMPLE_RATE: "0",
     });
   });
 
@@ -175,5 +188,80 @@ describe("sentryPublicEnv", () => {
     );
     assert.throws(() => sentryPublicEnv({ INTAKE_SENTRY_TRACES_SAMPLE_RATE: "2" }, null));
     assert.throws(() => sentryPublicEnv({ INTAKE_ENVIRONMENT: "prod uction" }, null));
+  });
+});
+
+describe("tracing (S7.2)", () => {
+  test("the rate comes from the environment over the file, and 0 is off", () => {
+    const file = "INTAKE_SENTRY_TRACES_SAMPLE_RATE=0.25\nINTAKE_SENTRY_DSN_API=x";
+    assert.equal(valueFromFile(file, "INTAKE_SENTRY_TRACES_SAMPLE_RATE"), "0.25");
+    assert.equal(sentryPublicEnv({}, file).NEXT_PUBLIC_INTAKE_SENTRY_TRACES_SAMPLE_RATE, "0.25");
+    assert.equal(
+      sentryPublicEnv({ INTAKE_SENTRY_TRACES_SAMPLE_RATE: "0" }, file)
+        .NEXT_PUBLIC_INTAKE_SENTRY_TRACES_SAMPLE_RATE,
+      "0",
+    );
+    assert.throws(() => sentryPublicEnv({}, "INTAKE_SENTRY_TRACES_SAMPLE_RATE=-1"));
+    assert.equal(tracesRate(undefined), 0);
+    assert.equal(tracesRate(""), 0);
+    assert.equal(tracesRate("0"), 0);
+    assert.equal(tracesRate("0.5"), 0.5);
+    assert.equal(tracesRate("NaN"), 0);
+  });
+
+  test("the sampler gives the rate until the hour's cap, never the parent's decision", () => {
+    const budget = hourlyBudget(2);
+    const sample = tracesSamplerFor(0.5, budget);
+    assert.equal(sample({ parentSampled: true }), 0.5);
+    const hour = 3_600_000 * 1000;
+    assert.equal(budget.take(hour), true);
+    assert.equal(budget.take(hour + 1), true);
+    assert.equal(budget.take(hour + 2), false);
+    assert.equal(budget.spent(hour + 3), true);
+    assert.equal(budget.spent(hour + 3_600_000), false); // a new clock hour
+    const full = hourlyBudget(0);
+    assert.equal(tracesSamplerFor(1, full)(), 0);
+  });
+
+  test("trace headers go to the API's origin and nowhere else", () => {
+    const [target, ...rest] = apiPropagationTargets("http://127.0.0.1:8000");
+    assert.equal(rest.length, 0);
+    assert.equal(target.test("http://127.0.0.1:8000/documents/x"), true);
+    assert.equal(target.test("http://127.0.0.1:8000"), true);
+    assert.equal(target.test("http://127.0.0.1:8001/documents"), false);
+    assert.equal(target.test("http://127.0.0.1:8000.evil.invalid/"), false);
+    assert.equal(target.test("https://hooks.invalid/?u=http://127.0.0.1:8000/"), false);
+    assert.deepEqual(apiPropagationTargets(undefined), []);
+    assert.deepEqual(apiPropagationTargets("not a url"), []);
+  });
+
+  test("a span name loses its IDs and query; unknown attributes are dropped", () => {
+    const id = randomUUID();
+    const fileName = `receipt-${randomUUID()}.pdf`;
+    assert.equal(cleanName(`GET /documents/${id}?q=${fileName}`), "GET /documents/[id]");
+    assert.equal(cleanName("GET http://127.0.0.1:8000/documents"), "GET http://127.0.0.1:8000");
+    const span = scrubSpan({
+      trace_id: "t",
+      span_id: "s",
+      name: `/documents/${id}`,
+      status: "ok",
+      is_segment: true,
+      start_timestamp: 1,
+      attributes: {
+        "sentry.op": "pageload",
+        "sentry.segment.name": `/documents/${id}?q=${fileName}`,
+        "gen_ai.request.messages": fileName,
+        "url.query": `q=${fileName}`,
+        "custom.field": fileName,
+        "http.request.header.cookie": "s=1",
+      },
+    });
+    assert.equal(span.name, "/documents/[id]");
+    assert.deepEqual(span.attributes, {
+      "sentry.op": "pageload",
+      "sentry.segment.name": "/documents/[id]",
+    });
+    assert.equal(JSON.stringify(span).includes(fileName), false);
+    assert.equal(JSON.stringify(span).includes(id), false);
   });
 });

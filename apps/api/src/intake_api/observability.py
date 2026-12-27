@@ -24,14 +24,26 @@
   (`worker.ReportingStageRunner`). Each process also stops sending after
   `sentry_max_events_per_hour` error events in a clock hour (first value, not measured).
   Logs are not sent (no logging integration).
+- Tracing (S7.2) is off unless `INTAKE_SENTRY_TRACES_SAMPLE_RATE` is above 0 (default 0). Then
+  a share of API requests (one segment span per request, named after its route template:
+  `/documents/{document_id}`, never the path) and of stage jobs (one segment span per job,
+  named after the stage, with `stage`, `attempt` and `outcome`) is traced, with their database
+  queries, outgoing HTTP calls and model calls (`model_span`) as child spans. The sampler
+  follows no incoming `sampled` flag, continues an incoming trace only from the same Sentry
+  organisation (`strict_trace_continuation`; the web app sends one to the API), and stops
+  after `sentry_max_traces_per_hour` traces in a clock hour. A query's span keeps its SQL text
+  with every literal replaced (`clean_sql`); bound values are never collected.
 """
 
+import ipaddress
 import logging
 import re
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 from uuid import UUID
@@ -127,6 +139,9 @@ _ATTRIBUTES: Final = frozenset(
         *("http.route", "url.full", "url.scheme", "url", "method", "status_code"),
         *("reason", "server.address", "server.port", "messaging.destination.name"),
         *("messaging.message.id", "service", "queue", *ID_FIELDS),
+        # A stage job's segment (`stage_span`) and a model call (`model_span`).
+        *("attempt", "outcome", "provider", "gen_ai.operation.name", "gen_ai.provider.name"),
+        "gen_ai.request.model",
     }
 )
 _ATTRIBUTE_PREFIXES: Final = ("sentry.", "network.", "code.", "thread.", "process.runtime.")
@@ -139,8 +154,32 @@ _ATTRIBUTE_DENIED: Final = re.compile(r"parameter|query|body|header|cookie|user|
 _URL: Final = re.compile(
     r"\b([A-Za-z][A-Za-z0-9+.-]*)://(?:[^\s/?#@\"']*@)?([^\s/?#\"']*)[^\s\"']*"
 )
+# A bare path's query string or fragment (`GET /documents?q=…`): cut, as the web does.
+_PATH_TAIL: Final = re.compile(r"(^|[\s\"'(=])(/[^\s?#\"']*)[?#][^\s\"')]*")
+# IDs in a span name: one name per route, not one per document (the ID itself may be an
+# attribute: `document_id`).
+_NAME_IDS: Final = re.compile(
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+    r"|(?<![\w.:-])\d{4,}(?![\w.:-])"
+)
+# Literals in SQL text: quoted strings (also E'', U&'' and dollar-quoted), comments, numbers. Our
+# statements bind every value (`hide_parameters`, `database_query_data` off), so this only
+# matters for a literal someone writes into a statement later.
+_SQL_VALUES: Final = re.compile(
+    r"(?P<dollar>\$(?P<tag>[A-Za-z_]\w*|)\$.*?\$(?P=tag)\$)"
+    r"|(?P<string>(?:(?<!\w)(?:[EeBbXxNn]|[Uu]&))?'(?:[^']|'')*'?)"
+    r"|(?P<comment>--[^\n]*|/\*.*?(?:\*/|$))"
+    r"|(?P<number>(?<![\w$.%])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?!\w))",
+    re.S,
+)
+_SQL_PLACEHOLDERS: Final = {"dollar": "$?$", "string": "'?'", "comment": " ", "number": "?"}
 
 NOT_SENT: Final = "[not sent]"
+# The name an API request's span gets when no route matched it (a 404): the path itself is the
+# client's text.
+UNROUTED: Final = "unrouted request"
+# Segment name sources whose name is the request's own path (sentry-sdk `SegmentNameSource`).
+_RAW_NAME_SOURCES: Final = frozenset({"url"})
 
 
 # -- settings ---------------------------------------------------------------------------------
@@ -157,10 +196,13 @@ class SentrySettings(BaseSettings):
     environment: str = Field(default="local", pattern=r"^[A-Za-z0-9._-]{1,64}$")
     # The git SHA the process runs, set by whoever starts it (a deploy, a CI job).
     release: str = Field(default="unknown", pattern=r"^[A-Za-z0-9._@+-]{1,128}$")
-    # First value, not measured: a tenth of API requests and stage jobs are traced.
-    sentry_traces_sample_rate: float = Field(default=0.1, ge=0, le=1)
+    # The share of API requests and stage jobs traced (S7.2). 0, the default, is tracing off.
+    sentry_traces_sample_rate: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
     # First value, not measured: error events one process sends in a clock hour, at most.
     sentry_max_events_per_hour: int = Field(default=50, ge=0, le=5000)
+    # First value, not measured: traces (segment spans) one process sends in a clock hour, at
+    # most; the traces already running when the cap is reached still finish.
+    sentry_max_traces_per_hour: int = Field(default=100, ge=0, le=100_000)
 
     @field_validator("sentry_dsn_api", "sentry_dsn_worker", mode="before")
     @classmethod
@@ -189,13 +231,24 @@ def load_settings(env_file: Path | None = None) -> SentrySettings:
 TRACED_OPS: Final = frozenset({"http.server", "queue.process"})
 
 
-def traces_sampler(rate: float) -> Callable[[dict[str, Any]], float]:
-    """`rate` for an API request or a stage job, whatever an incoming trace header asks; none
-    for anything else."""
+def traces_sampler(
+    rate: float, budget: "_Budget | None" = None
+) -> Callable[[dict[str, Any]], float]:
+    """`rate` for an API request or a stage job, whatever an incoming trace header asks (its
+    `sampled` flag is never followed: a client can't turn tracing on); none for anything else,
+    none at rate 0, and none once `budget` (the process's hourly trace cap) is spent.
+
+    The sampler is passed even at rate 0: without one, sentry-sdk follows an incoming
+    `sampled=1` header and would send that request's spans."""
+    traces = budget if budget is not None else _trace_budget
 
     def sample(context: dict[str, Any]) -> float:
+        if rate <= 0:
+            return 0.0
         span = context.get("transaction_context") or {}
-        return rate if span.get("op") in TRACED_OPS else 0.0
+        if span.get("op") not in TRACED_OPS or traces.spent():
+            return 0.0
+        return rate
 
     return sample
 
@@ -234,6 +287,7 @@ def init(
         log.info("error reporting off: no Sentry DSN", extra={"service": service})
         return False
     _budget.reset(settings.sentry_max_events_per_hour)
+    _trace_budget.reset(settings.sentry_max_traces_per_hour)
     sentry_sdk.init(
         dsn=dsn,
         environment=settings.environment,
@@ -241,6 +295,9 @@ def init(
         server_name=service,  # not the host name
         sample_rate=1.0,
         traces_sampler=traces_sampler(settings.sentry_traces_sample_rate),
+        # An incoming trace (the web app's, to the API) is continued only when its baggage
+        # names the same Sentry organisation as this DSN; any other starts a new trace.
+        strict_trace_continuation=True,
         trace_propagation_targets=[],
         data_collection=data_collection(),
         default_integrations=False,
@@ -266,6 +323,7 @@ def init(
             "service": service,
             "environment": settings.environment,
             "release": settings.release,
+            "traces_sample_rate": settings.sentry_traces_sample_rate,
         },
     )
     return True
@@ -279,7 +337,7 @@ def enabled() -> bool:
 
 
 class _Budget:
-    """At most `limit` error events per clock hour from this process."""
+    """At most `limit` items (error events, or traces) per clock hour from this process."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -291,18 +349,34 @@ class _Budget:
         with self._lock:
             self.limit, self._hour, self._sent = limit, -1, 0
 
-    def take(self, now: float | None = None) -> bool:
+    def _roll(self, now: float | None) -> None:
         hour = int((time.time() if now is None else now) // 3600)
+        if hour != self._hour:
+            self._hour, self._sent = hour, 0
+
+    def take(self, now: float | None = None) -> bool:
         with self._lock:
-            if hour != self._hour:
-                self._hour, self._sent = hour, 0
+            self._roll(now)
             if self._sent >= self.limit:
                 return False
             self._sent += 1
             return True
 
+    def spent(self, now: float | None = None) -> bool:
+        """Whether this clock hour's items are used up (takes none)."""
+        with self._lock:
+            self._roll(now)
+            return self._sent >= self.limit
+
 
 _budget = _Budget()
+# Traces: counted as their segment span is sent (the sampler can't know its own decision), so
+# the traces running when the cap is reached still finish.
+_trace_budget = _Budget()
+
+# Event types sent at all. sentry-sdk 3 sends traces as spans (`_before_send_span`), never as
+# transaction events; any other type would bypass the span scrubber, so it is dropped.
+_EVENT_TYPES: Final = frozenset({None, "error", "default"})
 
 
 def _before_send(event: "Event", hint: "Hint") -> "Event | None":
@@ -311,7 +385,9 @@ def _before_send(event: "Event", hint: "Hint") -> "Event | None":
     except Exception:
         log.warning("Sentry event not sent: scrubbing failed")
         return None
-    if clean.get("type") in (None, "error") and not _budget.take():
+    if clean.get("type") not in _EVENT_TYPES:
+        return None
+    if not _budget.take():
         log.warning("Sentry event not sent: hourly cap reached")
         return None
     return cast("Event", clean)
@@ -319,6 +395,8 @@ def _before_send(event: "Event", hint: "Hint") -> "Event | None":
 
 def _before_send_span(span: "SpanJSON", hint: "Hint") -> "SpanJSON":
     raw = cast(dict[str, Any], span)
+    if raw.get("is_segment") is True:
+        _trace_budget.take()
     try:
         return cast("SpanJSON", scrub_span(raw))
     except Exception:
@@ -344,14 +422,55 @@ def _home_markers() -> tuple[str, ...]:
 _HOMES: Final = _home_markers()
 
 
+# A private network address in free text (a span name, `server.address`, `url.full`): the GPU
+# machine's tailnet address (100.64.0.0/10, or Tailscale's fd7a:115c:a1e0::/48) or a LAN one
+# (RFC 1918, link-local). The Ollama probe and eval never record it, not even as a hash
+# (ADR 0004, runbook ollama.md), so it does not go to Sentry either. Loopback and public
+# addresses are kept.
+PRIVATE_ADDRESS: Final = "[address]"
+_IPV4: Final = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?!\.?\d|\w)")
+_TAILSCALE_V6: Final = re.compile(r"\[?fd7a:115c:a1e0:[0-9a-f:]*\]?", re.IGNORECASE)
+_PRIVATE_V4: Final = tuple(
+    ipaddress.IPv4Network(n)
+    for n in ("100.64.0.0/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")
+)
+
+
+def _private_v4(match: re.Match[str]) -> str:
+    try:
+        address = ipaddress.IPv4Address(match.group(1))
+    except ValueError:
+        return match.group(0)
+    return PRIVATE_ADDRESS if any(address in n for n in _PRIVATE_V4) else match.group(0)
+
+
 def clean_text(text: str) -> str:
-    """Secret shapes redacted (`logs.redact`), each URL cut to its scheme and host (`_URL`), the
-    home folder (a user name on Windows and macOS) replaced by `~`."""
-    text = _URL.sub(r"\1://\2", logs.redact(text))
+    """Secret shapes redacted (`logs.redact`), each URL cut to its scheme and host (`_URL`) and
+    each bare path's query string cut (`_PATH_TAIL`), each private network address replaced
+    (`PRIVATE_ADDRESS`), the home folder (a user name on Windows and macOS) replaced by `~`."""
+    text = _PATH_TAIL.sub(r"\1\2", _URL.sub(r"\1://\2", logs.redact(text)))
+    text = _TAILSCALE_V6.sub(PRIVATE_ADDRESS, _IPV4.sub(_private_v4, text))
     for home in _HOMES:
         if home in text:
             text = text.replace(home, "~")
     return text
+
+
+def clean_name(name: str) -> str:
+    """A span or segment name: `clean_text`, then each UUID or long number replaced by `{id}`."""
+    return _NAME_IDS.sub("{id}", clean_text(name))
+
+
+def clean_sql(sql: str) -> str:
+    """SQL text with every literal (string, dollar-quoted string, number) and comment replaced,
+    then `clean_text`: the statement's shape, never a value in it."""
+    return clean_text(_SQL_VALUES.sub(_sql_placeholder, sql))
+
+
+def _sql_placeholder(match: re.Match[str]) -> str:
+    return next(
+        (text for kind, text in _SQL_PLACEHOLDERS.items() if match.group(kind) is not None), "?"
+    )
 
 
 def _deep_clean(value: Any) -> Any:
@@ -461,15 +580,37 @@ def _keep_any(value: Any) -> dict[Any, Any]:
 
 
 def scrub_span(span: Mapping[str, Any]) -> dict[str, Any]:
+    """The span as it may leave the process (sentry-sdk keeps only its name and attributes from
+    what this returns). Attributes on the allowlist; a query's SQL with its literals replaced;
+    a name with IDs replaced, or `UNROUTED` when it is a request's own path."""
     clean = _keep(span, _SPAN_KEYS)
-    clean["name"] = clean_text(str(span.get("name", "")))
-    clean["attributes"] = scrub_attributes(span.get("attributes"))
+    raw = span.get("attributes")
+    attributes = scrub_attributes(raw)
+    name = str(span.get("name", ""))
+    if attributes.get("sentry.op") == "db":
+        clean["name"] = clean_sql(name)
+        query = raw.get("db.query.text") if isinstance(raw, Mapping) else None
+        if isinstance(query, str):
+            attributes["db.query.text"] = clean_sql(query)
+        else:
+            attributes.pop("db.query.text", None)
+    else:
+        attributes.pop("db.query.text", None)
+        clean["name"] = clean_name(name)
+    if attributes.get("sentry.segment.name.source") in _RAW_NAME_SOURCES:
+        clean["name"] = UNROUTED
+        attributes["sentry.segment.name"] = UNROUTED
+    elif "sentry.segment.name" in attributes:
+        attributes["sentry.segment.name"] = clean_name(str(attributes["sentry.segment.name"]))
+    clean["attributes"] = attributes
     return clean
 
 
 def scrub_breadcrumb(crumb: Mapping[str, Any]) -> dict[str, Any] | None:
     clean = _keep(crumb, _BREADCRUMB_KEYS)
-    if "message" in clean:
+    if "message" in clean and clean.get("category") == "query":
+        clean["message"] = clean_sql(str(clean["message"]))
+    elif "message" in clean:
         clean["message"] = clean_text(str(clean["message"]))
     if "data" in clean:
         clean["data"] = scrub_attributes(clean["data"])
@@ -511,26 +652,88 @@ class SentryContext:
 # -- workers ----------------------------------------------------------------------------------
 
 
+@dataclass
+class _StageTrace:
+    span: Any  # a sentry_sdk Span, or its no-op stand-in when the job isn't sampled
+    outcome: str | None = None
+
+
+_STAGE_TRACE: ContextVar[_StageTrace | None] = ContextVar("intake_stage_trace", default=None)
+
+# What a stage job's span says when the job raised: the queue retries it, unless
+# `capture_dead` marked it `dead` first.
+FAILED: Final = "failed"
+
+
 @contextmanager
 def stage_span(stage: str, document_id: UUID, attempt: int) -> Iterator[None]:
-    """A stage job as its own trace: a fresh scope, a new trace and one segment span."""
+    """A stage job as its own trace: a fresh scope, a new trace and one segment span, named
+    after the stage, with `stage`, `attempt` (the queue's, from 1), the `document_id` (an ID,
+    as on error events; never the tenant) and, at its end, `outcome`: the runner's `Outcome`
+    (`note_stage_outcome`), `dead` (`capture_dead`), or `failed` when the job raised."""
     if not enabled():
         yield
         return
     with sentry_sdk.isolation_scope():
         sentry_sdk.new_trace()
         with sentry_sdk.start_span(
-            name=f"stage {stage}",
+            name=stage,
             attributes={
                 "sentry.op": "queue.process",
                 "sentry.segment.name.source": "task",
                 "stage": stage,
+                "attempt": attempt,
                 "document_id": str(document_id),
                 "messaging.destination.name": stage,
             },
             parent_span=None,
-        ):
-            yield
+        ) as span:
+            trace = _StageTrace(span)
+            token = _STAGE_TRACE.set(trace)
+            try:
+                yield
+            except BaseException:
+                if trace.outcome is None:
+                    note_stage_outcome(FAILED)
+                raise
+            finally:
+                _STAGE_TRACE.reset(token)
+
+
+def note_stage_outcome(outcome: str) -> None:
+    """Put the job's outcome, and its `job_id` and `run_id` from the log context, on the stage
+    job's span (`stage_span`). Does nothing outside one, or while Sentry is off."""
+    trace = _STAGE_TRACE.get()
+    if trace is None:
+        return
+    trace.outcome = str(outcome)
+    trace.span.set_attribute("outcome", trace.outcome)
+    ids = {k: v for k, v in _id_fields(logs.current()).items() if k in ("job_id", "run_id")}
+    if ids:
+        trace.span.set_attributes(ids)
+
+
+@contextmanager
+def model_span(provider: str, kind: str, model: str) -> Iterator[None]:
+    """One model call, as a child span of the stage job that makes it: op `gen_ai.chat`, the
+    configured provider's name and kind and the pinned model as attributes; its duration is the
+    call's latency. Nothing of the request or the reply (prompt, images, schema, output) is
+    put on it; the HTTP call below it is a span of its own, named after the host. Outside a
+    sampled trace (the eval harness) it is a no-op span, never sent."""
+    if not enabled():
+        yield
+        return
+    with sentry_sdk.start_span(
+        name=f"chat {model}",
+        attributes={
+            "sentry.op": "gen_ai.chat",
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": kind,
+            "gen_ai.request.model": model,
+            "provider": provider,
+        },
+    ):
+        yield
 
 
 def capture_dead(exc: BaseException) -> None:
@@ -538,6 +741,7 @@ def capture_dead(exc: BaseException) -> None:
     The IDs come from the stage job's log context."""
     if not enabled():
         return
+    note_stage_outcome("dead")
     with sentry_sdk.new_scope() as scope:
         scope.set_tag("outcome", "dead")
         scope.set_tags(_id_fields(logs.current()))

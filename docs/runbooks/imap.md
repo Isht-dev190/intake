@@ -16,7 +16,9 @@ example `Receipts/Done`).
 ## 2. The config folder (by hand, once)
 
 The poller reads its own folder, `infra/local/credentials/imap/` (gitignored; mounted read-only into the
-`imap-poller` container only; the API itself never sees it). Create it with two files:
+`imap-poller` container only; the API itself never sees it). In Compose it also mounts three files of the API's
+folder, one bind each: the database password and the object-store keys (`devsetup.IMAP_POLLER_FILES`, written by
+`uv run intake-dev credentials`), never the Google OAuth client file. Create it with two files:
 
 `infra/local/credentials/imap/mailboxes.json`:
 
@@ -83,7 +85,9 @@ docker compose logs -f imap-poller
 Or one pass from a shell (`uv run intake-worker imap --once`, with `INTAKE_IMAP_CONFIG_DIR` set as above). Send a test
 email with a receipt attachment (PDF, PNG, JPEG, TIFF or WebP) to the mailbox; within `INTAKE_IMAP_POLL_INTERVAL_S`
 (300 s) a log line reads `imap poll (test-receipts): ok, 1 taken, ...` and the document is in `/documents` with source
-`email`. The message is flagged read (or moved).
+`email`. The message is flagged read (or moved), and only then recorded: if the pass is cut off in between (the
+connection drops, the poller stops), the next pass reads the message again, its attachments replay (no second
+document) and it is recorded as `replayed`.
 
 A message with nothing usable (no attachment, none of an accepted type, unparseable, over a structural limit, larger
 than `INTAKE_IMAP_MAX_MESSAGE_BYTES`, default the email cap of 30 MiB) is recorded as refused with a reason and left
@@ -96,11 +100,19 @@ uv run python -m intake_api.imap status            # cursor, counts, last error 
 uv run python -m intake_api.imap retry test-receipts
 ```
 
+The API serves the same counts and states, without the cursor, server or account, to the tenant's callers:
+`GET /integrations/imap` (each mailbox's status, counts, last error, and an `action`). An active mailbox due for over
+15 minutes is `overdue: true` ("is the IMAP poller running?"): a running poller claims a due mailbox within a tick.
+
 A mailbox goes `failed` (the dead letter, reported to Sentry once) at once when the login is refused (a wrong password
 is never retried, so the account isn't locked), the certificate is refused, the folder doesn't exist, the password
 file is unusable or the store refuses a file; and after `INTAKE_IMAP_MAX_FAILURES` (8) transient failures in a row
 (network, timeouts, a TLS handshake failure, a server abort, the store or database down), with backoff between them.
-Fix the cause, then `retry`: the cursor is kept, so nothing is read twice.
+Fix the cause, then `retry`: the cursor is kept, so a message already recorded is not read again. A message is
+flagged or moved before it is recorded (follow-up 196), so a pass cut between the two leaves it unrecorded with the
+cursor before it: with `flag` the next pass reads it again and records it as `replayed` (its documents come back by
+their idempotency keys, none twice); with `move` it has left the folder, so it is never recorded and the counts miss
+it, though its documents exist once.
 
 ## 5. What to record after the first real run (follow-up 193)
 

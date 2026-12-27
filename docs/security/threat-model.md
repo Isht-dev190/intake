@@ -164,8 +164,15 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   `api/test_extract.py::test_a_call_over_the_spend_cap_is_never_made_and_the_document_waits_a_day`).
 - **S/T (model swap)**: models must be pinned and each Ollama call records the digest
   (`api/test_providers.py::test_unpinned_models_and_plain_http_gemini_are_rejected`, `::test_ollama_fetches_the_digest_on_every_call`).
-- **Residual**: the Ollama exposure controls in ADR 0004 (Tailscale-IP bind, tags-only ACL committed to the repo,
-  host firewall, a probe from outside the tailnet) are not built or verified yet (follow-up 88). Ollama itself has no
+- **I/T/E (exposed Ollama port)**: the ADR 0004 controls are written down but not yet verified: the tags-only policy
+  `infra/tailscale/policy.hujson` (only `tag:dev` to `tag:gpu` on TCP 11434; its `tests` block runs on every console
+  save; `scripts/ci/tests/test_probe_ollama.py::test_the_committed_policy_is_tags_only_and_allows_only_the_probed_port`),
+  the Tailscale-IP bind and the Tailscale-interface firewall rule (`docs/runbooks/ollama.md`, steps 4 to 6), and
+  `scripts/probe_ollama.py`, which refuses any URL that is not a literal 100.64.0.0/10 address, records no address,
+  and records the paths it cannot test from the laptop (outside the tailnet, an untagged tailnet device, the bind,
+  the firewall) as the maintainer's answers (tests in `scripts/ci/tests/test_probe_ollama.py`).
+- **Residual**: no probe has run against the real GPU machine, so none of those controls is verified (follow-up 88);
+  the manual checks are a person's answers, not measurements. Ollama itself has no
   authentication: any device the ACL lets through can use or replace models. The per-day spend cap is reserved
   atomically before each call (a hold row in `model_spend_reservations`, migration 0022); the per-run cap spans the
   extract worker's life (follow-up 177); a missing digest weakens provenance (follow-up 36); Gemini's temperature behaviour is unchecked
@@ -376,8 +383,10 @@ the message itself. Tested with a scripted session and a scripted server on 127.
   for (`api/test_imap_transport.py`). Values sent to the server are validated config and integers, so neither a
   message nor an answer can inject a command. IMAPS only, certificate and host name verified, no STARTTLS.
 - **I (credentials)**: the server, account and password live only in the poller's folder (`infra/local/credentials/imap/`,
-  mounted into the `imap-poller` container only), never in the database, logs or the API process. Residual: the poller
-  also mounts the whole API credentials folder, Google OAuth client file included, which it never uses (follow-up 210).
+  mounted into the `imap-poller` container only), never in the database, logs or the API process. Of the API's
+  folder the poller mounts only the database password and the object-store keys, one bind each, never the OAuth client
+  file (`api/test_poller_mounts.py`; closed the follow-up row numbered 210). `GET /integrations/imap` shows the tenant counts and states
+  only, no server, account or folder (`api/test_imap_sweep.py::test_the_status_read_shows_counts_and_states_only_for_the_callers_tenant`).
 - **R**: each decision is a row of `imap_messages` (hashes, sizes, UIDs, outcome, reason; no address, subject or
   body), never pruned (follow-up 199).
 

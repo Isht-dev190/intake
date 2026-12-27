@@ -234,12 +234,25 @@ export function scrubEvent<T extends object>(event: T): T {
   return cleaned as T;
 }
 
-/** A streamed span: its name cleaned and its attributes on the allowlist. */
+// IDs in a span name (`/documents/<uuid>`, a page load's own path): one name per route, not one
+// per document. As the API's `observability._NAME_IDS`.
+const NAME_IDS =
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|(?<![\w.:-])\d{4,}(?![\w.:-])/gi;
+
+/** A span or segment name: `cleanText`, then each UUID or long number replaced by `[id]`. */
+export function cleanName(text: string): string {
+  return cleanText(text).replace(NAME_IDS, "[id]");
+}
+
+/** A streamed span: its name cleaned and its attributes on the allowlist (S7.2). */
 export function scrubSpan<T extends object>(span: T): T {
   const clean = keep(span, SPAN_KEYS);
   const raw = span as Json;
-  clean.name = cleanText(typeof raw.name === "string" ? raw.name : "");
-  clean.attributes = scrubAttributes(raw.attributes);
+  clean.name = cleanName(typeof raw.name === "string" ? raw.name : "");
+  const attributes = scrubAttributes(raw.attributes);
+  const segment = attributes["sentry.segment.name"];
+  if (segment !== undefined) attributes["sentry.segment.name"] = cleanName(String(segment));
+  clean.attributes = attributes;
   return clean as T;
 }
 

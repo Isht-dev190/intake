@@ -1192,7 +1192,9 @@ def test_the_compose_drive_poller_is_behind_its_profile_with_the_api_credentials
     assert "    profiles: [drive]\n" in block  # a plain `docker compose up` leaves it out
     assert 'command: ["intake-worker", "drive"]' in block
     assert "postgresql+psycopg://api@db:5432/intake" in block
-    assert "source: ./infra/local/credentials/api\n" in block
+    # The API folder file by file, not whole (follow-up 210; test_poller_mounts.py).
+    assert "source: ./infra/local/credentials/api/google_oauth_client.json\n" in block
+    assert "source: ./infra/local/credentials/api\n" not in block
     assert "read_only: true" in block and "cap_drop: [ALL]" in block
     assert "docker.sock" not in compose
 

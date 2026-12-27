@@ -273,6 +273,39 @@ async def test_ollama_digest_is_none_when_the_model_is_not_listed() -> None:
     assert completion.model_digest is None
 
 
+async def test_ollama_sends_its_context_window_when_one_is_configured() -> None:
+    """Follow-up 221: `num_ctx` is sent with the output limit, so the server's default context
+    length never applies unseen; without a setting (a Gemini-like config) nothing is sent."""
+    bodies: list[dict[str, Any]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/tags":
+            return httpx.Response(200, json=TAGS)
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json=ollama_chat())
+
+    await ollama(handler, context_tokens=8192).complete(request())
+    await ollama(handler).complete(request())
+    assert bodies[0]["options"] == {"temperature": 0, "num_predict": 512, "num_ctx": 8192}
+    assert "num_ctx" not in bodies[1]["options"]
+
+
+async def test_the_public_digest_read_has_its_own_deadline() -> None:
+    """Follow-up 217: `model_digest()` reads `/api/tags` under a fresh deadline, so it answers
+    after a chat that used up its own; a model not listed is None."""
+    listed = True
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/api/tags"
+        return httpx.Response(200, json=TAGS if listed else {"models": []})
+
+    provider = ollama(handler)
+    assert await provider.model_digest() == "sha256:abc123"
+    assert await provider.model_digest(timeout_s=1.0) == "sha256:abc123"
+    listed = False
+    assert await provider.model_digest() is None
+
+
 @pytest.mark.parametrize("content", ["not json", "[1, 2]", '{"total": ', ""])
 async def test_output_that_is_not_a_json_object_gives_no_data(content: str) -> None:
     def handler(req: httpx.Request) -> httpx.Response:
@@ -882,6 +915,21 @@ def test_ollama_is_enabled_by_its_url(monkeypatch: pytest.MonkeyPatch) -> None:
     assert provider.config.base_url == "http://gpu.test:11434"
     assert provider.config.model == "qwen3.5:9b"
     assert provider.config.allows_human_review is False
+    assert provider.config.context_tokens == 8192  # the default num_ctx, never the server's
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_the_ollama_context_window_is_a_bounded_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Follow-up 221: `INTAKE_OLLAMA_NUM_CTX` reaches the provider; a value below the floor is
+    refused rather than sent."""
+    monkeypatch.setenv("INTAKE_OLLAMA_URL", "http://gpu.test:11434")
+    monkeypatch.setenv("INTAKE_OLLAMA_MODEL", "qwen3.5:9b")
+    monkeypatch.setenv("INTAKE_OLLAMA_NUM_CTX", "16384")
+    (provider,) = load_providers(ProviderSettings())
+    assert provider.config.context_tokens == 16384
+    monkeypatch.setenv("INTAKE_OLLAMA_NUM_CTX", "512")
+    with pytest.raises(ValueError, match="ollama_num_ctx"):
+        ProviderSettings()
 
 
 @pytest.mark.usefixtures("clean_env")

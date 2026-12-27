@@ -117,6 +117,14 @@ DATABASE_ROLES = (
 )
 DATABASE_PASSWORD_FILE = "intake_database_password"  # noqa: S105 (a file name)
 
+# The files of the API's credentials folder each poller process mounts in Compose, one bind per
+# file (follow-up 210, CLAUDE.md §8: each credential only where it is used). Both pollers run as
+# the `api` role with the API's object-store keys; only the Drive poller uses the OAuth client
+# file (`drive.CLIENT_FILE`, written by hand: docs/runbooks/google-drive.md). The others are
+# written by `generate` and `generate_database_passwords`, so no copy of them is needed.
+IMAP_POLLER_FILES = (DATABASE_PASSWORD_FILE, *KEY_FILES)
+DRIVE_POLLER_FILES = (*IMAP_POLLER_FILES, "google_oauth_client.json")
+
 # Run by psql over the db container's unix socket (the only trusted path), read from stdin. Like the
 # role passwords (`dbadmin.set_role_passwords`), only a client-side SCRAM verifier is sent, so the
 # password itself never reaches the server, an argument list, a log line or the screen.

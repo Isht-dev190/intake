@@ -18,7 +18,7 @@ Pieces:
   has a byte budget for its whole response (imaplib would otherwise read a literal of any
   announced size, `{4000000000}`, into memory), lines are capped, and a watchdog shuts the
   socket at the pass deadline so a server that drips bytes can't hold a pass open.
-- **Cursor** (`imap_mailboxes`, migration 0023): UIDVALIDITY and the last UID decided on. A
+- **Cursor** (`schema.imap_mailboxes`, migration 0023): UIDVALIDITY and the last UID decided on. A
   changed UIDVALIDITY (or config pointing the name at another server, account or folder)
   resets the cursor to 0; messages already decided on are then recognised by their message
   key and size (`imap_messages`) from a header-only fetch, and skipped without fetching them
@@ -26,10 +26,15 @@ Pieces:
 - **A pass** (one mailbox): claim a lease, log in, SELECT, search new UIDs in bounded windows,
   then per message: fetch RFC822.SIZE and the Message-ID header (`BODY.PEEK`, so nothing is
   marked read by fetching), skip a known one, refuse one over `max_message_bytes` without
-  fetching it, fetch the body, plan it, charge the writes, store the attachments, then record
-  the message and advance the cursor in one fenced transaction, and only then flag it `\\Seen`
-  or move it (configurable; default flag). At most `max_messages_per_pass` messages per pass;
-  a pass that stops early is `partial` and the next tick goes on.
+  fetching it, fetch the body, plan it, charge the writes, store the attachments, flag it
+  `\\Seen` or move it (configurable; default flag), and only then record the message and
+  advance the cursor in one fenced transaction (follow-up 196): a pass cut off between the two
+  leaves the message ahead of the cursor, so the next pass reads it again, its attachments
+  replay (their idempotency keys) and it is flagged, moved and recorded then. The cost: a
+  message moved before the cut is out of the folder, so it is never recorded (its documents
+  exist), and one flagged before it is recorded as `replayed`, not `taken`. At most
+  `max_messages_per_pass` messages per pass; a pass that stops early is `partial` and the next
+  tick goes on.
 - **Refused** messages (too large, unparseable, over a structural limit, no accepted
   attachment) are recorded once with a reason and the cursor passes them: never retried, and
   left unflagged in the mailbox so a person reading it still sees them.
@@ -67,7 +72,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from email import policy
 from email.errors import MessageError
 from email.parser import BytesParser
@@ -76,30 +81,18 @@ from pathlib import Path
 from typing import Any, Final, Literal, Protocol, Self, cast
 from uuid import UUID, uuid4
 
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import (
-    BigInteger,
-    Column,
-    DateTime,
-    FetchedValue,
-    Integer,
-    MetaData,
-    Table,
-    Text,
-    Uuid,
-    func,
-    select,
-    update,
-)
-from sqlalchemy.dialects.postgresql import BYTEA, insert
+from sqlalchemy import and_, func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import logs, observability
 from intake_api.blobstore import BlobStore, sha256_hex
 from intake_api.devsetup import credentials_dir
-from intake_api.documents import IntakeError, held_keys
+from intake_api.documents import IntakeError, Tenant, _db_error, held_keys
 from intake_api.email_intake import (
     SOURCE,
     EmailPlan,
@@ -112,6 +105,7 @@ from intake_api.email_intake import (
 )
 from intake_api.queue import RetryPolicy
 from intake_api.ratelimit import TENANT_SCOPE, check_write
+from intake_api.schema import imap_mailboxes, imap_messages
 from intake_api.settings import Settings
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, tenant_session
 
@@ -148,49 +142,6 @@ Start = Literal["new", "all"]
 # A lowercase ASCII domain name (IDNs in their xn-- form), at least two labels.
 _LABEL: Final = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 SENDER_DOMAIN: Final = re.compile(rf"(?=.{{1,253}}$){_LABEL}(?:\.{_LABEL})+")
-
-
-# -- tables (migration 0023) ------------------------------------------------------------------
-
-_metadata = MetaData()
-imap_mailboxes = Table(
-    "imap_mailboxes",
-    _metadata,
-    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
-    Column("tenant_id", Uuid, nullable=False),
-    Column("name", Text, nullable=False),
-    Column("source_hash", BYTEA),
-    Column("uidvalidity", BigInteger),
-    Column("last_uid", BigInteger, nullable=False, server_default=FetchedValue()),
-    Column("status", Text, nullable=False, server_default=FetchedValue()),
-    Column("next_poll_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
-    Column("poll_lease", Uuid),
-    Column("consecutive_failures", Integer, nullable=False, server_default=FetchedValue()),
-    Column("last_error_class", Text),
-    Column("cursor_resets", Integer, nullable=False, server_default=FetchedValue()),
-    Column("messages_taken", Integer, nullable=False, server_default=FetchedValue()),
-    Column("messages_refused", Integer, nullable=False, server_default=FetchedValue()),
-    Column("documents_created", Integer, nullable=False, server_default=FetchedValue()),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
-    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
-    Column("last_polled_at", DateTime(timezone=True)),
-    Column("last_success_at", DateTime(timezone=True)),
-)
-imap_messages = Table(
-    "imap_messages",
-    _metadata,
-    Column("tenant_id", Uuid, primary_key=True),
-    Column("mailbox_id", Uuid, primary_key=True),
-    Column("uidvalidity", BigInteger, primary_key=True),
-    Column("uid", BigInteger, primary_key=True),
-    Column("message_key", Text),
-    Column("size_bytes", BigInteger, nullable=False),
-    Column("outcome", Text, nullable=False),
-    Column("reason", Text),
-    Column("documents_created", Integer, nullable=False, server_default=FetchedValue()),
-    Column("parts_skipped", Integer, nullable=False, server_default=FetchedValue()),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
-)
 
 
 # -- configuration ----------------------------------------------------------------------------
@@ -1262,8 +1213,10 @@ class MailboxPoller:
         log.info("imap poll (%s): message uid %d refused (%s)", ctx.mailbox.name, uid, reason)
 
     async def _after(self, ctx: _Ctx, uid: int) -> None:
-        """Flag or move a recorded message. A failure is counted, not retried: the message is
-        recorded, so the worst case is a message left unflagged."""
+        """Flag or move a message, before it is recorded (follow-up 196). A refusal (the server
+        answered NO) is counted and the message is recorded anyway: the worst case is a message
+        left unflagged. A transient failure ends the pass with the message unrecorded and the
+        cursor before it, so the next pass reads it again and tries again."""
         try:
             if ctx.mailbox.after == "flag":
                 await asyncio.to_thread(ctx.session.mark_seen, uid)
@@ -1272,22 +1225,26 @@ class MailboxPoller:
         except ImapError as exc:
             ctx.report.after_failed += 1
             log.warning(
-                "imap poll (%s): uid %d recorded, but not %s (%s)",
+                "imap poll (%s): uid %d not %s (%s); %s",
                 ctx.mailbox.name,
                 uid,
                 "moved" if ctx.mailbox.after == "move" else "flagged",
                 exc.error_class,
+                "not recorded: read again next pass"
+                if exc.transient
+                else "the server refused: recorded anyway",
             )
             if exc.transient:
                 raise  # the connection is likely gone: the pass backs off
 
     async def _skip_known(self, ctx: _Ctx, uid: int, outcome: str) -> None:
         """A message decided on before (a copy, or the same one after a cursor reset): not
-        fetched or recorded again; flagged or moved unless it was refused."""
+        fetched or recorded again; flagged or moved unless it was refused, before the cursor
+        passes it (follow-up 196)."""
         ctx.report.duplicates += 1
-        await self._advance(ctx, uid)
         if outcome != "refused":
             await self._after(ctx, uid)
+        await self._advance(ctx, uid)
 
     async def _message(self, ctx: _Ctx, uid: int) -> bool:
         """Decide on one message; False when the pass must stop (the connection is unusable)."""
@@ -1366,6 +1323,9 @@ class MailboxPoller:
             await self._refuse(ctx, uid, key, size, "key_clash")
             return True
         created = sum(r.created for r in results)
+        # Flag or move first, then record (follow-up 196): a pass cut off between the two
+        # leaves the message ahead of the cursor, to be read, replayed and recorded next pass.
+        await self._after(ctx, uid)
         await self._advance(
             ctx,
             uid,
@@ -1382,7 +1342,6 @@ class MailboxPoller:
             ctx.report.taken += 1
         else:
             ctx.report.replayed += 1
-        await self._after(ctx, uid)
         return True
 
 
@@ -1434,6 +1393,83 @@ async def mailbox_status(
             )
         ).one_or_none()
     return None if row is None else dict(row._mapping)
+
+
+# -- the API's status read (follow-up 197) ---------------------------------------------------
+# `GET /integrations/imap`: the tenant's mailboxes as the database has them, counts and states
+# only. The API never holds the poller's config, so no server, account, folder or password is
+# in it (the mailbox is its config's slug), and no cursor value either. Mounted by `app.py`.
+
+router = APIRouter(prefix="/integrations/imap", tags=["integrations"])
+
+# An active mailbox due longer than this was claimed by no poller: a pass claims a due mailbox
+# within one tick (30 s) and pushes `next_poll_at` past its lease. A first value, not measured.
+OVERDUE_S: Final = 900
+
+
+class MailboxOut(BaseModel):
+    name: str
+    status: Literal["active", "failed"]
+    consecutive_failures: int
+    last_error_class: str | None
+    cursor_resets: int
+    messages_taken: int
+    messages_refused: int
+    documents_created: int
+    next_poll_at: datetime
+    last_polled_at: datetime | None
+    last_success_at: datetime | None
+    created_at: datetime
+    # Active, but due for over OVERDUE_S: the poller is most likely not running.
+    overdue: bool
+    # What the person should do next, in words; null when nothing is needed.
+    action: str | None
+
+
+class ImapStatus(BaseModel):
+    mailboxes: list[MailboxOut]
+    # The first mailbox's action, or what to do when none is configured; null when nothing is.
+    action: str | None
+
+
+_MAILBOX_COLUMNS: Final = tuple(
+    name for name in MailboxOut.model_fields if name not in ("overdue", "action")
+)
+
+
+def _mailbox_action(mailbox: dict[str, Any]) -> str | None:
+    if mailbox["status"] == "failed":
+        return (
+            f"polling stopped ({mailbox['last_error_class']}): fix it, then run"
+            f" `python -m intake_api.imap retry {mailbox['name']}` (docs/runbooks/imap.md)"
+        )
+    if mailbox["overdue"]:
+        return "not polled for over 15 minutes: is the IMAP poller running? (docs/runbooks/imap.md)"
+    return None
+
+
+@router.get("", responses={503: {"description": "Database unavailable"}})
+async def imap_status(request: Request, tenant_id: Tenant) -> ImapStatus:
+    """The tenant's mailboxes, their poll state and counts, and what to do next."""
+    c = imap_mailboxes.c
+    overdue = and_(
+        c.status == "active", c.next_poll_at < func.now() - timedelta(seconds=OVERDUE_S)
+    ).label("overdue")
+    query = select(*(c[name] for name in _MAILBOX_COLUMNS), overdue).order_by(c.name)
+    try:
+        async with tenant_session(request.app.state.sessions, tenant_id) as session:
+            rows = (await session.execute(query)).all()
+    except DBAPIError as exc:
+        raise _db_error(exc, "imap status") from exc
+    mailboxes = []
+    for row in rows:
+        values = row._asdict()
+        mailboxes.append(MailboxOut(**values, action=_mailbox_action(values)))
+    if not mailboxes:
+        action: str | None = "no mailbox is configured for this tenant (docs/runbooks/imap.md)"
+    else:
+        action = next((m.action for m in mailboxes if m.action is not None), None)
+    return ImapStatus(mailboxes=mailboxes, action=action)
 
 
 # -- the poller process -----------------------------------------------------------------------

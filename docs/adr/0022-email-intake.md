@@ -82,7 +82,8 @@ reached a real mail server (follow-up 193). Mail is untrusted data, and so is ev
 
 **Decision: option 3.**
 - **Process and credentials:** `intake-worker imap` (Compose profile `imap`), the API service's second process as
-  the Drive poller is (role `api`, the API's object-store keys). The server, account and password live in its own
+  the Drive poller is (role `api`, the API's object-store keys; in Compose only those three files of the API's
+  folder are mounted, one bind each, not the OAuth client file: follow-up 210). The server, account and password live in its own
   folder (`INTAKE_IMAP_CONFIG_DIR`: `mailboxes.json` and one password file per mailbox), mounted into that container
   only: neither the database nor the API process holds them. One mailbox per tenant.
 - **Transport:** IMAPS only (implicit TLS; certificate and host name verified, TLS 1.2 or later; imaplib's own default
@@ -99,8 +100,10 @@ reached a real mail server (follow-up 193). Mail is untrusted data, and so is ev
 - **Per message:** RFC822.SIZE checked against `max_message_bytes` (default the email cap) before the body is fetched
   (`BODY.PEEK`, so fetching marks nothing read); then `plan_message`, the same write charge (against the tenant's
   counter: the poller has no caller of its own), `store_attachments` with the same keys, so a message that arrives
-  by both `POST /emails` and IMAP is one document. The decision and the cursor move are one transaction, fenced by
-  the pass's lease; the flag or move comes after it. Refused messages are recorded once with a reason and left
+  by both `POST /emails` and IMAP is one document. The flag or move comes first, then the decision and the cursor
+  move in one transaction, fenced by the pass's lease (follow-up 196, 2026-12-27; it was the other way round): a pass
+  cut off between the two leaves the message ahead of the cursor, so the next pass reads it again, replays its
+  attachments by their keys, and flags and records it. Refused messages are recorded once with a reason and left
   unread. At most `max_messages_per_pass` per pass; UIDs are searched in bounded windows.
 - **Senders:** unlike `POST /emails` (which needs a key), a mailbox takes mail from anyone who knows its address. An
   optional `allowed_sender_domains` per mailbox takes a message only if its `From` and `Return-Path` each name one
@@ -114,8 +117,12 @@ reached a real mail server (follow-up 193). Mail is untrusted data, and so is ev
 - Migration 0023 adds `imap_mailboxes` and `imap_messages`, holding no address, subject or body: hashes, sizes, UIDs,
   counts and outcomes. `imap_messages` grows by a row per message and is never pruned (follow-up 199).
 - An IMAP mailbox shares the tenant's write limit with its API keys and can use all of it (follow-up 200).
-- A recorded message whose flag or move then failed stays unflagged (counted, logged, not retried; follow-up 196).
-- Status is a CLI only; there is no screen and no alert when a mailbox stops (follow-up 197).
+- A pass cut off after the flag and before the record leaves the message to the next pass, which records it as
+  `replayed` (its documents exist), so `messages_taken` and `documents_created` can undercount; a message moved before
+  the cut is out of the folder and is never recorded. A flag or move the server refuses (a NO) is counted and logged,
+  and the message is recorded unflagged.
+- Status: `python -m intake_api.imap status` and `GET /integrations/imap` (counts and states, no server or account;
+  an active mailbox due for over 15 minutes is marked `overdue`); no screen and no alert yet (follow-up 197).
 - Every number (budgets, the per-pass bound, the search window, the intervals) is a first value, not measured.
 
 **Revisit when** the first real run (follow-up 193) shows a server answering differently; a tenant needs OAuth2

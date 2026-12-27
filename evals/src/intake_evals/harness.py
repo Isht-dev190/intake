@@ -162,6 +162,10 @@ class RunConfig:
     model_digest_requested: str | None = None  # full digest from Ollama /api/tags
     prompt_sha256: str | None = None
     parser_version: str | None = None
+    # The sha256 of the source that turns Docling's document into the stored text (the
+    # adapters' `ParseCache.text_export`); with `parser_version`, which parsed text a text mode
+    # read. Older records state it only in `notes` (`text_export_of`).
+    text_export_sha256: str | None = None
     dataset: str = "cord-v2"
     dataset_revision: str | None = None
     overlay_version: str | None = None
@@ -789,13 +793,49 @@ def _comparison(record: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+_TEXT_EXPORT_NOTE: Final = re.compile(r"\btext export sha256 ([0-9a-f]{64})\b")
+
+
+def text_export_of(record: Mapping[str, Any]) -> str | None:
+    """The record's text-export sha256: its config field, else the one its notes state (records
+    written before the field), else None."""
+    config = record["configuration"]
+    found = config.get("text_export_sha256")
+    if found is not None:
+        return str(found)
+    match = _TEXT_EXPORT_NOTE.search(str(config.get("notes") or ""))
+    return match.group(1) if match else None
+
+
+def check_same_parse(records: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse records that read parsed text from different parsers (ADR 0014): every record
+    that states a parser version states the same one, and the same text export. A record that
+    read no parsed text (image-first) states neither and is not compared."""
+    parsers = sorted(
+        {str(v) for r in records if (v := r["configuration"].get("parser_version")) is not None}
+    )
+    if len(parsers) > 1:
+        raise ValueError(
+            f"records parsed by {len(parsers)} parser versions ({', '.join(parsers)}): a"
+            " difference between modes would partly be the parser's (ADR 0014); re-run on one"
+            " parser (INTAKE_EVALS_PARSER_VERSION)"
+        )
+    exports = sorted({e for r in records if (e := text_export_of(r)) is not None})
+    if len(exports) > 1:
+        raise ValueError(
+            f"records read text from {len(exports)} text exports ({', '.join(exports)}): the"
+            " stored text differs between them; re-run on one"
+        )
+
+
 def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
     """Refuse winner inputs that are not one model's screening on one sample (ADR 0014).
 
     Every record must be a dev-split run that states its dataset revision, overlay version and
     sha256 and sample seed, with at least `MIN_REPEATS` repeats, and all of them must agree on
     those, on the metric, normalisation and schema versions, which must be the code's (the rule
-    re-scores them), and on the samples and their truth. At most one model (provider, model
+    re-scores them), on the samples and their truth, and on the parser and text export of the
+    parsed text they read (`check_same_parse`). At most one model (provider, model
     requested, source, digest) besides the rules baseline, which every model shares.
     """
     if not records:
@@ -815,6 +855,7 @@ def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
                 f"{MIN_REPEATS} to measure spread (ADR 0014)"
             )
     check_same_sample(records)
+    check_same_parse(records)
     check_current_versions(records[0])  # they all agree on the versions by now
     models = sorted(
         {

@@ -49,6 +49,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from intake_api import observability
 from intake_api.devsetup import credentials_dir
 from intake_api.queue import PermanentError
 
@@ -149,6 +150,9 @@ class ProviderConfig:
     # Calls in flight to this provider within one worker process (`containment.ProviderBulkhead`);
     # None: no cap beyond the worker's concurrency.
     max_concurrency: int | None = None
+    # The context window asked for, in tokens (Ollama's `options.num_ctx`): sent on every call,
+    # so the server's default never applies unseen (follow-up 221). None: not sent (Gemini).
+    context_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -457,22 +461,29 @@ class OllamaProvider:
         message: dict[str, Any] = {"role": "user", "content": request.prompt}
         if request.images:
             message["images"] = [base64.b64encode(png).decode("ascii") for png in request.images]
+        options: dict[str, Any] = {"temperature": 0, "num_predict": cfg.max_output_tokens}
+        if cfg.context_tokens is not None:
+            # Ollama cuts a prompt longer than its context without an error: the length is
+            # set, never left to the server's default (follow-up 221).
+            options["num_ctx"] = cfg.context_tokens
         body = {
             "model": cfg.model,
             "messages": [message],
             "format": request.schema,
             "stream": False,
             "think": request.thinking,
-            "options": {"temperature": 0, "num_predict": cfg.max_output_tokens},
+            "options": options,
         }
-        reply = await _request(
-            cfg,
-            "POST",
-            f"{cfg.base_url}/api/chat",
-            transport=self._transport,
-            json_body=body,
-            deadline=deadline,
-        )
+        # A span with the provider and model only (S7.2): no prompt, image or reply on it.
+        with observability.model_span(cfg.name, cfg.kind, cfg.model):
+            reply = await _request(
+                cfg,
+                "POST",
+                f"{cfg.base_url}/api/chat",
+                transport=self._transport,
+                json_body=body,
+                deadline=deadline,
+            )
         chat = _validated(_OllamaChat, cfg.name, reply.body)
         text = chat.message.content
         return Completion(
@@ -487,6 +498,15 @@ class OllamaProvider:
             cost_usd=cost_usd(cfg, chat.prompt_eval_count, chat.eval_count),
             finish_reason=chat.done_reason,
         )
+
+    async def model_digest(self, timeout_s: float | None = None) -> str | None:
+        """The local digest of the configured model from `/api/tags`, under its own deadline
+        (`timeout_s`, default the provider's `timeout_s`): for a caller that pins the weights
+        before its calls, or reads them again when a completion came back without one (its
+        chat's deadline spent). None as for `_digest`."""
+        wait = self.config.timeout_s if timeout_s is None else timeout_s
+        deadline = asyncio.get_running_loop().time() + wait
+        return await self._digest(self.config.model, deadline)
 
     async def _digest(self, model: str, deadline: float) -> str | None:
         """The local digest of `model` from `/api/tags`, fetched after every chat and never
@@ -622,14 +642,16 @@ class GeminiProvider:
                 "responseJsonSchema": request.schema,
             },
         }
-        reply = await _request(
-            cfg,
-            "POST",
-            f"{cfg.base_url}/v1beta/models/{cfg.model}:generateContent",
-            transport=self._transport,
-            json_body=body,
-            auth=self._auth,
-        )
+        # A span with the provider and model only (S7.2): no prompt, image or reply on it.
+        with observability.model_span(cfg.name, cfg.kind, cfg.model):
+            reply = await _request(
+                cfg,
+                "POST",
+                f"{cfg.base_url}/v1beta/models/{cfg.model}:generateContent",
+                transport=self._transport,
+                json_body=body,
+                auth=self._auth,
+            )
         parsed = _validated(_GeminiReply, cfg.name, reply.body)
         if parsed.promptFeedback is not None and parsed.promptFeedback.blockReason is not None:
             reason = _reason_token(parsed.promptFeedback.blockReason)
@@ -951,6 +973,11 @@ class ProviderSettings(BaseSettings):
     # for the database work around them. A first value.
     ollama_timeout_s: float = Field(default=120.0, gt=0, le=140)
     ollama_max_output_tokens: int = Field(default=2048, gt=0, le=65_536)
+    # Ollama's context window (`num_ctx`), sent on every call (follow-up 221). It must hold the
+    # prompt (instructions, schema, parsed text, the image's tokens) and the output, thinking
+    # included. A first value, not measured; the KV cache it needs grows with it, and the eval
+    # fails a reply that reaches it (`intake_evals.adapters`).
+    ollama_num_ctx: int = Field(default=8192, ge=1024, le=262_144)
     # Per-provider bulkhead (ADR 0015 §2.3): calls in flight per extract worker process. One for
     # a single local GPU; two for Gemini. First values, not measured.
     ollama_max_concurrency: int = Field(default=1, ge=1, le=64)
@@ -1028,6 +1055,7 @@ def load_providers(
             timeout_s=settings.ollama_timeout_s,
             max_output_tokens=settings.ollama_max_output_tokens,
             max_concurrency=settings.ollama_max_concurrency,
+            context_tokens=settings.ollama_num_ctx,
         )
         providers.append(OllamaProvider(config, transport=transport))
     if settings.gemini_api_key is not None:

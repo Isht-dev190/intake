@@ -157,8 +157,9 @@ S3, T2, P4, C4, each behind configuration where it can be (`INTAKE_DRIVE_SCOPE` 
 ## Completion before the first real connect (2026-12-26; within the decision, for the maintainer to confirm)
 - **The poller is `intake-worker drive`** (follow-up 146), still P4: the same `run_poller`, as the `api` role with the
   API's object-store keys and OAuth client file, not a Procrastinate queue. Compose runs it as `drive-poller` behind
-  the profile `drive`, mounting `infra/local/credentials/api` read-only, so a plain `docker compose up` does not start
-  it and no other service's credentials reach it. `python -m intake_api.drive poll` stays as the same command.
+  the profile `drive`, mounting from `infra/local/credentials/api` read-only only the files it uses (the database
+  password, the object-store keys and `google_oauth_client.json`, one bind each; follow-up 210), so a plain `docker
+  compose up` does not start it and no other service's credentials reach it. `python -m intake_api.drive poll` stays as the same command.
 - **Disconnect queues a revoke at Google** (follow-up 148). Options considered: (a) call the revoke endpoint inside the
   `DELETE` request (simplest; a third Google call from a request, and lost if Google is down); (b) a Procrastinate
   job (needs a new `intake_enqueue_*` definer, as `api` may not write `procrastinate_jobs`, and a second worker loop

@@ -4,6 +4,7 @@ Sentry up gives it a fake transport (`Captured`), so nothing leaves the process;
 document text are built at run time, so no source line (sent as stack context) quotes them."""
 
 import json
+import re
 import secrets
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
@@ -14,12 +15,14 @@ import httpx
 import pytest
 import sentry_sdk
 from fastapi import FastAPI, HTTPException
+from pydantic import SecretStr, ValidationError
 from sentry_sdk.envelope import Envelope
-from sqlalchemy import insert
+from sqlalchemy import insert, literal, select
 
 from intake_api import logs, observability
 from intake_api.app import create_app
 from intake_api.observability import NOT_SENT, SentrySettings
+from intake_api.providers import GeminiProvider, ModelRequest, OllamaProvider, ProviderConfig
 from intake_api.queue import JobInfo, PermanentError, RetryPolicy, enqueue
 from intake_api.schema import documents
 from intake_api.stages import Outcome, StageJob, StageResult
@@ -120,7 +123,7 @@ def test_the_dsn_file_is_read_under_the_real_environment(
     settings = observability.load_settings(file)
     assert (settings.dsn("api"), settings.dsn("worker")) == (api, worker)
     assert (settings.environment, settings.release) == ("local", "unknown")
-    assert settings.sentry_traces_sample_rate == 0.1
+    assert settings.sentry_traces_sample_rate == 0.0  # tracing off unless asked for
     assert web not in repr(settings) and api not in repr(settings)
 
     other = fake_dsn()
@@ -380,7 +383,7 @@ async def test_a_dead_stage_is_reported_once_and_a_retry_never(
     # Each job is its own trace, its segment span named after the stage; the queries made
     # outside a job (`new_doc`) start no trace.
     segments = [s for s in transport.spans() if s["is_segment"]]
-    assert {s["name"] for s in segments} == {"stage parse"}
+    assert {s["name"] for s in segments} == {"parse"}
     assert len({s["trace_id"] for s in segments}) == len(segments) == 5
     children = [s for s in transport.spans() if not s["is_segment"]]
     assert children and {s["trace_id"] for s in children} <= {s["trace_id"] for s in segments}
@@ -422,3 +425,388 @@ async def test_a_deliberate_503_is_logged_not_reported_and_a_502_is() -> None:
         assert (await client.get("/upstream")).status_code == 502
     (event,) = transport.events()
     assert event["transaction"] == "/upstream"
+
+
+# -- tracing (S7.2) -----------------------------------------------------------------------------
+
+
+def attributes(span: dict[str, Any]) -> dict[str, Any]:
+    """A sent span's attributes as plain values (the transport writes `{type, value}`)."""
+    return {key: item["value"] for key, item in span["attributes"].items()}
+
+
+def segments(transport: Captured) -> list[dict[str, Any]]:
+    return [s for s in transport.spans() if s["is_segment"]]
+
+
+def test_tracing_is_off_by_default_and_the_rate_is_validated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert SentrySettings().sentry_traces_sample_rate == 0.0
+    monkeypatch.setenv("INTAKE_SENTRY_TRACES_SAMPLE_RATE", "0.25")
+    assert SentrySettings().sentry_traces_sample_rate == 0.25
+    for bad in ("-0.1", "1.5", "nan", "inf", "lots"):
+        monkeypatch.setenv("INTAKE_SENTRY_TRACES_SAMPLE_RATE", bad)
+        with pytest.raises(ValidationError):
+            SentrySettings()
+
+
+def test_the_sampler_traces_only_requests_and_jobs_within_the_cap() -> None:
+    def context(op: str) -> dict[str, Any]:
+        return {"transaction_context": {"op": op}, "parent_sampled": True}
+
+    budget = observability._Budget()
+    budget.reset(1)
+    # Rate 0: nothing, whatever an incoming header says (`parent_sampled`).
+    assert observability.traces_sampler(0.0, budget)(context("http.server")) == 0.0
+    sample = observability.traces_sampler(0.5, budget)
+    assert sample(context("http.server")) == sample(context("queue.process")) == 0.5
+    assert sample(context("db")) == sample(context("gen_ai.chat")) == 0.0
+    assert budget.take() is True  # one trace sent: the hour's cap is reached
+    assert sample(context("http.server")) == 0.0
+
+
+def http_app() -> FastAPI:
+    app = FastAPI()
+    app.add_middleware(observability.SentryContext)
+    app.add_middleware(logs.RequestContext)
+
+    @app.get("/documents/{document_id}")
+    async def read(document_id: UUID) -> dict[str, str]:
+        return {"ok": "yes"}
+
+    @app.get("/boom")
+    async def boom() -> None:
+        raise ValueError("boom")
+
+    return app
+
+
+async def test_at_rate_zero_nothing_is_traced_even_when_a_header_asks() -> None:
+    transport = start("api", sentry_traces_sample_rate=0.0)
+    trace_id = secrets.token_hex(16)
+    asks = {
+        "sentry-trace": f"{trace_id}-{secrets.token_hex(8)}-1",
+        "baggage": f"sentry-trace_id={trace_id},sentry-sampled=true,sentry-sample_rand=0.000001",
+    }
+    asgi = httpx.ASGITransport(app=http_app(), raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=asgi, base_url="http://127.0.0.1") as client:
+        assert (await client.get(f"/documents/{uuid4()}", headers=asks)).status_code == 200
+        assert (await client.get("/boom", headers=asks)).status_code == 500
+    with observability.stage_span("parse", uuid4(), 1):
+        pass
+    assert transport.spans() == []
+    # Errors are still reported: the rate is about traces only.
+    assert [e["exception"]["values"][-1]["type"] for e in transport.events()] == ["ValueError"]
+
+
+async def test_an_api_request_span_is_named_after_its_route_never_its_path() -> None:
+    transport = start("api")
+    secret = "intk_" + secrets.token_hex(8)
+    filename = f"receipt-{uuid4()}.pdf"
+    document_id = uuid4()
+    asgi = httpx.ASGITransport(app=http_app(), raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=asgi, base_url="http://127.0.0.1") as client:
+        response = await client.get(
+            f"/documents/{document_id}?filename={filename}&token={secret}",
+            headers={"Authorization": f"Bearer {secret}", "User-Agent": filename},
+        )
+        assert response.status_code == 200
+        assert (await client.get(f"/receipts/{filename}")).status_code == 404
+
+    sent = segments(transport)
+    assert sorted(s["name"] for s in sent) == ["/documents/{document_id}", observability.UNROUTED]
+    routed = next(s for s in sent if s["name"] == "/documents/{document_id}")
+    attrs = attributes(routed)
+    assert attrs["sentry.op"] == "http.server"
+    assert attrs["http.response.status_code"] == 200
+    assert attrs["url.full"] == "http://127.0.0.1"  # scheme and host only
+    assert attrs["document_id"] == str(document_id)  # an ID, as on error events
+    assert not [k for k in attrs if re.search(r"query|header|user_agent|client|path", k)]
+    everything = transport.everything()
+    for value in (secret, filename):
+        assert value not in everything
+
+
+async def test_the_api_continues_the_web_apps_trace_and_no_foreign_one() -> None:
+    transport = start("api")
+    asgi = httpx.ASGITransport(app=http_app(), raise_app_exceptions=False)
+    ours, parent, foreign = secrets.token_hex(16), secrets.token_hex(8), secrets.token_hex(16)
+    async with httpx.AsyncClient(transport=asgi, base_url="http://127.0.0.1") as client:
+        # The web server's fetch: same organisation (neither fake DSN names one).
+        await client.get(f"/documents/{uuid4()}", headers={"sentry-trace": f"{ours}-{parent}-1"})
+        # Another organisation's trace (strict trace continuation): a new trace.
+        await client.get(
+            f"/documents/{uuid4()}",
+            headers={
+                "sentry-trace": f"{foreign}-{secrets.token_hex(8)}-1",
+                "baggage": f"sentry-trace_id={foreign},sentry-org_id=4242",
+            },
+        )
+    first, second = sorted(segments(transport), key=lambda s: s["start_timestamp"])
+    assert (first["trace_id"], first["parent_span_id"]) == (ours, parent)
+    assert second["trace_id"] != foreign
+
+
+async def test_a_stage_job_is_one_trace_with_its_outcome_queries_and_model_call(
+    new_doc: Callable[[], Awaitable[UUID]], sessions_for: SessionsFor
+) -> None:
+    transport = start("worker")
+    doc_text = f"TOTAL {uuid4()}"
+    bound_value = f"VALUE {uuid4()}"
+    seen: list[httpx.Request] = []
+
+    def ollama_reply(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": []})
+        message = {"role": "assistant", "content": json.dumps({"total": doc_text})}
+        return httpx.Response(200, json={"model": "m:1", "message": message, "done": True})
+
+    model = OllamaProvider(
+        ProviderConfig(
+            name="ollama-test",
+            kind="ollama",
+            model="m:1",
+            base_url="http://gpu.test:11434",
+            allows_human_review=False,
+            timeout_s=5.0,
+            max_output_tokens=64,
+        ),
+        transport=httpx.MockTransport(ollama_reply),
+    )
+    parse_sessions = sessions_for("parse_driver")
+
+    async def work(job: StageJob) -> StageResult:
+        async with tenant_session(parse_sessions, TENANT_A) as session:
+            await session.execute(select(literal(bound_value)))
+        completion = await model.complete(ModelRequest(prompt=doc_text, schema={}))
+        assert doc_text in completion.text
+        return StageResult("parsed")
+
+    doc_id = await new_doc()
+    runner = ReportingStageRunner("parse", work, parse_sessions, NO_WAIT)
+    assert await runner.run(JobInfo(11, 1), TENANT_A, doc_id, 1) is Outcome.SUCCEEDED
+    assert seen  # the model was "called" (a mock transport)
+
+    (segment,) = segments(transport)
+    attrs = attributes(segment)
+    assert segment["name"] == "parse"
+    assert {k: attrs[k] for k in ("sentry.op", "stage", "attempt", "outcome", "job_id")} == {
+        "sentry.op": "queue.process",
+        "stage": "parse",
+        "attempt": 1,
+        "outcome": "succeeded",
+        "job_id": "11",
+    }
+    assert attrs["document_id"] == str(doc_id) and "run_id" in attrs
+    assert "tenant_id" not in attrs
+
+    children = [s for s in transport.spans() if not s["is_segment"]]
+    assert {s["trace_id"] for s in children} == {segment["trace_id"]}
+    (chat,) = [s for s in children if attributes(s).get("sentry.op") == "gen_ai.chat"]
+    assert chat["name"] == "chat m:1"
+    assert {
+        k: v for k, v in attributes(chat).items() if k.startswith("gen_ai.") or k == "provider"
+    } == {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "ollama",
+        "gen_ai.request.model": "m:1",
+        "provider": "ollama-test",
+    }
+    calls = [s for s in children if attributes(s).get("sentry.op") == "http.client"]
+    assert {s["name"] for s in calls} == {"POST http://gpu.test:11434", "GET http://gpu.test:11434"}
+    assert any(s["parent_span_id"] == chat["span_id"] for s in calls)
+    queries = [s for s in children if attributes(s).get("sentry.op") == "db"]
+    assert queries and all("db.params" not in attributes(s) for s in queries)
+
+    everything = transport.everything()
+    for value in (doc_text, bound_value, str(TENANT_A)):
+        assert value not in everything
+
+
+async def test_a_failed_stage_job_says_failed_then_dead(
+    new_doc: Callable[[], Awaitable[UUID]], sessions_for: SessionsFor
+) -> None:
+    transport = start("worker")
+
+    async def slow(job: StageJob) -> StageResult:
+        raise TimeoutError("slow")
+
+    runner = ReportingStageRunner("parse", slow, sessions_for("parse_driver"), NO_WAIT)
+    doc_id = await new_doc()
+    for attempt in (1, 2, 3):
+        with pytest.raises(TimeoutError):
+            await runner.run(JobInfo(None, attempt), TENANT_A, doc_id, 1)
+    sent = sorted(segments(transport), key=lambda s: s["start_timestamp"])
+    assert [(attributes(s)["attempt"], attributes(s)["outcome"]) for s in sent] == [
+        (1, "failed"),
+        (2, "failed"),
+        (3, "dead"),
+    ]
+    assert all(s["status"] == "error" for s in sent)
+
+
+def test_the_hourly_cap_applies_to_traces() -> None:
+    transport = start("worker", sentry_max_traces_per_hour=1)
+    for _ in range(3):
+        with observability.stage_span("parse", uuid4(), 1):
+            pass
+    assert len(segments(transport)) == 1
+
+
+def test_scrub_span_drops_unknown_fields_and_keeps_no_value() -> None:
+    doc_text = f"TOTAL {uuid4()}"
+    filename = f"receipt-{uuid4()}.pdf"
+    secret = "whsec_" + secrets.token_hex(8)
+    document_id = str(uuid4())
+    # Never executed: the scrubber's input, a statement with values written into it.
+    sql = (
+        f"SELECT id FROM documents WHERE filename = '{filename}' AND size_bytes > 4096 "  # noqa: S608
+        f"AND note = $q${doc_text}$q$ AND id = %(id)s /* {secret} */ -- {doc_text}\nLIMIT 2"
+    )
+    query = observability.scrub_span(
+        {
+            "name": sql,
+            "is_segment": False,
+            "attributes": {
+                "sentry.op": "db",
+                "db.query.text": sql,
+                "db.params": {"id": document_id},
+                "db.system.name": "postgresql",
+            },
+        }
+    )
+    expected = (
+        "SELECT id FROM documents WHERE filename = '?' AND size_bytes > ? "
+        "AND note = $?$ AND id = %(id)s" + " " * 4 + "\nLIMIT ?"
+    )
+    assert query["name"] == expected
+    assert query["attributes"] == {
+        "sentry.op": "db",
+        "db.query.text": expected,
+        "db.system.name": "postgresql",
+    }
+
+    other = observability.scrub_span(
+        {
+            "name": f"GET /documents/{document_id}?q={filename}",
+            "is_segment": False,
+            "attributes": {
+                "sentry.op": "gen_ai.chat",
+                "gen_ai.request.model": "m:1",
+                "gen_ai.request.messages": doc_text,
+                "gen_ai.response.text": doc_text,
+                "gen_ai.input.messages": doc_text,
+                "db.query.text": doc_text,
+                "tenant_id": str(TENANT_A),
+                "url.query": f"q={filename}",
+                "http.request.header.cookie": secret,
+                "user_agent.original": filename,
+                "client.address": "203.0.113.7",
+                "custom.field": doc_text,
+                "sentry.segment.name": f"/documents/{document_id}?q={filename}",
+            },
+        }
+    )
+    assert other["name"] == "GET /documents/{id}"
+    assert other["attributes"] == {
+        "sentry.op": "gen_ai.chat",
+        "gen_ai.request.model": "m:1",
+        "sentry.segment.name": "/documents/{id}",
+    }
+
+    unrouted = observability.scrub_span(
+        {
+            "name": f"/receipts/{filename}",
+            "is_segment": True,
+            "attributes": {"sentry.op": "http.server", "sentry.segment.name.source": "url"},
+        }
+    )
+    assert unrouted["name"] == observability.UNROUTED
+
+    update_sql = f"UPDATE documents SET filename = '{filename}'"  # noqa: S608 (never run)
+    crumb = observability.scrub_breadcrumb({"category": "query", "message": update_sql})
+    assert crumb == {"category": "query", "message": "UPDATE documents SET filename = '?'"}
+    for value in (doc_text, filename, secret, str(TENANT_A), "203.0.113.7"):
+        assert value not in json.dumps([query, other, unrouted, crumb])
+
+
+def test_an_ollama_http_span_keeps_no_tailnet_or_lan_address() -> None:
+    """The extract worker's httpx span for Ollama is named after the GPU machine's URL: its
+    tailnet address (or a LAN one) is replaced in the name, `server.address` and `url.full`, as
+    the probe and the eval never record it. Loopback and public addresses are kept."""
+    tailnet, lan = "100.101.102.103", "192.168.1.5"
+    span = observability.scrub_span(
+        {
+            "name": f"POST http://{tailnet}:11434",
+            "is_segment": False,
+            "attributes": {
+                "sentry.op": "http.client",
+                "server.address": tailnet,
+                "server.port": 11434,
+                "url.full": f"http://{tailnet}:11434/api/chat",
+                "http.request.method": "POST",
+            },
+        }
+    )
+    assert span["name"] == "POST http://[address]:11434"
+    assert span["attributes"] == {
+        "sentry.op": "http.client",
+        "server.address": "[address]",
+        "server.port": 11434,
+        "url.full": "http://[address]:11434",
+        "http.request.method": "POST",
+    }
+    text = observability.clean_text(
+        f"GET http://{lan}:11434 via [fd7a:115c:a1e0::1234] and 10.1.2.3, not"
+        " http://127.0.0.1:8000 or 203.0.113.7 or docling-2.159.2"
+    )
+    assert text == (
+        "GET http://[address]:11434 via [address] and [address], not"
+        " http://127.0.0.1:8000 or 203.0.113.7 or docling-2.159.2"
+    )
+
+
+def test_an_event_that_is_not_an_error_is_never_sent() -> None:
+    observability._budget.reset(5)
+    transaction = {"type": "transaction", "transaction": "/documents/{document_id}", "spans": []}
+    assert observability._before_send(transaction, {}) is None  # type: ignore[arg-type]
+    assert observability._before_send({"level": "error"}, {}) is not None
+
+
+async def test_a_gemini_call_span_carries_neither_its_key_nor_its_prompt() -> None:
+    transport = start("worker")
+    key = "AIza" + secrets.token_hex(18)[:35]
+    doc_text = f"TOTAL {uuid4()}"
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        assert request.headers["x-goog-api-key"] == key  # the call itself is made with it
+        part = {"text": json.dumps({"total": doc_text})}
+        body = {
+            "candidates": [{"content": {"parts": [part]}, "finishReason": "STOP"}],
+            "modelVersion": "gemini-test-001",
+        }
+        return httpx.Response(200, json=body)
+
+    model = GeminiProvider(
+        ProviderConfig(
+            name="gemini-test",
+            kind="gemini",
+            model="gemini-test-001",
+            base_url="https://gemini.test",
+            allows_human_review=True,
+            timeout_s=5.0,
+            max_output_tokens=64,
+        ),
+        SecretStr(key),
+        transport=httpx.MockTransport(reply),
+    )
+    with observability.stage_span("extract", uuid4(), 1):
+        await model.complete(ModelRequest(prompt=doc_text, schema={}))
+
+    names = {s["name"] for s in transport.spans()}
+    assert names == {"extract", "chat gemini-test-001", "POST https://gemini.test"}
+    everything = transport.everything()
+    for value in (key, doc_text, "generateContent", "x-goog-api-key"):
+        assert value not in everything

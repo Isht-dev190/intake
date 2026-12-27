@@ -66,6 +66,22 @@ def test_a_compose_change_runs_the_parser_job(repo: Path) -> None:
     assert result["backend"] is True
 
 
+@pytest.mark.parametrize(
+    ("path", "backend"),
+    [("scripts/probe_ollama.py", True), ("infra/tailscale/policy.hujson", False)],
+)
+def test_the_ollama_probe_and_tailscale_policy_run_the_ci_scripts_job(
+    repo: Path, path: str, backend: bool
+) -> None:
+    # Follow-up 225: the probe's tests run in ci-scripts, and ruff over the probe in backend.
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text("{}\n", encoding="utf-8")
+    _commit(repo, "probe or policy")
+    result = changes.decide("pull_request")
+    assert result["ci"] is True
+    assert result["backend"] is backend
+
+
 def test_non_ascii_path_still_matches(repo: Path) -> None:
     (repo / "apps/api/reçu.json").write_text("{}\n", encoding="utf-8")
     _commit(repo, "non-ascii")

@@ -15,6 +15,13 @@ For the CLI (`python -m intake_evals run`, docs/evals/running.md):
   record), the per-call cache of raw model outputs, validated again on every read, that lets a
   stopped run resume on a later day (`CallCache`, gitignored `evals/data/cord-v2/calls/`), the
   request-size limit and the data guard.
+- The other Eval 0 model configurations (ADR 0014), the same class (`ModelExtractor`) with the
+  same cache, quota stop, failure record and data guard: `gemini_text_extractor` and
+  `gemini_hybrid_extractor` (the parsed text from the parse cache below; hybrid adds the PNG),
+  and Ollama's `ollama_text_extractor`, `ollama_image_extractor`, `ollama_hybrid_extractor` and
+  `ollama_text_thinking_extractor` (text-first, thinking on). Ollama's model is pinned by its
+  digest, read from `/api/tags` at the start and checked on every call; its URL must be a
+  Tailscale or loopback address (`check_ollama_url`).
 
 Getting the Docling text (`ParseCache`): each image is imported in-process by the dataset
 importer (`intake_api.importer`, ADR 0017): as the `importer` role, into the `public-samples`
@@ -39,14 +46,15 @@ database or object store unreachable, a parse that never finishes) stops the run
 record is written, so a broken stack never shows up as a score.
 
 Public samples: these documents are flagged `is_public_sample` by the schema, so the provider
-data guard (ADR 0004) treats them as public. The rules baseline calls no model. The Gemini
-adapter calls the model in-process, so it passes the flag to the router itself.
+data guard (ADR 0004) treats them as public. The rules baseline calls no model. The model
+adapters call the model in-process, so they pass the flag to the router themselves.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -64,10 +72,12 @@ from decimal import Decimal
 from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from intake_api import baseline
 from intake_api.extract import (
+    InputMode,
     estimate_usd,
     model_request,
     prompt_hash,
@@ -77,6 +87,7 @@ from intake_api.extract import (
 from intake_api.providers import (
     Completion,
     ModelRequest,
+    OllamaProvider,
     Provider,
     ProviderBadResponseError,
     ProviderConfig,
@@ -86,6 +97,7 @@ from intake_api.providers import (
     SpendGuard,
     parse_json_object,
 )
+from intake_evals import image_check
 from intake_evals.cord import (
     DATA_DIR,
     DATASET,
@@ -97,7 +109,7 @@ from intake_evals.cord import (
     dev_sample_ids,
     load_split,
 )
-from intake_evals.harness import StopRun
+from intake_evals.harness import RUNS_DIR, StopRun
 from intake_evals.types import Prediction, Sample
 from intake_schemas.receipt import SCHEMA_VERSION, Receipt
 
@@ -586,6 +598,7 @@ class RulesExtractor:
         notes.append(f"parsed_text sha256 by sample: {json.dumps(hashes, sort_keys=True)}")
         return {
             "parser_version": versions[0] if versions else None,
+            "text_export_sha256": self.cache.text_export,
             "prompt_sha256": baseline.config_hash(),
             "model_requested": baseline.BASELINE_VERSION,
             "notes": "; ".join(notes),
@@ -684,10 +697,10 @@ def request_bytes(request: ModelRequest) -> int:
     return images + len(request.prompt.encode("utf-8")) + schema + _REQUEST_ENVELOPE_BYTES
 
 
-def min_call_interval_s() -> float:
+def min_call_interval_s(default: float = DEFAULT_MIN_CALL_INTERVAL_S) -> float:
     raw = os.environ.get(ENV_MIN_CALL_INTERVAL)
     if raw is None or raw == "":
-        return DEFAULT_MIN_CALL_INTERVAL_S
+        return default
     value = float(raw)
     if not 0 <= value <= 3600:
         raise ValueError(f"{ENV_MIN_CALL_INTERVAL} must be between 0 and 3600 seconds")
@@ -726,7 +739,7 @@ class _Calls:
             error,
             input_tokens=_total([c.input_tokens for c in done]),
             output_tokens=_total([c.output_tokens for c in done]),
-            model_served=done[-1].model_served if done else None,
+            model_served=_served_name(done[-1]) if done else None,
             repair_calls=self.repairs,
         )
 
@@ -769,9 +782,29 @@ class CallKey:
     # well, but the key says so on its own (follow-up 176).
     schema_version: str
     input_mode: str = IMAGE_INPUT_MODE
+    # Added with the text modes and Ollama: the parsed_text artefact's sha256 (text-first,
+    # hybrid) and the pinned weights digest (Ollama). Left out of the key's JSON when None, so
+    # an image-first Gemini key, and its file name, is what it was before them.
+    text_sha256: str | None = None
+    model_digest: str | None = None
+    # Ollama only (follow-up 221 and the review of 2026-12-27): the context window sent
+    # (`num_ctx`) and the URL's class (`loopback` or `tailnet`, never the address), so a call
+    # made with another context or on another machine class is a miss, not a reused latency.
+    context_tokens: int | None = None
+    host_class: str | None = None
+
+    def as_json(self) -> dict[str, Any]:
+        data = asdict(self)
+        for name in _OPTIONAL_KEY_FIELDS:
+            if data[name] is None:
+                del data[name]
+        return data
 
     def digest(self) -> str:
-        return _sha256(json.dumps(asdict(self), sort_keys=True).encode("utf-8"))
+        return _sha256(json.dumps(self.as_json(), sort_keys=True).encode("utf-8"))
+
+
+_OPTIONAL_KEY_FIELDS: Final = ("text_sha256", "model_digest", "context_tokens", "host_class")
 
 
 @dataclass(frozen=True)
@@ -954,7 +987,7 @@ class CallCache:
             (self.directory / ".gitignore").write_text("*\n", encoding="utf-8", newline="\n")
         entry = {
             "format": CALL_CACHE_FORMAT,
-            "key": asdict(key),
+            "key": key.as_json(),
             "outputs": [asdict(o) for o in outputs],
         }
         tmp = path.with_name(path.name + ".tmp")
@@ -973,7 +1006,7 @@ class CallCache:
                 return None
             if found != CALL_CACHE_FORMAT:
                 raise CallCacheError(f"{path.name}: not a {CALL_CACHE_FORMAT} entry")
-            if data["key"] != asdict(key):
+            if data["key"] != key.as_json():
                 raise CallCacheError(f"{path.name}: its key is not the one its name stands for")
             outputs = tuple(_output_from_json(o) for o in data["outputs"])
             kinds = [o.kind for o in outputs]
@@ -988,25 +1021,161 @@ class CallCache:
         return CachedCall(key, outputs)
 
 
-@dataclass
-class GeminiImageExtractor:
-    """`Sample -> Prediction` in the extract stage's `image` mode, calling the model directly:
-    the sample's image (the CORD PNG as stored, original resolution; no parse step, so not the
-    parse stage's page images) with the production prompt and schema
-    (`intake_api.extract.model_request("image", ...)`), the production reply validation
-    (`validate_completion`) and its one repair call (`repair_request`, ADR 0015).
+# --- model modes: Gemini and Ollama; text-first, image-first and hybrid ----------------------
 
+TEXT_INPUT_MODE: Final = "text-first"
+HYBRID_INPUT_MODE: Final = "hybrid"
+# RunConfig.input_mode -> the extract stage's input mode (`intake_api.extract.model_request`).
+MODEL_INPUT_MODES: Final[Mapping[str, InputMode]] = {
+    TEXT_INPUT_MODE: "text",
+    IMAGE_INPUT_MODE: "image",
+    HYBRID_INPUT_MODE: "hybrid",
+}
+# Ollama runs on our own machine (ADR 0004): no pacing unless the environment asks for it.
+DEFAULT_OLLAMA_MIN_CALL_INTERVAL_S: Final = 0.0
+ENV_OLLAMA_URL: Final = "INTAKE_OLLAMA_URL"
+# Tailscale gives each device an IPv4 address in the CGNAT range 100.64.0.0/10.
+TAILSCALE_IPV4: Final = ipaddress.ip_network("100.64.0.0/10")
+_FULL_DIGEST: Final = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
+
+
+class OllamaUrlRefused(ValueError):
+    """`INTAKE_OLLAMA_URL` is not an http(s) URL on a Tailscale or loopback address. The message
+    names the setting, never its value."""
+
+
+def check_ollama_url(url: str | None) -> None:
+    """ADR 0004: the eval reaches Ollama over Tailscale (an address in 100.64.0.0/10) or on this
+    machine (loopback: 127.0.0.0/8, ::1, `localhost`). Anything else (a LAN or public address, a
+    host name that DNS would resolve, credentials in the URL, a path, query or fragment) is
+    refused before any request. A Tailscale MagicDNS name is refused too: use the address."""
+    problem = _ollama_url_problem(url)
+    if problem is not None:
+        raise OllamaUrlRefused(f"{ENV_OLLAMA_URL} {problem}")
+
+
+def _ollama_url_problem(url: str | None) -> str | None:
+    if not url:
+        return "is not set"
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - raises ValueError for a port that is not a number in range
+    except ValueError:
+        return "is not a valid URL"
+    if parts.scheme not in ("http", "https"):
+        return "must use http or https"
+    if parts.username is not None or parts.password is not None:
+        return "must not carry credentials"
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return "must be scheme://address[:port] with no path, query or fragment"
+    host = parts.hostname
+    if host == "localhost":
+        return None
+    try:
+        address = ipaddress.ip_address(host or "")
+    except ValueError:
+        return "must name an IP address (Tailscale 100.64.0.0/10 or loopback), not a host name"
+    if address.is_loopback or (address.version == 4 and address in TAILSCALE_IPV4):
+        return None
+    return "must be a Tailscale (100.64.0.0/10) or loopback address"
+
+
+def host_class(url: str | None) -> str:
+    """What kind of machine a URL `check_ollama_url` accepts points at: `loopback` (this one) or
+    `tailnet` (100.64.0.0/10); `other` for anything else. Recorded and keyed instead of the
+    address, which is never recorded."""
+    host = urlsplit(url or "").hostname
+    if host == "localhost":
+        return "loopback"
+    try:
+        address = ipaddress.ip_address(host or "")
+    except ValueError:
+        return "other"
+    if address.is_loopback:
+        return "loopback"
+    return "tailnet" if address.version == 4 and address in TAILSCALE_IPV4 else "other"
+
+
+# A reply whose prompt and output tokens reach this share of the context window (`num_ctx`) is
+# taken as cut: Ollama shortens a prompt that does not fit, and shifts the context when the
+# output fills it, without an error. A first value, not measured. `prompt_eval_count` may leave
+# out a prompt prefix Ollama reused from its cache (not verified, follow-up 221), so the check
+# can miss a cut; it cannot flag a reply that was not near the limit.
+CONTEXT_FULL_SHARE: Final = 0.95
+# Finish reasons that mean the output limit stopped the reply (Ollama `done_reason`, Gemini
+# `finishReason`): a reply that then fails validation is `OutputLimit`, not `SchemaValidation`.
+_OUTPUT_LIMIT_REASONS: Final = frozenset({"length", "MAX_TOKENS"})
+# After a chat whose own deadline left no time for `/api/tags`, the digest is read once more
+# under this deadline before the run is stopped for it. A first value.
+DIGEST_REREAD_TIMEOUT_S: Final = 10.0
+
+
+def _context_full(output: CachedOutput, context_tokens: int | None) -> bool:
+    if context_tokens is None or output.input_tokens is None:
+        return False
+    used = output.input_tokens + (output.output_tokens or 0)
+    return used >= CONTEXT_FULL_SHARE * context_tokens
+
+
+class ModelDigestChanged(StopRun):
+    """The served Ollama model's digest is not the one pinned at the start of the run (a re-pull
+    during the run), or could not be read: the call is not kept and the run stops."""
+
+
+async def _tags_digest(provider: OllamaProvider, timeout_s: float | None = None) -> str | None:
+    # The provider layer's own digest lookup (`/api/tags`, bounded and validated).
+    return await provider.model_digest(timeout_s)
+
+
+def _served_name(c: Completion) -> str:
+    """The served model, with its weights digest when the provider gives one (Ollama:
+    `name@digest`); Gemini's `modelVersion` as it is."""
+    return f"{c.model_served}@{c.model_digest}" if c.model_digest else c.model_served
+
+
+@dataclass
+class ModelExtractor:
+    """`Sample -> Prediction` in one of the extract stage's model input modes, calling the model
+    in-process through the provider layer (`intake_api.providers`): the production prompt and
+    schema (`intake_api.extract.model_request(mode, ...)`), the production reply validation
+    (`validate_completion`) and its one repair call (`repair_request`, ADR 0015). Nothing is
+    written to `extraction_runs`.
+
+    - Inputs by `input_mode` (RunConfig labels): `image-first` sends the CORD PNG as stored
+      (original resolution; not the parse stage's page images) and no text; `text-first` sends
+      our parse stage's `parsed_text` (the artefact the rules baseline reads, from the same
+      `ParseCache`) and no image; `hybrid` sends both. The extract worker's hybrid mode sends
+      the parse stage's page images instead of the source PNG: the eval's image and hybrid
+      modes share the PNG, so they differ only by the text. A document dead at parse is a
+      failed prediction `DocumentDeadError` in the text modes (no call), as for the rules.
     - The data guard (ADR 0004): every sample goes through `ProviderRouter.choose` before
-      anything is sent. With `public_sha256` (sample id -> sha256), a sample is public only if
-      `is_public_sample` is set AND its image bytes hash to the listed value; anything else
-      (a replaced parquet, a person's own receipt, a wrong directory) is passed as not public.
-      The Gemini free tier allows human review, so a non-public input raises `DataGuardRefusal`
-      and no request is made. The factory passes the committed per-image list for the pinned
-      CORD v2 revision (`evals/data/cord-v2/images-sha256.json`).
+      anything else. With `public_sha256` (sample id -> sha256), a sample is public only if
+      `is_public_sample` is set AND its image bytes hash to the listed value; anything else is
+      passed as not public. Gemini's free tier allows human review, so a non-public input
+      raises `DataGuardRefusal` and no request is made. Ollama allows none, so the guard lets
+      it through; but in every mode such a sample is a failed prediction `NotPublicSample`,
+      never parsed (the importer files every image in the `public-samples` tenant), never sent
+      and never read from the call cache: bytes that are not the pinned revision's have no
+      truth to be scored against.
+    - Ollama's model is pinned (ADR 0014): `prepare` (or the first call) reads the full digest
+      of the requested tag from `/api/tags` once; every answered call's served digest must
+      equal it, or the run stops (`ModelDigestChanged`) without keeping the call. The digest is
+      part of the cache key, so a re-pull misses every cached call. `model_served` in each
+      prediction is `name@digest`. The base URL must be a Tailscale or loopback address
+      (`check_ollama_url`); its class (`host_class`, never the address) is in the notes and the
+      cache key. A completion whose digest could not be read (its chat's deadline spent) has
+      it read once more under `DIGEST_REREAD_TIMEOUT_S` before the run stops for it.
+    - Ollama's context window (`num_ctx`, `ProviderConfig.context_tokens`) must be set; it is
+      sent on every call, recorded in the notes and in the cache key. A call whose prompt and
+      output tokens reach `CONTEXT_FULL_SHARE` of it is a failed prediction `ContextLimit` (no
+      repair); a reply stopped by the output limit that still fails validation is
+      `OutputLimit`. Both are checked again on every cache read.
+    - Ollama image-first and hybrid (`image_check_runs`): the run refuses to start unless a
+      passing image-use check for the requested tag at the pinned digest is recorded there
+      (`intake_evals.image_check.find_pass`, ADR 0014); its run ID goes in the notes.
     - Spend (CLAUDE.md §5): `SpendGuard.check` before every call with the stage's estimate. The
-      eval's calls are not written to `extraction_runs`, so the factory refuses a provider with
-      non-zero prices (a per-day cap it could not enforce across runs, follow-up 157); on the
-      free tier every price is 0.
+      eval's calls are not written to `extraction_runs`, so the factory refuses a Gemini
+      provider with non-zero prices (follow-up 157); Ollama is $0.
     - Pacing: at least `min_interval_s` between call starts. A transient error is retried up to
       `max_retries` times: after the Retry-After header, else the error body's `RetryInfo`
       delay, when the provider sends one (up to `MAX_RETRY_WAIT_S`; a longer Retry-After fails
@@ -1016,24 +1185,26 @@ class GeminiImageExtractor:
       with no retry wait; so do `QUOTA_STOP_AFTER` samples in a row still at HTTP 429. Either
       way the run stops: no run record, a failure record with the quota ids and delay
       (`QuotaExhausted.details`) and this run's call counts (`stop_details`, follow-up 175).
+      One call at a time: the harness is sequential (concurrency 1).
     - The call cache (`cache`, follow-ups 160 and 176): the harness calls once per sample per
       repeat in a fixed order, so the n-th call for a sample id is repeat n. Each call that ends
       for good (an answer, valid or not, or a provider refusal or bad response) is stored under
-      its `CallKey` as soon as it ends, as its raw output; the repair call is stored with the
-      sha256 of its request. A read validates the raw output again, under the current schema
-      version (in the key) with the current `validate_completion`, and goes on as a live call
-      would: an invalid first output takes the cached repair if it answered the same repair
-      request, else the repair call is made now. A quota stop or a transient failure left after
-      the retries is not stored, so a re-run after the quota resets calls only what is missing,
-      a stopped sample's first call included when it was made. `prepare` puts the cached count
-      per repeat, the call dates and any ignored entries of the old format in the notes. Checks
-      that make no call (image type and size) are not cached.
+      its `CallKey` (the input mode, the parsed text's sha256 in the text modes and Ollama's
+      digest among its fields) as soon as it ends, as its raw output; the repair call is stored
+      with the sha256 of its request. A read validates the raw output again, under the current
+      schema version (in the key) with the current `validate_completion`, and goes on as a
+      live call would: an invalid first output takes the cached repair if it answered the same
+      repair request, else the repair call is made now. A quota stop or a transient failure
+      left after the retries is not stored, so a re-run after the quota resets calls only what
+      is missing. `prepare` puts the cached count per repeat, the call dates and any ignored
+      entries of the old format in the notes. Checks that make no call are not cached.
     - Latency is the time inside the model calls only (every attempt, the repair included);
-      pacing and backoff waits are not in it. Tokens and cost add up over the calls that
-      answered; `model_served` is the last answer's `modelVersion`.
-    - A PNG whose request would pass `max_request_bytes` is a failed prediction
-      (`ImageTooLarge`, no call; nothing is downscaled); an image that is not PNG is
-      `UnsupportedImageType` (the provider sends `image/png`).
+      pacing and backoff waits, and the parse, are not in it. Tokens and cost add up over the
+      calls that answered; `model_served` is the last answer's.
+    - With `max_request_bytes` (Gemini's inline limit), a request over it is a failed
+      prediction (`ImageTooLarge`, or `RequestTooLarge` with no image; no call; nothing is
+      downscaled). In the image modes an image that is not PNG is `UnsupportedImageType` (the
+      providers send `image/png`).
     """
 
     router: ProviderRouter
@@ -1041,12 +1212,17 @@ class GeminiImageExtractor:
     is_public_sample: bool
     public_sha256: Mapping[str, str] | None = None
     provider_name: str = "gemini"
+    input_mode: str = IMAGE_INPUT_MODE
     thinking: bool = False
+    parse_cache: ParseCache | None = None  # required by text-first and hybrid
     min_interval_s: float = DEFAULT_MIN_CALL_INTERVAL_S
     max_retries: int = MAX_TRANSIENT_RETRIES
-    max_request_bytes: int = GEMINI_MAX_REQUEST_BYTES
+    max_request_bytes: int | None = GEMINI_MAX_REQUEST_BYTES
     quota_stop_after: int = QUOTA_STOP_AFTER
     cache: CallCache | None = None
+    # Ollama image-first and hybrid: where a passing image-use check for the pinned digest must
+    # be recorded before the run may start (`intake_evals.image_check`, ADR 0014). None: no gate.
+    image_check_runs: Path | None = None
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.perf_counter
     rng: random.Random = field(default_factory=random.Random)
@@ -1060,6 +1236,29 @@ class GeminiImageExtractor:
     _cache_stored: int = field(default=0, init=False)
     _calls_attempted: int = field(default=0, init=False)
     _served: set[str] = field(default_factory=set, init=False)
+    _digest: str | None = field(default=None, init=False)
+    _image_check: str | None = field(default=None, init=False)
+    _texts: dict[str, ParsedText] = field(default_factory=dict, init=False)
+    _parse_failures: dict[str, str] = field(default_factory=dict, init=False)
+    _parse_cached: set[str] = field(default_factory=set, init=False)
+
+    def __post_init__(self) -> None:
+        if self.input_mode not in MODEL_INPUT_MODES:
+            raise ValueError(f"input mode {self.input_mode!r} is not one of {MODEL_INPUT_MODES}")
+        if self._uses_text and self.parse_cache is None:
+            raise ValueError(f"{self.input_mode} reads the parsed text: it needs a parse cache")
+
+    @property
+    def _mode(self) -> InputMode:
+        return MODEL_INPUT_MODES[self.input_mode]
+
+    @property
+    def _uses_text(self) -> bool:
+        return self._mode in ("text", "hybrid")
+
+    @property
+    def _uses_image(self) -> bool:
+        return self._mode in ("image", "hybrid")
 
     def _public(self, sample: Sample, image: bytes) -> bool:
         if not self.is_public_sample:
@@ -1074,6 +1273,37 @@ class GeminiImageExtractor:
         public = self.is_public_sample if sample is None else self._public(sample, image)
         return self.router.choose(is_public_sample=public, preferred=self.provider_name)
 
+    def _pinned_digest(self, provider: Provider) -> str | None:
+        """Ollama: the full digest of the requested tag, read from `/api/tags` once per run.
+        None for a provider that publishes no weights digest (Gemini)."""
+        if not isinstance(provider, OllamaProvider):
+            return None
+        if self._digest is None:
+            cfg = provider.config
+            check_ollama_url(cfg.base_url)
+            if cfg.context_tokens is None:
+                raise SystemExit(
+                    f"{cfg.name}: no context window (num_ctx) configured: the server's default"
+                    " would apply unseen (INTAKE_OLLAMA_NUM_CTX, follow-up 221)"
+                )
+            found = asyncio.run(_tags_digest(provider))
+            if found is None or not _FULL_DIGEST.fullmatch(found):
+                raise SystemExit(
+                    f"{cfg.name}: no full digest for {cfg.model} in"
+                    " /api/tags (not pulled, or Ollama unreachable): the model can't be pinned"
+                )
+            if self.image_check_runs is not None and self._uses_image:
+                passed = image_check.find_pass(cfg.model, found, self.image_check_runs)
+                if passed is None:
+                    raise SystemExit(
+                        f"{cfg.name} {self.input_mode}: no passing image-use check recorded for"
+                        f" {cfg.model} at digest {found} (ADR 0014): run `python -m"
+                        " intake_evals.image_check` first and commit its record"
+                    )
+                self._image_check = passed
+            self._digest = found
+        return self._digest
+
     def stop_details(self) -> dict[str, Any]:
         """For a stopped run's failure record (`harness.stopped_record`): the model requests this
         run attempted (every retry and repair), the predictions taken whole from the call cache,
@@ -1084,29 +1314,117 @@ class GeminiImageExtractor:
             "models_served": sorted(self._served),
         }
 
+    # --- parsed text (text-first, hybrid) ---
+
+    def _text(self, sample: Sample) -> ParsedText | None:
+        """The sample's parsed text from the parse cache (a parse through the stack on a miss),
+        or None when the document is dead at parse."""
+        if sample.id in self._parse_failures:
+            return None
+        if sample.id not in self._texts:
+            if self.parse_cache is None:  # pragma: no cover - refused in __post_init__
+                raise ValueError("no parse cache")
+            try:
+                entry, from_cache = self.parse_cache.get(sample)
+            except DocumentDeadError as exc:
+                self._parse_failures[sample.id] = type(exc).__name__  # never document text
+                return None
+            self._texts[sample.id] = entry
+            if from_cache:
+                self._parse_cached.add(sample.id)
+        return self._texts[sample.id]
+
+    def _parse_notes(self, samples: Sequence[Sample]) -> tuple[str | None, list[str]]:
+        """(parser version, notes) for the text the run read; one parser version only."""
+        entries = [self._texts[s.id] for s in samples if s.id in self._texts]
+        versions = sorted({e.parser_version for e in entries})
+        if len(versions) > 1:
+            raise ParseCacheError(
+                f"the samples were parsed by {len(versions)} parser versions"
+                f" ({', '.join(versions)}): set {ENV_PARSER_VERSION} to one and re-run"
+            )
+        cached = sum(e.sample_id in self._parse_cached for e in entries)
+        ocr = sorted({e.ocr for e in entries if e.ocr})
+        dead = sorted(s.id for s in samples if s.id in self._parse_failures)
+        text_export = self.parse_cache.text_export if self.parse_cache is not None else ""
+        notes = [
+            f"parsed_text from our parse stage (public-samples tenant, {DATASET_LABEL}), one"
+            f" parse artefact per document reused across repeats: {cached} from the parse cache,"
+            f" {len(entries) - cached} parsed in this run",
+            f"text export sha256 {text_export}",
+            f"ocr: {', '.join(ocr) or 'not reported'}",
+        ]
+        if dead:
+            notes.append(
+                "dead at parse (failed predictions DocumentDeadError, no model call):"
+                f" {', '.join(dead)}"
+            )
+        hashes = {e.sample_id: e.artefact_sha256 for e in entries}
+        notes.append(f"parsed_text sha256 by sample: {json.dumps(hashes, sort_keys=True)}")
+        return (versions[0] if versions else None), notes
+
+    # --- prepare ---
+
     def prepare(self, samples: Sequence[Sample]) -> dict[str, Any]:
-        cfg = self._provider().config
+        provider = self._provider()
+        cfg = provider.config
+        digest = self._pinned_digest(provider)
         unsupported, too_large, unlisted = [], [], []
         cached: list[CachedCall] = []
-        for sample in samples:
-            image = sample.image_path.read_bytes()
-            if not self._public(sample, image):
-                unlisted.append(sample.id)
-            if not image.startswith(_PNG_MAGIC):
-                unsupported.append(sample.id)
-            elif request_bytes(self._request(image)) > self.max_request_bytes:
-                too_large.append(sample.id)
-            elif self.cache is not None:
-                cached += self.cache.find(self._key(sample.id, 1, cfg, image))
-        notes = [
-            f"{cfg.name} image mode, called in-process from the eval (not through the extract"
-            " worker; nothing written to extraction_runs): each CORD PNG sent as stored, no"
-            " parse step, with intake_api.extract's image-mode prompt, schema, validation and"
-            " one repair call",
-            "thinking: false = no thinking config sent, so the model's default thinking applies;"
-            " thought tokens count as output tokens",
-            f"data guard: {cfg.name} allows human review; a sample is passed as public only if"
-            f" is_public_sample={self.is_public_sample} and"
+        try:
+            for sample in samples:
+                image = sample.image_path.read_bytes()
+                if not self._public(sample, image):
+                    # Refused (Gemini) or a failed prediction NotPublicSample in every mode:
+                    # never parsed, never sent, its cache entries never read.
+                    unlisted.append(sample.id)
+                    continue
+                if self._uses_image and not image.startswith(_PNG_MAGIC):
+                    unsupported.append(sample.id)
+                    continue
+                entry = None
+                if self._uses_text:
+                    entry = self._text(sample)
+                    if entry is None:
+                        continue  # dead at parse
+                request = self._request(image, entry)
+                if self.max_request_bytes is not None and (
+                    request_bytes(request) > self.max_request_bytes
+                ):
+                    too_large.append(sample.id)
+                elif self.cache is not None:
+                    cached += self.cache.find(self._key(sample.id, 1, cfg, image, entry, digest))
+        finally:
+            if self.parse_cache is not None:
+                self.parse_cache.close()
+        notes = [self._mode_note(cfg.name), self._thinking_note(provider)]
+        if digest is not None:
+            notes += [
+                f"model pinned: {cfg.model} at digest {digest} (Ollama /api/tags, read at the"
+                " start of the run); every call's served digest is checked against it and a"
+                " different one stops the run; the call cache key carries it, so a re-pull is a"
+                " miss",
+                f"base URL ({ENV_OLLAMA_URL}, not recorded): a {host_class(cfg.base_url)} address"
+                " (tailnet: 100.64.0.0/10; loopback: this machine), in the call cache key, so"
+                " calls on the other class are not reused; one call at a time (concurrency 1);"
+                f" per-call timeout {cfg.timeout_s:g} s, output limit {cfg.max_output_tokens}"
+                " tokens (num_predict, thinking included)",
+                f"context window: num_ctx {cfg.context_tokens} tokens (INTAKE_OLLAMA_NUM_CTX),"
+                " sent on every call and in the call cache key; a call whose prompt_eval_count"
+                f" plus eval_count reach {CONTEXT_FULL_SHARE:.0%} of it is a failed prediction"
+                " ContextLimit, with no repair (Ollama may have cut the prompt); a reply stopped"
+                " by the output limit (done_reason length) that fails validation is OutputLimit",
+            ]
+            if self._image_check is not None:
+                notes.append(
+                    f"image use checked for this digest: {self._image_check} (synthetic"
+                    " one-colour images, intake_evals.image_check; ADR 0014)"
+                )
+        notes += [
+            f"data guard: {cfg.name} "
+            + ("allows human review" if cfg.allows_human_review else "allows no human review")
+            + f"; a sample is passed as public only if is_public_sample={self.is_public_sample}"
+            " and"
             + (
                 " its image sha256 matches the committed list for the pinned revision"
                 if self.public_sha256 is not None
@@ -1121,45 +1439,101 @@ class GeminiImageExtractor:
             f" ${cfg.cost_per_1k_output_usd} per 1k output tokens",
             self._cache_note(cached),
         ]
+        parser_version = None
+        if self._uses_text:
+            parser_version, parse_notes = self._parse_notes(samples)
+            notes += parse_notes
         if too_large:
             notes.append(
                 f"over the {self.max_request_bytes} byte request limit (failed predictions"
-                f" ImageTooLarge, never sent): {', '.join(too_large)}"
+                f" ImageTooLarge or RequestTooLarge, never sent): {', '.join(too_large)}"
             )
         if unlisted:
-            notes.append(
-                "image bytes not on the public list (refused by the data guard, never sent):"
-                f" {', '.join(unlisted)}"
+            refused = (
+                "refused by the data guard, never sent"
+                if cfg.allows_human_review
+                else "never parsed or sent (failed predictions NotPublicSample: not the pinned"
+                " revision's bytes)"
             )
+            notes.append(f"image bytes not on the public list ({refused}): {', '.join(unlisted)}")
         if unsupported:
             notes.append(
                 f"not PNG (failed predictions UnsupportedImageType): {', '.join(unsupported)}"
             )
-        return {
+        fields: dict[str, Any] = {
             "provider": cfg.name,
-            "input_mode": IMAGE_INPUT_MODE,
+            "input_mode": self.input_mode,
             "thinking": self.thinking,
             "model_requested": cfg.model,
-            "prompt_sha256": prompt_hash("image"),
+            "prompt_sha256": prompt_hash(self._mode),
             "notes": "; ".join(notes),
         }
+        if self._uses_text:
+            fields["parser_version"] = parser_version
+            if self.parse_cache is not None:
+                fields["text_export_sha256"] = self.parse_cache.text_export
+        if digest is not None:
+            fields["model_source"] = cfg.model  # the Ollama library tag (or hf.co/... path)
+            fields["model_digest_requested"] = digest
+        return fields
 
-    def _request(self, image: bytes) -> ModelRequest:
-        return model_request("image", "", (image,), thinking=self.thinking)
+    def _mode_note(self, name: str) -> str:
+        inputs = {
+            "image": "each CORD PNG sent as stored, no parse step",
+            "text": "our parse stage's parsed_text (the artefact the rules baseline reads), no"
+            " image",
+            "hybrid": "each CORD PNG as stored (not the parse stage's page images, which the"
+            " extract worker sends) plus our parse stage's parsed_text",
+        }[self._mode]
+        return (
+            f"{name} {self._mode} mode, called in-process from the eval (not through the extract"
+            f" worker; nothing written to extraction_runs): {inputs}, with intake_api.extract's"
+            f" {self._mode}-mode prompt, schema, validation and one repair call"
+        )
 
-    def _key(self, sample_id: str, repeat: int, cfg: ProviderConfig, image: bytes) -> CallKey:
+    def _thinking_note(self, provider: Provider) -> str:
+        if isinstance(provider, OllamaProvider):
+            return (
+                f"thinking: {str(self.thinking).lower()} = Ollama's think sent as"
+                f" {str(self.thinking).lower()}; the reply's thinking is not part of the output;"
+                " output tokens are Ollama's eval_count as reported"
+            )
+        return (
+            "thinking: false = no thinking config sent, so the model's default thinking applies;"
+            " thought tokens count as output tokens"
+        )
+
+    def _request(self, image: bytes, entry: ParsedText | None = None) -> ModelRequest:
+        images = (image,) if self._uses_image else ()
+        text = entry.text if entry is not None else ""
+        return model_request(self._mode, text, images, thinking=self.thinking)
+
+    def _key(
+        self,
+        sample_id: str,
+        repeat: int,
+        cfg: ProviderConfig,
+        image: bytes,
+        entry: ParsedText | None = None,
+        digest: str | None = None,
+    ) -> CallKey:
         return CallKey(
             sample_id=sample_id,
             repeat=repeat,
             provider=cfg.name,
             model_requested=cfg.model,
-            prompt_sha256=prompt_hash("image"),
+            prompt_sha256=prompt_hash(self._mode),
             image_sha256=_sha256(image),
             max_output_tokens=cfg.max_output_tokens,
             thinking=self.thinking,
             cost_per_1k_input_usd=str(cfg.cost_per_1k_input_usd),
             cost_per_1k_output_usd=str(cfg.cost_per_1k_output_usd),
             schema_version=SCHEMA_VERSION,
+            input_mode=self.input_mode,
+            text_sha256=entry.artefact_sha256 if entry is not None else None,
+            model_digest=digest,
+            context_tokens=cfg.context_tokens if cfg.kind == "ollama" else None,
+            host_class=host_class(cfg.base_url) if cfg.kind == "ollama" else None,
         )
 
     def _cache_note(self, cached: Sequence[CachedCall]) -> str:
@@ -1198,16 +1572,28 @@ class GeminiImageExtractor:
     def __call__(self, sample: Sample) -> Prediction:
         repeat = self._repeats[sample.id] = self._repeats.get(sample.id, 0) + 1
         image = sample.image_path.read_bytes()
-        provider = self._provider(sample, image)
+        provider = self._provider(sample, image)  # the data guard, before anything else
+        digest = self._pinned_digest(provider)
         calls = _Calls()
-        if not image.startswith(_PNG_MAGIC):
+        if not self._public(sample, image):
+            # In every mode: the bytes are not the pinned revision's (a replaced or corrupt
+            # file), so there is no truth to score them against. Never parsed (the importer
+            # files every image as a public sample), never sent, no cache read.
+            return calls.prediction(sample.id, None, "NotPublicSample")
+        if self._uses_image and not image.startswith(_PNG_MAGIC):
             return calls.prediction(sample.id, None, "UnsupportedImageType")
-        request = self._request(image)
-        if request_bytes(request) > self.max_request_bytes:
-            return calls.prediction(sample.id, None, "ImageTooLarge")
+        entry = None
+        if self._uses_text:
+            entry = self._text(sample)
+            if entry is None:
+                return calls.prediction(sample.id, None, self._parse_failures[sample.id])
+        request = self._request(image, entry)
+        if self.max_request_bytes is not None and request_bytes(request) > self.max_request_bytes:
+            error = "ImageTooLarge" if request.images else "RequestTooLarge"
+            return calls.prediction(sample.id, None, error)
         key, cached = None, None
         if self.cache is not None:
-            key = self._key(sample.id, repeat, provider.config, image)
+            key = self._key(sample.id, repeat, provider.config, image, entry, digest)
             cached = self.cache.get(key)
         where = f"{sample.id} repeat {repeat}"
         prediction, final, live = self._extract(
@@ -1235,11 +1621,16 @@ class GeminiImageExtractor:
         on), and whether a call was made in this run."""
         outputs: dict[str, CachedOutput] = {o.kind: o for o in cached.outputs} if cached else {}
         live = False
+        context = provider.config.context_tokens if provider.config.kind == "ollama" else None
+        cut = False
         try:
             first, made = self._output(FIRST, where, provider, request, calls, key, outputs)
             live = made
             if first.error is not None:
                 return calls.prediction(sample_id, None, first.error), True, live
+            if _context_full(first, context):  # checked again on every cache read
+                return calls.prediction(sample_id, None, "ContextLimit"), True, live
+            cut = first.finish_reason in _OUTPUT_LIMIT_REASONS
             receipt, problem = validate_completion(first.completion(provider.config.model))
             if receipt is None:
                 calls.repairs = 1
@@ -1248,13 +1639,17 @@ class GeminiImageExtractor:
                 live = live or made
                 if second.error is not None:
                     return calls.prediction(sample_id, None, second.error), True, live
+                if _context_full(second, context):
+                    return calls.prediction(sample_id, None, "ContextLimit"), True, live
+                cut = cut or second.finish_reason in _OUTPUT_LIMIT_REASONS
                 receipt, _ = validate_completion(second.completion(provider.config.model))
         except StopRun:
             raise
         except Exception as exc:  # transient left after retries, spend caps: not final
             return calls.prediction(sample_id, None, _error_class(exc)), False, True
         if receipt is None:
-            return calls.prediction(sample_id, None, "SchemaValidation"), True, live
+            error = "OutputLimit" if cut else "SchemaValidation"
+            return calls.prediction(sample_id, None, error), True, live
         return calls.prediction(sample_id, receipt, None), True, live
 
     def _output(
@@ -1273,6 +1668,9 @@ class GeminiImageExtractor:
         request_sha = _sha256(request.prompt.encode("utf-8"))
         found = outputs.get(kind)
         if found is not None and found.request_sha256 == request_sha:
+            if found.text is not None and found.model_digest != self._digest:
+                # The key carries the digest: an answer from other weights was edited in.
+                raise CallCacheError(f"{where}: a cached {kind} call names another model digest")
             calls.latency_s += found.latency_s
             made = False
         else:
@@ -1285,6 +1683,7 @@ class GeminiImageExtractor:
                     kind, request_sha, self._today(), calls.latency_s - before, _error_class(exc)
                 )
             else:
+                completion = self._check_served_digest(where, completion, provider)
                 found = CachedOutput.answered(
                     kind, request_sha, self._today(), calls.latency_s - before, completion
                 )
@@ -1304,6 +1703,26 @@ class GeminiImageExtractor:
                     f" ({type(exc).__name__}); the run stops rather than score it as a failure"
                 ) from exc
         return found, made
+
+    def _check_served_digest(
+        self, where: str, completion: Completion, provider: Provider
+    ) -> Completion:
+        """Ollama: the served weights must be the pinned ones; otherwise the call is not kept
+        (not cached, not scored) and the run stops. A digest the chat's own deadline left no
+        time to read is read once more under its own (`DIGEST_REREAD_TIMEOUT_S`), so a slow
+        answer is kept rather than stopping every resume on the same call."""
+        if self._digest is None or completion.model_digest == self._digest:
+            return completion
+        if completion.model_digest is None and isinstance(provider, OllamaProvider):
+            again = asyncio.run(_tags_digest(provider, DIGEST_REREAD_TIMEOUT_S))
+            completion = replace(completion, model_digest=again)
+            if again == self._digest:
+                return completion
+        served = "could not be read" if completion.model_digest is None else "differs"
+        raise ModelDigestChanged(
+            f"{where}: the served model's digest {served} (pinned {self._digest} at the"
+            " start of the run; re-pulled?); the call is not kept and the run stops"
+        )
 
     def _today(self) -> str:
         """The UTC date a call finished, by the cache's clock when there is one."""
@@ -1339,7 +1758,7 @@ class GeminiImageExtractor:
             calls.latency_s += elapsed
             if isinstance(outcome, Completion):
                 self._quota_failures = 0
-                self._served.add(outcome.model_served)
+                self._served.add(_served_name(outcome))
                 return outcome
             daily = _daily_quota(outcome)
             if daily is not None and isinstance(outcome, ProviderUnavailableError):
@@ -1405,33 +1824,53 @@ class GeminiImageExtractor:
             )
 
 
-def gemini_image_extractor() -> GeminiImageExtractor:
-    """Factory for `--extractor intake_evals.adapters:gemini_image_extractor`: the extract
-    service's provider settings (`load_provider_settings("extract")`: the key from the gitignored
-    credentials folder or the environment, never printed; `INTAKE_GEMINI_MODEL`), its spend
-    caps, `$INTAKE_EVALS_MIN_CALL_INTERVAL_S`, and the call cache in `evals/data/cord-v2/calls/`
-    (`$INTAKE_EVALS_NO_CALL_CACHE=1` turns it off). A sample counts as public only if its image
-    bytes match the committed per-image sha256 list for the pinned CORD v2 revision
-    (`$INTAKE_EVALS_IMAGE_HASHES` overrides the path, for tests). A provider with non-zero prices
-    is refused: the eval's spend is not in `extraction_runs`, so a per-day cap here would see
-    only this run (follow-up 157)."""
+# The image-first Gemini extractor of section 3.3, by its earlier name.
+GeminiImageExtractor = ModelExtractor
+
+
+def _model_extractor(
+    provider_name: str, input_mode: str, *, thinking: bool = False
+) -> ModelExtractor:
+    """One Eval 0 model configuration from the extract service's provider settings
+    (`load_provider_settings("extract")`: secrets from the gitignored credentials folder or the
+    environment, never printed), its spend caps, `$INTAKE_EVALS_MIN_CALL_INTERVAL_S`, the call
+    cache in `evals/data/cord-v2/calls/` (`$INTAKE_EVALS_NO_CALL_CACHE=1` turns it off), the
+    committed per-image public list (`$INTAKE_EVALS_IMAGE_HASHES` overrides the path, for
+    tests), and for the text modes the parse cache (`parse_cache()`).
+
+    - Gemini: needs the key and `INTAKE_GEMINI_MODEL`; a provider with non-zero prices is
+      refused (the eval's spend is not in `extraction_runs`, follow-up 157). Paced by default.
+    - Ollama: needs `INTAKE_OLLAMA_URL` (a Tailscale or loopback address, `check_ollama_url`)
+      and `INTAKE_OLLAMA_MODEL` (an explicit tag, never `latest`; `ProviderSettings`), with the
+      per-call timeout `INTAKE_OLLAMA_TIMEOUT_S` and the context window
+      `INTAKE_OLLAMA_NUM_CTX`. No pacing by default. Only the Ollama provider is routed to.
+      Image-first and hybrid need a passing image-use check in `docs/runs/` first
+      (`python -m intake_evals.image_check`)."""
     from intake_api.providers import load_provider_settings, load_providers, spend_guard
 
     settings = load_provider_settings("extract")
-    providers = load_providers(settings)
-    if not any(p.config.name == "gemini" for p in providers):
+    if provider_name == "ollama":
+        try:
+            check_ollama_url(settings.ollama_url)
+        except OllamaUrlRefused as exc:
+            raise SystemExit(str(exc)) from None
+    try:
+        providers = [p for p in load_providers(settings) if p.config.name == provider_name]
+    except ValueError as exc:  # a URL or key without its model setting; names settings only
+        raise SystemExit(str(exc)) from None
+    if not providers and provider_name == "gemini":
         raise SystemExit(
             "no Gemini provider configured: put the key in the extract service's credentials"
             " folder (intake_gemini_api_key) and set INTAKE_GEMINI_MODEL"
         )
+    if not providers:
+        raise SystemExit(f"no {provider_name} provider configured")
     for p in providers:
-        if p.config.name == "gemini" and (
-            p.config.cost_per_1k_input_usd > 0 or p.config.cost_per_1k_output_usd > 0
-        ):
+        if p.config.cost_per_1k_input_usd > 0 or p.config.cost_per_1k_output_usd > 0:
             raise SystemExit(
-                "the eval refuses a priced Gemini provider: its calls are not recorded in"
-                " extraction_runs, so the per-day spend cap could not count other runs"
-                " (follow-up 157); run on the free tier (prices 0)"
+                f"the eval refuses a priced {'Gemini' if p.config.kind == 'gemini' else 'model'}"
+                " provider: its calls are not recorded in extraction_runs, so the per-day spend"
+                " cap could not count other runs (follow-up 157); run on the free tier (prices 0)"
             )
     public = load_public_image_hashes()
     guard: SpendGuard
@@ -1441,14 +1880,59 @@ def gemini_image_extractor() -> GeminiImageExtractor:
         return guard.run_spent_usd
 
     guard = spend_guard(settings, run_spend)
-    return GeminiImageExtractor(
+    local = provider_name == "ollama"
+    return ModelExtractor(
         ProviderRouter(providers),
         guard,
         is_public_sample=True,
         public_sha256=public,
-        min_interval_s=min_call_interval_s(),
+        provider_name=provider_name,
+        input_mode=input_mode,
+        thinking=thinking,
+        parse_cache=parse_cache() if MODEL_INPUT_MODES[input_mode] != "image" else None,
+        min_interval_s=min_call_interval_s(
+            DEFAULT_OLLAMA_MIN_CALL_INTERVAL_S if local else DEFAULT_MIN_CALL_INTERVAL_S
+        ),
+        max_request_bytes=None if local else GEMINI_MAX_REQUEST_BYTES,
         cache=None if os.environ.get(ENV_NO_CALL_CACHE, "") not in ("", "0") else CallCache(),
+        image_check_runs=RUNS_DIR if local else None,
     )
+
+
+def gemini_image_extractor() -> ModelExtractor:
+    """`--extractor intake_evals.adapters:gemini_image_extractor` (`_model_extractor`)."""
+    return _model_extractor("gemini", IMAGE_INPUT_MODE)
+
+
+def gemini_text_extractor() -> ModelExtractor:
+    """`--extractor intake_evals.adapters:gemini_text_extractor`: Gemini, text-first."""
+    return _model_extractor("gemini", TEXT_INPUT_MODE)
+
+
+def gemini_hybrid_extractor() -> ModelExtractor:
+    """`--extractor intake_evals.adapters:gemini_hybrid_extractor`: Gemini, image plus text."""
+    return _model_extractor("gemini", HYBRID_INPUT_MODE)
+
+
+def ollama_text_extractor() -> ModelExtractor:
+    """`--extractor intake_evals.adapters:ollama_text_extractor`: Ollama, text-first."""
+    return _model_extractor("ollama", TEXT_INPUT_MODE)
+
+
+def ollama_image_extractor() -> ModelExtractor:
+    """`--extractor intake_evals.adapters:ollama_image_extractor`: Ollama, image-first."""
+    return _model_extractor("ollama", IMAGE_INPUT_MODE)
+
+
+def ollama_hybrid_extractor() -> ModelExtractor:
+    """`--extractor intake_evals.adapters:ollama_hybrid_extractor`: Ollama, image plus text."""
+    return _model_extractor("ollama", HYBRID_INPUT_MODE)
+
+
+def ollama_text_thinking_extractor() -> ModelExtractor:
+    """`--extractor intake_evals.adapters:ollama_text_thinking_extractor`: Ollama, text-first
+    with thinking on (ADR 0014's one extra configuration)."""
+    return _model_extractor("ollama", TEXT_INPUT_MODE, thinking=True)
 
 
 ENV_IMAGE_HASHES: Final = "INTAKE_EVALS_IMAGE_HASHES"

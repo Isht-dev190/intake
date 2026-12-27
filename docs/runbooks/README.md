@@ -38,4 +38,5 @@ from; when the code changes, the runbook changes in the same PR. Incidents and d
 | [github-bootstrap.md](github-bootstrap.md) | creating the repo and applying its settings from `infra/github/` |
 | [google-drive.md](google-drive.md) | the Google OAuth client and its JSON, the poller (`intake-worker drive`, Compose profile `drive`), connecting from the Drive screen, failed polls, disconnecting and the revoke at Google |
 | [imap.md](imap.md) | pointing the IMAP poller at a test mailbox (`intake-worker imap`, Compose profile `imap`), the config folder, the sender allow-list, status, dead letters and retry |
+| [ollama.md](ollama.md) | the GPU machine for eval batches (ADR 0004): driver, Tailscale, Ollama bound to its Tailscale address, the firewall rule, the tailnet policy and tags (set by hand: bootstrap), the laptop's URL file, the exposure probe (`scripts/probe_ollama.py`) and the digest pin |
 | [google-sheets.md](google-sheets.md) | the Sheets callback URI and the client file for the deliver service, the exporter (`intake-worker sheets`), connecting, a failed or reconnect-needed target, a new sheet, disconnecting |

@@ -5,12 +5,21 @@
  * so `Sentry.init` is never called.
  *
  * Errors and tracing only: no Session Replay, no user feedback, no logs, no breadcrumbs, no
- * user or IP address, no trace headers on outgoing requests. Every event and span goes through
+ * user or IP address. Tracing (S7.2) is off unless the trace rate is above 0
+ * (`lib/sentry-trace.ts`); trace headers go only from the web server to the Intake API's own
+ * origin, never from the browser or to anyone else. Every event and span goes through
  * `lib/sentry-scrub.ts`; a scrubber that fails sends nothing.
  */
 import type * as Sentry from "@sentry/nextjs";
 
 import { failClosed, NOT_SENT, scrubEvent, scrubSpan } from "@/lib/sentry-scrub";
+import {
+  apiPropagationTargets,
+  hourlyBudget,
+  MAX_TRACES_PER_HOUR,
+  tracesRate,
+  tracesSamplerFor,
+} from "@/lib/sentry-trace";
 
 type InitOptions = NonNullable<Parameters<typeof Sentry.init>[0]>;
 
@@ -56,16 +65,28 @@ function withinBudget(now: number = Date.now()): boolean {
 // Integrations the browser SDK may add by default that would record what a person did or saw.
 const UNWANTED = /replay|feedback|breadcrumbs|httpcontext/i;
 
-export function sentryOptions(service: SentryService): InitOptions | null {
+const traceBudget = hourlyBudget(MAX_TRACES_PER_HOUR);
+
+/**
+ * `apiUrl` is the Intake API's base URL (`lib/config`), given by the server only: its origin is
+ * the one place trace headers go. The browser passes none and sends trace headers nowhere.
+ */
+export function sentryOptions(service: SentryService, apiUrl?: string): InitOptions | null {
   // Literal `process.env.NAME` reads: Next.js inlines them at build (`next.config.ts` `env`).
   const dsn = process.env.NEXT_PUBLIC_INTAKE_SENTRY_DSN;
   if (!dsn) return null;
+  const rate = tracesRate(process.env.NEXT_PUBLIC_INTAKE_SENTRY_TRACES_SAMPLE_RATE);
+  // Rate 0: neither option is set, so the SDK records no span at all, whatever a request asks.
+  const tracing: Partial<InitOptions> =
+    rate > 0
+      ? { tracesSampler: tracesSamplerFor(rate, traceBudget), strictTraceContinuation: true }
+      : {};
   return {
     dsn,
     environment: process.env.NEXT_PUBLIC_INTAKE_ENVIRONMENT || "local",
     release: process.env.NEXT_PUBLIC_INTAKE_RELEASE || "unknown",
-    tracesSampleRate: Number(process.env.NEXT_PUBLIC_INTAKE_SENTRY_TRACES_SAMPLE_RATE || "0.1"),
-    tracePropagationTargets: [],
+    ...tracing,
+    tracePropagationTargets: service === "web-server" ? apiPropagationTargets(apiUrl) : [],
     dataCollection: DATA_COLLECTION,
     maxBreadcrumbs: 0,
     beforeBreadcrumb: () => null,
@@ -77,6 +98,8 @@ export function sentryOptions(service: SentryService): InitOptions | null {
     },
     // The SDK can't drop a span: one whose scrubbing fails is cut to a bare name.
     beforeSendSpan: (span) => {
+      // The hourly trace cap counts traces as their segment span is sent.
+      if (span.is_segment) traceBudget.take();
       const bare = { ...span, name: NOT_SENT, attributes: {} };
       return failClosed(scrubSpan<typeof span>, () => bare)(span) ?? bare;
     },

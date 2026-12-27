@@ -14,4 +14,12 @@
   ],
 
   "ssh": [],
+
+  // Checked by the console on every save: a policy that breaks one of these is not saved.
+  // They test the policy's logic only; whether each device carries the right tag is a manual
+  // check (scripts/probe_ollama.py --manual, `devices_tagged`).
+  "tests": [
+    {"src": "tag:dev", "accept": ["tag:gpu:11434"], "deny": ["tag:gpu:22", "tag:gpu:3389", "tag:gpu:11435"]},
+    {"src": "tag:gpu", "deny": ["tag:dev:11434", "tag:dev:22"]},
+  ],
 }

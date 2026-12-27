@@ -1,8 +1,8 @@
 # Runbook: Sentry (errors and tracing)
 
-S7.1, D24: Sentry for errors and traces only; logs stay in the JSON log lines (`logs.md`). Three Sentry projects, one
-per service: `intake-api`, `intake-worker` (every stage worker and `maintenance`), `intake-web` (browser and web
-server). Free Developer plan: 5,000 errors a month (docs/PROJECT.md §4).
+S7.1 (errors) and S7.2 (tracing), D24: Sentry for errors and traces only; logs stay in the JSON log lines
+(`logs.md`). Three Sentry projects, one per service: `intake-api`, `intake-worker` (every stage worker and
+`maintenance`), `intake-web` (browser and web server). Free Developer plan: 5,000 errors a month (docs/PROJECT.md §4).
 
 Code: `apps/api/src/intake_api/observability.py` (API and workers), `apps/web/src/lib/sentry*.ts`,
 `apps/web/src/instrumentation.ts`, `apps/web/src/app/global-error.tsx`, `apps/web/next.config.ts`.
@@ -45,8 +45,12 @@ Settings (all optional):
 |---|---|---|
 | `INTAKE_ENVIRONMENT` | `local` | Sentry's environment |
 | `INTAKE_RELEASE` | `unknown` | the git SHA the process runs; whoever starts it sets it (`INTAKE_RELEASE=$(git rev-parse HEAD)`) |
-| `INTAKE_SENTRY_TRACES_SAMPLE_RATE` | `0.1` | share of API requests, stage jobs and web page loads traced; first value, not measured |
+| `INTAKE_SENTRY_TRACES_SAMPLE_RATE` | `0` | share of API requests, stage jobs and web page loads and server requests traced, from 0 to 1; `0` is tracing off (below) |
 | `INTAKE_SENTRY_MAX_EVENTS_PER_HOUR` | `50` | error events one API or worker process sends per clock hour (the web's cap is a constant of 50 per page load or server process); first value, not measured |
+| `INTAKE_SENTRY_MAX_TRACES_PER_HOUR` | `100` | traces one API or worker process sends per clock hour (the web's cap is a constant of 100, `lib/sentry-trace.ts`); first value, not measured |
+
+The web build reads `INTAKE_SENTRY_TRACES_SAMPLE_RATE` from the real environment, else from the same file; the other
+rows are API and worker settings.
 
 ## Send one test event by hand
 
@@ -86,12 +90,56 @@ How: the SDKs' own collection is switched off (`data_collection` in Python, `dat
 their most restrictive), then a scrubber on every outgoing event and span keeps only allowlisted fields
 (`observability.scrub_event`, `scrub_span`, `scrub_breadcrumb`; `lib/sentry-scrub.ts`). A scrubber that fails sends
 nothing (a span, which the SDKs can't drop, goes out as a bare name). Integrations are listed, never auto-enabled:
-the SDKs' AI integrations would record prompts and responses, which are document text. No trace headers go out on
-any request (`trace_propagation_targets=[]`, `tracePropagationTargets: []`), so a webhook receiver or a model
-provider learns nothing. No Session Replay, no user feedback, no profiling.
+the SDKs' AI integrations would record prompts and responses, which are document text. Trace headers go out on one
+kind of request only: the web server's calls to the Intake API's own origin (below). The API and workers send none
+(`trace_propagation_targets=[]`), nor does the browser, so a webhook receiver or a model provider learns nothing. No
+Session Replay, no user feedback, no profiling.
 
 Tests: `apps/api/tests/test_observability.py` (fake transport, no network), `apps/web/scripts/sentry.test.mjs`
 (`pnpm test`).
+
+## Tracing (S7.2)
+
+Off by default: with `INTAKE_SENTRY_TRACES_SAMPLE_RATE` unset or `0`, no span is sent from any service, whatever a
+request's `sentry-trace` header asks (the API and workers keep a sampler that answers 0, since sentry-sdk would
+otherwise follow an incoming `sampled=1`; the web sets no sampler, so its SDK records no span). Error reporting is
+not affected.
+
+Turn it on, only when you mean to (spans count against the Sentry plan): put a rate in `infra/local/sentry.env` or the
+environment, for example `INTAKE_SENTRY_TRACES_SAMPLE_RATE=1.0` for a short local check, restart the API and workers,
+and restart `pnpm dev` (the web value is built in). A value outside 0 to 1 stops the service or the build at start.
+Turn it off again with `0`.
+
+What a trace carries:
+
+- API request: one segment span per request, named after its route template (`/documents/{document_id}`); a request
+  no route matched (a 404) is named `unrouted request`, since its path is the client's text. Attributes: method,
+  status code, `url.full` cut to scheme and host, `request_id` and the route's `document_id`. Never the path, the
+  query string, headers, the client address or the user agent.
+- Stage job: one segment span per job, its own trace, named after the stage (`parse`), op `queue.process`, with
+  `stage`, `attempt` (the queue's, from 1), `outcome` (the runner's: `succeeded`, `superseded`, `duplicate`,
+  `skipped`, `fenced`, `deferred`; `dead` when the job sent the stage dead; `failed` when it raised and the queue
+  retries it), `document_id`, `job_id` and `run_id` (IDs only, as on error events; never the tenant).
+- Inside them: each database query (SQLAlchemy; SQL text with every literal replaced by `?`, bound values never
+  collected: `database_query_data` off and `hide_parameters` on), each outgoing HTTP call (named method and host:
+  the parser, a webhook, a model provider) and each model call (op `gen_ai.chat`, named `chat <model>`, with the
+  configured provider's name and kind and the pinned model; its duration is the call's latency; never the prompt,
+  images, schema or reply). The object store (aiobotocore) has no integration, so its calls are not spans; their time
+  shows inside the stage job's span.
+- Web: page loads, navigations and server requests as the SDK names them (by route where it knows the route; not
+  yet checked against a real Sentry, follow-up 233), IDs in any span name replaced by `[id]`, query strings cut.
+  The web server's fetches to the API carry `sentry-trace` and `baggage` to the API's origin only
+  (`lib/sentry-trace.ts` `apiPropagationTargets`, from `INTAKE_API_URL`), so the API's spans join the web server
+  request's trace. The browser sends trace headers to nobody. The API continues an incoming trace only when its
+  baggage names the same Sentry organisation as the API's DSN (a sentry.io DSN names one;
+  `strict_trace_continuation`); any other request starts a new trace, and no incoming `sampled` flag is followed.
+
+Every span goes through the same allowlist scrubber as events (`observability.scrub_span`, `lib/sentry-scrub.ts`
+`scrubSpan`): attributes not on the list are dropped, every string kept goes through the secret patterns. sentry-sdk 3
+and the web SDK send traces as streamed spans, never as transaction events; the API drops any event that is not an
+error or a message (`_EVENT_TYPES`), so nothing can bypass the span scrubber that way.
+
+Find a trace from a log line: a stage job's span has the `document_id` and `run_id` of its JSON log lines.
 
 ## Volume
 
@@ -100,7 +148,10 @@ Tests: `apps/api/tests/test_observability.py` (fake transport, no network), `app
 - Workers: a stage is reported once, when it goes dead (`worker.ReportingStageRunner`); attempts the queue retries
   are not. A document that dies costs one event, not one per attempt. Not reported: a stage marked dead without a
   failing attempt (the stalled-job handler, an operator), maintenance task failures (they are logged).
-- Traces: only API requests and stage jobs start one (`observability.traces_sampler`); queries outside them don't.
+- Traces: none at rate 0 (the default). Above 0, only API requests and stage jobs start one
+  (`observability.traces_sampler`); queries and model calls outside them (a maintenance task, the eval harness) don't.
+  Each process stops starting traces after `INTAKE_SENTRY_MAX_TRACES_PER_HOUR` in a clock hour (counted as their
+  segment span is sent, so the traces running at the cap still finish).
 - Each process stops after the hourly cap above; Sentry also drops events over the plan's quota.
 
 ## Set by hand in Sentry (bootstrap)
@@ -108,6 +159,7 @@ Tests: `apps/api/tests/test_observability.py` (fake transport, no network), `app
 These live in the Sentry UI; nothing in this repo sets them. Check once per project:
 
 1. Settings > Security & Privacy: "Prevent Storing of IP Addresses" on; "Data Scrubber" and "Use Default Scrubbers"
-   on (a second, server-side scrub).
+   on (a second, server-side scrub). Spans carry no client address from these SDKs; whether Sentry infers one from
+   the connection for streamed spans is not checked here (follow-up 233), so keep this setting on.
 2. Settings > Client Keys > the key > Rate Limits: a per-key limit if one service ever floods (no value chosen yet).
 3. The org's spike protection on (Settings > Spike Protection), if the plan offers it.

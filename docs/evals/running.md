@@ -188,6 +188,81 @@ record, a failure record `stopped-eval-<id>.json` (re-run after the quota resets
 
 Model choice (2026-12-26, three smoke calls on single public CORD receipts, no record): `gemini-3.7-flash` timed out twice and then answered HTTP 503 on every retry; `gemini-3.5-flash` answered but the reply named `gemini-3.6-flash` as the serving model, so the alias is not a pin; `gemini-3.6-flash` answered as itself. The Eval 0 config requests `gemini-3.6-flash`, and every record keeps both the requested and the served model.
 
+## The other Eval 0 model configurations (text-first, hybrid; Ollama)
+One config file per configuration in `evals/configs/` (dev screening, the rules config's sample, seed, overlay and 3
+repeats), each with its extractor factory in `intake_evals.adapters`. All of them are `adapters.ModelExtractor`, the
+class the Gemini image mode above uses, so the call cache, the quota stop, the failure record, the pacing and
+retries, the spend check and the data guard work as described there.
+
+| Config | `name` | Extractor | Sends |
+|---|---|---|---|
+| `eval0-dev-rules.json` | `rules` | `rules_extractor` | no model call |
+| `eval0-dev-gemini-text.json` | `gemini/text-first` | `gemini_text_extractor` | parsed text |
+| `eval0-dev-gemini-image.json` | `gemini/image-first` | `gemini_image_extractor` | CORD PNG |
+| `eval0-dev-gemini-hybrid.json` | `gemini/hybrid` | `gemini_hybrid_extractor` | CORD PNG + parsed text |
+| `eval0-dev-ollama-text.json` | `ollama/text-first` | `ollama_text_extractor` | parsed text, `think: false` |
+| `eval0-dev-ollama-image.json` | `ollama/image-first` | `ollama_image_extractor` | CORD PNG, `think: false` |
+| `eval0-dev-ollama-hybrid.json` | `ollama/hybrid` | `ollama_hybrid_extractor` | CORD PNG + parsed text, `think: false` |
+| `eval0-dev-ollama-text-thinking.json` | `ollama/text-first+thinking` | `ollama_text_thinking_extractor` | parsed text, `think: true` |
+
+- **Text**: the text modes read the same `parsed_text` artefact as the rules baseline, through the same parse cache
+  (`evals/data/cord-v2/parsed/`; a miss parses through the stack as in step 3). The prompt is the extract stage's
+  (`model_request("text" | "hybrid", ...)`, cut by whole lines). The record fills `parser_version` and lists the
+  artefact sha256 per sample in its notes. A document dead at parse is a failed prediction `DocumentDeadError` with
+  no call. The record also fills `text_export_sha256`, and `winner` refuses records that read text from different
+  parser versions or text exports (`harness.check_same_parse`; older records are read from their notes).
+- **Image bytes off the public list** (a replaced or corrupt PNG, in any mode): Gemini's data guard refuses the sample
+  before anything else; Ollama gives a failed prediction `NotPublicSample`, never parsed, sent or read from the call
+  cache, since such bytes are not the pinned revision's and have no truth to be scored against.
+- **Hybrid**: the CORD PNG as stored plus the parsed text. The extract worker's hybrid mode sends the parse stage's page
+  images instead, so the eval's image and hybrid modes share the same image and differ only by the text (follow-up 220).
+- **Cache key**: the input mode, the prompt hash of the mode, and in the text modes the parsed text's sha256 are in
+  the key, so modes never share an entry and a new parse is a miss. Keys made by the image-first adapter before these
+  fields existed are unchanged (the new fields are left out when empty).
+- **Ollama model pin**: set `INTAKE_OLLAMA_MODEL` to the config's `model_requested` (`qwen3.5:9b`; an explicit tag,
+  never `latest`, as `ProviderSettings` checks). At the start of the run the extractor reads the tag's full digest
+  from Ollama's `/api/tags`; with no digest (not pulled, Ollama unreachable) the run stops before any call. The record
+  fills `model_source` (the tag) and `model_digest_requested` (that digest), and every prediction's `model_served` is
+  `name@digest` from the digest the provider reads after each chat. A served digest that differs, or cannot be read,
+  stops the run (`ModelDigestChanged`, exit 3, a failure record) and that call is not cached. The digest is in the
+  call cache key, so a re-pull misses every cached call.
+- **Ollama URL**: `INTAKE_OLLAMA_URL` must be `http(s)://<address>[:port]` with a Tailscale address (100.64.0.0/10) or
+  loopback (`127.0.0.0/8`, `::1`, `localhost`); a LAN or public address, a host name (MagicDNS included: use the
+  address), credentials, a path or a query is refused before any request. The error names the setting, never its
+  value. The URL is not recorded. ADR 0004's exposure controls on the Ollama machine are follow-up 88.
+- **Ollama calls**: one at a time (the harness is sequential), no pacing by default (`INTAKE_EVALS_MIN_CALL_INTERVAL_S`
+  still applies when set), the per-call timeout `INTAKE_OLLAMA_TIMEOUT_S` and output limit
+  `INTAKE_OLLAMA_MAX_OUTPUT_TOKENS` (`num_predict`, thinking included) from the extract settings, cost $0, tokens as
+  Ollama reports them (`prompt_eval_count`, `eval_count`), latency per call as for Gemini. No request-size limit is
+  applied. The URL's class (`loopback` or `tailnet`, never the address) is in the notes and the cache key, so a resume
+  on the other machine class calls again instead of mixing latencies. A digest the chat's deadline left no time to read
+  is read once more (10 s) before the run stops for it.
+- **Ollama context window**: `INTAKE_OLLAMA_NUM_CTX` (default 8192, a first value) is sent as `num_ctx` on every call
+  and is in the notes and the cache key. A call whose `prompt_eval_count + eval_count` reach 95 % of it is a failed
+  prediction `ContextLimit` with no repair (Ollama may have cut the prompt without an error); a reply stopped by the
+  output limit (`done_reason: length`) that still fails validation after the repair is `OutputLimit`, not
+  `SchemaValidation`. Whether `prompt_eval_count` counts a prefix Ollama reused from its cache is not verified
+  (follow-up 221), so the check can miss a cut.
+- **Image-use check (ADR 0014)**: `ollama_image_extractor` and `ollama_hybrid_extractor` refuse to start until
+  `docs/runs/` holds a passing `image-check-*.json` for the requested tag at the pinned digest. Make one with
+  `uv run --no-sync python -m intake_evals.image_check` (three synthetic one-colour PNGs, one call each; a model that
+  ignores the image cannot pass; `intake_evals/image_check.py`), commit it, and the run notes cite its run ID. Text-first
+  needs none; Gemini is not gated.
+- **Thinking**: Ollama gets `think` as the config says, `false` included. The Gemini provider refuses thinking on, so
+  the Gemini configs keep `thinking: false` (ADR 0014 screens thinking on `qwen3.5:9b` only).
+- **Winner rule**: each model's records and the rules record go to `winner` together; `check_comparable` takes one
+  model (provider, `model_requested`, `model_source`, `model_digest_requested`), so the Ollama records must share one
+  digest: a re-pull between them makes them incomparable, and the runs are made again.
+
+From `apps/api`, for example:
+```sh
+INTAKE_OLLAMA_URL=http://<tailscale address>:11434 INTAKE_OLLAMA_MODEL=qwen3.5:9b \
+  uv run --no-sync python -m intake_evals run \
+  --config ../../evals/configs/eval0-dev-ollama-text.json \
+  --samples intake_evals.adapters:dev_sample \
+  --extractor intake_evals.adapters:ollama_text_extractor
+```
+
 ## Label audit and opt-in label exclusions (3.1)
 - `uv run --no-sync python -m intake_evals audit-labels` (from `apps/api`) checks the CORD v2 dev and test labels for
   internal consistency. It makes no model call and needs no stack. It writes `docs/runs/label-audit-<id>.json`, and

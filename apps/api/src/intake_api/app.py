@@ -12,6 +12,7 @@ from intake_api import (
     documents,
     email_intake,
     health,
+    imap,
     logs,
     results,
     review,
@@ -62,6 +63,7 @@ def create_app(settings: Settings | None = None, *, blobstore: BlobStore | None 
     app.include_router(sessions_router)
     app.include_router(drive_router)  # S6.2 Google Drive intake (ADR 0024)
     app.include_router(sheets_router)  # S6.5 Google Sheets export (ADR 0025)
+    app.include_router(imap.router)  # S6.3 IMAP status read (ADR 0022, follow-up 197)
     app.include_router(eval_results_router)  # S4.6 published eval results (migration 0024)
     # A 422 that echoes no request input (follow-up 138).
     app.add_exception_handler(RequestValidationError, documents.request_validation_error)
