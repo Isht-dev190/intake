@@ -49,7 +49,7 @@ from intake_api.blobstore import (
     sha256_hex,
 )
 from intake_api.queue import enqueue, next_utc_midnight
-from intake_api.ratelimit import enforce_write_limit, write_slot
+from intake_api.ratelimit import caller_scope, enforce_write_limit, write_slot
 from intake_api.schema import documents, review_tasks, stage_runs
 from intake_api.settings import Settings
 from intake_api.stages import ACTIVE_STAGES, RANK, STAGE_AT
@@ -586,13 +586,36 @@ def list_query(
 
 class WhoAmI(BaseModel):
     tenant_id: UUID
+    # Absent on the loopback dev tenant, which has no credential (follow-up 128's reply there
+    # stays `{"tenant_id": ...}`).
+    credential: Literal["session", "api_key"] | None = None
+    # Whom actions are attributed to, as the review queue and rate limits name them:
+    # `user:<user id>` for a session, `key:<prefix>` for an API key.
+    actor: str | None = None
+    # What a header shows for a signed-in person: the account's email (accounts have no name
+    # column, migration 0013). Not set for an API key. There is no tenant name: the `api` role
+    # can't read `tenants` (ADR 0021; follow-up 273).
+    display_name: str | None = None
 
 
-@identity_router.get("/whoami", responses={401: {}, 403: {}, 503: {}})
-async def whoami(tenant_id: Tenant) -> WhoAmI:
+@identity_router.get(
+    "/whoami", responses={401: {}, 403: {}, 503: {}}, response_model_exclude_none=True
+)
+async def whoami(request: Request, tenant_id: Tenant) -> WhoAmI:
     """The tenant this request's credential acts for (an API key's, a session's, or the loopback
     dev tenant), so a client can check it is reading the tenant it means to before any other
-    read (the showcase exporter does). Reads nothing else."""
+    read (the showcase exporter does), and who the caller is, for a header. Reads nothing
+    beyond the credential check itself."""
+    web = getattr(request.state, "web_session", None)
+    if web is not None:
+        return WhoAmI(
+            tenant_id=tenant_id,
+            credential="session",
+            actor=caller_scope(request),
+            display_name=web.email,
+        )
+    if getattr(request.state, "api_key_prefix", None) is not None:
+        return WhoAmI(tenant_id=tenant_id, credential="api_key", actor=caller_scope(request))
     return WhoAmI(tenant_id=tenant_id)
 
 

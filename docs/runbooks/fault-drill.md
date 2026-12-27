@@ -22,7 +22,7 @@ cd apps/api
 uv run --no-sync python ../../scripts/fault_drill.py
 ```
 
-It takes about 8 to 10 minutes. Options: `--database intake_drill_x` (the name must start with `intake_drill`; the
+It took about 8 to 10 minutes before the webhook-500 fault became a 5-minute outage (2026-12-27); it now takes at least 5 minutes longer, and the fault alone can wait up to 300 s plus deliver's 2555 s bound plus 120 s (an estimate from the bounds; the new form has not been run). Options: `--database intake_drill_x` (the name must start with `intake_drill`; the
 dev database is refused), `--out-dir` (default `docs/incidents`), `--log-dir` (worker logs; default a new temp
 folder, never committed), `--keep-db` (leave the scratch database for inspection; drop it by hand afterwards).
 Exit code 0 means every fault passed; 1 means a fault failed or setup stopped (the record says which).
@@ -43,7 +43,7 @@ Exit code 0 means every fault passed; 1 means a fault failed or setup stopped (t
 | baseline | nothing | the receipt is delivered once, signature valid |
 | worker-killed | the extract worker hard-killed while its model call is held open | the job is left `doing`, the maintenance worker's stalled check retries it, the lost run closes as `WorkerLost`, the document is delivered once |
 | provider-down | the fake Ollama's listener closed until the provider pause has started and the document is waiting, then restored | 3 attempts, all `ProviderUnavailableError`, start the pause; the document defers (`waiting`, `ProviderPaused`) instead of going `dead`; after the restore the probe succeeds, the pause is cleared and the document is delivered with no operator retry, within 5 attempts |
-| webhook-500 | the receiver answering 500 | 5 attempts, then the stage and the delivery row go `dead` with status 500; after the receiver recovers, an operator retry sends the same event ID |
+| webhook-500 | the receiver answering 500 for 300 s (`WEBHOOK_OUTAGE_S`) from the document's first delivery attempt, then 200 | deliver retries on its own schedule (`queue.retry_policy("deliver")`: 10 attempts, 5 s base, 30 min cap), at least 2 attempts with one event ID during the outage, the stage never goes `dead`, and the document is delivered once with no operator retry (follow-ups 93, 265). Up to about 50 min in the worst case (300 s + 2555 s + 120 s, from the bounds). Drills before 2026-12-27 ran the older form (500 until `dead` after 5 attempts, then an operator retry) |
 | held-replies | every model reply held 90 s, 5 extract jobs in flight (`INTAKE_OLLAMA_MAX_CONCURRENCY` raised to the worker's 5; the default is 1) | 5 calls held at once, no extract session idle in a transaction, every API read answered, all 5 delivered |
 
 Throughout, a sampler reads `/healthz/ready`, `/documents` and the current document every 0.25 s; a read counts as

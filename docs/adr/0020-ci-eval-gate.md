@@ -1,6 +1,6 @@
 # 0020 CI eval gate: re-score recorded runs offline, fail on a drop larger than the spread
 
-Status: proposed (2026-12-25).
+Status: accepted (2026-12-27, by the maintainer). Previously: proposed (2026-12-25).
 
 ## Context
 - PROJECT.md 3.4 (decided 2026-12-21): the CI gate re-scores recorded model outputs offline, so CI makes no model

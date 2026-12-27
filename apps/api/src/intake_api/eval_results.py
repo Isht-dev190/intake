@@ -12,9 +12,14 @@ re-scores a record with the harness and, as the `importer` role, copies its summ
 - The table is project-level, not tenant-owned (no `tenant_id`, no RLS; migration 0024's
   docstring says why): every tenant's caller sees the same rows. A caller must still be
   authenticated (`Tenant`); the read runs in its tenant session like every other read.
+- Withdrawal (migration 0025, follow-up 204): a published result later found wrong is marked
+  withdrawn with a reason (`withdraw_result`, `python -m intake_evals unpublish`), never deleted
+  or changed; a withdrawal is final (a trigger refuses any later update of the row). The read
+  leaves withdrawn rows out unless `include_withdrawn=true`, and then each says when and why.
 """
 
 import base64
+import re
 from datetime import datetime
 from typing import Annotated, Any, Final, Literal
 from uuid import UUID
@@ -30,8 +35,10 @@ from sqlalchemy import (
     Table,
     Text,
     Uuid,
+    func,
     select,
     tuple_,
+    update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -78,14 +85,38 @@ eval_results = Table(
     Column("failed_calls", Integer, nullable=False),
     Column("historical", Boolean, nullable=False),
     Column("published_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    # Migration 0025 (follow-up 204): set together, once, by `withdraw_result`.
+    Column("withdrawn_at", DateTime(timezone=True)),
+    Column("withdrawn_reason", Text),
 )
 
-# The columns a publish writes: every column but the two the database fills.
+# The columns a publish writes: every column but the two the database fills and the withdrawal.
 PUBLISHED_COLUMNS: Final = frozenset(
-    c.name for c in eval_results.c if c.name not in ("id", "published_at")
+    c.name
+    for c in eval_results.c
+    if c.name not in ("id", "published_at", "withdrawn_at", "withdrawn_reason")
 )
 
-PublishOutcome = Literal["inserted", "unchanged"]
+PublishOutcome = Literal["inserted", "unchanged", "withdrawn"]
+WithdrawOutcome = Literal["withdrawn", "already_withdrawn", "not_published"]
+
+# Migration 0025's CHECK on `withdrawn_reason`, checked here first for a clear message: 1 to 500
+# characters, no control, zero-width or bidi-control character, no leading or trailing space.
+WITHDRAWN_REASON_MAX: Final = 500
+_REASON_REFUSED: Final = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]"
+)
+
+
+def reason_problem(reason: str) -> str | None:
+    """Why a withdrawal reason would be refused, or None when it is fine."""
+    if not 1 <= len(reason) <= WITHDRAWN_REASON_MAX:
+        return f"the reason must be 1 to {WITHDRAWN_REASON_MAX} characters"
+    if reason != reason.strip():
+        return "the reason must not start or end with a space"
+    if _REASON_REFUSED.search(reason):
+        return "the reason must be plain text: no control, zero-width or bidi characters"
+    return None
 
 
 class PublishConflictError(Exception):
@@ -96,7 +127,8 @@ class PublishConflictError(Exception):
 async def insert_result(session: AsyncSession, row: dict[str, Any]) -> PublishOutcome:
     """Insert one published result, idempotent by run ID and record sha256.
 
-    The same run ID with the same sha256 again is `unchanged` (nothing written); with another
+    The same run ID with the same sha256 again writes nothing: `unchanged`, or `withdrawn` when
+    that row was withdrawn (it stays withdrawn and hidden; a withdrawal is final). With another
     sha256 it raises `PublishConflictError`. Runs in the caller's transaction.
     """
     if set(row) != PUBLISHED_COLUMNS:
@@ -109,17 +141,44 @@ async def insert_result(session: AsyncSession, row: dict[str, Any]) -> PublishOu
     )
     if (await session.execute(statement)).first() is not None:
         return "inserted"
-    existing = (
+    existing, withdrawn_at = (
         await session.execute(
-            select(eval_results.c.record_sha256).where(eval_results.c.run_id == row["run_id"])
+            select(eval_results.c.record_sha256, eval_results.c.withdrawn_at).where(
+                eval_results.c.run_id == row["run_id"]
+            )
         )
-    ).scalar_one()
+    ).one()
     if existing != row["record_sha256"]:
         raise PublishConflictError(
             f"{row['run_id']} is already published from a record with sha256 {existing}; this "
             f"file's is {row['record_sha256']}: a run record never changes"
         )
-    return "unchanged"
+    return "unchanged" if withdrawn_at is None else "withdrawn"
+
+
+async def withdraw_result(session: AsyncSession, run_id: str, reason: str) -> WithdrawOutcome:
+    """Mark a published result withdrawn, in the caller's transaction (as `importer`, which
+    may update these two columns only). A row already withdrawn keeps its first withdrawal and
+    reason (`already_withdrawn`, nothing written). Raises ValueError for a reason the table
+    would refuse."""
+    problem = reason_problem(reason)
+    if problem is not None:
+        raise ValueError(problem)
+    er = eval_results.c
+    changed = (
+        await session.execute(
+            update(eval_results)
+            .where(er.run_id == run_id, er.withdrawn_at.is_(None))
+            .values(withdrawn_at=func.now(), withdrawn_reason=reason)
+            .returning(er.id)
+        )
+    ).first()
+    if changed is not None:
+        return "withdrawn"
+    found = (
+        await session.execute(select(er.withdrawn_at).where(er.run_id == run_id))
+    ).one_or_none()
+    return "not_published" if found is None else "already_withdrawn"
 
 
 # -- the read -----------------------------------------------------------------------------
@@ -192,6 +251,10 @@ class EvalResultOut(BaseModel):
     # re-score by the current code.
     historical: bool
     published_at: datetime
+    # Set together when the result was withdrawn (migration 0025): when, and the reason the
+    # page shows. Withdrawn rows are listed only with `include_withdrawn=true`.
+    withdrawn_at: datetime | None
+    withdrawn_reason: str | None
 
 
 class EvalResultPage(BaseModel):
@@ -215,9 +278,14 @@ async def list_eval_results(
     tenant_id: Tenant,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     before: Annotated[str | None, Query(description="next_before from the last page")] = None,
+    include_withdrawn: Annotated[
+        bool, Query(description="also list withdrawn results, each with its reason")
+    ] = False,
 ) -> EvalResultPage:
     er = eval_results.c
     query = select(*_COLUMNS).order_by(er.run_date.desc(), er.id.desc()).limit(limit + 1)
+    if not include_withdrawn:
+        query = query.where(er.withdrawn_at.is_(None))
     if before is not None:
         at, row_id = _parse_cursor(before)
         query = query.where(tuple_(er.run_date, er.id) < (at, row_id))

@@ -27,6 +27,7 @@
   or a test fixture.
 - `publish RECORD.json [--historical]`: copy a re-scored record's summary into the database for
   the /runs accuracy panel, as the importer role (`intake_evals.publish`); exit 2 if refused.
+  `unpublish RUN_ID --reason TEXT` withdraws one (kept, marked withdrawn; exit 2 if refused).
 - `gate-changes --base REF`: warns (exit 0, a workflow warning in Actions) when the diff from
   the merge base with REF changes extraction code (`gate.EXTRACTION_PATHS`) and adds no
   `docs/runs/eval-*.json`; exit 2 if git cannot give the diff (follow-up 103).
@@ -78,6 +79,7 @@ from intake_evals.harness import (
     write_record,
 )
 from intake_evals.publish import add_command as add_publish_command
+from intake_evals.publish import add_unpublish_command
 from intake_evals.winner import choose
 
 
@@ -252,6 +254,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     changes.add_argument("--base", required=True, help="the ref the change is merged into")
     changes.set_defaults(func=_gate_changes)
     add_publish_command(sub)  # `publish RECORD [--historical]` (intake_evals.publish)
+    add_unpublish_command(sub)  # `unpublish RUN_ID --reason TEXT` (intake_evals.publish)
     add_audit_command(sub)  # `audit-labels` (intake_evals.audit)
     args = parser.parse_args(argv)
     result: int = args.func(args)

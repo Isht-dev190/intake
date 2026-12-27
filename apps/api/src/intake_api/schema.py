@@ -109,6 +109,8 @@ extraction_runs = Table(
     Column("pipeline_version", Text, nullable=False),
     Column("parse_artefact_id", Uuid),
     Column("max_output_tokens", Integer),
+    # The context window sent (Ollama's `num_ctx`); NULL when none is (migration 0025, 249).
+    Column("context_tokens", Integer),
     Column("finish_reason", Text),
     Column("input_truncated", Boolean, nullable=False, server_default=FetchedValue()),
     Column("output", JSONB),
@@ -513,6 +515,8 @@ imap_messages = Table(
     Column("documents_created", Integer, nullable=False, server_default=FetchedValue()),
     Column("parts_skipped", Integer, nullable=False, server_default=FetchedValue()),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    # SHA-256 of the Date and From headers (`imap.header_hash`; migration 0025, follow-up 212).
+    Column("header_hash", BYTEA),
     ForeignKeyConstraint(
         ["tenant_id", "mailbox_id"], ["imap_mailboxes.tenant_id", "imap_mailboxes.id"]
     ),

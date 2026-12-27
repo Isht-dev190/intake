@@ -19,6 +19,8 @@ FILTERS: dict[str, list[str]] = {
         "scripts/parse_soak.py",
         "scripts/fault_drill.py",
         "scripts/probe_ollama.py",
+        # Tested by apps/api/tests/test_sessions_scrypt_timing.py (follow-up 111).
+        "scripts/time_scrypt.py",
         # Read by apps/api/tests/test_n8n_example.py.
         "examples/n8n",
         "ruff.toml",

@@ -335,3 +335,86 @@ def test_a_database_at_0019_upgrades_in_place_and_keeps_its_drive_connection(
         heads = ScriptDirectory.from_config(cfg).get_heads()
         assert len(heads) == 1
         assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == (heads[0],)
+
+
+# -- 0025 downgrade with data (follow-ups 200 and 204) ------------------------------------------
+
+
+def _m0025_objects(conn: psycopg.Connection) -> tuple[bool, ...]:
+    """Whether each object migration 0025 adds exists: two columns, both definer functions, the
+    owner's read policy and `maintenance`'s INSERT on `stage_runs`."""
+    row = conn.execute(
+        "SELECT"
+        " EXISTS (SELECT 1 FROM information_schema.columns"
+        "   WHERE table_name = 'extraction_runs' AND column_name = 'context_tokens'),"
+        " EXISTS (SELECT 1 FROM information_schema.columns"
+        "   WHERE table_name = 'imap_messages' AND column_name = 'header_hash'),"
+        " to_regprocedure('intake_imap_due_age()') IS NOT NULL,"
+        " to_regprocedure('intake_sheets_pending_age()') IS NOT NULL,"
+        " EXISTS (SELECT 1 FROM pg_policies"
+        "   WHERE tablename = 'imap_mailboxes' AND policyname = 'owner_reads_due_age'),"
+        " has_table_privilege('maintenance', 'stage_runs', 'INSERT')"
+    ).fetchone()
+    assert row is not None
+    return tuple(row)
+
+
+def test_the_0025_downgrade_keeps_withdrawals_and_drops_only_mailbox_counters(
+    scratch: tuple[Config, str],
+) -> None:
+    """A downgrade below 0025 is refused while a published eval result is withdrawn (dropping
+    the columns would show it as standing again) and changes nothing; once no row is withdrawn
+    it runs, deleting the `imap:` counters the narrower CHECK refuses and keeping the others."""
+    from psycopg.types.json import Jsonb
+
+    from tests.test_eval_results import _row
+
+    cfg, admin = scratch
+    command.upgrade(cfg, "head")
+    tenant = uuid4()
+    published = _row(30)
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, 'm0025')",
+            (tenant, f"m0025-{tenant.hex[:12]}"),
+        )
+        for scope in ("tenant", "imap:receipts"):
+            conn.execute(
+                "INSERT INTO rate_limits (tenant_id, scope, window_start, hits)"
+                " VALUES (%s, %s, now(), 1)",
+                (tenant, scope),
+            )
+        values = {
+            k: Jsonb(v) if isinstance(v, dict) or k == "field_accuracy_per_repeat" else v
+            for k, v in published.items()
+        }
+        conn.execute(
+            sql.SQL("INSERT INTO eval_results ({}) VALUES ({})").format(
+                sql.SQL(", ").join(map(sql.Identifier, values)),
+                sql.SQL(", ").join(sql.Placeholder() * len(values)),
+            ),
+            list(values.values()),
+        )
+        conn.execute(
+            "UPDATE eval_results SET withdrawn_at = now(), withdrawn_reason = 'found wrong'"
+            " WHERE run_id = %s",
+            (published["run_id"],),
+        )
+        with pytest.raises(Exception, match="withdrawn rows"):
+            command.downgrade(cfg, "0024")
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0025",)
+        assert conn.execute(
+            "SELECT withdrawn_reason FROM eval_results WHERE run_id = %s", (published["run_id"],)
+        ).fetchone() == ("found wrong",)
+        # Nothing else of 0025 was dropped either: the check comes first in the downgrade, so
+        # this holds without relying on env.py running every migration in one transaction.
+        assert _m0025_objects(conn) == (True, True, True, True, True, True)
+
+        conn.execute("DELETE FROM eval_results")
+        command.downgrade(cfg, "0024")
+        assert _m0025_objects(conn) == (False, False, False, False, False, False)
+        scopes = conn.execute(
+            "SELECT scope FROM rate_limits WHERE tenant_id = %s", (tenant,)
+        ).fetchall()
+        assert scopes == [("tenant",)]
+        command.upgrade(cfg, "head")

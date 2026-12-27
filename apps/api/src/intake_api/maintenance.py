@@ -18,6 +18,12 @@
   left `doing` by a dead maintenance worker are ended as failed (follow-up 21): they hold no
   document, and the next cron tick runs them again.
 - `cleanup`: deletes finished jobs after a retention period.
+- `queue_age`: the queue-age alert (`containment.alert_queue_age`, each stage's oldest due job)
+  plus two backlogs outside the job queue (follow-ups 197 and 173): the oldest active IMAP
+  mailbox due and not polled (`intake_imap_due_age`), and the oldest pending `sheet_exports`
+  row (`intake_sheets_pending_age`). Both definer functions (migration 0025) return a count and
+  an age only, across tenants, to `maintenance` alone. Each late backlog is a warning log line,
+  as a late stage is.
 - `sweep_orphans` (follow-up 18): objects in `uploads` with no document row, and in `artefacts`
   with no artefact row, once older than a grace period: an upload whose insert failed, the
   losing upload of an Idempotency-Key race, a parse whose finishing transaction never landed.
@@ -34,15 +40,16 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Final, Literal, Protocol
+from typing import Final, Literal, Protocol, cast
 from uuid import UUID
 
 import procrastinate
 from sqlalchemy import column, exists, func, literal_column, not_, select, table, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.expression import Exists
 
-from intake_api import logs, observability, queue
+from intake_api import containment, logs, observability, queue
 from intake_api.blobstore import ARTEFACTS, UPLOADS, BlobStoreError
 from intake_api.schema import artefacts, documents, stage_runs, tenants
 from intake_api.stages import ACTIVE_STAGES, STAGE_AT, TRANSITIONS, attempts_used
@@ -147,9 +154,11 @@ async def sweep(
     *,
     grace_s: float = 120,
     limit: int = 500,
-    max_attempts: int = queue.RetryPolicy().max_attempts,
+    max_attempts: int | None = None,
 ) -> SweepReport:
-    """The grace period leaves a just-committed state change time to be picked up."""
+    """The grace period leaves a just-committed state change time to be picked up. Each stage's
+    attempts are capped by its own policy (`queue.retry_policy`, as its worker's runner caps
+    them); `max_attempts` overrides that for every stage (tests)."""
     async with sessions() as session:
         tenant_ids = list((await session.execute(select(tenants.c.id))).scalars())
     positions = [pos for pos, stage in STAGE_AT.items() if stage in ACTIVE_STAGES]
@@ -170,13 +179,16 @@ async def sweep(
                 )
             ).all()
             for doc_id, position, generation, stage_status, latest_job, runs in rows:
-                if sweep_decision(latest_job, runs, max_attempts) == "requeue":
-                    await queue.enqueue(session, STAGE_AT[position], doc_id, generation)
+                stage = STAGE_AT[position]
+                cap = max_attempts
+                if cap is None:
+                    cap = queue.retry_policy(stage).max_attempts
+                if sweep_decision(latest_job, runs, cap) == "requeue":
+                    await queue.enqueue(session, stage, doc_id, generation)
                     requeued += 1
                 else:
                     # Stage runs, then documents: the lock order of a stage's finish and of the
                     # stalled-job handler, so a stale runner holding its run can't deadlock this.
-                    stage = STAGE_AT[position]
                     last_run = await _lock_last_run(session, doc_id, generation, stage)
                     if await _mark_dead(session, doc_id, position, generation, stage_status):
                         if last_run is not None:
@@ -249,33 +261,97 @@ async def _lock_last_run(
     return run_id
 
 
+# Outcomes of a last attempt that failed or never ended: the sweeper's verdict is theirs.
+_UNFINISHED: Final = ("retrying", "running")
+
+
 async def _close_run_dead(session: AsyncSession, run_id: UUID) -> None:
-    """The sweeper decided the stage is dead: its last attempt (a `retrying` run whose retry
-    never came, or a `running` one whose worker is gone) is closed `dead`, the mark from which
-    `stages.attempts_used` counts again after a manual retry. A last attempt that already
-    ended otherwise is left as it is; a stage with no attempt since it last went dead has
-    nothing to mark."""
-    await session.execute(
-        update(stage_runs)
-        .where(stage_runs.c.id == run_id, stage_runs.c.outcome.in_(["retrying", "running"]))
-        .values(
-            outcome="dead",
-            error_class=func.coalesce(stage_runs.c.error_class, "WorkerLost"),
-            finished_at=func.coalesce(stage_runs.c.finished_at, func.now()),
+    """The sweeper (or the stalled-job handler) decided the stage is dead. Its last attempt
+    (deferrals aside; locked by `_lock_last_run`) must end in a `dead` run, the mark from which
+    `stages.attempts_used` counts again after a manual retry (follow-up 140):
+    - `retrying` (its retry never came) or `running` (its worker is gone): closed `dead`, its
+      error class kept (`WorkerLost` for a run that never recorded one). That is what happened
+      to that attempt.
+    - already `dead`: left as it is. The stage had no attempt since it last went dead (a manual
+      retry whose job ended before it recorded a run), so the count already starts there.
+    - any other (`succeeded`, `duplicate`, `superseded`): a run whose result is not on the
+      document, which still waits at that stage's start at that generation (a stale run, or a
+      row changed by hand). That run is history and stays as it was (`GET /runs/summary` counts
+      it); a separate marker run is inserted after it, outcome `dead`, error class `SweptDead`,
+      started and finished now (migration 0025 gives `maintenance` INSERT on `stage_runs`).
+      Without a mark, a manual retry would start from the old count and its first transient
+      failure would be final. If a newer run took the marker's attempt number first, nothing
+      is inserted: that run is the stage's last attempt now.
+    A stage with no attempt at all has nothing to mark (`sweep` passes no run)."""
+    run = (
+        await session.execute(
+            select(
+                stage_runs.c.tenant_id,
+                stage_runs.c.document_id,
+                stage_runs.c.generation,
+                stage_runs.c.stage,
+                stage_runs.c.outcome,
+            ).where(stage_runs.c.id == run_id)
         )
+    ).one_or_none()
+    if run is None or run.outcome in ("dead", "deferred"):
+        return
+    if run.outcome in _UNFINISHED:
+        await session.execute(
+            update(stage_runs)
+            .where(stage_runs.c.id == run_id, stage_runs.c.outcome == run.outcome)
+            .values(
+                outcome="dead",
+                error_class=func.coalesce(stage_runs.c.error_class, "WorkerLost"),
+                finished_at=func.coalesce(stage_runs.c.finished_at, func.now()),
+            )
+        )
+        return
+    same = [
+        stage_runs.c.document_id == run.document_id,
+        stage_runs.c.generation == run.generation,
+        stage_runs.c.stage == run.stage,
+    ]
+    attempt: int = (
+        await session.execute(
+            select(func.coalesce(func.max(stage_runs.c.attempt), 0) + 1).where(*same)
+        )
+    ).scalar_one()
+    marker = await session.scalar(
+        insert(stage_runs)
+        .values(
+            tenant_id=run.tenant_id,
+            document_id=run.document_id,
+            generation=run.generation,
+            stage=run.stage,
+            attempt=attempt,
+            outcome="dead",
+            error_class=SweptDead.__name__,
+            started_at=func.now(),
+            finished_at=func.now(),
+        )
+        .on_conflict_do_nothing(index_elements=["document_id", "generation", "stage", "attempt"])
+        .returning(stage_runs.c.id)
+    )
+    log.warning(
+        "dead stage's last run was %s (left as it was); %s",
+        run.outcome,
+        "marker run added" if marker is not None else "a newer run exists; no marker added",
+        extra={"stage_run_id": str(run_id), "document_id": str(run.document_id)},
     )
 
 
 async def handle_stalled(
     app: procrastinate.App,
     sessions: async_sessionmaker[AsyncSession],
-    policy: queue.RetryPolicy,
+    policy: queue.RetryPolicy | None = None,
     *,
     seconds_since_heartbeat: float = queue.STALLED_AFTER_S,
 ) -> int:
-    """Returns the number of stalled jobs handled, maintenance's own included. A job whose
-    handling fails is logged and left `doing` for the next pass; the jobs after it are still
-    handled."""
+    """Returns the number of stalled jobs handled, maintenance's own included. Each job is
+    capped by its stage's own policy (`queue.retry_policy`, as that stage's runner caps it);
+    `policy` overrides that for every stage (tests). A job whose handling fails is logged and
+    left `doing` for the next pass; the jobs after it are still handled."""
     handled = 0
     for job_id in await queue.stalled_maintenance_jobs(app, seconds_since_heartbeat):
         try:
@@ -303,10 +379,12 @@ async def handle_stalled(
 async def _handle_stalled_job(
     app: procrastinate.App,
     sessions: async_sessionmaker[AsyncSession],
-    policy: queue.RetryPolicy,
+    policy: queue.RetryPolicy | None,
     job: queue.StalledJob,
 ) -> None:
     ctx = {"document_id": str(job.document_id), "stage": job.stage}
+    if policy is None:
+        policy = queue.retry_policy(job.stage)
     async with tenant_session(sessions, job.tenant_id) as session, session.begin():
         superseded = await session.scalar(
             select(_waiting_job(job.stage, job.document_id, job.generation))
@@ -346,17 +424,25 @@ async def _handle_stalled_job(
     async with tenant_session(sessions, job.tenant_id) as session, session.begin():
         # The attempt that died never closed its stage run. Closed first: stage runs, then
         # documents, the same lock order as a stage's finish.
-        await session.execute(
-            update(stage_runs)
-            .where(
-                stage_runs.c.document_id == job.document_id,
-                stage_runs.c.generation == job.generation,
-                stage_runs.c.stage == job.stage,
-                stage_runs.c.outcome == "running",
+        last_run = await _lock_last_run(session, job.document_id, job.generation, job.stage)
+        closed = (
+            await session.execute(
+                update(stage_runs)
+                .where(
+                    stage_runs.c.document_id == job.document_id,
+                    stage_runs.c.generation == job.generation,
+                    stage_runs.c.stage == job.stage,
+                    stage_runs.c.outcome == "running",
+                )
+                .values(outcome="dead", error_class="WorkerLost", finished_at=func.now())
+                .returning(stage_runs.c.id)
             )
-            .values(outcome="dead", error_class="WorkerLost", finished_at=func.now())
-        )
+        ).all()
         dead = await _mark_dead(session, job.document_id, expects, job.generation, None)
+        if dead and not closed and last_run is not None:
+            # The job died before its attempt recorded a run (follow-up 140): its last
+            # recorded attempt carries the mark, as the sweeper's does.
+            await _close_run_dead(session, last_run)
     if dead:
         log.error("stalled job out of attempts; stage dead", extra=ctx)
         _report_dead(WorkerLost("worker lost on the last attempt"), job.document_id, job.stage)
@@ -368,6 +454,76 @@ async def cleanup(app: procrastinate.App) -> None:
     await queue.delete_finished_jobs(
         app, succeeded_after_h=SUCCEEDED_RETENTION_H, failed_after_h=FAILED_RETENTION_H
     )
+
+
+# -- backlog ages (follow-ups 197 and 173) ------------------------------------------------------
+
+# First values, not measured. A running IMAP poller claims a due mailbox within a tick (30 s),
+# so one due for longer than `imap.OVERDUE_S` (900 s, what `GET /integrations/imap` calls
+# `overdue`) has no poller. A pending Sheets row waits for the exporter's next tick (30 s) and,
+# after a failure, its backoff; the stage queue's threshold is used for it.
+IMAP_DUE_ALERT: Final = timedelta(seconds=900)
+SHEETS_PENDING_ALERT: Final = containment.QUEUE_AGE_ALERT
+
+Backlog = Literal["imap_mailboxes", "sheet_exports"]
+
+
+@dataclass(frozen=True)
+class BacklogAge:
+    backlog: Backlog
+    count: int
+    oldest: timedelta
+
+
+_BACKLOG_AGES: Final = {
+    "imap_mailboxes": text("SELECT due AS waiting, oldest FROM intake_imap_due_age()"),
+    "sheet_exports": text("SELECT pending AS waiting, oldest FROM intake_sheets_pending_age()"),
+}
+
+
+async def backlog_ages(sessions: async_sessionmaker[AsyncSession]) -> list[BacklogAge]:
+    """Each backlog with something waiting: how many, and how long the oldest has waited (an
+    IMAP mailbox from when it fell due, a Sheets row from when deliver wrote it). Runs as
+    `maintenance`, through the definer functions only."""
+    ages = []
+    async with sessions() as session, session.begin():
+        for backlog, query in _BACKLOG_AGES.items():
+            row = (await session.execute(query)).one()
+            if row.waiting and row.oldest is not None:
+                ages.append(BacklogAge(cast(Backlog, backlog), int(row.waiting), row.oldest))
+    return ages
+
+
+async def queue_age(
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    stage_threshold: timedelta = containment.QUEUE_AGE_ALERT,
+    imap_threshold: timedelta = IMAP_DUE_ALERT,
+    sheets_threshold: timedelta = SHEETS_PENDING_ALERT,
+) -> list[BacklogAge]:
+    """The maintenance worker's queue-age check: the stage queues' alert, then a warning for
+    each backlog past its threshold; returns those backlogs. A backlog read that fails is
+    logged and never stops the stage alert (it ran first)."""
+    await containment.alert_queue_age(sessions, stage_threshold)
+    thresholds = {"imap_mailboxes": imap_threshold, "sheet_exports": sheets_threshold}
+    try:
+        ages = await backlog_ages(sessions)
+    except Exception as exc:
+        log.warning("backlog age not checked (%s)", type(exc).__name__)
+        return []
+    late = [a for a in ages if a.oldest > thresholds[a.backlog]]
+    for age in late:
+        log.warning(
+            "queue age alert: oldest %s has waited %s (%d waiting)%s",
+            "due IMAP mailbox" if age.backlog == "imap_mailboxes" else "pending Sheets export",
+            age.oldest,
+            age.count,
+            ": is the IMAP poller running?"
+            if age.backlog == "imap_mailboxes"
+            else ": is the Sheets exporter running, or is a target failed?",
+            extra={"backlog": age.backlog},
+        )
+    return late
 
 
 # -- orphan objects (follow-up 18) -------------------------------------------------------------

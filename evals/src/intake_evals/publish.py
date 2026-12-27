@@ -22,7 +22,16 @@ Refused (exit 2, nothing written; `PublishRefused`):
   committed with no local change, or with no row in the PROJECT.md results registry (§12).
 
 Idempotent by run ID and the sha256 of the record file's bytes: the same record again writes
-nothing (exit 0, "unchanged"); another file with the same run ID is refused (exit 2).
+nothing (exit 0, "unchanged"); another file with the same run ID is refused (exit 2). The same
+record of a withdrawn result also writes nothing, but exits 2 and says when and why it was
+withdrawn: publishing again never brings a withdrawn result back on the page.
+
+`python -m intake_evals unpublish RUN_ID --reason TEXT` (follow-up 204, migration 0025)
+withdraws a published result later found wrong: the row is kept, marked withdrawn with the
+reason, and the /runs panel no longer lists it by default. Nothing is deleted, and a
+withdrawal is final: a second one changes nothing (exit 0, "already withdrawn"). A run ID that
+was never published, or a reason the table refuses (1 to 500 characters of plain text), is
+refused (exit 2). A corrected result is a new run with a new ID, published as usual.
 """
 
 from __future__ import annotations
@@ -275,17 +284,33 @@ def load_for_publish(
 # -- the write ----------------------------------------------------------------------------
 
 
+# How `publish_row` starts its answer for a withdrawn result's record (`_run` exits 2 on it).
+WITHDRAWN_PREFIX: Final = "unchanged (withdrawn"
+
+
 async def publish_row(sessions: async_sessionmaker[AsyncSession], row: dict[str, Any]) -> str:
-    """Insert in one transaction: "inserted" or "unchanged". Raises `PublishRefused` when the
-    run ID is already published from another file, or when a table CHECK refuses a value the
-    record holds (an identifier, hash or count `_check_shapes` does not repeat)."""
+    """Insert in one transaction: "inserted", "unchanged", or for a withdrawn result's record
+    "unchanged (withdrawn <date>: <reason>; not shown)". Raises `PublishRefused` when the run ID
+    is already published from another file, or when a table CHECK refuses a value the record
+    holds (an identifier, hash or count `_check_shapes` does not repeat)."""
+    from sqlalchemy import select
     from sqlalchemy.exc import IntegrityError
 
-    from intake_api.eval_results import PublishConflictError, insert_result
+    from intake_api.eval_results import PublishConflictError, eval_results, insert_result
 
     try:
         async with sessions() as session, session.begin():
-            return await insert_result(session, row)
+            outcome = await insert_result(session, row)
+            if outcome != "withdrawn":
+                return outcome
+            when, reason = (
+                await session.execute(
+                    select(eval_results.c.withdrawn_at, eval_results.c.withdrawn_reason).where(
+                        eval_results.c.run_id == row["run_id"]
+                    )
+                )
+            ).one()
+            return f"{WITHDRAWN_PREFIX} {when:%Y-%m-%d}: {reason}; not shown)"
     except PublishConflictError as exc:
         raise PublishRefused(str(exc)) from exc
     except IntegrityError as exc:
@@ -317,10 +342,73 @@ def _run(args: argparse.Namespace) -> int:
     except PublishRefused as exc:
         print(f"publish: refused: {exc}", file=sys.stderr)
         return 2
+    if outcome.startswith(WITHDRAWN_PREFIX):
+        # Nothing written, but the result is not on the page: a script must notice.
+        print(f"{row['run_id']}: {outcome}", file=sys.stderr)
+        return 2
     labels = "labels audited" if row["labels_audited"] else "labels unaudited"
     kind = "historical, not re-scored" if row["historical"] else "re-scored, results unchanged"
     print(f"{row['run_id']}: {outcome} ({kind}; {labels}; sha256 {row['record_sha256']})")
     return 0
+
+
+# -- withdrawal ---------------------------------------------------------------------------
+
+
+async def unpublish_row(
+    sessions: async_sessionmaker[AsyncSession], run_id: str, reason: str
+) -> str:
+    """Withdraw one published result in one transaction: "withdrawn" or "already withdrawn".
+    Raises `PublishRefused` for a run that was never published or a reason the table refuses."""
+    from intake_api.eval_results import withdraw_result
+
+    try:
+        async with sessions() as session, session.begin():
+            outcome = await withdraw_result(session, run_id, reason)
+    except ValueError as exc:
+        raise PublishRefused(f"{run_id}: {exc}") from exc
+    if outcome == "not_published":
+        raise PublishRefused(f"{run_id}: not published; nothing to withdraw")
+    return "withdrawn" if outcome == "withdrawn" else "already withdrawn"
+
+
+async def _unpublish(run_id: str, reason: str) -> str:
+    from intake_api.db import create_engine
+    from intake_api.settings import load_settings
+    from intake_api.tenancy import session_factory
+
+    engine = create_engine(load_settings(SERVICE).database_url)
+    try:
+        return await unpublish_row(session_factory(engine), run_id, reason)
+    finally:
+        await engine.dispose()
+
+
+def _run_unpublish(args: argparse.Namespace) -> int:
+    from intake_api.eval_results import reason_problem
+
+    problem = reason_problem(args.reason)
+    if problem is not None:  # before any connection
+        print(f"unpublish: refused: {args.run_id}: {problem}", file=sys.stderr)
+        return 2
+    try:
+        loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+        outcome = asyncio.run(_unpublish(args.run_id, args.reason), loop_factory=loop_factory)
+    except PublishRefused as exc:
+        print(f"unpublish: refused: {exc}", file=sys.stderr)
+        return 2
+    print(f"{args.run_id}: {outcome} (the row is kept; the /runs panel hides it by default)")
+    return 0
+
+
+def add_unpublish_command(sub: Any) -> None:
+    """Register `unpublish` on the CLI's subparsers (`intake_evals.__main__`)."""
+    cmd = sub.add_parser(
+        "unpublish", help="withdraw a published result (kept, marked withdrawn with a reason)"
+    )
+    cmd.add_argument("run_id", help="eval-<id>")
+    cmd.add_argument("--reason", required=True, help="why, in plain text (the page shows it)")
+    cmd.set_defaults(func=_run_unpublish)
 
 
 def add_command(sub: Any) -> None:

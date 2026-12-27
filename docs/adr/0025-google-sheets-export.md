@@ -1,6 +1,6 @@
 # 0025 Google Sheets export: drive.file, an outbox row from the deliver stage, an exporter in the deliver service
 
-Status: proposed (built in 6.5 on 2026-12-26; awaiting the maintainer's decision). No call to Google has been made:
+Status: accepted (2026-12-27, by the maintainer). Previously: proposed (built in 6.5 on 2026-12-26; awaiting the maintainer's decision). No call to Google has been made:
 every test uses a scripted transport.
 
 ## Context
@@ -164,4 +164,7 @@ S1, E3, I2, F2.
   60 s, first values, not measured; follow-up 167), and its refusals have their own negative tests, including a
   Drive state presented to it (`test_the_sheets_callback_refuses_what_the_drive_callback_refuses`).
 - **Compose:** `sheets-exporter` behind the profile `sheets`, mounting only the deliver credentials folder
-  (follow-up 170). Nothing alerts on the age of the oldest pending `sheet_exports` row yet (follow-up 173).
+  (follow-up 170). The maintenance queue-age check `maintenance.queue_age` reads the age of the oldest pending
+  `sheet_exports` row through `intake_sheets_pending_age` (migration 0025: a count and an age only, callable by
+  `maintenance` alone) and warns past 15 minutes (a first value); until the maintenance schedule calls it in place of
+  `containment.alert_queue_age`, nothing runs it (follow-ups 173, 257).

@@ -1,6 +1,6 @@
 # 0024 Google Drive intake: drive.readonly, tokens in their own table, a polled folder scan run by the API's poller
 
-Status: proposed (built in 6.2 on 2026-12-26; awaiting the maintainer's decision). No call to Google has been made:
+Status: accepted (2026-12-27, by the maintainer: scope `drive.readonly`). Previously: proposed (built in 6.2 on 2026-12-26; awaiting the maintainer's decision). No call to Google has been made:
 every test uses a scripted transport.
 
 ## Context

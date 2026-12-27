@@ -564,8 +564,8 @@ async def attempts_used(
     the count starts again there: without the reset, the retried stage's first attempt would be
     attempt 6 of 5 and its first transient failure final (no queue retry, deliveries buried).
     The paths that mark a stage dead leave a `dead` run: the runner's own failure, the
-    stalled-job handler and the sweeper (`maintenance`; only when the last run is `retrying` or
-    `running`, follow-up 140)."""
+    stalled-job handler and the sweeper (`maintenance._close_run_dead`: the last attempt closed
+    `dead`, or a `SweptDead` marker run after a stale finished one; follow-up 140)."""
     same = [
         stage_runs.c.document_id == document_id,
         stage_runs.c.generation == generation,

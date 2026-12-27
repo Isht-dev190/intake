@@ -300,6 +300,13 @@ EXPECTED_UPDATE_COLUMNS[("api", "imap_mailboxes")] = {
 }
 FORCED_RLS_TABLES |= {"imap_mailboxes", "imap_messages"}
 
+# Migration 0025 (follow-up 204): `importer` withdraws a published eval result, two columns only;
+# nothing else of a published row ever changes, and a withdrawal is final (a trigger).
+EXPECTED_UPDATE_COLUMNS[("importer", "eval_results")] = {"withdrawn_at", "withdrawn_reason"}
+# Migration 0025 (follow-up 140): the sweeper's and the stalled-job handler's `dead` marker run
+# after a stale last attempt, instead of rewriting that run (`maintenance._close_run_dead`).
+EXPECTED_TABLE |= {("maintenance", "stage_runs", "INSERT")}
+
 
 @pytest.fixture
 def admin(db: Db) -> Iterator[psycopg.Connection]:
@@ -386,6 +393,9 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
     # Migration 0016: the operator retry for public samples (follow-up 63).
     retry = "intake_retry_public_sample(uuid, integer)"
     assert [r for r in SERVICE_ROLES if can_execute(r, retry)] == ["importer"]
+    # Migration 0025: the backlog ages for the maintenance queue-age alert (197, 173).
+    for signature in ("intake_imap_due_age()", "intake_sheets_pending_age()"):
+        assert [r for r in SERVICE_ROLES if can_execute(r, signature)] == ["maintenance"]
     procrastinate = [
         f[0]
         for f in admin.execute(
@@ -429,12 +439,14 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "intake_cancel_superseded_jobs(uuid,integer)",  # migration 0017 (follow-up 22)
         "intake_drive_due(integer)",  # migration 0019 (Drive poller)
         "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
+        "intake_imap_due_age()",  # migration 0025 (follow-up 197)
         "intake_model_spend_today()",
         "intake_release_idempotency_key(text)",  # migration 0017 (follow-up 90)
         "intake_reserve_model_spend(numeric,numeric,integer)",  # migration 0022 (follow-up 38)
         "intake_retry_public_sample(uuid,integer)",  # migration 0016
         "intake_settle_model_spend(uuid)",  # migration 0022 (follow-up 38)
         "intake_sheets_due(integer)",  # migration 0021 (Sheets exporter)
+        "intake_sheets_pending_age()",  # migration 0025 (follow-up 173)
     ]
     for signature, config in definers:
         assert config == ["search_path=pg_catalog, public, pg_temp"], signature

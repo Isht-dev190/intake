@@ -1,21 +1,26 @@
 #!/usr/bin/env node
 /**
  * Tests for the web server's dev-tenant guard and sign-out order (src/lib/auth.ts, src/proxy.ts,
- * src/lib/auth-cookie.ts). They import the real TypeScript modules (Node strips the types) and
- * replace only what needs a Next.js request: `next/headers` and `next/navigation` become fakes
- * driven by `fake` below, and `fetch` is stubbed, so no API or network is involved.
+ * src/lib/auth-cookie.ts), and that every API client forwards the session (follow-up 108). They
+ * import the real TypeScript modules (Node strips the types) and replace only what needs a
+ * Next.js request: `next/headers` and `next/navigation` become fakes driven by `fake` below,
+ * `next/server`'s `connection()` is a no-op for the API clients (proxy.ts gets the real module),
+ * and `fetch` is stubbed, so no API or network is involved.
  *
  * Usage: node --test scripts/auth.test.mjs (run by `pnpm lint`).
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
+import { readdirSync, readFileSync } from "node:fs";
+import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import ts from "typescript";
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = pathToFileURL(join(ROOT, "src") + "/").href;
+const PROXY = `${SRC}proxy.ts`;
 
 const FAKES = {
   "next/headers": `
@@ -27,6 +32,8 @@ const FAKES = {
       error.redirectTo = url;
       throw error;
     }`,
+  // `connection()` only marks a render as dynamic; outside a request the real one throws.
+  "next/server#client": `export async function connection() {}`,
 };
 
 // The app's .ts files are ES modules (package.json has no "type"): say so, rather than letting
@@ -41,15 +48,42 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     return typed(resolveSpecifier(specifier, context, nextResolve));
   },
+  load(url, context, nextLoad) {
+    return url.startsWith(SRC) && url.endsWith(".ts") ? loadTyped(url) : nextLoad(url, context);
+  },
 });
+
+// Node strips types but refuses TypeScript that needs code generated (lib/api.ts's parameter
+// property `readonly status`): such a module is compiled with the project's TypeScript instead.
+function loadTyped(url) {
+  const source = readFileSync(fileURLToPath(url), "utf8");
+  try {
+    return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
+  } catch (error) {
+    if (error?.code !== "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") throw error;
+  }
+  const { outputText } = ts.transpileModule(source, {
+    fileName: fileURLToPath(url),
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  });
+  return { format: "module", source: outputText, shortCircuit: true };
+}
 
 function resolveSpecifier(specifier, context, nextResolve) {
   if (specifier in FAKES) {
     const source = encodeURIComponent(FAKES[specifier]);
     return { url: `data:text/javascript,${source}`, format: "module", shortCircuit: true };
   }
-  // Next.js ships `next/server` as CommonJS without an exports map: name the file.
-  if (specifier === "next/server") return nextResolve("next/server.js", context);
+  // Next.js ships `next/server` as CommonJS without an exports map: name the file. The API
+  // clients only call `connection()`, which needs a request: they get the fake.
+  if (specifier === "next/server") {
+    const parent = context.parentURL ?? "";
+    if (parent.startsWith(SRC) && parent !== PROXY) {
+      const source = encodeURIComponent(FAKES["next/server#client"]);
+      return { url: `data:text/javascript,${source}`, format: "module", shortCircuit: true };
+    }
+    return nextResolve("next/server.js", context);
+  }
   if (specifier.startsWith("@/")) {
     return nextResolve(`${SRC}${specifier.slice(2)}.ts`, context);
   }
@@ -265,6 +299,163 @@ describe("signOut", () => {
     assert.equal(await signOut(), true);
     assert.equal(fake.calls.length, 0);
     assert.equal(fake.deleted.length, 1);
+  });
+});
+
+// Every module that calls the API with tenant data, and one call of each of its exported calls.
+// A new client must be added here, and a new export of a client called here or named in
+// NOT_CALLS: the source scan and the export check below fail until it is.
+const ID = "0000000a-0000-4000-8000-00000000000a";
+const CLIENTS = {
+  "lib/api.ts": async (m) => {
+    await m.get("/documents"); // the shared helper lib/runs.ts calls through
+    await m.listDocuments();
+    await m.listDocumentsWith(new URLSearchParams({ position: "needs_review" }));
+    await m.getResult(ID);
+  },
+  "lib/runs.ts": async (m) => {
+    const query = m.parseRunsQuery({});
+    await m.listStageRuns(query);
+    await m.getRunSummary(query);
+    await m.listModelCalls(query);
+    await m.listEvalResults(query);
+  },
+  "lib/review.ts": async (m) => {
+    await m.claimNext(undefined);
+    await m.getTask(ID);
+    await m.editTask(ID, 1, undefined, [{ path: "total", value: "1.00" }]);
+    await m.approveTask(ID, 1, undefined);
+    await m.rejectTask(ID, 1, undefined, "not a receipt");
+  },
+  "app/integrations/drive/drive-api.ts": async (m) => {
+    await m.getDriveStatus();
+    await m.chooseFolder("folder1");
+    await m.retryDrive();
+    await m.disconnectDrive();
+  },
+};
+const CALLS_PER_CLIENT = {
+  "lib/api.ts": 4,
+  "lib/runs.ts": 4,
+  "lib/review.ts": 5,
+  "app/integrations/drive/drive-api.ts": 4,
+};
+// Exported functions of a client that make no API call (helpers, an error class), so CLIENTS
+// doesn't call them. Every other exported function must be called in CLIENTS.
+const NOT_CALLS = {
+  "lib/api.ts": ["ApiError"],
+  "lib/runs.ts": [
+    "isFiltered",
+    "filterHref",
+    "newestHref",
+    "olderHref",
+    "newerHref",
+    "outcomeMark",
+    "formatCount",
+    "formatMs",
+    "formatUsd",
+    "formatRate",
+    "windowLabel",
+    "shortHash",
+  ],
+};
+// Modules that fetch from the API without `sessionHeaders()`, and why.
+const EXEMPT = {
+  "lib/auth.ts": "the sign-in calls: it sends the session it manages itself, to /auth only",
+  "app/page.tsx": "the readiness probe /healthz/ready, which holds no tenant data",
+};
+const json = () =>
+  new Response(JSON.stringify({ items: [], next_before: null, task: null }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+
+// The module with every property read recorded, so the export check sees what CLIENTS calls.
+function recording(client, used) {
+  return new Proxy(client, {
+    get(target, name) {
+      used.add(name);
+      return target[name];
+    },
+  });
+}
+
+function sourceFiles(dir, base = "") {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const rel = base === "" ? entry.name : `${base}/${entry.name}`;
+    if (entry.isDirectory()) return sourceFiles(join(dir, entry.name), rel);
+    return /\.tsx?$/.test(entry.name) ? [rel] : [];
+  });
+}
+
+describe("API clients forward the session (follow-up 108)", () => {
+  test("every call of every client sends the session as a bearer token", async () => {
+    fake.cookieValue = TOKEN;
+    fake.host = "evil.example:3000"; // a session goes through whatever the Host
+    fake.answer = async () => json();
+    for (const [file, run] of Object.entries(CLIENTS)) {
+      fake.calls = [];
+      await run(await import(`${SRC}${file}`));
+      assert.equal(fake.calls.length, CALLS_PER_CLIENT[file], file);
+      for (const call of fake.calls) {
+        assert.equal(call.headers?.authorization, `Bearer ${TOKEN}`, `${file} ${call.url}`);
+      }
+    }
+  });
+
+  test("with sign-in required and no session, no client calls the API", async () => {
+    process.env.INTAKE_WEB_REQUIRE_SIGN_IN = "1";
+    fake.host = "localhost:3000";
+    fake.answer = async () => json();
+    for (const [file, run] of Object.entries(CLIENTS)) {
+      assert.equal(await redirectOf(run(await import(`${SRC}${file}`))), "/sign-in", file);
+    }
+    assert.deepEqual(fake.calls, []);
+  });
+
+  test("every exported function of a client is called above or named in NOT_CALLS", async () => {
+    // Fixer review of 2026-12-27: a new export of a listed client must not skip the call test.
+    fake.cookieValue = TOKEN;
+    fake.answer = async () => json();
+    for (const [file, run] of Object.entries(CLIENTS)) {
+      const client = await import(`${SRC}${file}`);
+      const used = new Set();
+      fake.calls = [];
+      await run(recording(client, used));
+      const exempt = NOT_CALLS[file] ?? [];
+      const functions = Object.keys(client).filter((name) => typeof client[name] === "function");
+      assert.deepEqual(
+        functions.filter((name) => !used.has(name) && !exempt.includes(name)),
+        [],
+        `${file}: an exported function is neither called in CLIENTS nor named in NOT_CALLS`,
+      );
+      for (const name of exempt) assert.ok(functions.includes(name), `stale: ${file} ${name}`);
+    }
+  });
+
+  test("no module outside the listed clients and exemptions calls fetch at all", () => {
+    // Any `fetch(` counts, whatever builds its URL (fixer review of 2026-12-27: the earlier scan
+    // matched only fetch(`${config.apiUrl}...`), so a URL built in a variable slipped past).
+    const fetching = sourceFiles(join(ROOT, "src")).filter((file) =>
+      /\bfetch\s*\(/.test(readFileSync(join(ROOT, "src", file), "utf8")),
+    );
+    assert.deepEqual(
+      fetching.filter((file) => !(file in CLIENTS) && !(file in EXEMPT)),
+      [],
+      "a module calls fetch but is neither in CLIENTS nor EXEMPT",
+    );
+    for (const file of Object.keys(EXEMPT)) assert.ok(fetching.includes(file), `stale: ${file}`);
+    // The clients that fetch themselves take the session first; lib/runs.ts goes through
+    // lib/api.ts's `get`, and the call test above checks both.
+    for (const file of fetching.filter((f) => f in CLIENTS)) {
+      const source = readFileSync(join(ROOT, "src", file), "utf8");
+      assert.match(source, /await sessionHeaders\(\)/, file);
+    }
+    const page = readFileSync(join(ROOT, "src", "app", "page.tsx"), "utf8");
+    assert.deepEqual(
+      [...page.matchAll(/fetch\(\s*`\$\{config\.apiUrl\}([^`]*)`/g)].map((m) => m[1]),
+      ["/healthz/ready"],
+    );
   });
 });
 

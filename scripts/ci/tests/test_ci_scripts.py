@@ -57,6 +57,17 @@ def test_linted_repo_script_counts_for_backend(repo: Path) -> None:
     assert result["ci"] is False
 
 
+def test_the_scrypt_timing_script_runs_the_backend_job(repo: Path) -> None:
+    # Its tests are apps/api/tests/test_sessions_scrypt_timing.py (follow-up 111), run by backend.
+    (repo / "scripts").mkdir()
+    (repo / "scripts/time_scrypt.py").write_text("x = 1\n", encoding="utf-8")
+    _commit(repo, "timing script")
+    result = changes.decide("pull_request")
+    assert result["backend"] is True
+    assert result["ci"] is False
+    assert result["frontend"] is False
+
+
 def test_a_compose_change_runs_the_parser_job(repo: Path) -> None:
     # The parser job tests with compose.yaml's sandbox flags (follow-up 32).
     (repo / "compose.yaml").write_text("services: {}\n", encoding="utf-8")

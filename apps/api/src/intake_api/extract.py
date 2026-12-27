@@ -8,8 +8,16 @@ image-first and hybrid modes) to a validated receipt, through the provider route
   in every extract process can't pass the cap together; follow-up 38) and settled once the
   call's run is recorded.
 - Every model call is recorded in `extraction_runs` with its provenance and cost, whatever
-  its outcome. Schema-invalid output gets one repair call in the same job attempt; a second
+  its outcome, and the context window it was sent with (`context_tokens`, Ollama's `num_ctx`;
+  migration 0025). Schema-invalid output gets one repair call in the same job attempt; a second
   invalid output is permanent (ADR 0015).
+- Cut replies (follow-up 249), as the eval flags them (`intake_evals.adapters`): a reply whose
+  prompt and output tokens reach `CONTEXT_FULL_SHARE` of the context window is recorded
+  `invalid` with error class `ContextLimit` and the stage goes dead at once (`ContextLimit`, no
+  repair: Ollama may have cut the prompt without an error, so even a valid-looking receipt is
+  not used). An invalid reply the output limit stopped (`OUTPUT_LIMIT_REASONS`) is recorded as
+  `OutputLimit`, not `SchemaValidation`; it still gets its repair, and if that fails too the
+  stage goes dead as `OutputLimit`.
 - No database transaction is open during a model call (ADR 0009, ADR 0015).
 - The `rules` mode is the rules baseline (ADR 0014, option 1; `intake_api.baseline`): it reads
   the parsed text with regular expressions and never reaches the router, the spend guard or a
@@ -100,6 +108,36 @@ SpentToday = Callable[[], Awaitable[Decimal]]
 MAX_TEXT_CHARS: Final = 30_000
 TEXT_CUT: Final = "whole-lines-v1"
 MAX_PAGE_IMAGES: Final = 4
+
+# A reply whose prompt and output tokens reach this share of the context window sent is taken
+# as cut: Ollama shortens a prompt that does not fit, and shifts the context when the output
+# fills it, without an error. The eval's rule and first value (`intake_evals.adapters`
+# `CONTEXT_FULL_SHARE`), not measured; a reply with no token counts is never flagged.
+CONTEXT_FULL_SHARE: Final = 0.95
+# Stop reasons that mean the output limit ended the reply (Ollama `done_reason`, Gemini
+# `finishReason`), as the eval's `_OUTPUT_LIMIT_REASONS`.
+OUTPUT_LIMIT_REASONS: Final = frozenset({"length", "MAX_TOKENS"})
+
+
+class ContextLimit(PermanentError):
+    """The reply reached the context window: the prompt may have been cut. Raise the window
+    (`INTAKE_OLLAMA_NUM_CTX`) and retry the document."""
+
+
+class OutputLimit(PermanentError):
+    """The output limit cut the reply and the repair did not give a valid receipt either."""
+
+
+def context_full(completion: Completion, context_tokens: int | None) -> bool:
+    if context_tokens is None or completion.input_tokens is None:
+        return False
+    used = completion.input_tokens + (completion.output_tokens or 0)
+    return used >= CONTEXT_FULL_SHARE * context_tokens
+
+
+def output_cut(completion: Completion) -> bool:
+    return completion.finish_reason in OUTPUT_LIMIT_REASONS
+
 
 # How long a quota or rate limit (HTTP 429) defers a document: `containment.quota_wait_s`, the
 # provider's Retry-After kept within QUOTA_WAIT_MIN_S..QUOTA_WAIT_MAX_S, or QUOTA_WAIT_DEFAULT_S
@@ -269,17 +307,19 @@ class ExtractStage:
             # One slot for the first call and its repair: a repair never queues behind others.
             # A lease in Postgres: the cap holds across every extract process (follow-up 104).
             async with self.bulkhead.slot(provider.config, self.sessions):
-                receipt, bad_output, problem = await self._call(
+                receipt, bad_output, problem, cut = await self._call(
                     job, provider, request, inputs, repair=0, ticket=ticket
                 )
                 if receipt is not None:
                     return StageResult("extracted", [])
                 retry = repair_request(request, bad_output, problem)
-                receipt, _, _ = await self._call(
+                receipt, _, _, cut_again = await self._call(
                     job, provider, retry, inputs, repair=1, ticket=ticket
                 )
             if receipt is not None:
                 return StageResult("extracted", [])
+            if cut or cut_again:
+                raise OutputLimit("model output was cut by the output limit and failed the schema")
             raise PermanentError("model output failed the schema twice")
         finally:
             if ticket is not None and ticket.probe is not None:
@@ -329,9 +369,10 @@ class ExtractStage:
         *,
         repair: int,
         ticket: Ticket | None = None,
-    ) -> tuple[Receipt | None, str, str]:
-        """One model call, recorded. Returns the receipt, or None with the raw output and a
-        summary of what was wrong. Provider errors are recorded and re-raised (the queue
+    ) -> tuple[Receipt | None, str, str, bool]:
+        """One model call, recorded. Returns the receipt, or None with the raw output, a
+        summary of what was wrong and whether the output limit cut it; a reply that reached the
+        context window raises `ContextLimit`. Provider errors are recorded and re-raised (the queue
         classifies them). The outcome is reported to the provider pause: a transient error as a
         failure, any answer (a refusal too) as health."""
         cfg = provider.config
@@ -356,7 +397,7 @@ class ExtractStage:
         repair: int,
         ticket: Ticket | None,
         cost: _CallCost,
-    ) -> tuple[Receipt | None, str, str]:
+    ) -> tuple[Receipt | None, str, str, bool]:
         """`_call` within its spend reservation; the call's cost, once known, goes in `cost`,
         which also says whether the call's run was recorded."""
         cfg = provider.config
@@ -366,6 +407,7 @@ class ExtractStage:
             "repair_attempts": repair,
             "parse_artefact_id": inputs.text_artefact_id,
             "max_output_tokens": cfg.max_output_tokens,
+            "context_tokens": cfg.context_tokens,
             "input_truncated": inputs.truncated,
         }
         if ticket is not None and ticket.probe is not None:
@@ -400,22 +442,34 @@ class ExtractStage:
             await self._contain(ticket, lambda p: p.answered(ticket))
         cost.actual = completion.cost_usd
         record |= _provenance(completion)
-        receipt, problem = validate_completion(completion)
-        if receipt is None:
-            await self._record(
-                job, record | {"outcome": "invalid", "error_class": "SchemaValidation"}
-            )
+        if context_full(completion, cfg.context_tokens):
+            # Checked before validation: a receipt from a cut prompt is not used (follow-up 249).
+            await self._record(job, record | {"outcome": "invalid", "error_class": "ContextLimit"})
             cost.recorded = True
             log.warning(
-                "model output invalid (%s)%s",
+                "model reply reached the context window (%s of %s tokens); not used",
+                (completion.input_tokens or 0) + (completion.output_tokens or 0),
+                cfg.context_tokens,
+                extra={"document_id": str(job.document.id)},
+            )
+            raise ContextLimit("model reply reached the context window; the prompt may be cut")
+        receipt, problem = validate_completion(completion)
+        if receipt is None:
+            cut = output_cut(completion)
+            error_class = "OutputLimit" if cut else "SchemaValidation"
+            await self._record(job, record | {"outcome": "invalid", "error_class": error_class})
+            cost.recorded = True
+            log.warning(
+                "model output invalid (%s%s)%s",
                 problem[:200],
+                "; cut by the output limit" if cut else "",
                 "; repairing" if repair == 0 else "",
                 extra={"document_id": str(job.document.id)},
             )
-            return None, completion.text, problem
+            return None, completion.text, problem, cut
         await self._record(job, record | {"outcome": "valid", "output": receipt.model_dump()})
         cost.recorded = True
-        return receipt, "", ""
+        return receipt, "", "", False
 
     async def _settle(
         self, reservation: SpendReservation, actual: Decimal | None, *, keep_hold: bool

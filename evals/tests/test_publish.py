@@ -247,3 +247,46 @@ def test_cli_refuses_a_stopped_record(tmp_path: Path, capsys: pytest.CaptureFixt
     path = _write(tmp_path, failure)
     assert main(["publish", str(path)]) == 2
     assert "stopped run" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("reason", ["", " padded", "x" * 501, "two\nlines", "bidi \u202e"])
+def test_cli_unpublish_refuses_a_reason_that_is_not_plain_text_before_connecting(
+    reason: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Follow-up 204: the reason is checked before any database connection (the write and the
+    table's own CHECK are tested in apps/api/tests/test_eval_results.py)."""
+    import intake_evals.publish as publish
+
+    def no_database(*_: object) -> str:
+        raise AssertionError("connected for a reason that is refused")
+
+    monkeypatch.setattr(publish, "_unpublish", no_database)
+    assert main(["unpublish", RUN_ID, "--reason", reason]) == 2
+    assert "unpublish: refused" in capsys.readouterr().err
+
+
+def test_cli_publish_of_a_withdrawn_result_says_so_and_exits_2(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fixer review of 2026-12-27: re-publishing a withdrawn result's record writes nothing
+    and must not look like success ("unchanged", exit 0), or an operator who withdrew by
+    mistake believes the result is back on the page."""
+    import intake_evals.publish as publish
+
+    row = {"run_id": RUN_ID}
+    monkeypatch.setattr(publish, "load_for_publish", lambda path, historical: row)
+
+    async def withdrawn(_: object) -> str:
+        return f"{publish.WITHDRAWN_PREFIX} 2026-12-27: found wrong; not shown)"
+
+    monkeypatch.setattr(publish, "_publish", withdrawn)
+    assert main(["publish", f"docs/runs/{RUN_ID}.json"]) == 2
+    err = capsys.readouterr().err
+    assert "withdrawn 2026-12-27: found wrong; not shown" in err
+
+
+def test_cli_unpublish_needs_a_reason(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exited:
+        main(["unpublish", RUN_ID])
+    assert exited.value.code == 2
+    assert "--reason" in capsys.readouterr().err

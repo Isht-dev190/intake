@@ -23,7 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from intake_api.dbadmin import libpq_dsn
 from intake_api.eval_results import PUBLISHED_COLUMNS
 from intake_evals.harness import PURPOSE_FOR_SPLIT, RunConfig, run_eval
-from intake_evals.publish import PublishRefused, publish_row, published_row
+from intake_evals.publish import PublishRefused, publish_row, published_row, unpublish_row
 from intake_evals.types import Prediction, Sample
 from intake_schemas.receipt import Receipt
 from tests.conftest import ClientFor, Db, SessionsFor, api_settings
@@ -181,7 +181,7 @@ def _refused(db: Db, role: str, statement: str, params: Any = ()) -> None:
         conn.execute(statement, params)
 
 
-async def test_the_api_reads_only_and_no_role_changes_a_published_row(
+async def test_the_api_reads_only_and_no_role_changes_a_published_rows_values(
     db: Db, sessions_for: SessionsFor
 ) -> None:
     row = _row(4)
@@ -223,3 +223,100 @@ async def test_the_database_refuses_what_the_publish_checks_refuse(
 
 def test_rows_only_name_the_published_columns() -> None:
     assert set(_row(6)) == set(PUBLISHED_COLUMNS)
+
+
+# -- withdrawal (migration 0025, follow-up 204) ---------------------------------------------
+
+REASON = "labels of two samples found wrong in the audit of 2026-12-28; re-run pending"
+
+
+async def test_a_withdrawn_result_is_kept_hidden_by_default_and_shown_with_its_reason(
+    db: Db, sessions_for: SessionsFor, client_for: ClientFor
+) -> None:
+    importer = sessions_for("importer")
+    kept, withdrawn = _row(20), _row(21, days_ago=1)
+    for row in (kept, withdrawn):
+        await publish_row(importer, row)
+    assert await unpublish_row(importer, withdrawn["run_id"], REASON) == "withdrawn"
+    async with client_for(api_settings()) as client:
+        default = await _get(client)
+        everything = await _get(client, include_withdrawn="true")
+    assert [i["run_id"] for i in default["items"]] == [kept["run_id"]]
+    assert default["items"][0]["withdrawn_at"] is None
+    assert [i["run_id"] for i in everything["items"]] == [kept["run_id"], withdrawn["run_id"]]
+    shown = everything["items"][1]
+    assert shown["withdrawn_reason"] == REASON and shown["withdrawn_at"] is not None
+    assert shown["field_accuracy"] == withdrawn["field_accuracy"]  # history unchanged
+    with psycopg.connect(libpq_dsn(db.admin)) as conn:
+        assert conn.execute("SELECT count(*) FROM eval_results").fetchone() == (2,)
+
+
+async def test_a_withdrawal_is_final_and_a_second_one_changes_nothing(
+    db: Db, sessions_for: SessionsFor
+) -> None:
+    importer = sessions_for("importer")
+    row = _row(22)
+    await publish_row(importer, row)
+    assert await unpublish_row(importer, row["run_id"], REASON) == "withdrawn"
+    assert await unpublish_row(importer, row["run_id"], "another reason") == "already withdrawn"
+    # A re-publish of the same record leaves it withdrawn, and says so (fixer review of
+    # 2026-12-27: "unchanged" alone read as if the result were back on the page).
+    again = await publish_row(importer, row)
+    assert again.startswith("unchanged (withdrawn ") and again.endswith(f": {REASON}; not shown)")
+    with psycopg.connect(libpq_dsn(db.url("importer"))) as conn:
+        for statement in (
+            "UPDATE eval_results SET withdrawn_at = NULL, withdrawn_reason = NULL"
+            " WHERE run_id = %s",
+            "UPDATE eval_results SET withdrawn_reason = 'rewritten' WHERE run_id = %s",
+        ):
+            with pytest.raises(errors.ObjectNotInPrerequisiteState), conn.transaction():
+                conn.execute(statement, (row["run_id"],))
+    with psycopg.connect(libpq_dsn(db.admin)) as conn:
+        stored = conn.execute(
+            "SELECT withdrawn_reason FROM eval_results WHERE run_id = %s", (row["run_id"],)
+        ).fetchone()
+    assert stored == (REASON,)
+
+
+async def test_unpublish_refuses_an_unknown_run_and_a_reason_that_is_not_plain_text(
+    db: Db, sessions_for: SessionsFor
+) -> None:
+    importer = sessions_for("importer")
+    row = _row(23)
+    await publish_row(importer, row)
+    with pytest.raises(PublishRefused, match="not published"):
+        await unpublish_row(importer, row["run_id"][:-4] + "ffff", REASON)
+    for reason in ("", " padded", "x" * 501, "line\nbreak", "bidi \u202e trick", "zero\u200bwidth"):
+        with pytest.raises(PublishRefused, match="reason"):
+            await unpublish_row(importer, row["run_id"], reason)
+    # The table refuses them too, for a writer that skips the CLI's check.
+    with psycopg.connect(libpq_dsn(db.url("importer"))) as conn:
+        for reason in ("", " padded", "x" * 501, "line\nbreak", "bidi \u202e trick", None):
+            with pytest.raises(errors.CheckViolation), conn.transaction():
+                conn.execute(
+                    "UPDATE eval_results SET withdrawn_at = now(), withdrawn_reason = %s"
+                    " WHERE run_id = %s",
+                    (reason, row["run_id"]),
+                )
+    with psycopg.connect(libpq_dsn(db.admin)) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM eval_results WHERE withdrawn_at IS NOT NULL"
+        ).fetchone() == (0,)
+
+
+async def test_only_the_importer_withdraws_and_only_the_two_columns(
+    db: Db, sessions_for: SessionsFor
+) -> None:
+    row = _row(24)
+    await publish_row(sessions_for("importer"), row)
+    withdraw = (
+        "UPDATE eval_results SET withdrawn_at = now(), withdrawn_reason = 'x' WHERE run_id = %s"
+    )
+    _refused(db, "api", withdraw, (row["run_id"],))
+    _refused(
+        db,
+        "importer",
+        "UPDATE eval_results SET withdrawn_at = now(), withdrawn_reason = 'x', failed_calls = 0"
+        " WHERE run_id = %s",
+        (row["run_id"],),
+    )

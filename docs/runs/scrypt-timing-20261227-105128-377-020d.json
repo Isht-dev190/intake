@@ -1,0 +1,67 @@
+{
+  "record_format": "scrypt-timing-v1",
+  "run_id": "scrypt-timing-20261227-105128-377-020d",
+  "date": "2026-12-27T10:51:28.377780+00:00",
+  "git_sha": "de9ea54",
+  "working_tree_dirty": true,
+  "host": {
+    "os": "Windows",
+    "os_release": "11",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 197 Stepping 2, GenuineIntel",
+    "logical_cpus": 16,
+    "python": "3.12.16",
+    "openssl": "OpenSSL 3.5.9 29 Sep 2026"
+  },
+  "function": "intake_api.sessions.verify_password",
+  "params": {
+    "n": 32768,
+    "r": 8,
+    "p": 3
+  },
+  "is_configured_cost": true,
+  "memory_bytes_per_hash": 33554432,
+  "password_chars": 24,
+  "repeats": 9,
+  "warm_up_calls": 1,
+  "verify_single": {
+    "samples_ms": [
+      681.206,
+      690.361,
+      689.714,
+      682.316,
+      684.514,
+      681.733,
+      676.04,
+      688.963,
+      704.31
+    ],
+    "min_ms": 676.04,
+    "median_ms": 684.514,
+    "max_ms": 704.31
+  },
+  "verify_batch": {
+    "threads": 4,
+    "calls_per_batch": 4,
+    "samples_ms": [
+      713.63,
+      708.866,
+      788.18,
+      1080.0,
+      1115.017,
+      1147.77,
+      1113.748,
+      1091.074,
+      1142.192
+    ],
+    "min_ms": 708.866,
+    "median_ms": 1091.074,
+    "max_ms": 1147.77
+  },
+  "limits": [
+    "Measured on the machine named under `host`, not on a deployment host (none exists).",
+    "Wall-clock times with time.perf_counter, other load on the machine included; one warm-up call before the samples is not counted.",
+    "memory_bytes_per_hash is computed from the parameters (128 * r * N), not measured.",
+    "The OWASP Password Storage Cheat Sheet figures quoted in ADR 0021 were not checked online (no network); this record measures time only and says nothing about them."
+  ]
+}

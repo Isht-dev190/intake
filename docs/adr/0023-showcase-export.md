@@ -1,6 +1,6 @@
 # 0023 Showcase export: only dataset files, checked by hash, every snapshot a registry row
 
-Status: proposed (written 2026-12-25 after the review of the 8.1 export; the export is built as described here and
+Status: accepted (2026-12-27, by the maintainer). Previously: proposed (written 2026-12-25 after the review of the 8.1 export; the export is built as described here and
 awaits the maintainer's decision).
 
 ## Context

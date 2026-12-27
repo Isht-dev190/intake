@@ -77,6 +77,11 @@ connect are not exported.
 Logs (`logs.md`) carry the target ID and an error class (`SheetsRateLimited`, `GoogleTimeout`, ...), never a token,
 a cell or a response body.
 
+The maintenance worker's queue-age check (`maintenance.queue_age`, every minute) logs
+"queue age alert: oldest pending Sheets export has waited ..." when a row has been pending for over 15 minutes (a
+first value), across tenants, with a count and an age only. Most likely the exporter is not running (profile
+`sheets`), or a target is `failed` or `reconnect_needed`: check `GET /integrations/google-sheets` per tenant.
+
 ## 5. Disconnect
 
 `DELETE /integrations/google-sheets` deletes the target, its refresh tokens and its export log. The sheet stays in

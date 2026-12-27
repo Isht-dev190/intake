@@ -20,7 +20,7 @@ import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -1109,6 +1109,63 @@ def _check_sheets_due(world: World, function: str) -> list[str]:
     return problems
 
 
+# Migration 0025: what each backlog-age function reads, the column it ages by, the status that
+# counts, and the columns it returns.
+_BACKLOGS = {
+    "intake_imap_due_age": ("imap_mailboxes", "next_poll_at", "active", ["due", "oldest"]),
+    "intake_sheets_pending_age": ("sheet_exports", "created_at", "pending", ["pending", "oldest"]),
+}
+
+
+def _check_backlog_age(world: World, function: str) -> list[str]:
+    """Migration 0025 (follow-ups 197, 173): the maintenance queue-age alert's backlog ages,
+    across tenants by design. Only `maintenance` may call them; each returns a count and the
+    oldest age, never a tenant, row or document, and the tenant set changes nothing."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["maintenance"]:
+        problems.append(f"callers: {callers}")
+    name = function.split("(", 1)[0]
+    table, aged_by, status, columns = _BACKLOGS[name]
+    rows = [world.rows.row(table, t) for t in (world.a, world.b)]
+    ids = [r["id"] for r in rows]
+    before = world.admin.execute(
+        sql.SQL("SELECT id, status, {} AS aged FROM {} WHERE id = ANY(%s)").format(
+            _q(aged_by), _q(table)
+        ),
+        (ids,),
+    ).fetchall()
+    # A's row has waited 2 hours, B's 3: the oldest age comes from B's, whoever asks.
+    for row_id, hours in zip(ids, (2, 3), strict=True):
+        world.admin.execute(
+            sql.SQL(
+                "UPDATE {} SET status = %s, {} = now() - make_interval(hours => %s) WHERE id = %s"
+            ).format(_q(table), _q(aged_by)),
+            (status, hours, row_id),
+        )
+    try:
+        seen = set()
+        for tenant in (world.a, world.b, NO_TENANT):
+            with as_tenant(world.conns["maintenance"], tenant) as conn:
+                cursor = conn.execute(sql.SQL("SELECT * FROM {}()").format(sql.Identifier(name)))
+                names = [c.name for c in cursor.description or []]
+                if names != columns:
+                    problems.append(f"returns columns {names}")
+                [(count, oldest)] = cursor.fetchall()
+                seen.add((count >= 2, oldest is not None and oldest >= timedelta(hours=3)))
+        if seen != {(True, True)}:
+            problems.append(f"ages depend on the tenant set or miss rows: {seen}")
+    finally:
+        for row in before:
+            world.admin.execute(
+                sql.SQL("UPDATE {} SET status = %s, {} = %s WHERE id = %s").format(
+                    _q(table), _q(aged_by)
+                ),
+                (row["status"], row["aged"], row["id"]),
+            )
+    return problems
+
+
 DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_enqueue_stage": _check_enqueue,
     "intake_model_spend_today": _check_spend,
@@ -1119,6 +1176,8 @@ DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_sheets_due": _check_sheets_due,  # migration 0021
     "intake_reserve_model_spend": _check_spend_holds,  # migration 0022
     "intake_settle_model_spend": _check_spend_holds,  # migration 0022
+    "intake_imap_due_age": _check_backlog_age,  # migration 0025
+    "intake_sheets_pending_age": _check_backlog_age,  # migration 0025
 }
 
 

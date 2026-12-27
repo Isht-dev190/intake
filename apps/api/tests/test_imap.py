@@ -11,6 +11,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from pydantic import ValidationError
 
 from intake_api.blobstore import BlobUnavailableError, S3BlobStore
 from intake_api.imap import (
@@ -21,6 +22,7 @@ from intake_api.imap import (
     MailboxPoller,
     MessageMeta,
     ResponseTooLarge,
+    header_hash,
     header_key,
     retry_mailbox,
     sender_allowed,
@@ -38,8 +40,13 @@ def _receipt(n: int, *, message_id: str | None = "default") -> bytes:
     return _message(_attachment(PNG + str(n).encode(), filename=f"r{n}.png"), message_id=mid)
 
 
+# The header-only fetch's fields (`ImaplibSession.fetch_meta`; Date and From since follow-up 212).
+_META_FIELDS = (b"message-id:", b"date:", b"from:")
+
+
 def _header_fields(raw: bytes) -> bytes:
-    """What a server answers for BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]: those lines, as stored."""
+    """What a server answers for BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE FROM)]: those lines, as
+    stored."""
     head = raw.split(b"\n\n", 1)[0].split(b"\n")
     out: list[bytes] = []
     keep = False
@@ -48,7 +55,7 @@ def _header_fields(raw: bytes) -> bytes:
             if keep:
                 out.append(line)
             continue
-        keep = line.lower().startswith(b"message-id:")
+        keep = line.lower().startswith(_META_FIELDS)
         if keep:
             out.append(line)
     return b"".join(line + b"\r\n" for line in out) + b"\r\n"
@@ -742,3 +749,161 @@ def test_sender_domains_must_be_listed_as_lowercase_domain_names() -> None:
     assert sender_allowed(raw, ("example.com",))
     assert not sender_allowed(raw, ("example.org",))
     assert not sender_allowed(b"\xff\xfe not a message", ("example.com",))
+
+
+# -- follow-ups 200 and 212 (migration 0025) ---------------------------------------------------
+
+
+def _dated(n: int, date: str, *, message_id: str = "<template@example.com>") -> bytes:
+    """A fixed-size template mail: same Message-ID, an attachment of the same length per `n`."""
+    return _message(
+        _attachment(PNG + str(n).encode(), filename="r.png"),
+        message_id=message_id,
+        headers=f"Date: {date}\n",
+    )
+
+
+def test_header_hash_covers_date_and_from_only_and_ignores_folding() -> None:
+    plain = b"Message-ID: <a@example.com>\r\nDate: Mon, 5 Jan 2026 10:00:00 +0000\r\n"
+    plain += b"From: Shop <shop@example.com>\r\n\r\n"
+    folded = b"From: Shop\r\n <shop@example.com>\r\nDate: Mon, 5 Jan 2026\r\n\t10:00:00 +0000\r\n"
+    folded += b"Message-ID: <other@example.com>\r\n\r\n"
+    later = plain.replace(b"10:00:00", b"10:00:01")
+    assert header_hash(plain) == header_hash(folded)  # unfolded; the Message-ID is not in it
+    assert header_hash(plain) != header_hash(later)
+    digest = header_hash(plain)
+    assert digest is not None and len(digest) == 32
+    assert header_hash(b"") is None
+
+
+async def test_a_same_size_template_mail_with_another_date_is_taken_not_skipped(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Follow-up 212: a mailer reusing one Message-ID on fixed-size mails. Same key and size,
+    other Date: not a copy, so it is fetched and its attachment becomes a document. A true copy
+    (same Date and From too) is still skipped unread."""
+    tenant = new_tenant()
+    server = FakeServer()
+    first = _dated(1, "Mon, 05 Jan 2026 10:00:00 +0000")
+    second = _dated(2, "Tue, 06 Jan 2026 10:00:00 +0000")
+    assert len(first) == len(second)
+    server.add(first)
+    later = server.add(second)
+    copy = server.add(first)
+    poller = make_poller(server)
+
+    report = await poller.poll(_mailbox(tenant))
+
+    assert (report.taken, report.duplicates, report.created) == (2, 1, 2)
+    assert server.body_fetches == [1, later]  # the copy is never fetched
+    assert server.flags[copy] == {"\\Seen"}
+    assert len(_documents(admin_sql, tenant)) == 2
+    keys = admin_sql.execute(
+        "SELECT message_key, size_bytes, header_hash FROM imap_messages WHERE tenant_id = %s"
+        " ORDER BY uid",
+        (tenant,),
+    ).fetchall()
+    assert keys[0][:2] == keys[1][:2]  # one key, one size: ADR 0022's key is unchanged
+    assert len(keys[0][2]) == 32 and keys[0][2] != keys[1][2]  # a hash, never the headers
+    documents = _documents(admin_sql, tenant)
+    assert all(d[2].startswith("email:m-") for d in documents)
+
+
+async def test_a_row_recorded_without_a_header_hash_still_matches_on_key_and_size(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """A message recorded before migration 0025 (no hash) is still recognised after a cursor
+    reset by its key and size alone, as it was then."""
+    tenant = new_tenant()
+    server = FakeServer()
+    server.add(_dated(1, "Mon, 05 Jan 2026 10:00:00 +0000"))
+    poller = make_poller(server)
+    assert (await poller.poll(_mailbox(tenant))).taken == 1
+    admin_sql.execute("UPDATE imap_messages SET header_hash = NULL WHERE tenant_id = %s", (tenant,))
+
+    server.renumber(2002)
+    server.body_fetches.clear()
+    _make_due(admin_sql, tenant)
+    report = await poller.poll(_mailbox(tenant))
+
+    assert (report.taken, report.duplicates) == (0, 1)
+    assert server.body_fetches == []
+
+
+def _hits(admin: psycopg.Connection, tenant: UUID, scope: str) -> int | None:
+    row = admin.execute(
+        "SELECT hits FROM rate_limits WHERE tenant_id = %s AND scope = %s", (tenant, scope)
+    ).fetchone()
+    return None if row is None else int(row[0])
+
+
+async def test_a_full_mailbox_counter_refuses_while_the_tenants_still_has_room(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Follow-up 200: the mailbox has a write counter of its own (`imap:<name>`), taken before
+    the tenant's, so one busy mailbox can't use the tenant's whole budget. Over it, nothing is
+    created and neither counter is charged (all or nothing)."""
+    tenant = new_tenant()
+    # The mailbox's counter already holds 9 of its 10 (a window start later than the current
+    # one keeps the count, `ratelimit._HIT`), so a 2-write message doesn't fit.
+    admin_sql.execute(
+        "INSERT INTO rate_limits (tenant_id, scope, window_start, hits)"
+        " VALUES (%s, 'imap:receipts', now() + interval '1 hour', 9)",
+        (tenant,),
+    )
+    server = FakeServer()
+    server.add(_message(_attachment(PNG + b"a"), _attachment(PDF, "application/pdf")))
+    poller = make_poller(server, rate_limit_writes=10, rate_limit_tenant_writes=300)
+
+    report = await poller.poll(_mailbox(tenant))
+
+    assert report.outcome == "rate_limited"
+    assert _documents(admin_sql, tenant) == []
+    assert _messages(admin_sql, tenant) == []
+    assert _hits(admin_sql, tenant, "imap:receipts") == 9  # rolled back whole
+    assert _hits(admin_sql, tenant, "tenant") is None  # never reached: room left
+    row = _row(admin_sql, tenant)
+    assert (row["last_uid"], row["due"], row["consecutive_failures"]) == (0, False, 0)
+
+
+async def test_each_message_is_charged_to_the_mailbox_and_the_tenant(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    server.add(_message(_attachment(PNG + b"a"), _attachment(PDF, "application/pdf")))
+    poller = make_poller(server, rate_limit_writes=10)
+
+    report = await poller.poll(_mailbox(tenant))
+
+    assert (report.outcome, report.created) == ("ok", 2)
+    assert _hits(admin_sql, tenant, "imap:receipts") == 2
+    assert _hits(admin_sql, tenant, "tenant") == 2
+
+
+@pytest.mark.parametrize("limit", [1, 5, 9])
+def test_a_mailbox_limit_below_one_message_s_charge_is_refused(limit: int) -> None:
+    """Negative (fixer review of 2026-12-27): a message charges up to MAX_ATTACHMENTS (10)
+    writes at once, all or nothing, so a mailbox limit of 1 to 9 would refuse such a message
+    every window, and the cursor would never pass it."""
+    with pytest.raises(ValidationError, match="at least 10"):
+        ImapSettings(rate_limit_writes=limit)
+
+
+@pytest.mark.parametrize("limit", [0, 10, 60])
+def test_a_mailbox_limit_of_zero_or_one_message_s_charge_is_accepted(limit: int) -> None:
+    assert ImapSettings(rate_limit_writes=limit).rate_limit_writes == limit
+
+
+def test_the_rate_limit_scope_check_admits_a_mailbox_slug_only(
+    admin_sql: psycopg.Connection, new_tenant: Callable[[], UUID]
+) -> None:
+    tenant = new_tenant()
+    insert = (
+        "INSERT INTO rate_limits (tenant_id, scope, window_start, hits) VALUES (%s, %s, now(), 1)"
+    )
+    with admin_sql.transaction():
+        admin_sql.execute(insert, (tenant, "imap:receipts-2"))
+    for bad in ("imap:", "imap:Receipts", "imap:-x", "imap:a b", "imap:" + "a" * 64):
+        with pytest.raises(psycopg.errors.CheckViolation), admin_sql.transaction():
+            admin_sql.execute(insert, (tenant, bad))

@@ -190,7 +190,7 @@ is a first value, not measured, to be tuned from the 2.4 drills.
     runs. Measure it in the 2.4 drill.
 
 ## Amendment 2026-12-27: containment across processes (follow-ups 38, 104, 105, 107)
-Built on branch `s1-vertical-slice` with scripted providers only; no drill has measured it yet. Every number is a first
+Accepted 2026-12-27 by the maintainer. Built on branch `s1-vertical-slice` with scripted providers; drilled once on a clean commit (`fault-drill-20261227-084148`, 5 of 5 passed), which does not measure every part of it (follow-up 84). Every number is a first
 value, not measured. None of this changes the decision above; it changes how the outcome of 2026-12-25 behaves.
 - **Bulkhead shared by every extract worker (104):** the per-provider cap (`INTAKE_*_MAX_CONCURRENCY`) is now a cap
   across processes. Each call holds one of the provider's slot leases in `provider_slots` (migration 0022), taken and
@@ -211,3 +211,33 @@ value, not measured. None of this changes the decision above; it changes how the
 - **Shown (105):** `/healthz/ready` and `GET /runs/summary` carry `providers`: each provider whose pause no success has
   cleared, with its state (`paused`, `probing`, `pause_ended`), the pause's end and an error class. A paused or probing
   provider makes readiness `degraded` with HTTP 200; it never fails it. `api` reads four columns of `provider_pauses`.
+
+## Amendment 2026-12-27: per-stage retry numbers (2.1, follow-up 93)
+Within the decision: "Numbers ... are proposals set in 2.1 and tuned from the drills". The retry layer, full jitter and
+the transient/permanent split are unchanged. Every number is a first value, not measured.
+- **Per stage:** `queue.retry_policy(stage)`. Parse, extract and validate keep 5 attempts, a 2 s base and a 300 s cap
+  (at most 30 s of waits). Deliver gets 10 attempts, a 5 s base and a 30 min cap: at most 2555 s (42.6 min) of waits,
+  1277 s on average.
+- **Evidence:** in drills `fault-drill-20261224-203321` and `fault-drill-20261227-084148` a receiver answering 500
+  buried its delivery after 5 attempts of 0.03 to 0.05 s each, so a receiver down for a minute needed an operator for
+  every document. In `fault-drill-20261227-084148` extract rode out a refused connection through the provider pause
+  (paused after 3 attempts; delivered 76.2 s after the restore, no operator retry), so extract keeps its numbers and
+  relies on the pause. No drill has measured a parse or validate outage.
+- **Why these deliver numbers:** with full jitter the total wait can be anything up to its bound. In 200,000 simulated
+  draws of the policy (a computation, not a measurement: seed 1, regenerated and pinned by
+  `tests/test_sweeper_attempts.py::test_the_deliver_schedule_rarely_ends_within_five_minutes`) the total was under 300 s
+  in 562 of them (0.281 %), so a
+  5-minute receiver outage should almost never bury a delivery. Delivery attempts call no model, and ADR 0018 sets no
+  bound on the schedule. The cost: after a receiver comes back, the next attempt can be up to 21 min away (the ninth
+  wait's bound), and the document shows `retrying` that long. A manual retry is refused while the stage is not dead.
+- **One policy per stage everywhere** (follow-up 265): each stage's worker (`worker.run`: its runner, the queue's
+  retry and, for deliver, `DeliverStage`, which buries its rows when the runner won't retry), the stalled-job handler
+  and the sweeper all read `queue.retry_policy(stage)`, so no component kills a stage that another would still retry.
+- **The dead mark** (follow-up 140): when the sweeper or the stalled-job handler ends a stage dead, the stage's last
+  attempt carries a `dead` mark, so a manual retry starts a full set of attempts again. A `retrying` or `running` last
+  run is closed `dead` (that is what happened to it); a stale `succeeded`, `duplicate` or `superseded` one stays as it
+  was, and a separate `dead` run with error class `SweptDead` is inserted after it (migration 0025 gives `maintenance`
+  INSERT on `stage_runs`), so the history `GET /runs/summary` counts is never rewritten.
+- **Unproven:** until a drill on a clean commit shows a 5-minute outage recovering with no operator retry, these
+  numbers are first values (follow-up 93). The drill's webhook-500 fault is now that outage (`WEBHOOK_OUTAGE_S`,
+  300 s); it has not been run in that form.

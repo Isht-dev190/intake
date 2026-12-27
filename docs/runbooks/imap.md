@@ -53,7 +53,9 @@ but a loopback IP address and exists for the automated tests only.
 
 `start` says where a new mailbox begins: `new` (default) at the folder's next UID, so mail already in the folder is
 never read; `all` from the first message, which takes the folder's whole backlog, 25 messages a pass
-(`INTAKE_IMAP_MAX_MESSAGES_PER_PASS`) with no wait between passes, each charged to the tenant's write limit. Use `all`
+(`INTAKE_IMAP_MAX_MESSAGES_PER_PASS`) with no wait between passes, each charged to the mailbox's own write limit
+(`INTAKE_IMAP_RATE_LIMIT_WRITES`, 60 writes per `INTAKE_RATE_LIMIT_WINDOW_S`, a first value; 0 turns it off, and any other value below 10, the most writes one message charges, is refused at startup) and then
+the tenant's. Over either, the pass stops with nothing created (`rate_limited`) and goes on after the window. Use `all`
 only on a folder you know is small. The same applies when `host`, `port`, `username` or `folder` changes under the
 same name; a folder the server renumbers (a new UIDVALIDITY) is read again from the first message, skipping the ones
 already decided on.
@@ -103,6 +105,8 @@ uv run python -m intake_api.imap retry test-receipts
 The API serves the same counts and states, without the cursor, server or account, to the tenant's callers:
 `GET /integrations/imap` (each mailbox's status, counts, last error, and an `action`). An active mailbox due for over
 15 minutes is `overdue: true` ("is the IMAP poller running?"): a running poller claims a due mailbox within a tick.
+The maintenance worker's queue-age check (`maintenance.queue_age`, every minute) logs a
+warning "queue age alert: oldest due IMAP mailbox has waited ..." for the same case, with a count and an age only.
 
 A mailbox goes `failed` (the dead letter, reported to Sentry once) at once when the login is refused (a wrong password
 is never retried, so the account isn't locked), the certificate is refused, the folder doesn't exist, the password
@@ -119,8 +123,9 @@ it, though its documents exist once.
 Whether the login, SELECT, the header-only FETCH and the body FETCH worked against the real server; the UIDVALIDITY
 and UIDNEXT it reported (as numbers, not the account); whether `flag` or `move` worked; what a refused message looked
 like in the status. A server that renumbers its folder (a new UIDVALIDITY) makes the poller start from UID 1 again:
-messages it already decided on are recognised by their Message-ID and size and skipped without being fetched
-(`cursor_resets` counts these). Put the outcome in ADR 0022's amendment section and close or narrow follow-up 193.
+messages it already decided on are recognised by their Message-ID, size and a hash of their Date and From headers,
+and skipped without being fetched (`cursor_resets` counts these). Put the outcome in ADR 0022's amendment section and
+close or narrow follow-up 193.
 
 ## 6. Stop or remove
 

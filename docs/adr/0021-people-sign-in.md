@@ -1,6 +1,6 @@
 # 0021 People sign-in and web sessions
 
-Status: proposed (built in S5.2 on 2026-12-25; the maintainer decides at the S5 gate). It departs from D37's wording
+Status: accepted (2026-12-27, by the maintainer). Previously: proposed (built in S5.2 on 2026-12-25; the maintainer decides at the S5 gate). It departs from D37's wording
 ("Better Auth in Next.js") while keeping D37's guarantees; see Decision.
 
 ## Context
@@ -48,8 +48,17 @@ definer function or a non-RLS table holding which tenants a person is in), again
 
 **Passwords:** no password-hashing library is installed, so `hashlib.scrypt` from the standard library, N=2^15, r=8,
 p=3, 16-byte salt, 32-byte output, stored as `scrypt$n=..,r=..,p=..$<salt>$<hash>` so the cost can rise later. The
-setting is one of the equal-cost scrypt rows of OWASP's Password Storage Cheat Sheet, **quoted from memory offline
-(unverified)**. Input is NFKC-normalized. Sign-in hashes run on a dedicated pool of 4 threads per process, so a
+setting is meant as one of the equal-cost scrypt rows of OWASP's Password Storage Cheat Sheet, but it is **quoted
+from memory offline: the OWASP figures are unverified** (no network on 2026-12-25 or 2026-12-27; follow-up 111).
+**Measured cost** (run `scrypt-timing-20261227-105128-377-020d`, `scripts/time_scrypt.py`, at de9ea54 on a dirty
+tree, on the development laptop, not a deployment host; other work may have shared the machine; registry row in
+`docs/PROJECT.md` §12): one `verify_password` took 676 / 685 / 704 ms (min / median / max of 9), and 4 at once on 4
+threads (the sign-in pool) 709 / 1091 / 1148 ms per batch; 32 MiB per hash, computed from the parameters. So one
+sign-in costs about 0.7 s of one core here. The batch times are disturbed (the first three 709 to 788 ms, the last
+six 1080 to 1148 ms: the machine's state changed during the run), so this run gives no throughput figure and is not
+usable for sizing the pool or the 64-in-flight bound. Whether to change the cost stays open until it is measured, with
+more repeats on a quiet machine, on the host that serves sign-ins.
+Input is NFKC-normalized. Sign-in hashes run on a dedicated pool of 4 threads per process, so a
 waiting sign-in holds no thread of asyncio's default executor (which resolves host names for new database and
 object-store connections); past 64 sign-ins in flight the next gets 503 with `Retry-After` (both bounds policy
 choices, not measurements). The no-account dummy hash is built on that pool, never on the event loop. Stored

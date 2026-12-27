@@ -2,7 +2,7 @@
 and hands every new message to the code path `POST /emails` uses (`email_intake.plan_message`
 and `store_attachments`): the same attachment allow-list, the same idempotency keys
 (`email:m-<sha256 of the Message-ID>:<sha256 of the attachment>`), and the same all-or-nothing
-write charge, against the tenant's write limit.
+write charge, against the mailbox's own write limit and the tenant's (follow-up 200).
 
 Pieces:
 - **Config** (`ImapSettings`, `MailboxConfig`): one mailbox per tenant, listed in
@@ -21,12 +21,14 @@ Pieces:
 - **Cursor** (`schema.imap_mailboxes`, migration 0023): UIDVALIDITY and the last UID decided on. A
   changed UIDVALIDITY (or config pointing the name at another server, account or folder)
   resets the cursor to 0; messages already decided on are then recognised by their message
-  key and size (`imap_messages`) from a header-only fetch, and skipped without fetching them
+  key, size and header hash (`imap_messages`; the hash is of the Date and From headers,
+  `header_hash`, follow-up 212) from a header-only fetch, and skipped without fetching them
   again, and their documents' keys would replay anyway.
 - **A pass** (one mailbox): claim a lease, log in, SELECT, search new UIDs in bounded windows,
-  then per message: fetch RFC822.SIZE and the Message-ID header (`BODY.PEEK`, so nothing is
-  marked read by fetching), skip a known one, refuse one over `max_message_bytes` without
-  fetching it, fetch the body, plan it, charge the writes, store the attachments, flag it
+  then per message: fetch RFC822.SIZE and the Message-ID, Date and From headers (`BODY.PEEK`,
+  so nothing is marked read by fetching), skip a known one, refuse one over `max_message_bytes`
+  without fetching it, fetch the body, plan it, charge the writes (the mailbox's counter, then
+  the tenant's: `rate_limit_writes`), store the attachments, flag it
   `\\Seen` or move it (configurable; default flag), and only then record the message and
   advance the cursor in one fenced transaction (follow-up 196): a pass cut off between the two
   leaves the message ahead of the cursor, so the next pass reads it again, its attachments
@@ -84,7 +86,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -94,6 +96,7 @@ from intake_api.blobstore import BlobStore, sha256_hex
 from intake_api.devsetup import credentials_dir
 from intake_api.documents import IntakeError, Tenant, _db_error, held_keys
 from intake_api.email_intake import (
+    MAX_ATTACHMENTS,
     SOURCE,
     EmailPlan,
     EmailRefused,
@@ -104,7 +107,7 @@ from intake_api.email_intake import (
     store_attachments,
 )
 from intake_api.queue import RetryPolicy
-from intake_api.ratelimit import TENANT_SCOPE, check_write
+from intake_api.ratelimit import check_write, mailbox_scope
 from intake_api.schema import imap_mailboxes, imap_messages
 from intake_api.settings import Settings
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, tenant_session
@@ -116,8 +119,8 @@ MAILBOXES_FILE: Final = "mailboxes.json"
 UINT32: Final = 4_294_967_295  # RFC 3501: UIDs and UIDVALIDITY are 32-bit unsigned
 # Response budgets per command (first values, not measured). A greeting, LOGIN, SELECT, STORE
 # or MOVE answer is a few lines; a SEARCH window of `search_window` UIDs is at most 11 bytes a
-# UID; a header-only fetch carries one Message-ID line (998 bytes by RFC 5322, folded longer
-# by hostile senders); a message fetch is the message plus its response line.
+# UID; a header-only fetch carries the Message-ID, Date and From lines (998 bytes each by RFC
+# 5322, folded longer by hostile senders); a message fetch is the message plus its response line.
 SMALL_BUDGET: Final = 64 * 1024
 META_BUDGET: Final = 64 * 1024
 FETCH_OVERHEAD: Final = 64 * 1024
@@ -287,6 +290,23 @@ class ImapSettings(BaseSettings):
     max_failures: int = Field(default=8, ge=1, le=100)
     backoff_base_s: float = Field(default=30.0, gt=0, le=3600)
     backoff_cap_s: float = Field(default=3600.0, gt=0, le=86_400)
+    # Writes one mailbox may charge per `Settings.rate_limit_window_s`, on its own counter
+    # (`imap:<name>`) before the tenant's (follow-up 200), as an API key has its own; 0 is off.
+    # The same first value as `rate_limit_caller_writes`, not measured.
+    rate_limit_writes: int = Field(default=60, ge=0, le=100_000)
+
+    @field_validator("rate_limit_writes")
+    @classmethod
+    def _fits_one_message(cls, value: int) -> int:
+        # A message charges up to MAX_ATTACHMENTS writes at once, all or nothing; a limit below
+        # that refuses such a message every window, and the cursor never passes it, so every
+        # later message in the mailbox would starve.
+        if 0 < value < MAX_ATTACHMENTS:
+            raise ValueError(
+                f"must be 0 (off) or at least {MAX_ATTACHMENTS}, the most writes one message"
+                " charges at once"
+            )
+        return value
 
     @property
     def pass_deadline_s(self) -> float:
@@ -376,7 +396,7 @@ class FolderState:
 @dataclass(frozen=True)
 class MessageMeta:
     size: int  # RFC822.SIZE, the server's word
-    header: bytes  # the Message-ID header lines, as the server stores them
+    header: bytes  # the Message-ID, Date and From header lines, as the server stores them
 
 
 class MailboxSession(Protocol):
@@ -650,7 +670,7 @@ class ImaplibSession:
             self._conn.uid,
             "FETCH",
             str(uid),
-            "(UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
+            "(UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE FROM)])",
         )
         if typ != "OK":
             raise ImapError("FetchRefused", transient=True)
@@ -764,6 +784,37 @@ def header_key(header: bytes) -> str | None:
     return None if digest is None else f"m-{digest}"
 
 
+# The headers `header_hash` covers, in this order. Not the Message-ID (the key has it) and
+# nothing a relay rewrites on the way (Received, trace headers), so a copy hashes the same.
+_HASHED_HEADERS: Final = (b"date", b"from")
+
+
+def header_hash(header: bytes) -> bytes | None:
+    """SHA-256 of the Date and From headers in a header-only fetch (follow-up 212): a message
+    reusing a Message-ID at the same size but sent at another time or by another sender is not
+    a copy. Unfolded and stripped, each header's values in the order sent; the headers
+    themselves are never stored. None for an empty answer or one over its budget."""
+    if not header or len(header) > META_BUDGET:
+        return None
+    fields: dict[bytes, list[bytes]] = {name: [] for name in _HASHED_HEADERS}
+    current: list[bytes] | None = None
+    for line in header.replace(b"\r\n", b"\n").split(b"\n"):
+        if line[:1] in (b" ", b"\t"):  # a folded continuation of the line before
+            if current is not None and current:
+                current[-1] = current[-1] + b" " + line.strip()
+            continue
+        name, colon, value = line.partition(b":")
+        current = fields.get(name.strip().lower()) if colon else None
+        if current is not None:
+            current.append(value.strip())
+    digest = hashlib.sha256()
+    for name in _HASHED_HEADERS:
+        for value in fields[name]:
+            digest.update(b"%s:%d:%s\n" % (name, len(value), value))
+        digest.update(b"\x00")
+    return digest.digest()
+
+
 def _one_domain(values: Sequence[Any] | None) -> str | None:
     """The domain of the one address a header names, lowercased; None for anything else (no
     header, two headers, two addresses, the null sender `<>`, no local part)."""
@@ -817,7 +868,7 @@ class PassReport:
     outcome: PassOutcome = "ok"
     taken: int = 0  # messages that created at least one document
     replayed: int = 0  # messages whose attachments were all documents already
-    duplicates: int = 0  # recorded before (same key and size): skipped without a fetch
+    duplicates: int = 0  # recorded before (same key, size and header hash): skipped unfetched
     gone: int = 0  # expunged between the search and the fetch
     created: int = 0  # documents
     refused: Counter[str] = field(default_factory=Counter)
@@ -840,9 +891,10 @@ class _LeaseLost(Exception):
 
 
 class _RateLimited(Exception):
-    def __init__(self, retry_after_s: int) -> None:
+    def __init__(self, retry_after_s: int, limit: str) -> None:
         super().__init__(retry_after_s)
         self.retry_after_s = retry_after_s
+        self.limit = limit  # `mailbox` or `tenant`
 
 
 class ImapDeadLetter(Exception):
@@ -862,6 +914,8 @@ class _Ctx:
     session: MailboxSession
     report: PassReport
     deadline: float
+    # The message being decided on: its Date and From hash (`header_hash`), recorded with it.
+    header_hash: bytes | None = None
 
 
 @dataclass
@@ -983,8 +1037,9 @@ class MailboxPoller:
                     next_poll_at=func.now() + timedelta(seconds=exc.retry_after_s),
                 )
                 log.info(
-                    "imap poll (%s): tenant write limit reached; next in %d s",
+                    "imap poll (%s): %s write limit reached; next in %d s",
                     mailbox.name,
+                    exc.limit,
                     exc.retry_after_s,
                 )
                 return report
@@ -1147,9 +1202,11 @@ class MailboxPoller:
         return sorted(found), scanned_to, scanned_to >= end
 
     async def _known(self, ctx: _Ctx, key: str, size: int) -> str | None:
-        """The outcome recorded for a message with this key and size in this mailbox, if any
-        (the size too, so a reused Message-ID hides a different message only if it also has
-        exactly the same size: such a message is skipped unread, as a copy)."""
+        """The outcome recorded for a message with this key, size and header hash in this
+        mailbox, if any. The size and the Date and From hash too (follow-up 212), so a reused
+        Message-ID hides a different message only if it also has exactly the same size, Date and
+        From: such a message is skipped unread, as a copy. A row recorded before migration 0025
+        has no hash and matches on key and size, as it did then."""
         m = imap_messages.c
         async with tenant_session(self.sessions, ctx.mailbox.tenant_id) as session:
             query = (
@@ -1158,6 +1215,8 @@ class MailboxPoller:
                 .order_by(m.created_at)
                 .limit(1)
             )
+            if ctx.header_hash is not None:
+                query = query.where(or_(m.header_hash.is_(None), m.header_hash == ctx.header_hash))
             outcome: str | None = (await session.execute(query)).scalar_one_or_none()
             return outcome
 
@@ -1177,6 +1236,7 @@ class MailboxPoller:
                             mailbox_id=ctx.mailbox_id,
                             uidvalidity=ctx.uidvalidity,
                             uid=uid,
+                            header_hash=ctx.header_hash,
                             **message,
                         )
                         .on_conflict_do_nothing()
@@ -1249,6 +1309,7 @@ class MailboxPoller:
     async def _message(self, ctx: _Ctx, uid: int) -> bool:
         """Decide on one message; False when the pass must stop (the connection is unusable)."""
         cap = self.imap.message_cap(self.settings)
+        ctx.header_hash = None  # never the message before's
         try:
             meta = await asyncio.to_thread(ctx.session.fetch_meta, uid)
         except ResponseTooLarge:
@@ -1258,6 +1319,7 @@ class MailboxPoller:
             ctx.report.gone += 1
             await self._advance(ctx, uid)
             return True
+        ctx.header_hash = header_hash(meta.header)
         pre_key = header_key(meta.header)
         known = None if pre_key is None else await self._known(ctx, pre_key, meta.size)
         if known is not None:
@@ -1300,22 +1362,27 @@ class MailboxPoller:
 
     async def _store(self, ctx: _Ctx, uid: int, key: str, size: int, plan: EmailPlan) -> bool:
         tenant_id = ctx.mailbox.tenant_id
-        # The charge `POST /emails` makes, against the tenant's write limit (the poller has no
-        # caller of its own): each attachment that will create a document is one write, all
-        # or nothing. Over the limit: nothing is created and the message is read again later.
+        # The charge `POST /emails` makes: each attachment that will create a document is one
+        # write, all or nothing, on the mailbox's own counter (the mailbox is the caller, as an
+        # API key is; follow-up 200) and then the tenant's. Over either limit nothing is
+        # created (a refused charge of several writes is rolled back whole) and the message is
+        # read again after the window.
         keys = {idempotency_key(plan, a) for a in plan.attachments}
         held = await held_keys(self.sessions, tenant_id, sorted(keys), source=SOURCE)
         decision = await check_write(
             self.sessions,
             tenant_id,
-            TENANT_SCOPE,
+            mailbox_scope(ctx.mailbox.name),
             window_s=self.settings.rate_limit_window_s,
-            caller_limit=0,
+            caller_limit=self.imap.rate_limit_writes,
             tenant_limit=self.settings.rate_limit_tenant_writes,
             writes=len(keys - held),
         )
         if not decision.allowed:
-            raise _RateLimited(decision.retry_after_s or self.settings.rate_limit_window_s)
+            raise _RateLimited(
+                decision.retry_after_s or self.settings.rate_limit_window_s,
+                "mailbox" if decision.limit == "caller" else "tenant",
+            )
         try:
             results = await store_attachments(self.sessions, self.store, tenant_id, plan)
         except KeyClash:

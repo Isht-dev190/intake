@@ -22,8 +22,10 @@ What it does (runbook: docs/runbooks/fault-drill.md):
      backoff until the provider pause (ADR 0015 2.3) starts, then defer without calling the
      provider, keep the API answering, and finish on its own once the provider is back, with no
      operator retry.
-  3. `webhook-500`: the receiver answers 500; deliver must retry, bury the delivery row as
-     dead, and send the same event again after the receiver recovers and an operator retries.
+  3. `webhook-500`: the receiver answers 500 for a fixed outage (`WEBHOOK_OUTAGE_S`, 5 minutes
+     from the first delivery attempt), then 200; deliver must retry with its own schedule
+     (`queue.retry_policy("deliver")`), never go dead, and deliver the same event once the
+     receiver is back, with no operator retry (follow-ups 93, 265).
   4. `held-replies`: every model reply is held for 90 s with five extract jobs in flight (the
      per-provider bulkhead raised to five for the drill); the API must keep answering reads and
      no extract session may sit idle in a transaction.
@@ -67,6 +69,9 @@ FAKE_MODEL: Final = "drill-fake:0"  # pinned-looking tag: the provider settings 
 FAKE_DIGEST: Final = "sha256:fault-drill-fake"
 HELD_REPLY_S: Final = 90.0  # ADR 0015 2.4
 IN_FLIGHT: Final = 5  # extract jobs held at once in the held-replies fault
+# The webhook-500 fault's receiver outage, from the document's first delivery attempt: the
+# 5-minute outage follow-up 93 asks the deliver schedule to ride out. A first value.
+WEBHOOK_OUTAGE_S: Final = 300.0
 # A read is "answered" if it returns 2xx within this. A first value for the drill, not an SLO.
 READ_OK_MS: Final = 2000.0
 
@@ -997,7 +1002,7 @@ def worker_killed(drill: Drill, extract: Proc) -> tuple[Fault, Proc]:
 def provider_down(drill: Drill) -> Fault:
     from intake_api import containment, queue
 
-    attempts = queue.RetryPolicy().max_attempts
+    attempts = queue.retry_policy("extract").max_attempts
     trip = containment.PAUSE_AFTER_FAILURES
     fault = Fault(
         "provider-down",
@@ -1089,44 +1094,58 @@ def provider_down(drill: Drill) -> Fault:
 def webhook_500(drill: Drill) -> Fault:
     from intake_api import queue
 
-    attempts = queue.RetryPolicy().max_attempts
+    policy = queue.retry_policy("deliver")
     fault = Fault(
         "webhook-500",
-        "ADR 0015 2.1 and ADR 0018: a 5xx is transient; deliver retries with backoff up to "
-        f"{attempts} attempts, then the stage goes `dead` and the delivery row becomes `dead` "
-        "(the dead letter). A manual retry sends the same event (same webhook-id) again.",
-        injected="the webhook receiver answering 500 to every request, then 200, then "
-        "`POST /documents/{id}/retry`",
+        "ADR 0015 2.1 (amendment 2026-12-27) and ADR 0018: a 5xx is transient; deliver retries "
+        f"with backoff and full jitter, up to {policy.max_attempts} attempts (at most "
+        f"{policy.longest_wait_s():.0f} s of waits). A receiver down for {WEBHOOK_OUTAGE_S:.0f} s "
+        "is ridden out: the stage never goes `dead`, and the same event (same webhook-id) is "
+        "delivered once the receiver is back, with no operator retry.",
+        injected=f"the webhook receiver answering 500 for {WEBHOOK_OUTAGE_S:.0f} s from the "
+        "document's first delivery attempt, then 200; no operator action",
     )
     with phase(drill, fault):
         drill.receiver.status = 500
         doc = drill.upload()
         drill.sampler.document_id = doc
-        went_dead = wait_for(lambda: drill.at(doc, "accepted", "dead"), 300, 1)
-        fault.check("the stage went dead at `accepted`", went_dead, drill.doc(doc))
-        rows = drill.deliveries(doc)
-        fault.observed["deliveries_while_failing"] = rows
-        fault.check(
-            "the delivery row is dead after its attempts, last status 500",
-            len(rows) == 1
-            and rows[0]["status"] == "dead"
-            and rows[0]["attempts"] == attempts
-            and rows[0]["last_status_code"] == 500,
-            rows,
-        )
+        first = wait_for(lambda: bool(drill.receiver.for_document(doc)), 300, 0.5)
+        fault.check("the first delivery attempt reached the receiver", first, drill.doc(doc))
+        went_dead = False
+        if first:
+            outage_ends = drill.receiver.for_document(doc)[0].at + WEBHOOK_OUTAGE_S
+            went_dead = wait_for(
+                lambda: drill.at(doc, "accepted", "dead"),
+                max(0.0, outage_ends - time.monotonic()),
+                1,
+            )
+        fault.check("the stage never went dead during the outage", not went_dead, drill.doc(doc))
+        fault.observed["deliveries_while_failing"] = drill.deliveries(doc)
         failing = drill.receiver.for_document(doc)
         fault.observed["receiver_requests_while_failing"] = len(failing)
         fault.check(
-            "the receiver saw one event ID on every attempt",
-            len({r.webhook_id for r in failing}) == 1,
+            "deliver retried during the outage (at least 2 attempts, one event ID)",
+            len(failing) >= 2 and len({r.webhook_id for r in failing}) == 1,
+            len(failing),
         )
         fault.observed["api_reads_while_failing"] = drill.reads(fault, fault.name)
         drill.sampler.phase = f"{fault.name}/recovery"
         drill.receiver.status = 200
-        status = drill.retry(doc)
-        fault.check("operator retry accepted", status == 200, status)
-        wait_for(lambda: drill.at(doc, "delivered"), 120, 1)
-        drill.delivered_once(fault, doc, prefix="after retry: ")
+        restored = time.monotonic()
+        delivered = not went_dead and wait_for(
+            lambda: drill.at(doc, "delivered"), policy.longest_wait_s() + 120, 1
+        )
+        fault.observed["delivered_after_restore_s"] = (
+            round(time.monotonic() - restored, 1) if delivered else None
+        )
+        fault.check("delivered with no operator retry", delivered, drill.doc(doc))
+        rows = drill.deliveries(doc)
+        fault.check(
+            "the delivery row took more than one attempt",
+            len(rows) == 1 and rows[0]["attempts"] >= 2,
+            rows,
+        )
+        drill.delivered_once(fault, doc)
         fault.observed["document"] = drill.snapshot(doc)
     return fault
 
@@ -1238,6 +1257,10 @@ NOT_COVERED: Final = (
     "to the extract worker's concurrency so the held-replies fault can hold 5 calls at once.",
     "Readiness reporting Ollama as `degraded` (ADR 0015 2.3): the API holds no provider "
     "settings and does not check Ollama, so there is nothing to observe.",
+    "The deliver dead letter (a receiver answering 500 until deliver's attempts are used up, "
+    "then an operator retry): with deliver's 10 attempts it can take up to about 43 minutes, so "
+    "the webhook-500 fault is a fixed outage that recovers instead; burying and resending dead "
+    "delivery rows is covered by the deliver tests (`tests/test_deliver.py`).",
     "Killing the parse driver mid-parse: only the extract worker is killed. The parse stage's "
     "crash recovery is covered by `tests/test_crash_recovery.py` with a test worker.",
 )
@@ -1286,7 +1309,6 @@ def main() -> int:
 
     from intake_api import queue
 
-    policy = queue.RetryPolicy()
     phases = sorted({s.phase for s in drill.sampler.samples})
     record: dict[str, Any] = {
         "run_id": run_id,
@@ -1301,12 +1323,18 @@ def main() -> int:
         "scratch_database": args.database,
         "database_dropped": not args.keep_db,
         "config": {
+            # Each stage's own (`queue.retry_policy`, follow-up 265).
             "retry_policy": {
-                "max_attempts": policy.max_attempts,
-                "base_s": policy.base_s,
-                "cap_s": policy.cap_s,
-                "jitter": "full",
+                stage: {
+                    "max_attempts": policy.max_attempts,
+                    "base_s": policy.base_s,
+                    "cap_s": policy.cap_s,
+                    "jitter": "full",
+                }
+                for stage in queue.STAGES
+                for policy in (queue.retry_policy(stage),)
             },
+            "webhook_outage_s": WEBHOOK_OUTAGE_S,
             "stalled_after_s": queue.STALLED_AFTER_S,
             "maintenance_schedule": "sweep and stalled check every minute (worker.py)",
             "fake_model": FAKE_MODEL,

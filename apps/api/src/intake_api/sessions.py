@@ -94,7 +94,9 @@ class Scrypt:
 
 
 # One of the equal-cost scrypt settings in OWASP's Password Storage Cheat Sheet (N=2^15, r=8,
-# p=3), quoted from memory while offline: ADR 0021 marks it unverified. 32 MiB per hash.
+# p=3), quoted from memory while offline: ADR 0021 marks it unverified. 32 MiB per hash. Timed on
+# the development laptop only (`scripts/time_scrypt.py`, run scrypt-timing-20261227-105128-377-020d;
+# ADR 0021 quotes the figures), never on a deployment host (follow-up 111).
 SCRYPT = Scrypt(n=2**15, r=8, p=3)
 # Bounds on stored parameters, so a tampered row can't make one sign-in allocate unbounded memory.
 _N_MAX, _R_MAX, _P_MAX = 2**16, 16, 16

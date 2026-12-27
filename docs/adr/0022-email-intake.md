@@ -1,6 +1,6 @@
 # 0022 Email intake: .eml over the API, keyed by Message-ID and attachment hash
 
-Status: proposed (built in 6.3 on 2026-12-25; awaiting the maintainer's decision).
+Status: accepted (2026-12-27, by the maintainer, with the IMAP amendment below; condition: connecting Drive and dropping files must stay seamless for the user, with everything else handled in the backend). Previously: proposed (built in 6.3 on 2026-12-25; awaiting the maintainer's decision).
 
 ## Context
 - **D22:** `.eml` first, then IMAP on a test mailbox. No test mailbox exists yet, so IMAP is not built. D22's wording
@@ -63,7 +63,7 @@ IMAP lands (it needs a mailbox cursor, likely option 4's table without the PII c
 context; tenants report skipped inline photos; idempotency keys get an expiry (follow-up 90); or a drop-folder client
 is built (D22).
 
-## Amendment 2026-12-27: IMAP polling (proposed; awaiting the maintainer)
+## Amendment 2026-12-27: IMAP polling (accepted 2026-12-27 by the maintainer)
 
 **Context.** The revisit trigger above: IMAP is built (S6.3, `intake_api.imap`, migration 0023,
 `docs/runbooks/imap.md`), tested with a scripted session and a scripted server on 127.0.0.1 only; it has never
@@ -93,13 +93,17 @@ reached a real mail server (follow-up 193). Mail is untrusted data, and so is ev
   deadline (a server dripping bytes can't hold a pass open).
 - **Cursor:** UIDVALIDITY and the last UID decided on, plus a hash of (host, port, account, folder). A change of either
   resets the cursor to 0; a message already decided on is recognised by its message key (as in the documents' keys:
-  `m-<sha256 of the Message-ID>`, or `r-<sha256 of the message>` without one) and its RFC822.SIZE, from a header-only
-  fetch, and skipped unfetched. The size is part of the match, so a reused Message-ID hides a different message only
-  if it also has exactly the same size (it is then skipped unread, as a copy). A new source starts at the folder's
+  `m-<sha256 of the Message-ID>`, or `r-<sha256 of the message>` without one), its RFC822.SIZE and a SHA-256 of its
+  Date and From headers (`header_hash`, migration 0025, follow-up 212; the headers are not stored), from a header-only
+  fetch, and skipped unfetched. Size and hash are part of the match, so a reused Message-ID hides a different message
+  only if it also has exactly the same size, Date and From (it is then skipped unread, as a copy); a row recorded
+  before migration 0025 has no hash and matches on key and size. The hash is a column of its own: the message key, and
+  with it the documents' idempotency keys, are unchanged. A new source starts at the folder's
   UIDNEXT (`start: new`, the default), so mail already in the folder is never read; `start: all` reads it.
 - **Per message:** RFC822.SIZE checked against `max_message_bytes` (default the email cap) before the body is fetched
-  (`BODY.PEEK`, so fetching marks nothing read); then `plan_message`, the same write charge (against the tenant's
-  counter: the poller has no caller of its own), `store_attachments` with the same keys, so a message that arrives
+  (`BODY.PEEK`, so fetching marks nothing read); then `plan_message`, the same write charge (all or nothing, against
+  the mailbox's own counter `imap:<name>` and then the tenant's: migration 0025, follow-up 200), `store_attachments`
+  with the same keys, so a message that arrives
   by both `POST /emails` and IMAP is one document. The flag or move comes first, then the decision and the cursor
   move in one transaction, fenced by the pass's lease (follow-up 196, 2026-12-27; it was the other way round): a pass
   cut off between the two leaves the message ahead of the cursor, so the next pass reads it again, replays its
@@ -116,13 +120,18 @@ reached a real mail server (follow-up 193). Mail is untrusted data, and so is ev
 **Consequences.**
 - Migration 0023 adds `imap_mailboxes` and `imap_messages`, holding no address, subject or body: hashes, sizes, UIDs,
   counts and outcomes. `imap_messages` grows by a row per message and is never pruned (follow-up 199).
-- An IMAP mailbox shares the tenant's write limit with its API keys and can use all of it (follow-up 200).
+- An IMAP mailbox has a write limit of its own (`INTAKE_IMAP_RATE_LIMIT_WRITES`, 60 per window, a first value),
+  taken before the tenant's, as an API key's is, so one busy mailbox can't use the tenant's whole budget (migration
+  0025, follow-up 200).
 - A pass cut off after the flag and before the record leaves the message to the next pass, which records it as
   `replayed` (its documents exist), so `messages_taken` and `documents_created` can undercount; a message moved before
   the cut is out of the folder and is never recorded. A flag or move the server refuses (a NO) is counted and logged,
   and the message is recorded unflagged.
 - Status: `python -m intake_api.imap status` and `GET /integrations/imap` (counts and states, no server or account;
-  an active mailbox due for over 15 minutes is marked `overdue`); no screen and no alert yet (follow-up 197).
+  an active mailbox due for over 15 minutes is marked `overdue`); no screen yet (follow-up 197). The maintenance
+  queue-age check `maintenance.queue_age` reads the oldest due mailbox's age through `intake_imap_due_age` (migration
+  0025: a count and an age, nothing else) and warns past 15 minutes; the maintenance worker's `queue_age` task runs it
+  every minute (`worker.register_maintenance`).
 - Every number (budgets, the per-pass bound, the search window, the intervals) is a first value, not measured.
 
 **Revisit when** the first real run (follow-up 193) shows a server answering differently; a tenant needs OAuth2

@@ -373,11 +373,15 @@ the message itself. Tested with a scripted session and a scripted server on 127.
   (`api/test_imap.py::test_the_sender_allow_list_refuses_other_senders_before_any_write`,
   `::test_sender_domains_must_be_listed_as_lowercase_domain_names`). Neither header is authenticated by the poller:
   a sender forging a listed domain passes, and the list is off unless configured (follow-up 209).
-- **D (flood and backlog)**: at most `max_messages_per_pass` (25) messages a pass and the tenant's write limit per
-  message; a refused message is recorded once and never retried. A new mailbox starts at UIDNEXT by default, so a
-  folder's existing backlog is never read (`::test_start_new_never_reads_mail_already_in_the_folder`). Residual: a
-  flood from an allowed (or forged) sender, or with no list, uses the tenant's whole write budget, so its API keys get
-  429s (follow-up 200), and queues parse and extract work for every accepted attachment.
+- **D (flood and backlog)**: at most `max_messages_per_pass` (25) messages a pass; each message's writes are charged,
+  all or nothing, first to the mailbox's own counter (`imap:<name>`, `INTAKE_IMAP_RATE_LIMIT_WRITES`, 60 per window, a
+  first value; 0 or at least 10, the most one message charges) and then to the tenant's
+  (`::test_a_full_mailbox_counter_refuses_while_the_tenants_still_has_room`); a refused message is recorded once and
+  never retried. A new mailbox starts at UIDNEXT by default, so a folder's existing backlog is never read
+  (`::test_start_new_never_reads_mail_already_in_the_folder`). Residual: a flood from an allowed (or forged) sender, or
+  with no list, uses at most the mailbox's limit per window, so a tenant's API keys keep the rest of its write budget
+  unless the mailbox limit is off (0) or set near the tenant's; it still queues parse and extract work for every
+  accepted attachment.
 - **T/D (hostile server)**: every command has a byte budget for its whole answer, lines are capped, a watchdog closes
   the socket at the pass deadline, and UIDs and sizes are bounded integers; a FETCH answer counts only for the UID asked
   for (`api/test_imap_transport.py`). Values sent to the server are validated config and integers, so neither a

@@ -77,7 +77,8 @@ async def stage_work(
     policy: queue.RetryPolicy | None = None,
 ) -> AsyncIterator[StageWork]:
     """The work function of each built stage, with the clients it holds open. Stages join as they
-    are built. `policy` is the runner's (deliver marks rows dead when the runner won't retry)."""
+    are built. `policy` is the runner's (deliver marks rows dead when the runner won't retry);
+    without one, the stage's own (`queue.retry_policy`)."""
     if stage == "parse":
         async with open_s3(settings) as store:
             yield ParseStage(
@@ -147,7 +148,7 @@ async def stage_work(
             # accepted generation when the tenant has a sheet target (`intake_api.sheets`).
             from intake_api.sheets import DeliverStageWithSheets
 
-            yield DeliverStageWithSheets(sessions, sender, policy or queue.RetryPolicy())
+            yield DeliverStageWithSheets(sessions, sender, policy or queue.retry_policy(stage))
         return
     raise SystemExit(f"stage {stage!r} is not built yet")
 
@@ -155,17 +156,26 @@ async def stage_work(
 def register_maintenance(
     app: procrastinate.App,
     sessions: async_sessionmaker[AsyncSession],
-    policy: queue.RetryPolicy,
+    policy: queue.RetryPolicy | None = None,
 ) -> None:
-    queue.register_periodic(app, "sweep", "* * * * *", lambda: maintenance.sweep(sessions))
+    """The maintenance worker's periodic tasks. The sweeper and the stalled-job handler cap each
+    stage by its own policy (`queue.retry_policy`), as that stage's worker does; `policy`
+    overrides that for every stage (tests)."""
+    queue.register_periodic(
+        app,
+        "sweep",
+        "* * * * *",
+        lambda: maintenance.sweep(
+            sessions, max_attempts=None if policy is None else policy.max_attempts
+        ),
+    )
     queue.register_periodic(
         app, "stalled", "* * * * *", lambda: maintenance.handle_stalled(app, sessions, policy)
     )
     queue.register_periodic(app, "cleanup", "17 * * * *", lambda: maintenance.cleanup(app))
-    # ADR 0015 §2.3: alert on the age of each stage's oldest due job, not only on queue length.
-    queue.register_periodic(
-        app, "queue_age", "* * * * *", lambda: containment.alert_queue_age(sessions)
-    )
+    # ADR 0015 §2.3: alert on the age of each stage's oldest due job, not only on queue length;
+    # then the IMAP and Sheets backlogs outside the job queue (follow-ups 197, 173, 257).
+    queue.register_periodic(app, "queue_age", "* * * * *", lambda: maintenance.queue_age(sessions))
 
 
 async def run(name: str, concurrency: int) -> None:
@@ -176,12 +186,14 @@ async def run(name: str, concurrency: int) -> None:
     engine = create_engine(settings.database_url)
     sessions = session_factory(engine)
     app = queue.create_app(libpq_dsn(settings.database_url), pool_max=concurrency + 2)
-    policy = queue.RetryPolicy()
     if name == "maintenance":
-        register_maintenance(app, sessions, policy)
+        register_maintenance(app, sessions)
     async with AsyncExitStack() as stack:
         stack.push_async_callback(engine.dispose)
         if name != "maintenance":
+            # The stage's own attempts and backoff (ADR 0015 amendment 2026-12-27): the same
+            # numbers the sweeper and the stalled-job handler cap this stage by.
+            policy = queue.retry_policy(name)
             work = await stack.enter_async_context(stage_work(name, settings, sessions, policy))
             runner = ReportingStageRunner(name, work, sessions, policy)
             # One policy for the handler's retrying/dead decision and the queue's retry (L6).

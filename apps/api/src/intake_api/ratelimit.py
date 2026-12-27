@@ -4,8 +4,9 @@ Writes are counted twice, in fixed windows held in Postgres (`rate_limits`, migr
 limit holds across API processes. A write is a request that creates documents (`POST /documents`,
 `POST /emails`, one more write for each further attachment that will create a new document) or
 queues pipeline work on an existing one (retry, reprocess). The counters are:
-- per caller: the API key (by its prefix), the signed-in account (all its sessions together), or
-  the loopback dev tenant;
+- per caller: the API key (by its prefix), the signed-in account (all its sessions together), the
+  loopback dev tenant, or an IMAP mailbox (`imap:<mailbox name>`, charged by the IMAP poller
+  against its own limit, `ImapSettings.rate_limit_writes`; migration 0025, follow-up 200);
 - per tenant, a coarser limit over all its callers.
 The caller's counter is taken first; a caller over its own limit is refused without touching the
 tenant's counter, so one noisy key can't use up its tenant's budget for the other keys. Refused
@@ -54,6 +55,7 @@ log = logging.getLogger(__name__)
 
 TENANT_SCOPE = "tenant"
 DEV_SCOPE = "dev"
+MAILBOX_SCOPE_PREFIX = "imap:"
 
 # One row per (tenant, scope). The window start is the request's time rounded down to the
 # window length (aligned to the epoch). A request in a newer window resets the count to 1; one
@@ -102,6 +104,11 @@ def caller_scope(request: Request) -> str:
     if web is not None:
         return f"user:{web.user_id}"
     return DEV_SCOPE
+
+
+def mailbox_scope(name: str) -> str:
+    """An IMAP mailbox's counter: its config slug (migration 0023), which 0025's CHECK admits."""
+    return f"{MAILBOX_SCOPE_PREFIX}{name}"
 
 
 async def _hit(
