@@ -147,7 +147,13 @@ def service_settings(service: str = "api", **overrides: Any) -> Settings:
 
 
 def api_settings(**overrides: Any) -> Settings:
-    return service_settings("api", **{"dev_tenant_id": TENANT_A, **overrides})
+    # Rate-limit windows are fixed and aligned to the epoch (`ratelimit._HIT`): a test whose
+    # requests straddle a boundary starts a fresh count and misses its 429 (seen in CI run
+    # 52353149140 with the 60 s default). An hour makes that 60 times less likely; a test that
+    # needs another window passes its own.
+    return service_settings(
+        "api", **{"dev_tenant_id": TENANT_A, "rate_limit_window_s": 3600, **overrides}
+    )
 
 
 @asynccontextmanager
