@@ -43,6 +43,12 @@ cd apps/api && uv run intake-db setup     # migrator role, migrations (tables, R
 uv run intake-api                         # API on http://127.0.0.1:8000 (OpenAPI docs at /docs)
 ```
 
+On a Linux host, Docker enforces file ownership on bind mounts: the parse driver runs as uid 10002 and its
+credential files are 0600, so before `docker compose up` run
+`setfacl -R -m u:10002:rX -m d:u:10002:rX infra/local/credentials/parse_driver` (as CI does; follow-up 562; it keeps your own access,
+which `intake-db setup` needs). Docker Desktop on
+Windows and macOS doesn't need this.
+
 Then, each in its own terminal from `apps/api`, the workers (parse already runs in Compose as `parse-driver`):
 
 ```sh

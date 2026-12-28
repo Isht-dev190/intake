@@ -293,6 +293,12 @@ jobs:
         run: uv sync --locked
       - working-directory: apps/api
         run: uv run intake-dev credentials
+      # The files are 0600 and owned by the runner's user; the driver runs as uid 10002
+      # (apps/api/Dockerfile), so on a Linux host it needs read access to its bind-mounted
+      # folder (follow-up 562). An ACL adds it and keeps the runner's, which `intake-db setup`
+      # needs. Docker Desktop on Windows and macOS doesn't enforce this.
+      - name: Let the parse driver read its credentials folder
+        run: setfacl -R -m u:10002:rX -m d:u:10002:rX infra/local/credentials/parse_driver
       - name: Start Postgres and the object store
         run: docker compose up -d --wait --wait-timeout 120 db s3
       - name: Set up the database (the parse driver's role and password)
