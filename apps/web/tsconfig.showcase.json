@@ -7,5 +7,5 @@
     ".next/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "src/app/**/page.tsx"]
+  "exclude": ["node_modules", "src/app/**/page.tsx", "src/app/**/route.ts"]
 }

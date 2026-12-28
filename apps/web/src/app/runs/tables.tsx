@@ -16,6 +16,9 @@ import {
 
 const th = "px-3 py-1.5 font-medium";
 const td = "px-3 py-1.5";
+// Identifiers (model names, hashes, document IDs) never break inside themselves: a UUID's or
+// a model name's hyphen is no place to wrap (follow-up 522). Their cells grow instead.
+const ident = "whitespace-nowrap";
 
 /** Stage runs, newest first. Filenames are untrusted document data, rendered as text. */
 export function StageRunsTable({ runs, caption }: { runs: StageRun[]; caption: string }) {
@@ -44,7 +47,9 @@ export function StageRunsTable({ runs, caption }: { runs: StageRun[]; caption: s
                 <span className="flex flex-col">
                   <StatusMark mark={outcomeMark(STAGE_OUTCOME_MARK, run.outcome)} />
                   {run.error_class ? (
-                    <span className="font-mono text-small text-muted">{run.error_class}</span>
+                    <span className={`font-mono text-small text-muted ${ident}`}>
+                      {run.error_class}
+                    </span>
                   ) : null}
                 </span>
               </td>
@@ -61,8 +66,8 @@ export function StageRunsTable({ runs, caption }: { runs: StageRun[]; caption: s
                   formatMs(run.duration_ms)
                 )}
               </td>
-              <td className={td}>
-                <Link href={`/documents/${run.document_id}`} className="break-all">
+              <td className={`${td} min-w-48`}>
+                <Link href={`/documents/${run.document_id}`} className="wrap-anywhere">
                   {run.filename}
                 </Link>
               </td>
@@ -105,10 +110,23 @@ export function ModelCallsTable({ calls, caption }: { calls: ModelCall[]; captio
               <td className={td}>
                 <span className="flex flex-col">
                   <span className="font-mono text-small text-muted">{call.provider}</span>
-                  <span className="break-all">
-                    {call.model_requested} <span aria-hidden="true">→</span>
+                  {/* Requested and served wrap only between each other, at the arrow. */}
+                  <span>
+                    <span className={ident}>{call.model_requested}</span>{" "}
+                    <span aria-hidden="true">→</span>
                     <span className="sr-only">, served:</span>{" "}
-                    {call.model_served ?? <span className="text-muted">not reported</span>}
+                    {call.model_served === null ? (
+                      <span className="text-muted">not reported</span>
+                    ) : (
+                      // Provider-reported, so untrusted: a long name is cut to its box, whole in
+                      // the title and to screen readers, rather than widening the table.
+                      <span
+                        className={`${ident} inline-block max-w-64 truncate align-bottom`}
+                        title={call.model_served}
+                      >
+                        {call.model_served}
+                      </span>
+                    )}
                   </span>
                   {call.model_digest ? (
                     <span className="font-mono text-small text-muted" title={call.model_digest}>
@@ -128,7 +146,9 @@ export function ModelCallsTable({ calls, caption }: { calls: ModelCall[]; captio
                 <span className="flex flex-col">
                   <StatusMark mark={outcomeMark(MODEL_OUTCOME_MARK, call.outcome)} />
                   {call.error_class ? (
-                    <span className="font-mono text-small text-muted">{call.error_class}</span>
+                    <span className={`font-mono text-small text-muted ${ident}`}>
+                      {call.error_class}
+                    </span>
                   ) : null}
                   {call.finish_reason ? (
                     <span className="text-small text-muted">stop: {call.finish_reason}</span>
@@ -145,13 +165,13 @@ export function ModelCallsTable({ calls, caption }: { calls: ModelCall[]; captio
               </td>
               <td className={`${td} text-right font-mono`}>{formatMs(call.latency_ms)}</td>
               <td className={`${td} text-right font-mono`}>{formatUsd(call.cost_usd)}</td>
-              <td className={`${td} font-mono text-small text-muted`}>
+              <td className={`${td} font-mono text-small text-muted ${ident}`}>
                 <span title={`${call.prompt_hash} · schema ${call.schema_version} · pipeline ${call.pipeline_version}`}>
                   {shortHash(call.prompt_hash)}
                 </span>
                 <span className="block font-sans">schema {call.schema_version}</span>
               </td>
-              <td className={td}>
+              <td className={`${td} ${ident}`}>
                 <Link href={`/documents/${call.document_id}`} className="font-mono text-small">
                   {shortHash(call.document_id)}
                 </Link>

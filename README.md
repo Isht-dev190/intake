@@ -201,11 +201,12 @@ uv run --no-sync python -m intake_evals gate --baseline B.json --candidate C.jso
 uv run --no-sync python -m intake_evals gate-ci
 ```
 
-**No eval run has been recorded, so no accuracy number exists.** The CORD v2 download waits for the maintainer's
-approval, and no extraction has yet run against a real model. CI's real gate prints `eval gate: skipped: no recorded
-baseline`; what it checks today is the gate's mechanics on synthetic fixture records and the rules baseline on
-hand-written receipt texts. Every published number will trace to a run ID in the results registry
-(`docs/PROJECT.md` §12), with its spread, and numbers from before the label audit are marked "labels unaudited".
+**Eval runs are recorded; each number traces to a run ID in the results registry (`docs/PROJECT.md` §12), with its
+spread.** So far: Eval 0 dev screening on CORD v2 (selection only, labels unaudited; no test-split number yet), and the
+synthetic prompt-injection set on a local model. CI's real gate re-scores every recorded run and gates new runs
+against the baselines pinned in `evals/configs/gate.json`; it also checks the gate's mechanics on synthetic fixture
+records and the rules baseline on hand-written receipt texts. Numbers from before the label audit are marked "labels
+unaudited".
 
 ## Security model in brief
 

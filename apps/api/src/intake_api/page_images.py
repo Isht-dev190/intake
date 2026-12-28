@@ -21,6 +21,10 @@ the key the row names, and only when that key is the one its tenant and hash giv
 (`blobstore.key_matches`, follow-up 141); the store checks the bytes against the hash. No
 presigned URL is handed out (ADR 0013): the browser never talks to the store.
 
+Each answer of the image or the layout route that would read the store (not a 304, 404 or 409)
+is counted against the caller's and the tenant's read limits first (follow-up 461,
+`ratelimit.enforce_read_limit`): over one is a 429 with Retry-After, before any store read.
+
 The image is streamed from the store (`BlobStore.stream`, follow-up 301), never held whole: the
 answer starts once the first chunks show the PNG signature, and the store holds the last chunk
 back until the whole object matched its hash. Bytes that turn out not to match end the response
@@ -62,6 +66,7 @@ from intake_api.blobstore import (
 )
 from intake_api.documents import Tenant, _db_error
 from intake_api.parse import MAX_IMAGE_B64_CHARS, MAX_PAGES, Line, Page
+from intake_api.ratelimit import enforce_read_limit
 from intake_api.schema import artefacts, documents
 from intake_api.tenancy import tenant_session
 from intake_api.validate import _hidden, drawn_from
@@ -92,8 +97,8 @@ PageNumber = Annotated[int, Path(ge=1, le=MAX_PAGES)]
 
 # The largest stored layout the API reads (a first value, not measured): parse bounds a layout
 # only by its reply (`parse.MAX_RESPONSE_BYTES`, images included); a receipt's layout is
-# expected to be far smaller (follow-up 461). A row claiming more, or an object that turns out
-# larger, is refused, not cut.
+# expected to be far smaller (follow-up 461 records what was observed). A row claiming more, or
+# an object that turns out larger, is refused, not cut.
 MAX_LAYOUT_BYTES: Final = 16 * 1024 * 1024
 _LAYOUT_PAGES: Final = TypeAdapter(list[Page])
 
@@ -261,6 +266,7 @@ async def page_image(
     etag = f'"{row.sha256}"'
     if if_none_match is not None and etag in {t.strip() for t in if_none_match.split(",")}:
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+    await enforce_read_limit(request, tenant_id)
     if not key_matches(row.object_key, row.tenant_id, row.sha256) or row.tenant_id != tenant_id:
         log.error("page image key does not match its row", extra=context)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "stored page image is unreadable")
@@ -405,6 +411,7 @@ async def page_layout(
     headers = {"Cache-Control": LAYOUT_CACHE_CONTROL, "ETag": etag}
     if if_none_match is not None and etag in {t.strip() for t in if_none_match.split(",")}:
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    await enforce_read_limit(request, tenant_id)
     unreadable = HTTPException(status.HTTP_502_BAD_GATEWAY, "stored layout is unreadable")
     if not key_matches(row.object_key, row.tenant_id, row.sha256) or row.tenant_id != tenant_id:
         log.error("layout key does not match its row", extra=context)

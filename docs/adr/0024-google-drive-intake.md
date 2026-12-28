@@ -176,7 +176,8 @@ S3, T2, P4, C4, each behind configuration where it can be (`INTAKE_DRIVE_SCOPE` 
 - **The callback is rate-limited per client address** (follow-up 154), in the API process, before any database work:
   `callback_limit` 20 per `callback_window_s` 60 s (first values, not measured), at most 1024 addresses tracked (a new
   one is refused while that many are live). The address is the TCP peer, the browser itself while the redirect URI is
-  the API's own loopback address; behind a proxy it would be the proxy's (follow-up 110's trusted identity).
+  the API's own loopback address; behind a proxy it would be the proxy's (follow-up 110's trusted identity). A shared
+  count on top of this one is built and proposed in the amendment of 2026-12-28 below.
 - **Web screen** (follow-up 149): `/integrations/drive` shows the status, the folder form, poll/retry and a two-step
   disconnect through the Next.js server; connecting is a link the browser opens on the API's own connect route
   (`connect_url` in the status, the redirect URI's origin), because the binding cookie must be set by the host the
@@ -234,3 +235,45 @@ as the only importer), built as:
   in would be invisible). The screen says to create a folder in Drive and list again; the list answer carries
   `can_create_folder: false`.
 Tests: `apps/api/tests/test_drive_folders.py` (scripted Google transport). Never run against Google.
+
+## Amendment 2026-12-28 (proposed, for the maintainer to confirm before merge): the callback limit across API processes
+
+Status: proposed. Built in wave 15 (follow-up 163) behind `INTAKE_DRIVE_CALLBACK_SHARED` (`DriveSettings.callback_shared`),
+**off by default**, so the accepted decision stands until the maintainer confirms (`::test_by_default_the_callback_count_is_per_process_as_adr_0024_says`); it changes the accepted bullet "The callback
+is rate-limited per client address ... in the API process, before any database work ... the TCP peer" above.
+
+Context: the per-process count lets each API process allow `callback_limit` requests per client, so N processes allow
+N times the limit, and the TCP peer behind a proxy is the proxy for every client.
+
+Options: (a) keep the per-process count only (the accepted decision; simplest; no database work for an
+unauthenticated request); (b) a shared count in Postgres under the tenant the state names, in the tenant-owned
+`rate_limits` table (built); (c) a global, non-tenant counter table (an ADR 0017 global-table amendment, follow-up
+202); (d) (b) but counted only after the state is looked up and found unused (no row for a forged state, but a
+flood of forged states then costs a state lookup each, bounded only per process).
+
+Built, as (b), and active only with the setting on:
+- **Two layers.** The per-process count (`CallbackLimiter.check`) still runs first, before any database work. Then,
+  once the state parses to a tenant and a binding cookie is present, `CallbackLimiter.check_shared`
+  (`ratelimit.check_callback`) counts the request in `rate_limits` as `cb:drive:<digest>` under that tenant,
+  **before** the state is looked up and before the binding cookie is compared. A callback with no binding cookie is
+  refused before the shared count and costs no database work (`test_a_callback_without_a_binding_cookie_writes_no_counter`).
+  A request with a well-formed but forged state and any cookie value costs one counter write.
+- **The client key.** An IPv4 address as it is; an IPv6 address by its /64, which one host usually holds whole; an
+  IPv4-mapped address as its IPv4 address (`ratelimit.client_key`).
+- **The client identity.** uvicorn's client (`ratelimit.client_address`), which uvicorn rewrites from
+  `X-Forwarded-For` only for a peer in `FORWARDED_ALLOW_IPS` (default 127.0.0.1 and ::1). No launch config sets it
+  yet, so any process on the API's loopback can name any address, and behind an unlisted proxy every client shares
+  one count (follow-ups 110, 543).
+- **Fails open.** A database error in the shared count lets the request through with a log line; the per-process
+  count is then the only bound. A state naming a tenant that doesn't exist, or the public-samples tenant, is not
+  counted in the table (no row to count it under) and is refused at the state lookup.
+- **Row growth and privacy.** One row per client key per tenant that ever reached the callback with that tenant's
+  state, never deleted (no role has DELETE on `rate_limits`); the digest is an unkeyed SHA-256 prefix, so an IPv4
+  address can be recovered by trying every address (follow-up 540: a sweep or a keyed digest before any non-loopback
+  deployment). Migration 0030 widens the scope CHECK; its downgrade deletes the new rows
+  (`test_the_0030_downgrade_drops_only_read_and_callback_counters`).
+- The Sheets callback (ADR 0025) still counts per process only (follow-up 163).
+
+For the maintainer: confirm (b) as built, keep (a) and drop the shared count, or pick (c) or (d). Tests:
+`apps/api/tests/test_read_and_callback_limits.py`. Threat model: `docs/security/threat-model.md` §3.13 residual and
+§8 D.

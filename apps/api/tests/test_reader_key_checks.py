@@ -21,6 +21,7 @@ KNOWN = {
     "intake_api.extract:ExtractStage._read",
     "intake_api.validate:ValidateStage._read",
     "intake_api.page_images:page_image",
+    "intake_api.page_images:page_layout",
     "intake_evals.adapters:ExtractRoleReader.read",
 }
 # Readers without the check yet, each an open follow-up: remove one when it is fixed. Empty

@@ -48,7 +48,7 @@ CORD_HASHES = REPO_ROOT / "evals" / "data" / "cord-v2" / "images-sha256.json"
 CORD_RAW = REPO_ROOT / "evals" / "data" / "cord-v2" / "raw"
 
 LABEL = "browser smoke, not an accessibility audit"
-RECORD_VERSION = 1
+RECORD_VERSION = 2  # 2: dirty split into dirty_tracked and untracked counts (follow-up 523)
 VIEWPORT = {"width": 1280, "height": 800}
 NAV_TIMEOUT_MS = 30_000
 IDLE_TIMEOUT_MS = 6_000
@@ -59,7 +59,7 @@ REVIEWER_NAME = "browser-check"  # a reviewer name the app records, not a creden
 # The app's screens (apps/web/src/app). /documents/<id> pages are added from the inbox's links.
 APP_SCREENS = ["/", "/documents", "/review", "/runs", "/design", "/sign-in", "/integrations/drive"]
 # The static showcase build (`*.showcase.tsx`, trailingSlash); document pages come from its inbox.
-SHOWCASE_SCREENS = ["/", "/documents/", "/review/"]
+SHOWCASE_SCREENS = ["/", "/documents/", "/runs/", "/review/", "/sign-in/"]
 
 SETTLED_WORDS = {"Delivered", "Rejected", "Needs review", "Accepted", "Failed"}
 STATUS_WORDS = SETTLED_WORDS | {"Received", "Processing", "Retrying", "Waiting"}
@@ -177,8 +177,95 @@ STATIC_CHECKS_JS = r"""
     }
   }
 
+  // Table layout at this viewport (follow-ups 522, 332): a table wider than its scroll box (its
+  // right columns clipped or behind a scrollbar), a cell whose content overflows it, and a word
+  // of up to LONGEST_WORD characters broken across lines inside a cell (an identifier or a
+  // file name split mid-word because its column is too narrow). A word here ends at a space or
+  // just after a separator (- _ . / : @), so a break at a model name's own hyphen is allowed.
+  // Places are named by table, row and column header (app copy), never by cell text.
+  const LONGEST_WORD = 40;
+  const brokenWord = (cell) => {
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      // Visually hidden text (sr-only, 1px wide) wraps by design.
+      if (!parent || !rendered(parent) || parent.getBoundingClientRect().width <= 1) continue;
+      for (const m of node.data.matchAll(/[^\s\-_./:@]+[\-_./:@]*/g)) {
+        if (m[0].length < 2 || m[0].length > LONGEST_WORD) continue;
+        const range = document.createRange();
+        range.setStart(node, m.index);
+        range.setEnd(node, m.index + m[0].length);
+        const lines = new Set([...range.getClientRects()].filter((r) => r.width > 0)
+          .map((r) => Math.round(r.top)));
+        if (lines.size > 1) return true;
+      }
+    }
+    return false;
+  };
+  // A key hint (<kbd>) with a background of its own whose text colour is too close to it: a
+  // hint inside a primary button took the button's text colour on its own surface background,
+  // an empty box (follow-up 520). Below 3:1 counts; colours Chrome gives in another notation
+  // than rgb() are skipped.
+  const rgb = (value) => {
+    const m = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?\s*\)$/
+      .exec(value);
+    return m ? {c: [m[1], m[2], m[3]].map(Number), a: m[4] === undefined ? 1 : Number(m[4])} : null;
+  };
+  const luminance = (c) => {
+    const [r, g, b] = c.map((v) => {
+      const s = v / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const unreadableKbd = [];
+  for (const kbd of document.querySelectorAll('kbd')) {
+    if (!exposed(kbd)) continue;
+    const s = getComputedStyle(kbd);
+    const fg = rgb(s.color);
+    const bg = rgb(s.backgroundColor);
+    if (!fg || !bg || bg.a === 0) continue;
+    const [hi, lo] = [luminance(fg.c), luminance(bg.c)].sort((x, y) => y - x);
+    const ratio = (hi + 0.05) / (lo + 0.05);
+    if (ratio < 3) {
+      const host = kbd.closest('button, a, label');
+      const where = host ? ' in ' + describe(host) : '';
+      unreadableKbd.push('kbd' + where + ' ' + ratio.toFixed(2) + ':1');
+    }
+  }
+  const tablesClipped = [];
+  const cellsOverflowing = [];
+  const brokenWords = [];
+  [...document.querySelectorAll('table')].filter(rendered).forEach((table, t) => {
+    const name = 'table ' + (t + 1);
+    for (let box = table.parentElement; box && box !== document.body; box = box.parentElement) {
+      if (getComputedStyle(box).overflowX === 'visible') continue;
+      if (box.scrollWidth > box.clientWidth + 1) {
+        tablesClipped.push(
+          name + ' (' + box.scrollWidth + 'px in a ' + box.clientWidth + 'px box)');
+      }
+      break;
+    }
+    const head = table.tHead && table.tHead.rows[0]
+      ? [...table.tHead.rows[0].cells].map((c) => spokenText(c)) : [];
+    for (const body of table.tBodies) {
+      for (const row of body.rows) {
+        [...row.cells].forEach((cell, c) => {
+          const where = name + ' row ' + (row.sectionRowIndex + 1) + ' column '
+            + JSON.stringify(head[c] || String(c + 1));
+          if (cell.scrollWidth > cell.clientWidth + 1) cellsOverflowing.push(where);
+          if (brokenWord(cell)) brokenWords.push(where);
+        });
+      }
+    }
+  });
+
   return {
     title: document.title,
+    tables_clipped: tablesClipped,
+    cells_overflowing: cellsOverflowing,
+    broken_words: brokenWords,
+    unreadable_kbd: unreadableKbd,
     h1_count: h1,
     main_count: main,
     unlabeled_inputs: unlabeled,
@@ -305,6 +392,12 @@ def _clip(text: str) -> str:
     return text if len(text) <= MAX_TEXT else text[: MAX_TEXT - 1] + "…"
 
 
+def _list(items: list[str], most: int = 6) -> str:
+    """The first few places, then how many more: a 50-row table can fail every row."""
+    shown = "; ".join(items[:most])
+    return shown + (f"; and {len(items) - most} more" if len(items) > most else "")
+
+
 def _error_text(err: BaseException) -> str:
     lines = str(err).splitlines()
     return _clip(f"{type(err).__name__}: {lines[0] if lines else ''}")
@@ -406,10 +499,29 @@ def static_checks(page: Page, screen: Screen) -> dict[str, Any]:
         f"empty status cell {c}" for c in facts["empty_status_cells"]
     ]
     screen.add("status not colour-only", not colour, ", ".join(colour) or "every status has text")
+    clipped = facts["tables_clipped"] + [f"cell overflows: {c}" for c in facts["cells_overflowing"]]
+    screen.add("tables fit their box", not clipped, _list(clipped) or "every table fits")
+    kbd_check(screen, facts, "light")
+    split = facts["broken_words"]
+    screen.add(
+        "no word broken inside a table cell",
+        not split,
+        ("broken across lines: " + _list(split)) if split else "no short word broken",
+    )
     screen.facts.update(
         title=facts["title"], images=facts["images"], images_pending=facts["images_pending"]
     )
     return facts
+
+
+def kbd_check(screen: Screen, facts: dict[str, Any], theme: str) -> None:
+    """Key hints readable on their own background, in each theme (follow-up 520)."""
+    bad = facts["unreadable_kbd"]
+    screen.add(
+        f"key hints readable ({theme})",
+        not bad,
+        ("below 3:1: " + _list(bad)) if bad else "every key hint at 3:1 or more",
+    )
 
 
 def focus_checks(page: Page, screen: Screen, steps: int = TAB_STEPS) -> None:
@@ -529,6 +641,7 @@ def check_screen(
                 f" background {dark_facts['body_background']}"
                 f" (light {light_facts['body_background']})",
             )
+            kbd_check(screen, dark_facts, "dark")
         except PlaywrightError as err:
             screen.add("dark mode applies", False, _clip(str(err).splitlines()[0]))
         finally:
@@ -590,6 +703,64 @@ def check_inbox_jk(page: Page, screen: Screen) -> None:
             )
             return
     screen.add("inbox j/k", True, f"{start['rows']} rows: {', '.join(trail)}")
+
+
+# The active row's place in the window: outside it, or under a sticky or fixed element that is
+# not the row's own (the inbox's peek panel sits at the window's bottom; follow-up 521).
+ROW_IN_VIEW_JS = r"""
+(sel) => {
+  const rows = [...document.querySelectorAll(sel)];
+  const i = rows.findIndex((r) => r.hasAttribute('data-active'));
+  if (i < 0) return {rows: rows.length, active: -1, outside: false, covered: []};
+  const row = rows[i];
+  const r = row.getBoundingClientRect();
+  const covered = [];
+  for (const el of document.querySelectorAll('body *')) {
+    const pos = getComputedStyle(el).position;
+    if (pos !== 'sticky' && pos !== 'fixed') continue;
+    if (el.contains(row) || row.contains(el)) continue;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) continue;
+    const b = el.getBoundingClientRect();
+    if (b.width === 0 || b.height === 0) continue;
+    if (b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top) {
+      covered.push(el.tagName.toLowerCase() + ' (' + pos + ')');
+    }
+  }
+  return {rows: rows.length, active: i, outside: r.top < 0 || r.bottom > window.innerHeight,
+          covered};
+}
+"""
+
+MAX_WALK = 60
+
+
+def check_inbox_row_in_view(page: Page, screen: Screen) -> None:
+    """`j` held down a long page: after each press the active row is inside the window and not
+    under a sticky or fixed element (the j/k check above only reads the active row and focus)."""
+    name = "inbox j keeps the row in view"
+    _blur(page)
+    page.evaluate("() => window.scrollTo(0, 0)")
+    first = page.evaluate(ROW_IN_VIEW_JS, INBOX_ROWS)
+    if first["rows"] == 0:
+        screen.add(name, None, "no inbox rows to move through")
+        return
+    last = -1
+    for presses in range(1, MAX_WALK + 1):
+        page.keyboard.press("j")
+        page.wait_for_timeout(50)
+        now = page.evaluate(ROW_IN_VIEW_JS, INBOX_ROWS)
+        if now["active"] < 0:
+            screen.add(name, False, f"after {presses} presses of j no row is active")
+            return
+        if now["outside"] or now["covered"]:
+            where = "outside the window" if now["outside"] else "under " + ", ".join(now["covered"])
+            screen.add(name, False, f"row {now['active'] + 1} of {now['rows']} is {where}")
+            return
+        if now["active"] == last or now["active"] == now["rows"] - 1:
+            last = now["active"]
+            break
+        last = now["active"]
+    screen.add(name, True, f"rows 1 to {last + 1} of {first['rows']} each in view")
 
 
 def _dialog_state(page: Page, selector: str) -> dict[str, Any]:
@@ -806,6 +977,7 @@ def run_interactions(
         guarded(screen, "Ctrl+K palette", lambda: (_blur(page), check_palette(page, screen)))
         guarded(screen, "? opens help", check_help, page, screen)
         guarded(screen, "upload: Choose files button", check_upload_zone, page, screen)
+        guarded(screen, "inbox j keeps the row in view", check_inbox_row_in_view, page, screen)
         guarded(screen, "g u goes to /runs", check_go_runs, page, screen)
         with contextlib.suppress(PlaywrightError):
             page.close()
@@ -838,7 +1010,8 @@ def run_interactions(
 # --- the run ----------------------------------------------------------------------------------
 
 
-def _git(*args: str) -> str:
+def _git_out(*args: str) -> str | None:
+    """git's raw output, or None when git is missing or fails."""
     try:
         return subprocess.run(  # noqa: S603 (git with fixed arguments)
             ["git", "--no-optional-locks", *args],  # noqa: S607
@@ -847,9 +1020,81 @@ def _git(*args: str) -> str:
             text=True,
             check=True,
             encoding="utf-8",
-        ).stdout.strip()
+        ).stdout
     except (OSError, subprocess.CalledProcessError):
-        return ""
+        return None
+
+
+def _git(*args: str) -> str:
+    """git's output stripped, or "" when git is missing or fails."""
+    out = _git_out(*args)
+    return "" if out is None else out.strip()
+
+
+RUN_RECORDS = "docs/runs/"
+MAX_UNTRACKED = 50
+
+
+def git_status() -> str | None:
+    """`git status --porcelain=v1 -z --untracked-files=all` unstripped (a status code's leading
+    space matters), or None when git is missing or fails: an empty string is a clean tree, so a
+    failure must not read as one."""
+    return _git_out("status", "--porcelain=v1", "-z", "--untracked-files=all")
+
+
+def tree_state(porcelain_z: str | None) -> dict[str, Any]:
+    """The working tree beside `commit`, from `git_status()`, with tracked changes and untracked
+    paths kept apart (follow-up 523): a run on a clean commit must not read dirty because an
+    earlier run's record sits untracked under docs/runs/.
+
+    - `tree_verified`: git answered. When it didn't, `dirty` and `dirty_tracked` are None
+      (unknown), never a clean tree that was not checked.
+    - `dirty_tracked`: a tracked file is modified, staged, deleted or renamed.
+    - `untracked_count`: untracked paths; `untracked_other_count` those outside docs/runs/.
+      Records go to docs/runs in a public repo, so no other untracked path is named (a stray
+      local file name could be anything); `untracked_run_records` names the ones under
+      docs/runs/ (other runs' records, at most MAX_UNTRACKED).
+    - `dirty`: what differs from the commit beyond run records: `dirty_tracked`, or an untracked
+      path outside docs/runs/.
+    """
+    if porcelain_z is None:
+        return {
+            "tree_verified": False,
+            "dirty": None,
+            "dirty_tracked": None,
+            "untracked_count": None,
+            "untracked_other_count": None,
+            "untracked_run_records": [],
+        }
+    tracked = False
+    untracked: list[str] = []
+    entries = porcelain_z.split("\0")
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        code, path = entry[:2], entry[3:]
+        if code == "??":
+            untracked.append(path)
+            continue
+        if code == "!!":
+            continue
+        tracked = True
+        if "R" in code or "C" in code:
+            i += 1  # -z puts a rename's or copy's source path in the next entry
+    untracked.sort()
+    records = [p for p in untracked if p.startswith(RUN_RECORDS)]
+    others = len(untracked) - len(records)
+    return {
+        "tree_verified": True,
+        "dirty": tracked or others > 0,
+        "dirty_tracked": tracked,
+        "untracked_count": len(untracked),
+        "untracked_other_count": others,
+        "untracked_run_records": records[:MAX_UNTRACKED],
+    }
 
 
 def document_links(page: Page, limit: int) -> list[str]:
@@ -887,6 +1132,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--showcase-url", default=None, help="the static showcase build, served separately"
     )
     p.add_argument(
+        "--showcase-only",
+        action="store_true",
+        help="check only the showcase at --showcase-url (no app, no interactions); --screens"
+        " then names showcase paths",
+    )
+    p.add_argument(
         "--screens",
         nargs="*",
         default=None,
@@ -908,7 +1159,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--screenshot-dir", type=Path, default=DEFAULT_SCREENSHOT_DIR)
     p.add_argument("--no-screenshots", action="store_true")
     p.add_argument("--headed", action="store_true", help="show the browser window (debugging)")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.showcase_only and not args.showcase_url:
+        p.error("--showcase-only needs --showcase-url")  # exits 2
+    return args
 
 
 def new_context(browser: Browser, theme: str) -> BrowserContext:
@@ -993,19 +1247,33 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             try:
                 version = browser.version
-                check_build(
-                    browser,
-                    web,
-                    "app",
-                    app_paths,
-                    not custom,
-                    args.max_documents,
-                    shots,
-                    data_note,
-                    screens,
-                    first_run=True,
-                )
-                if not args.no_interactions:
+                if args.showcase_only:
+                    check_build(
+                        browser,
+                        args.showcase_url.rstrip("/") + "/",
+                        "showcase",
+                        args.screens if custom else SHOWCASE_SCREENS,
+                        not custom,
+                        args.max_documents,
+                        shots,
+                        {},
+                        screens,
+                        first_run=True,
+                    )
+                else:
+                    check_build(
+                        browser,
+                        web,
+                        "app",
+                        app_paths,
+                        not custom,
+                        args.max_documents,
+                        shots,
+                        data_note,
+                        screens,
+                        first_run=True,
+                    )
+                if not args.no_interactions and not args.showcase_only:
                     context = new_context(browser, "light")
                     try:
                         screens.append(
@@ -1013,7 +1281,7 @@ def main(argv: list[str] | None = None) -> int:
                         )
                     finally:
                         context.close()
-                if args.showcase_url:
+                if args.showcase_url and not args.showcase_only:
                     showcase = args.showcase_url.rstrip("/") + "/"
                     check_build(
                         browser,
@@ -1098,12 +1366,13 @@ def build_record(
         "started_at": started.isoformat(timespec="seconds"),
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "commit": _git("rev-parse", "HEAD"),
-        "dirty": bool(_git("status", "--porcelain")),
+        **tree_state(git_status()),
         "chrome_version": version,
         "headless": not args.headed,
         "viewport": VIEWPORT,
         "web_url": args.web_url,
         "showcase_url": args.showcase_url,
+        "showcase_only": args.showcase_only,
         "allow_writes": args.allow_writes,
         "screens_checked": [
             s.path if s.build != "showcase" else "showcase:" + s.path for s in screens

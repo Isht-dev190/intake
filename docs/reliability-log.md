@@ -3,7 +3,10 @@
 One entry per real incident, fault drill or failed reliability run, newest first. An entry is a summary: the
 details live in the record it names (`docs/incidents/`, `docs/runs/`), and every number comes from that record and
 its row in the results registry (`docs/PROJECT.md` §12). Failures and partial runs stay in, written plainly.
-Runbooks: `docs/runbooks/README.md`.
+Runbooks: `docs/runbooks/README.md`. Runbook drills (roadmap 7.4: key and secret rotation, a dead-letter retry,
+clearing a live provider pause, a restore) are recorded by `scripts/runbook_drill.py` as
+`docs/runs/runbook-drill-*.json` (`docs/runbooks/runbook-drill.md`) and get an entry here like a fault drill; no
+recorded run yet (follow-up 550).
 
 ## Format
 

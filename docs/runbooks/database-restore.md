@@ -31,7 +31,15 @@ docker compose exec -T db createdb -U intake -O migrator intake_restore
 docker compose exec -T db pg_restore -U intake -d intake_restore --exit-on-error /tmp/intake.dump
 ```
 
-The roles must exist first (`intake-db setup`), or ownership and grants fail. Then check:
+The roles must exist first (`intake-db setup`), or ownership and grants fail. A `pg_restore` without `--create`
+does not restore the database's own ACL, so the new database starts with Postgres's default one, in which PUBLIC
+may create temporary tables; migration 0002 revoked that. Put it back (prints `REVOKE`):
+
+```sh
+docker compose exec -T db psql -U intake -d intake_restore -c "REVOKE TEMPORARY ON DATABASE intake_restore FROM PUBLIC"
+```
+
+Then check:
 
 ```sh
 docker compose exec -T db psql -U intake -d intake_restore -Atc \
@@ -45,7 +53,11 @@ Checked on 2026-12-25 with a test database built from the migrations (revision `
 with the dev database: dump, `createdb`, `pg_restore --exit-on-error` (exit 0), then the source and the copy
 matched on tables with RLS enabled and forced, the Alembic revision, `pg_policies`, the service roles' table
 grants, table owners (`migrator` for every table) and the Procrastinate functions. The check's output was not
-kept, so no counts are quoted here; both databases and the dump were removed afterwards.
+kept, so no counts are quoted here; both databases and the dump were removed afterwards. That check did not
+compare the database's own ACL: a trial of the runbook drill on 2026-12-28 (dirty tree, record not kept) found
+`TEMPORARY` granted to PUBLIC again on the copy right after `pg_restore`, hence the `REVOKE` step above. The drill
+(`scripts/runbook_drill.py`, step `database-restore`; `runbook-drill.md`) runs this section and Clean up as written
+and compares the database ACL too; no recorded run yet (follow-up 550).
 
 ## Replace the live database (destructive; maintainer only)
 
@@ -54,7 +66,8 @@ Not run while writing this runbook. Only with the maintainer's go-ahead (CLAUDE.
 1. Stop the API, every host worker and `docker compose stop parse-driver`, so nothing writes or holds a connection.
 2. Take a fresh dump of the current database first, as above, under another file name.
 3. `docker compose exec -T db dropdb -U intake --force intake`, then
-   `docker compose exec -T db createdb -U intake -O migrator intake` and the `pg_restore` line with `-d intake`.
+   `docker compose exec -T db createdb -U intake -O migrator intake`, the `pg_restore` line with `-d intake` and
+   the `REVOKE TEMPORARY` line with `intake` in both places.
 4. `cd apps/api && uv run intake-db setup`: role passwords, and Alembic brings the schema up to `head` if the dump
    is older (it never edits a shipped migration). Then start the services again.
 5. Jobs that were `doing` at dump time are still `doing`: the maintenance worker's stalled check retries them

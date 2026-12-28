@@ -22,6 +22,8 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { flattenSegmentFiles } from "./showcase-segments.mjs";
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PROJECT = join(ROOT, "..", "..", "docs", "PROJECT.md");
 
@@ -107,4 +109,10 @@ const result = spawnSync(process.execPath, [next, "build"], {
   env: { ...process.env, INTAKE_RECORDED_SNAPSHOT: snapshot },
 });
 if (result.error) throw result.error;
+if (result.status === 0) {
+  // Windows only in practice: Next.js writes the segment prefetch files nested (see
+  // showcase-segments.mjs); a static host then answers 404 to every prefetch.
+  const moves = flattenSegmentFiles(join(ROOT, "out"));
+  if (moves.length > 0) console.log(`build:showcase: flattened ${moves.length} segment files in out/`);
+}
 process.exit(result.status ?? 1);

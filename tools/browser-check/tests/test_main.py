@@ -49,6 +49,12 @@ def test_main_writes_a_record_and_exits_0(base_url: str, tmp_path: Path) -> None
     assert record["chrome_version"]
     assert record["viewport"] == {"width": 1280, "height": 800}
     assert isinstance(record["dirty"], bool) and len(record["commit"]) == 40
+    # Follow-up 523: tracked changes and untracked paths kept apart.
+    assert record["record_version"] == 2
+    assert record["tree_verified"] is True and isinstance(record["dirty_tracked"], bool)
+    assert isinstance(record["untracked_count"], int)
+    assert "untracked" not in record  # no untracked path outside docs/runs/ is named
+    assert all(p.startswith("docs/runs/") for p in record["untracked_run_records"])
     shots = list((tmp_path / "shots").rglob("*.png"))
     assert sorted(p.name for p in shots) == ["app-good-html-dark.png", "app-good-html-light.png"]
 

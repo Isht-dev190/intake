@@ -1,8 +1,13 @@
 # Runbook: rotate API keys and webhook secrets
 
 Neither has a "rotate" command: rotation is create the new one, move the user over, retire the old one. Both
-secrets are shown once, at creation, and never again. Run the CLI from `apps/api`; it connects as `migrator`.
+secrets are shown once, at creation, and never again. Run the CLI from `apps/api`; it connects as `migrator`, to
+the dev database `intake` unless `INTAKE_MIGRATOR_DATABASE_URL` names another (`dbadmin.AdminSettings`).
 Never paste a key or secret into a log, an issue, a commit or a chat.
+
+The runbook drill script runs both procedures below as written, apart from the receiver-side steps a person does
+(`scripts/runbook_drill.py`, steps `api-key-rotation` and `webhook-secret-rotation`; `runbook-drill.md`); no
+recorded run yet (follow-up 550).
 
 ## API keys (ADR 0019; `intake_api/apikeys.py`)
 

@@ -32,10 +32,25 @@ body{background:#ffffff;color:#111;font-family:sans-serif}
       <tr><th scope="row"><a href="/documents/a3">synthetic.pdf</a></th><td><span class="text-muted">Received</span></td></tr>
     </tbody>
   </table>
+  <aside id="peek" hidden style="position:sticky;bottom:0;height:160px;background:#eee">Peek</aside>
 </main>
 <dialog aria-label="Command palette"><label for="cmd">Type a command</label><input id="cmd"></dialog>
 <dialog aria-labelledby="help-h"><h2 id="help-h">Keyboard shortcuts</h2><button type="button">Close</button></dialog>
 <script>
+// ?long: 60 rows and a sticky panel at the window's bottom, like the app's peek panel
+// (follow-up 521). The handler scrolls the chosen row clear of it; with ?long&covered it leaves
+// the row where focus() puts it, under the panel, so "inbox j keeps the row in view" fails.
+const long = location.search.includes("long");
+const covered = location.search.includes("covered");
+if (long) {
+  const body = document.querySelector("tbody");
+  for (let i = 3; i < 60; i++) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = '<th scope="row"><a href="/documents/x' + i + '">row-' + i + '.png</a></th><td>Received</td>';
+    body.appendChild(tr);
+  }
+  document.getElementById("peek").hidden = false;
+}
 if (!location.search.includes("broken")) {
   const rows = [...document.querySelectorAll("tbody tr")];
   let active = -1;
@@ -53,7 +68,16 @@ if (!location.search.includes("broken")) {
     if (e.key === "j" || e.key === "k") {
       active = Math.max(0, Math.min(rows.length - 1, active < 0 ? 0 : active + (e.key === "j" ? 1 : -1)));
       rows.forEach((r, i) => r.toggleAttribute("data-active", i === active));
-      rows[active].querySelector("a").focus();
+      const link = rows[active].querySelector("a");
+      if (long && !covered) {
+        link.focus({ preventScroll: true });
+        const r = rows[active].getBoundingClientRect();
+        const bottom = document.getElementById("peek").getBoundingClientRect().top - 8;
+        if (r.bottom > bottom) window.scrollBy(0, r.bottom - bottom);
+        if (r.top < 0) window.scrollBy(0, r.top - 8);
+      } else {
+        link.focus();
+      }
     } else if (e.key === "?") {
       help.showModal();
     } else if (e.key === "u" && Date.now() - pendingG < 1000) {

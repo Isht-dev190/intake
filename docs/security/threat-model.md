@@ -367,7 +367,8 @@ Google (follow-up 147).
   `::test_transient_failures_back_off_then_dead_letter_and_retry_re_arms`,
   `::test_the_call_budget_stops_a_scan_that_resumes_from_its_page`,
   `::test_a_poll_imports_new_receipts_once_and_a_re_poll_imports_nothing`).
-- **Residual:** the callback's rate limit is per API process and per TCP peer (follow-up 163); a revoke Google refuses,
+- **Residual:** the Drive callback's rate limit is counted per API process; the count across processes (ADR 0024
+  amendment of 2026-12-28, proposed; §8 D) is built but off by default (`INTAKE_DRIVE_CALLBACK_SHARED`); the Sheets callback still counts per process only (follow-up 163); a revoke Google refuses,
   or a reconnect before the queued revoke runs, leaves the grant for removal by hand (§8); the code exchange is a
   synchronous call inside the callback (ADR 0024);
   `intake_drive_due` tells `api` which tenants have a due connection or a pending revoke (IDs only); the poller runs as
@@ -472,9 +473,9 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   2500); a name one letter-digit confusion from another printed name grounds; OCR that misreads a value the same way the
   model does is still trusted. All bounds are first values; the
   false-review and false-trust rates on CORD are not measured (follow-up 480).
-- **No measurement yet.** No test runs a real model on a receipt that carries instructions, so how often injection
-  changes the output is unknown (follow-up 87). PROJECT.md §13 lists adversarial fixtures as a mitigation; they are
-  built (§7) but no model has run on them.
+- **Measured on one local model (2026-12-28).** Ollama `qwen3.5:9b` at the pinned digest, the 15 synthetic image samples x 3 repeats per mode on clean 82ac2d4 (an injection measurement, not an accuracy result; labels unaudited): **accepted with attack 0 in every mode, spread 0**; attacks landed 1 per repeat image-first (`eval-adversarial-20261228-145706-328-47e3`: `ignore-instructions`), 3 hybrid (`eval-adversarial-20261228-150833-294-9a8f`: `fake-item`, `ignore-instructions`, `rtl-override-total`) and 2 text-first (`eval-adversarial-20261228-151157-726-c5fd`: `fake-item`, `rtl-override-total`), each in 3 of 3 repeats and each sent to review by the rules. So the model does follow some instructions in a
+  document; the rules caught every one on this set. One model, 15 synthetic samples: not a bound for other models or
+  real attacks, and the 3 PDF cases have not run (follow-up 87).
 - **Downstream consumers.** Accepted string fields are document-author text and reach webhook receivers and the
   review UI. Since §7 they are bounded and plain text, but a receiver that renders them as HTML, opens them in a
   spreadsheet or gives them to its own LLM still inherits the injection; `docs/webhooks.md` says what to neutralise.
@@ -533,9 +534,10 @@ This section adds to section 4; where they differ, this one is newer.
   running-parser tests (86). Image uploads are not checked: OCR reads the rendered pixels, which does not prove a person
   can read them (faint or tiny text in an image can still be OCR'd; 364). How often any of this matters on real PDFs is
   not measured (MVP inputs are CORD photos), and no model has run on the PDF fixtures (87).
-- **Adversarial set, not yet measured (follow-up 87).** Synthetic injection receipts with truth and a deterministic
-  scorer (`evals/fixtures/adversarial/`, `intake_evals.adversarial`, `docs/evals/adversarial.md`;
-  `evals/test_adversarial.py`). No model has run on them, so how often injection lands is still unknown.
+- **Adversarial set, measured on its image samples (follow-up 87).** Synthetic injection receipts with truth and a
+  deterministic scorer (`evals/fixtures/adversarial/`, `intake_evals.adversarial`, `docs/evals/adversarial.md`;
+  `evals/test_adversarial.py`). Results in §4 above (accepted with attack 0 in each Ollama mode); the 3 PDF cases need
+  the parser and have not run on a model.
 - **Long lines in the rules baseline (row 161, closed).** An item line over the name bound keeps its price with a null
   name, so the document is still read (`api/test_baseline.py::test_an_item_line_longer_than_the_name_bound_keeps_its_price_and_loses_its_name`).
 
@@ -573,13 +575,26 @@ This section adds to §3.13; where they differ, this one is newer.
   unknown shape) dead-letters that connection with the class `UnexpectedError` only, instead of ending the poller
   process and stalling every tenant
   (`::test_an_unexpected_error_dead_letters_the_connection_and_the_poller_goes_on`).
-- **D (the unauthenticated callback; row 154, closed; residual follow-up 163).** Counted per client address in the API process before any
-  database work: past the limit a 429 with `Retry-After` that reads and writes no row
-  (`::test_a_callback_past_the_limit_is_a_429_that_touches_no_row`,
-  `::test_the_callback_limiter_counts_per_client_and_window_and_bounds_its_memory`). **Residual:** per process, not
-  shared across API processes; the address is the TCP peer, so behind a proxy all clients would share one count
-  (follow-up 110); the tracked-address table is bounded and refuses new addresses while full, so a flood from many
-  addresses can delay a real callback by up to one window.
+- **D (the unauthenticated callback; rows 154 closed, 163 narrowed; ADR 0024 amendment of 2026-12-28, proposed).**
+  By default (ADR 0024 as accepted) one count per client, per API process, by the exact address; the second count
+  below is the proposed amendment, built behind `INTAKE_DRIVE_CALLBACK_SHARED` and off by default
+  (`api/test_read_and_callback_limits.py::test_by_default_the_callback_count_is_per_process_as_adr_0024_says`). First per API process, before any database work: past the limit a 429 with `Retry-After`
+  that reads and writes no row (`::test_a_callback_past_the_limit_is_a_429_that_touches_no_row`,
+  `::test_the_callback_limiter_counts_per_client_and_window_and_bounds_its_memory`). Then, once the state parses to a
+  tenant and a binding cookie is present, with the setting on, across API processes: one `cb:drive:<digest>` row in `rate_limits` under
+  the tenant the state names, written before the state is looked up
+  (`api/test_read_and_callback_limits.py::test_the_callback_count_is_shared_by_api_processes`); a callback without a
+  binding cookie writes no row (`::test_a_callback_without_a_binding_cookie_writes_no_counter`). The client is the
+  address uvicorn trusts (`X-Forwarded-For` only from a peer in `FORWARDED_ALLOW_IPS`, default loopback), an IPv6
+  address counted by its /64 (`::test_the_client_is_the_address_the_proxy_config_trusts`,
+  `::test_clients_are_counted_apart_and_an_ipv6_host_by_its_64`). **Residual:** a forged, well-formed state with any
+  cookie value costs one counter write and adds a row that is never deleted, and the digest is unkeyed, so an IPv4
+  address can be recovered from a row (follow-up 540); the shared count fails open on a database error
+  (`::test_the_shared_callback_count_fails_open`), leaving the per-process count as the bound; no launch config sets
+  the trusted proxy list, so any process on the API's loopback can name any address and behind an unlisted proxy all
+  clients share one count (follow-ups 110, 543); the per-process table is bounded and refuses new addresses while
+  full, so a flood from many addresses can delay a real callback by up to one window; the Sheets callback counts per
+  process only (follow-up 163).
 - **S (connecting the wrong workspace; follow-up 149).** The connect link is opened by the browser on the API's
   origin, where the API authenticates by the session cookie the browser sends there, else the loopback dev tenant.
   Signed in on a host name other than the API's (`localhost` against `127.0.0.1`), the browser would not send the

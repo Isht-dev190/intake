@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { REVEAL_GAP_PX, revealDelta } from "../src/lib/keys.ts";
 import { zoomAfterKey } from "../src/lib/pageImage.ts";
 import { GO_TO, HELP_KEY, SHORTCUT_GROUPS } from "../src/lib/shortcuts.ts";
 
@@ -61,5 +62,34 @@ describe("keyboard help", () => {
         seen.add(id);
       }
     }
+  });
+});
+
+// The inbox's j/k scroll (src/lib/keys.ts `revealDelta`; follow-up 521): a row moved to never
+// sits under the sticky peek panel. The page's own scrolling needs a browser
+// (tools/browser-check's "inbox j keeps the row in view").
+describe("revealDelta", () => {
+  const view = { top: 0, bottom: 700 }; // a window 800 high with a panel's top at 700
+
+  test("a row already in view is left where it is", () => {
+    assert.equal(revealDelta({ top: 100, bottom: 130 }, view, 8), 0);
+  });
+
+  test("a row under the panel scrolls down just far enough to clear it", () => {
+    // Row 690..720 covers the panel's top at 700: its bottom must end at 700 - 8.
+    assert.equal(revealDelta({ top: 690, bottom: 720 }, view, 8), 28);
+    assert.equal(revealDelta({ top: 2000, bottom: 2030 }, view, 8), 1338);
+  });
+
+  test("a row above the window scrolls up to the gap", () => {
+    assert.equal(revealDelta({ top: -50, bottom: -20 }, view, 8), -58);
+  });
+
+  test("a row taller than the view is aligned to its top", () => {
+    assert.equal(revealDelta({ top: 300, bottom: 1300 }, view, 8), 292);
+  });
+
+  test("the default gap is REVEAL_GAP_PX", () => {
+    assert.equal(revealDelta({ top: 690, bottom: 720 }, view), 720 - (700 - REVEAL_GAP_PX));
   });
 });

@@ -251,11 +251,16 @@ jobs:
   # compose.yaml gives it (apps/parser/compose.test.yaml extends that service, so the flags are
   # not repeated here; follow-up 32), and networking off (which also proves the models are in
   # the image).
+  # Then the Compose-level sandbox tests (apps/api/tests/test_parse_sandbox.py; follow-up 25)
+  # against the stack compose.yaml describes: db, object store, parser and parse driver, every
+  # image built here from the repo. The parser's runtime stage is the test image's base, so it
+  # comes from this job's build cache. Fresh random credentials per run, as in the backend job;
+  # no secret. A skipped sandbox test fails the job (scripts/ci/no_skips.py).
   parser:
     needs: changes
     if: needs.changes.outputs.parser == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     permissions:
       contents: read
     steps:
@@ -271,7 +276,10 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.7"
-          enable-cache: false
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+      # Before the Compose stack, so a sandbox failure or a stack that never gets healthy
+      # can't skip it.
       # GHSA-rr9w-vmjp-9cg9 (Pillow ImageMath division; no fix released as of 2026-12-24): no
       # code in the image calls ImageMath (checked by grep over site-packages). Ignored only
       # until a fix exists, so the audit fails again as soon as an upgrade is possible.
@@ -280,6 +288,28 @@ jobs:
         run: >-
           uv audit --locked --preview-features audit-command
           --ignore-until-fixed GHSA-rr9w-vmjp-9cg9
+      - name: Install the API (credentials, database setup and the sandbox tests)
+        working-directory: apps/api
+        run: uv sync --locked
+      - working-directory: apps/api
+        run: uv run intake-dev credentials
+      - name: Start Postgres and the object store
+        run: docker compose up -d --wait --wait-timeout 120 db s3
+      - name: Set up the database (the parse driver's role and password)
+        working-directory: apps/api
+        run: uv run intake-db setup
+      - name: Start the parser and its driver
+        run: docker compose up -d --build --wait --wait-timeout 360 parser parse-driver
+      - name: Sandbox tests (Compose level)
+        working-directory: apps/api
+        run: uv run pytest tests/test_parse_sandbox.py -q -rA --junitxml="$RUNNER_TEMP/sandbox.xml"
+        env:
+          INTAKE_REQUIRE_DB_AUTH: "1"
+      - name: No sandbox test skipped
+        run: python3 scripts/ci/no_skips.py "$RUNNER_TEMP/sandbox.xml"
+      - name: Service logs on failure
+        if: failure()
+        run: docker compose logs --tail 200 db objects s3 parser parse-driver
 
   ci-scripts:
     needs: changes

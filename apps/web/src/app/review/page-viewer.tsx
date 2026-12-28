@@ -179,7 +179,7 @@ function BoxSummary({
 
 function Kbd({ children }: { children: string }) {
   return (
-    <kbd className="rounded-control border border-border bg-surface px-1 font-mono text-small">
+    <kbd className="rounded-control border border-border bg-surface px-1 font-mono text-small text-foreground">
       {children}
     </kbd>
   );

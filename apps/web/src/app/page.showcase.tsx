@@ -103,8 +103,10 @@ export default function ShowcaseHome() {
           runs are listed too.
         </p>
         <p className="font-medium">
-          No eval accuracy figure exists yet. The eval harness and its metric are built; no eval
-          run has been recorded, so this site shows no accuracy number.
+          No published accuracy figure exists yet. The eval runs recorded so far are dev-split
+          screening runs, listed in the registry with their failures and negative results; only a
+          published test-split run may be quoted as a result, so this site shows no accuracy
+          number.
         </p>
         <p className="text-muted">
           How accuracy will be measured: <a href={repoDoc("docs/evals/dataset.md")}>dataset</a>,{" "}

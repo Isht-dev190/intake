@@ -122,7 +122,7 @@ from intake_api.blobstore import BlobStore, sha256_hex
 from intake_api.devsetup import credentials_dir
 from intake_api.documents import IntakeError, RunTenant, Tenant, store_document
 from intake_api.queue import RetryPolicy
-from intake_api.ratelimit import caller_scope
+from intake_api.ratelimit import caller_scope, check_callback, client_address, client_key
 from intake_api.schema import (
     documents,
     drive_connections,
@@ -230,6 +230,11 @@ class DriveSettings(BaseSettings):
     # 0 is off. First values, not measured: a person needs one callback per connect.
     callback_limit: int = Field(default=20, ge=0, le=10_000)
     callback_window_s: int = Field(default=60, ge=1, le=3600)
+    # The ADR 0024 amendment of 2026-12-28 (proposed, follow-up 163): also count callbacks in
+    # Postgres across API processes and group an IPv6 client by its /64. Off by default until
+    # the maintainer accepts it: the accepted ADR counts per process, by the TCP peer, before
+    # any database work.
+    callback_shared: bool = False
     # A disconnect's revoke waits for the opt-in poller (follow-up 174). Past this long after
     # the disconnect, with no poller working on it, the API deletes the token without a revoke
     # at Google (`revoke_status = 'failed'`, `RevokeDeadline`) the next time the tenant's Drive
@@ -271,25 +276,40 @@ class DriveSettings(BaseSettings):
 
 @dataclass
 class CallbackLimiter:
-    """A fixed-window count of callback requests per client address, held in this process
-    (follow-up 154). The callback is unauthenticated, so it is counted before any database
-    work. Per process, not shared like `ratelimit`: its keys are addresses, not tenants, and
-    the `rate_limits` table is tenant-owned. The address is the TCP peer: the browser itself,
-    since the callback is the API's own redirect URI with no proxy in front (behind a proxy
-    every client would share the proxy's address; follow-up 110's trusted client identity).
-    At most `max_clients` addresses are tracked; when that many are live, a new address is
-    refused until a window ends (bounded memory, failing closed)."""
+    """Counts of callback requests per client, in two layers (follow-ups 154, 163). The callback
+    is unauthenticated.
+
+    - `check`: a fixed-window count held in this process, taken before any database work.
+      At most `max_clients` clients are tracked; when that many are live, a new one is refused
+      until a window ends (bounded memory, failing closed). It also bounds a client while the
+      shared count fails open, and a forged state the shared count can't name a tenant for.
+    - `check_shared`: the same limit, counted in Postgres (`ratelimit.check_callback`) under
+      the tenant the state names, so it holds across API processes.
+
+    The client is the address the deployment trusts (`ratelimit.client_address`: uvicorn's
+    client, rewritten from `X-Forwarded-For` only for a peer in `FORWARDED_ALLOW_IPS`, default
+    loopback), an IPv6 address counted by its /64 (`ratelimit.client_key`). Behind a proxy that
+    isn't listed there, every client shares the proxy's count; a listed proxy must be the only
+    way in, or a client can name any address (follow-ups 110, 543)."""
 
     limit: int
     window_s: float
     max_clients: int = 1024
     clock: Callable[[], float] = time.monotonic
+    # The shared counter's integration name (`cb:<integration>:...`, migration 0030).
+    integration: str = "callback"
+    # Off: ADR 0024 as accepted (this process only, by the exact address). On: the proposed
+    # amendment (the shared count and the IPv6 /64 grouping; follow-up 163).
+    shared: bool = False
     _seen: dict[str, tuple[float, int]] = field(default_factory=dict)
 
     def check(self, client: str) -> int | None:
-        """None if this request is allowed, else the seconds until the client's window ends."""
+        """This process's count: None if this request is allowed, else the seconds until the
+        client's window ends."""
         if self.limit <= 0:
             return None
+        if self.shared:
+            client = client_key(client)
         now = self.clock()
         start, hits = self._seen.get(client, (now, 0))
         if now - start >= self.window_s:
@@ -304,6 +324,24 @@ class CallbackLimiter:
         if hits > self.limit:
             return max(1, math.ceil(start + self.window_s - now))
         return None
+
+    async def check_shared(
+        self, sessions: async_sessionmaker[AsyncSession], tenant_id: UUID, client: str
+    ) -> int | None:
+        """The count across API processes, under the tenant the state names: None if allowed,
+        else the seconds until the window ends. Fails open (`ratelimit.check_callback`). Does
+        nothing (None, no database work) unless `shared` is on."""
+        if not self.shared or self.limit <= 0:
+            return None
+        decision = await check_callback(
+            sessions,
+            tenant_id,
+            self.integration,
+            client,
+            window_s=max(1, math.ceil(self.window_s)),
+            limit=self.limit,
+        )
+        return None if decision.allowed else decision.retry_after_s
 
 
 class OAuthClient(BaseModel):
@@ -376,7 +414,10 @@ class DriveRuntime:
 
     def __post_init__(self) -> None:
         self.callbacks = CallbackLimiter(
-            self.settings.callback_limit, self.settings.callback_window_s
+            self.settings.callback_limit,
+            self.settings.callback_window_s,
+            integration="drive",
+            shared=self.settings.callback_shared,
         )
 
     def http(self) -> httpx.AsyncClient:
@@ -1189,6 +1230,16 @@ def _return_url(request: Request, drive: DriveRuntime) -> str | None:
     return url
 
 
+def _rate_limited(wait: int) -> CallbackRefused:
+    log.info("google drive callback refused: rate limit")
+    return CallbackRefused(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        f"too many callback requests; retry after {wait} s",
+        "rate_limit",
+        headers={"Retry-After": str(wait)},
+    )
+
+
 async def _callback(
     request: Request,
     drive: DriveRuntime,
@@ -1196,15 +1247,11 @@ async def _callback(
     code: str | None,
     error: str | None,
 ) -> Response:
-    wait = drive.callbacks.check(request.client.host if request.client else "")
+    client = client_address(request)
+    sessions: async_sessionmaker[AsyncSession] = request.app.state.sessions
+    wait = drive.callbacks.check(client)
     if wait is not None:
-        log.info("google drive callback refused: rate limit")
-        raise CallbackRefused(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            f"too many callback requests; retry after {wait} s",
-            "rate_limit",
-            headers={"Retry-After": str(wait)},
-        )
+        raise _rate_limited(wait)
     if drive.oauth is None:
         raise CallbackRefused(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Google Drive is not configured", "unconfigured"
@@ -1219,7 +1266,12 @@ async def _callback(
         raise _refused(
             "this browser did not start the connection; connect again from it", "browser"
         )
-    sessions: async_sessionmaker[AsyncSession] = request.app.state.sessions
+    # Counted across API processes before the state is looked up (follow-up 163; ADR 0024
+    # amendment of 2026-12-28, proposed). After the cookie's presence check, so a callback
+    # refused on that costs no database work.
+    wait = await drive.callbacks.check_shared(sessions, tenant_id, client)
+    if wait is not None:
+        raise _rate_limited(wait)
     try:
         async with tenant_session(sessions, tenant_id) as session, session.begin():
             # Used first, whatever follows: a state works once, even when the rest fails.

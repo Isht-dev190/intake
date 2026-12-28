@@ -99,6 +99,12 @@ class Settings(BaseSettings):
     rate_limit_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_caller_writes: int = Field(default=60, ge=0, le=100_000)
     rate_limit_tenant_writes: int = Field(default=300, ge=0, le=1_000_000)
+    # Reads of stored page data (follow-up 461): each answer of `GET /documents/{id}/layout` or
+    # `GET /documents/{id}/pages/{n}/image` that would read the store (not a 304, 404 or 409),
+    # counted per caller and per tenant in the same windows, apart from the writes. A review
+    # page reads one layout and a page image or two per document. First values, not measured.
+    rate_limit_caller_reads: int = Field(default=600, ge=0, le=1_000_000)
+    rate_limit_tenant_reads: int = Field(default=3000, ge=0, le=10_000_000)
     # Writes in progress at once per API process (each may hold a file of up to the upload or
     # email cap in memory); one more is a 503 with Retry-After. First value, not measured.
     write_concurrency: int = Field(default=8, ge=1, le=256)

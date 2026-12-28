@@ -16,10 +16,15 @@
  * default that follows the system (prefers-color-scheme); `data-theme="light"` or `"dark"` on
  * <html> (the theme switch, saved in localStorage) or on any element (the /design previews)
  * forces one.
+ *
+ * The tokens are declared on every `[data-theme]` element too, not only on :root: Tailwind's
+ * build (Lightning CSS) turns `light-dark()` into `var(--lightningcss-light, ...)` pairs, and
+ * a custom property resolves its var() where it is declared, so tokens declared on :root alone
+ * carry the page's theme into a forced-theme element (the /design "Dark" panel showed light
+ * values in light mode; follow-up 524). `pnpm check:contrast` reads this block (`:root {`).
  */
+[data-theme],
 :root {
-  color-scheme: light dark;
-
   --background: light-dark(#fafaf9, #0c0a09);
   --surface: light-dark(#ffffff, #1c1917);
   /* The active row in a table and the highlighted option in a list (D30: selection). */
@@ -42,6 +47,11 @@
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
   --underline-offset: 2px;
+}
+
+/* After the tokens' rule, so a forced theme below wins over it (same specificity). */
+:root {
+  color-scheme: light dark;
 }
 
 [data-theme="light"] {

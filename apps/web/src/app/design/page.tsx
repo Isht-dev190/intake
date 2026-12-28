@@ -80,10 +80,20 @@ const MARK_GROUPS: { name: string; marks: readonly Mark[] }[] = [
   { name: "Review task", marks: Object.values(TASK_STATUS_MARK) },
 ];
 
-/** The same content in a forced-light and a forced-dark panel, side by side. */
-function BothThemes({ children }: { children: (theme: Theme) => ReactNode }) {
+/**
+ * The same content in a forced-light and a forced-dark panel, side by side, or one above the
+ * other (`stacked`) for content as wide as the page, such as a table row (follow-up 332: at
+ * half width the row's File cell wrapped every few characters and its SHA-256 was clipped).
+ */
+function BothThemes({
+  children,
+  stacked = false,
+}: {
+  children: (theme: Theme) => ReactNode;
+  stacked?: boolean;
+}) {
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+    <div className={stacked ? "grid grid-cols-1 gap-4" : "grid grid-cols-1 gap-4 lg:grid-cols-2"}>
       {(["light", "dark"] as const).map((theme) => (
         <div
           key={theme}
@@ -277,11 +287,11 @@ function RowCells({ doc, active }: { doc: DocumentSummary; active: boolean }) {
       data-active={active ? "" : undefined}
       className={active ? "bg-selected align-top" : "border-b border-border align-top"}
     >
-      <th scope="row" className="px-3 py-1.5 font-normal break-all">
+      <th scope="row" className="min-w-48 px-3 py-1.5 font-normal">
         <span aria-hidden="true" className="inline-block w-2 font-mono">
           {active ? "›" : ""}
         </span>{" "}
-        {doc.filename}
+        <span className="wrap-anywhere">{doc.filename}</span>
         {active ? <span className="text-muted"> (active row)</span> : null}
       </th>
       <td className="px-3 py-1.5">
@@ -291,7 +301,9 @@ function RowCells({ doc, active }: { doc: DocumentSummary; active: boolean }) {
       <td className="px-3 py-1.5 whitespace-nowrap text-muted">
         <Timestamp iso={doc.created_at} />
       </td>
-      <td className="px-3 py-1.5 font-mono text-small text-muted">{shortSha(doc.sha256)}</td>
+      <td className="px-3 py-1.5 font-mono text-small whitespace-nowrap text-muted">
+        {shortSha(doc.sha256)}
+      </td>
     </tr>
   );
 }
@@ -319,7 +331,7 @@ async function LiveRow() {
   }
   const row = doc;
   return (
-    <BothThemes>
+    <BothThemes stacked>
       {() => (
         <div className="overflow-x-auto rounded-panel border border-border bg-surface">
           <table className="w-full border-collapse text-left">

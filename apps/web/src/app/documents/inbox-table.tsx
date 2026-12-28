@@ -2,14 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { inputClass } from "@/components/controls";
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
 import type { DocumentSummary } from "@/lib/api";
 import { shortSha } from "@/lib/inbox";
-import { isPlainKey, isTypingTarget } from "@/lib/keys";
+import { isPlainKey, isTypingTarget, revealDelta } from "@/lib/keys";
 import {
   POSITION_LABEL,
   STAGE_STATUS_MARK,
@@ -71,10 +71,15 @@ export function StatusCell({ doc }: { doc: InboxRow }) {
   );
 }
 
-/** The selected row's details (U6: the stage lives here, not in a column of its own). */
-function Peek({ doc }: { doc: InboxRow | null }) {
+/**
+ * The selected row's details (U6: the stage lives here, not in a column of its own). Sticky at
+ * the window's bottom, so the table scrolls under it: the row chosen with j/k is scrolled clear
+ * of it (`revealDelta`, follow-up 521).
+ */
+function Peek({ doc, ref }: { doc: InboxRow | null; ref: React.Ref<HTMLElement> }) {
   return (
     <aside
+      ref={ref}
       aria-label="Selected document"
       className="sticky bottom-0 rounded-panel border border-border bg-surface px-3 py-2"
     >
@@ -87,7 +92,7 @@ function Peek({ doc }: { doc: InboxRow | null }) {
         <dl className="flex flex-wrap gap-x-6 gap-y-1 text-small">
           <div className="flex min-w-0 gap-1">
             <dt className="text-muted">File</dt>
-            <dd className="break-all">{doc.filename}</dd>
+            <dd className="wrap-anywhere">{doc.filename}</dd>
           </div>
           <div className="flex gap-1">
             <dt className="text-muted">Status</dt>
@@ -142,6 +147,7 @@ export function InboxTable({
   const findId = useId();
   const findRef = useRef<HTMLInputElement>(null);
   const links = useRef<(HTMLAnchorElement | null)[]>([]);
+  const peek = useRef<HTMLElement>(null);
   const [find, setFind] = useState("");
   const [active, setActive] = useState(-1);
 
@@ -158,8 +164,21 @@ export function InboxTable({
     if (rows.length === 0) return;
     const next = Math.max(0, Math.min(rows.length - 1, index));
     setActive(next);
-    links.current[next]?.focus();
+    // The scroll is the layout effect's below: the browser's own would leave the row under the
+    // peek panel.
+    links.current[next]?.focus({ preventScroll: true });
   };
+
+  // Keep the active row in view and clear of the sticky peek panel, after the panel has
+  // rendered the row's details (its height changes with them). Runs for j/k and for Tab.
+  useLayoutEffect(() => {
+    const row = current >= 0 ? links.current[current]?.closest("tr") : null;
+    if (!row) return;
+    const panel = peek.current?.getBoundingClientRect();
+    const bottom = panel ? Math.min(window.innerHeight, panel.top) : window.innerHeight;
+    const delta = revealDelta(row.getBoundingClientRect(), { top: 0, bottom });
+    if (delta !== 0) window.scrollBy({ top: delta });
+  }, [current]);
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (!isPlainKey(event) || isTypingTarget(event.target)) return;
@@ -255,7 +274,7 @@ export function InboxTable({
                   data-active={i === current ? "" : undefined}
                   className="border-b border-border align-top last:border-b-0 data-active:bg-selected"
                 >
-                  <th scope="row" className="px-3 py-1.5 font-normal">
+                  <th scope="row" className="min-w-48 px-3 py-1.5 font-normal">
                     {/* The active row is marked by a symbol too, not by its background alone. */}
                     <span aria-hidden="true" className="inline-block w-2 font-mono">
                       {i === current ? "›" : ""}
@@ -266,7 +285,7 @@ export function InboxTable({
                       }}
                       href={`/documents/${doc.id}`}
                       onFocus={() => setActive(i)}
-                      className="break-all"
+                      className="wrap-anywhere"
                     >
                       {doc.filename}
                     </Link>
@@ -278,7 +297,7 @@ export function InboxTable({
                   <td className="px-3 py-1.5 whitespace-nowrap text-muted">
                     <Timestamp iso={doc.created_at} />
                   </td>
-                  <td className="px-3 py-1.5 font-mono text-small text-muted">
+                  <td className="px-3 py-1.5 font-mono text-small whitespace-nowrap text-muted">
                     {shortSha(doc.sha256)}
                   </td>
                 </tr>
@@ -288,7 +307,7 @@ export function InboxTable({
         </div>
       )}
 
-      {rows.length > 0 ? <Peek doc={current >= 0 ? rows[current] : null} /> : null}
+      {rows.length > 0 ? <Peek ref={peek} doc={current >= 0 ? rows[current] : null} /> : null}
 
       <p className="text-small text-muted">
         <kbd>j</kbd> <kbd>k</kbd> move · <kbd>Enter</kbd> open · <kbd>/</kbd> find

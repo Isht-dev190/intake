@@ -419,3 +419,46 @@ def test_the_0025_downgrade_keeps_withdrawals_and_drops_only_mailbox_counters(
         ).fetchall()
         assert scopes == [("tenant",)]
         command.upgrade(cfg, "head")
+
+
+def test_the_0030_downgrade_drops_only_read_and_callback_counters(
+    scratch: tuple[Config, str],
+) -> None:
+    """The 0030 downgrade deletes the `read:` and `cb:` counters of every tenant (it lifts FORCE
+    RLS for the DELETE, as the migrator would otherwise see no tenant's rows), keeps the others,
+    puts FORCE RLS back and restores 0025's CHECK, which then refuses a read counter again."""
+    cfg, admin = scratch
+    command.upgrade(cfg, "0030")
+    tenants = (uuid4(), uuid4())
+    kept = ("tenant", "dev", "imap:receipts")
+    dropped = ("read:dev", "read:tenant", f"cb:drive:{'ab' * 16}")
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:
+        for tenant in tenants:
+            conn.execute(
+                "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, 'm0030')",
+                (tenant, f"m0030-{tenant.hex[:12]}"),
+            )
+            for scope in kept + dropped:
+                conn.execute(
+                    "INSERT INTO rate_limits (tenant_id, scope, window_start, hits)"
+                    " VALUES (%s, %s, now(), 1)",
+                    (tenant, scope),
+                )
+        command.downgrade(cfg, "0029")
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0029",)
+        for tenant in tenants:
+            scopes = conn.execute(
+                "SELECT scope FROM rate_limits WHERE tenant_id = %s ORDER BY scope", (tenant,)
+            ).fetchall()
+            assert scopes == [(s,) for s in sorted(kept)]
+        assert conn.execute(
+            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class"
+            " WHERE oid = 'public.rate_limits'::regclass"
+        ).fetchone() == (True, True)
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                "INSERT INTO rate_limits (tenant_id, scope, window_start, hits)"
+                " VALUES (%s, 'read:tenant', now(), 1)",
+                (tenants[0],),
+            )
+        command.upgrade(cfg, "head")

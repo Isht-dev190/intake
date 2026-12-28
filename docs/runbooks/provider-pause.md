@@ -10,23 +10,27 @@ first values, not measured.
 - 3 transient failures in a row (`PAUSE_AFTER_FAILURES`: timeouts, connection errors, 5xx, 408, 429) pause the
   provider for 60 s, doubling with each pause in a row, capped at 1 h (`PAUSE_BASE_S`, `PAUSE_CAP_S`). The count
   starts again after 10 min without a failure (`FAILURE_WINDOW_S`).
-- With `INTAKE_EXTRACT_PAUSE_ON_QUOTA=true` (off by default; `settings.extract_pause_on_quota`), one HTTP 429 pauses
-  the provider at once for its Retry-After, kept within 30 s to 24 h (15 min without one). This is a proposed
-  deviation from ADR 0015 awaiting the maintainer (follow-up 113): with it on, one daily-quota 429 stops every
-  tenant's extraction on that provider for up to a day. It is read by the extract worker at start; restart the
-  worker after changing it.
+- `INTAKE_EXTRACT_PAUSE_ON_QUOTA` (on by default since the maintainer's decision of 2026-12-27, ADR 0015
+  amendment; `settings.extract_pause_on_quota`): one HTTP 429 whose body names a per-day quota
+  (`containment.is_daily_quota`) pauses the provider at once, for the longer of its Retry-After and its `RetryInfo`
+  delay, kept within 15 min to 24 h (`quota_pause_s`). One such 429 stops every tenant's extraction on that provider
+  until the quota resets. Any other 429 counts as one failure in a row, like a 5xx. Set it to `false` to count a
+  daily-quota 429 as one failure too; the extract worker reads it at start, so restart the worker after changing it.
 - While paused, a document at `parsed` defers (`ProviderPaused`) to the pause's end plus 0 to 60 s, makes no call and
   uses no attempt: `GET /documents/{id}` shows `stage_status` `waiting`, and `GET /runs/stages?outcome=deferred`
   lists the deferred runs.
-- After the pause, one caller takes the probe lease (300 s) and calls; the others re-check every 30 to 45 s. The
-  probe's success ends the pause; its failure pauses again, longer.
+- After the pause, one caller takes the probe lease (at most 300 s) and calls; the others defer to the lease's end
+  plus 0 to 15 s. The probe's success ends the pause and brings the waiting documents' extract jobs forward
+  (staggered, at most 50; "Waking" in `containment.py`); its failure pauses again, longer.
 - A paused provider does not stop the other provider or the rules baseline. There is no failover.
 - A document that keeps deferring for 7 days goes `dead` with `DeferralLimitReached` (`queue.MAX_DEFERRED_WAIT`).
 
 ## Inspect
 
-Nothing in the API or the UI shows a pause yet (follow-up 105). The extract worker logs it (JSON lines, with
-`provider`):
+`GET /healthz/ready` (no credential) and `GET /runs/summary` carry `providers`: each provider whose pause no success
+has cleared yet, with `state` `paused`, `probing` or `pause_ended`, `paused_until` and `reason`. A `paused` or
+`probing` provider makes readiness `"status": "degraded"` with HTTP 200 (`health.py`); the `/runs` screen shows the
+same list as text. The extract worker logs it (JSON lines, with `provider`):
 
 - `provider paused until <time> (failures|quota|probe failed; <n> failure(s) in a row, pause <n>)` (warning);
 - `provider pause over: probing`, then `provider resumed after <n> pause(s)` (info).
@@ -54,15 +58,26 @@ docker compose exec -T db psql -U intake -d intake -c \
    last_status = NULL, probe_token = NULL, probe_until = NULL, updated_at = now() WHERE provider = 'gemini'"
 ```
 
+It prints `UPDATE 1` (`UPDATE 0`: no row for that provider, nothing changed). Then `GET /healthz/ready` no longer
+lists the provider and is `ok` again (unless the object store is down), and a new document calls the provider at
+once.
+
 Clearing the row does not wake documents that already deferred: each keeps its scheduled time (the pause's end plus
-jitter, as it was when it deferred). There is no command to bring them forward; they run then.
+jitter, as it was when it deferred). Nor does the next successful call: a success wakes the waiting documents only
+when it clears a pause itself (`containment.ProviderPauses.answered`), and after a clear by hand there is none left.
+There is no command to bring them forward; they run then.
 
 ## Not covered
 
 - Drilled with refused connections only (runs `fault-drill-20261225-060606` and `fault-drill-20261225-062043`,
   `docs/incidents/`): the pause started after 3 failures and the document recovered on its own. Not drilled: a 429,
   `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, a pause outlasting a document's attempts (follow-ups 84, 118), and clearing by
-  hand (the SQL above is the code's reset, not run against a live pause).
+  hand (the SQL above is the code's reset, not run against a live pause in any recorded run).
+- The runbook drill script runs Inspect and Clear as written (`scripts/runbook_drill.py`, step
+  `provider-pause-clear`; `runbook-drill.md`) against a live pause from refused connections (a fake Ollama), on a
+  scratch database: readiness `degraded` with the provider `paused`, the UPDATE, readiness `ok`, a new document
+  extracted with no deferral, the deferred one left at its schedule. No recorded run yet (follow-up 550); not
+  against a quota pause or a real provider.
 - Each failed probe uses one of the probing document's 5 attempts (follow-up 118).
-- No pause state in `/healthz/ready` or the UI (follow-up 105); no alert other than the log warning until Sentry
-  (S7.1).
+- The `/runs` screen's provider line has not been seen in a browser with a provider paused (follow-up 105); no
+  alert other than the log warning and readiness.

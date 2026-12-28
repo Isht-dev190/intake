@@ -20,6 +20,10 @@ FILTERS: dict[str, list[str]] = {
         "scripts/fault_drill.py",
         # Tested by apps/api/tests/test_e2e_slice.py; imports fault_drill.
         "scripts/e2e_slice.py",
+        # Tested by apps/api/tests/test_runbook_drill.py; imports fault_drill and reads
+        # the runbooks whose commands it runs.
+        "scripts/runbook_drill.py",
+        "docs/runbooks",
         "scripts/probe_ollama.py",
         # Tested by apps/api/tests/test_sessions_scrypt_timing.py (follow-up 111).
         "scripts/time_scrypt.py",
@@ -33,7 +37,25 @@ FILTERS: dict[str, list[str]] = {
     ],
     "frontend": ["apps/web", ".github/workflows/ci.yml"],
     # compose.yaml: the parser job runs the tests with its `parser` service's sandbox flags.
-    "parser": ["apps/parser", ".dockerignore", "compose.yaml", ".github/workflows/ci.yml"],
+    # It also starts the parser stack for the Compose-level sandbox tests (follow-up 25), so
+    # their file, the driver's image, the driver's parse code and the modules the driver and
+    # the job's setup run (settings, store, tenancy, credentials, database setup) count too;
+    # any other change to the driver is covered by the full run on every push to main.
+    "parser": [
+        "apps/parser",
+        ".dockerignore",
+        "compose.yaml",
+        ".github/workflows/ci.yml",
+        "apps/api/Dockerfile",
+        "apps/api/tests/test_parse_sandbox.py",
+        "apps/api/src/intake_api/parse.py",
+        "apps/api/src/intake_api/worker.py",
+        "apps/api/src/intake_api/settings.py",
+        "apps/api/src/intake_api/blobstore.py",
+        "apps/api/src/intake_api/tenancy.py",
+        "apps/api/src/intake_api/devsetup.py",
+        "apps/api/src/intake_api/dbadmin.py",
+    ],
     # The probe's tests and the Tailscale policy's callers live under scripts/ci (follow-up 225).
     "ci": [".github", "scripts/ci", "scripts/probe_ollama.py", "infra/tailscale"],
 }

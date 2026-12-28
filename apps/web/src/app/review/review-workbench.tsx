@@ -96,9 +96,11 @@ function conflictText(message: string): string {
   return message;
 }
 
+// The hint sets its own text colour: inside a primary button it would otherwise inherit the
+// button's (text-background on its surface background, an empty box; follow-up 520).
 function Kbd({ children }: { children: string }) {
   return (
-    <kbd className="rounded-control border border-border bg-surface px-1 font-mono text-small">
+    <kbd className="rounded-control border border-border bg-surface px-1 font-mono text-small text-foreground">
       {children}
     </kbd>
   );

@@ -75,7 +75,10 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 
 `GET /documents/{id}` until `position` moves on and `stage_status` is `ok`; `GET /runs/stages?outcome=dead` no longer
 lists the new attempt. In drill `fault-drill-20261224-203321` both recoveries were done this way (provider down, then
-webhook 500) and each document was delivered once; in `fault-drill-20261225-062043` the webhook-500 one was.
+webhook 500) and each document was delivered once; in `fault-drill-20261225-062043` the webhook-500 one was. The
+runbook drill (`scripts/runbook_drill.py`, step `dead-letter-retry`; `runbook-drill.md`) runs sections 1, 2, 3a and
+4 as written for a receiver's 410 at deliver (`PermanentError`), including the 409 of a second retry; no recorded
+run yet (follow-up 550).
 
 ## Limits
 
@@ -83,4 +86,5 @@ webhook 500) and each document was delivered once; in `fault-drill-20261225-0620
   every document reaching deliver `dead` (drills `fault-drill-20261224-203321` and `fault-drill-20261227-084148`);
   the longer deliver schedule now in effect is meant to remove most of these, which no drill has shown yet
   (follow-up 93).
-- No retry or reprocess button in the web UI yet.
+- The document page has Retry and Reprocess buttons with an inline confirm (`app/documents/[id]/result-actions.tsx`,
+  forwarded to the same two routes); this runbook and its drill use the API, not the buttons.
