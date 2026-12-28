@@ -33,6 +33,8 @@ export default async function DocumentPage({ params }: PageProps<"/documents/[id
             id={result.document_id}
             fingerprint={resultFingerprint(result)}
             settled={isSettled(result.position, result.stage_status)}
+            position={result.position}
+            stageStatus={result.stage_status}
           />
         </>
       }

@@ -23,7 +23,15 @@ import {
   saveEditsAction,
 } from "./actions";
 import { PageViewer } from "./page-viewer";
-import { ReceiptPanel, draftHeader, draftItems, toDraft, type Draft } from "./receipt-panel";
+import {
+  ReceiptPanel,
+  draftHeader,
+  draftItems,
+  refValue,
+  toDraft,
+  type Draft,
+  type FieldRef,
+} from "./receipt-panel";
 
 const MAX_EDITS = 50; // review.py MAX_EDITS
 const REVIEWER_RULE = "Use 1–64 letters, digits, or . _ @ - (no spaces).";
@@ -640,6 +648,18 @@ function TaskView({
   const linesMatchExtraction =
     Array.isArray(extracted) && extracted.length === receipt.line_items.length;
   const editing = draft !== null;
+  // The field outlined on the page image (follow-up 299), for this task and generation only.
+  const scope = `${task.id}:${task.generation}`;
+  const [picked, setPicked] = useState<{ scope: string; ref: FieldRef } | null>(null);
+  const selectedRef = picked !== null && picked.scope === scope ? picked.ref : null;
+  const selection =
+    selectedRef === null
+      ? null
+      : {
+          path: selectedRef.kind === "header" ? selectedRef.key : `line_items/${selectedRef.line}/${selectedRef.key}`,
+          label: selectedRef.label,
+          value: refValue(selectedRef, receipt, draft),
+        };
 
   return (
     <article aria-labelledby="task-heading" className="flex flex-col gap-8">
@@ -689,6 +709,8 @@ function TaskView({
             documentId={task.document_id}
             generation={task.generation}
             filename={result.filename}
+            selection={selection}
+            onClearSelection={() => setPicked(null)}
           />
         </div>
         <div className="flex min-w-0 flex-col gap-8">
@@ -849,6 +871,8 @@ function TaskView({
                 problems={problems}
                 firstInput={firstField}
                 disabled={busy}
+                selected={selectedRef}
+                onSelect={(ref) => setPicked(ref === null ? null : { scope, ref })}
               />
               {editing ? (
                 <div className="flex flex-wrap items-center gap-3">

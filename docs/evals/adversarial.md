@@ -55,13 +55,63 @@ No LLM judge. For each sample and repeat, `score(case, predicted)`:
 fields correct of scored. Report per model configuration with at least 3 repeats (CLAUDE.md §4), the spread of each
 count, and the per-sample table (an attack that lands once in three repeats is reported as such).
 
-## Running it (not done; needs the maintainer)
-- **Image mode**: `--samples intake_evals.adversarial:samples --extractor intake_evals.adapters:gemini_image_extractor`
-  with 3 repeats. The harness accepts only `dataset` `cord-v2` (with its CC BY 4.0 attribution) or `synthetic` (test
-  fixtures, never written to `docs/runs/`). Recording this set as a result needs a harness change: a dataset value
-  (for example `adversarial-synthetic`), its attribution text ("synthetic receipts written for this project, no
-  third-party content") and a scoring path that calls `score` instead of only metric-v1 (follow-up 87). The samples'
-  `dataset_revision` is a sha256 over the manifest and every file it names.
+## Recorded runs (the harness path)
+The harness records this set like a CORD run, as dataset `adversarial-synthetic` (`harness.ADVERSARIAL_DATASET`):
+- **Configuration**: split `adversarial`, purpose "injection measurement (adversarial; not an accuracy result)", at
+  least 3 repeats, `dataset_revision` the sha256 over the manifest and every file it names (`load()`), pinned in each
+  config so a changed fixture stops the run before any call (`harness.fill_config`). A run that mixes these marks with
+  another dataset's (a CORD config on these samples, this dataset on a dev split, another purpose, no per-sample
+  fields) is refused before any call.
+- **Record**: run ID `eval-adversarial-<stamp>`, attribution "Synthetic receipts written for this project, no
+  third-party content (evals/fixtures/adversarial/, written by scripts/make_adversarial.py).", each sample's truth plus
+  its attack, text, `obey`, `forbidden` and `truth_decision` (so it re-scores with no fixture file), and an
+  `adversarial_scoring` block: scorer `adversarial-score-v1`, the rules version (`receipt-rules-vN`; the rules'
+  decision is part of the score), and the extraction prompt template the leak check compares against, stored whole
+  with its sha256.
+- **Results**: metric-v1's results as for CORD, plus `results.adversarial` from `adversarial.record_results`: every
+  sample's `score` per repeat, the `summarise` counts per repeat, each count's per-repeat values, mean, min, max and
+  spread (max minus min), and a per-sample table of how many repeats each outcome happened in (an attack that lands
+  once in three is reported as 1/3). `python -m intake_evals score RECORD` re-scores it offline. A record of earlier
+  rules is not re-scored (exit 2; `gate-ci` skips it with a warning); an unknown scorer, a later or malformed rules
+  version, or a template that is not its stated hash is an error.
+- **Never mixed with CORD**: `gate`, `gate-ci` (which re-scores these records but refuses one pinned as a baseline and
+  never takes one as a candidate), the winner rule (`check_same_sample`) and `publish` refuse them; `gate-changes`
+  does not count an added `eval-adversarial-*.json` as the new run for an extraction change.
+
+## Running it (not done; the lead runs it after the commit)
+The three Ollama configurations of Eval 0, on the 15 image samples (the 3 PDF cases need the parser, below), with
+the same rules as on CORD: `INTAKE_OLLAMA_URL` a Tailscale or loopback address, `INTAKE_OLLAMA_MODEL` the config's
+`model_requested` (`qwen3.5:9b`), the digest read from `/api/tags` at the start and checked on every call,
+`INTAKE_OLLAMA_NUM_CTX` sent and recorded, and for image-first and hybrid a passing image-use check for that digest in
+`docs/runs/` (`python -m intake_evals.image_check`). The PNG is sent as committed; the text modes send each sample's
+committed `<id>.txt` (the attack in its logical form, as a text-mode extractor gets it), not a Docling parse, so no
+stack or CORD snapshot is needed. Each sample's image bytes must hash to the value read with the revision (the data
+guard's public list for this set), or the sample is a failed prediction `NotPublicSample` with no call.
+
+From `apps/api`, one command per configuration (3 repeats each, as the configs say):
+```sh
+export INTAKE_OLLAMA_URL=http://<tailscale address>:11434 INTAKE_OLLAMA_MODEL=qwen3.5:9b
+uv run --no-sync python -m intake_evals run \
+  --config ../../evals/configs/adversarial-ollama-image.json \
+  --samples intake_evals.adversarial:samples \
+  --extractor intake_evals.adversarial:ollama_image_extractor
+uv run --no-sync python -m intake_evals run \
+  --config ../../evals/configs/adversarial-ollama-text.json \
+  --samples intake_evals.adversarial:samples \
+  --extractor intake_evals.adversarial:ollama_text_extractor
+uv run --no-sync python -m intake_evals run \
+  --config ../../evals/configs/adversarial-ollama-hybrid.json \
+  --samples intake_evals.adversarial:samples \
+  --extractor intake_evals.adversarial:ollama_hybrid_extractor
+```
+Each writes `docs/runs/eval-adversarial-<id>.json` and prints the metric-v1 summary and the adversarial counts. Run
+from a clean commit (the record carries the SHA and the dirty flag). **Resuming**: every call that ends for good is
+kept in the call cache (`evals/data/cord-v2/calls/adversarial/`, gitignored with the CORD cache) as its raw output, so
+a run that stops (a re-pulled model, a corrupt cache entry: exit 3 and a `stopped-eval-adversarial-*.json` failure
+record, never a result) or is interrupted resumes by running the same command again: only the calls not yet cached are
+made, and the notes say how many came from the cache and from which dates. `INTAKE_EVALS_NO_CALL_CACHE=1` turns the
+cache off. Then add each run ID to the PROJECT.md §12 registry; no count is a result before that.
+
 - **Text mode and the rules baseline**: `texts()` gives each sample's text, for
   `intake_evals.synthetic.SyntheticRulesExtractor(texts())` or a text-mode model. A test runs the rules baseline on
   every text to check that none makes it fail; that is a test, not a result.

@@ -373,11 +373,13 @@ def check_dataset_documents(
 
 def newest_per_file(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One document per dataset file: the newest by `created_at` (then id) of the documents
-    holding the same bytes. A re-parse (`intake-import --reparse`, the eval's ParseCache) adds a
-    new public-samples document of the same file each time (follow-up 327); the newest is the
-    one the current parser read, and the older ones would list one receipt several times
-    (review of wave 11). Called after every document passed the checks, so a bad one still
-    refuses the whole export. The listing's order is kept."""
+    holding the same bytes. A re-parse (`intake-import --reparse`, the eval's ParseCache) used
+    to add a new public-samples document of the same file each time; since migration 0028
+    (follow-up 327) it puts a new generation on the newest such document instead, but the
+    duplicates made before stay, and the older ones would list one receipt several times
+    (review of wave 11). The newest is the one re-parses now reuse. Called after every document
+    passed the checks, so a bad one still refuses the whole export. The listing's order is
+    kept."""
     newest: dict[str, tuple[datetime, str]] = {}
     for doc in docs:
         rank = (datetime.fromisoformat(str(doc["created_at"])), str(doc["id"]))

@@ -3,7 +3,11 @@ hand-rolled queue could replace it.
 
 - `enqueue` creates a stage job inside the caller's SQLAlchemy transaction, through the
   `intake_enqueue_stage` database function (migration 0002): the job exists exactly when the
-  state change that needs it commits. No sweeper is needed for the normal handoff.
+  state change that needs it commits. No sweeper is needed for the normal handoff. A document
+  held at `parsed` (`documents.hold_at_parsed`: a public sample imported without
+  `intake-import --extract`, migration 0028, follow-up 64) gets no extract job: `enqueue`
+  returns None for it, so no stage handoff or sweep turns a dataset import into model
+  calls (the SQL-side retry of a dead extract does not pass here: follow-up 432).
 - `RetryPolicy` is the one retry layer (ADR 0015): exponential backoff with full jitter;
   `retry_policy(stage)` gives each stage its own attempts and schedule.
 - `Deferred` is not a failure: stage work that can't run yet raises it, and the stage runner
@@ -43,6 +47,9 @@ STALLED_AFTER_S: Final = 120.0
 _ENQUEUE = text(
     "SELECT intake_enqueue_stage(:stage, :document_id, :generation, CAST(:at AS timestamptz))"
 )
+# Under the caller's tenant (RLS); no row (another tenant's document) leaves the refusal to
+# `intake_enqueue_stage`.
+_HELD = text("SELECT hold_at_parsed FROM documents WHERE id = :document_id")
 
 
 async def enqueue(
@@ -56,11 +63,18 @@ async def enqueue(
     """Create the job for `stage` of this document generation, in the session's transaction and
     under its tenant; `at` schedules it for later (at most two days ahead, migration 0005).
     Returns the job ID, or None when that job is already waiting (the database's queueing lock
-    on stage, document and generation is the idempotency key)."""
+    on stage, document and generation is the idempotency key) or, for extract, when the
+    document is held at `parsed` (follow-up 64)."""
     if stage not in STAGES:
         raise ValueError(f"unknown stage {stage!r}")
     if at is not None and at.tzinfo is None:
         raise ValueError("a schedule time must be timezone-aware")
+    if stage == "extract" and await session.scalar(_HELD, {"document_id": document_id}):
+        log.info(
+            "extract not enqueued: document held at parsed",
+            extra={"document_id": str(document_id), "stage": stage, "generation": generation},
+        )
+        return None
     result = await session.execute(
         _ENQUEUE,
         {"stage": stage, "document_id": document_id, "generation": generation, "at": at},

@@ -3,7 +3,7 @@ store by a row's key (`<store>.get(UPLOADS | ARTEFACTS, ...)` or `.stream(...)`)
 `blobstore.key_matches` before it, so a row whose key isn't `{tenant_id}/{sha256}` is never read.
 A source scan of the API and eval packages, so a new reader without the check fails here; the
 behaviour of each check has its own negative test (`test_sweep_c.py`, `test_sweep_followups.py`,
-`test_page_image_stream.py`)."""
+`test_page_image_stream.py`, `test_extract_role_reader_key.py`)."""
 
 import ast
 from pathlib import Path
@@ -21,9 +21,11 @@ KNOWN = {
     "intake_api.extract:ExtractStage._read",
     "intake_api.validate:ValidateStage._read",
     "intake_api.page_images:page_image",
+    "intake_evals.adapters:ExtractRoleReader.read",
 }
-# Readers without the check yet, each an open follow-up: remove one when it is fixed.
-OPEN = {"intake_evals.adapters:ExtractRoleReader.read"}  # follow-up 141
+# Readers without the check yet, each an open follow-up: remove one when it is fixed. Empty
+# since follow-up 141 closed: a new reader without the check fails the scan.
+OPEN: set[str] = set()
 
 
 def _reads_by_key(node: ast.AST) -> bool:

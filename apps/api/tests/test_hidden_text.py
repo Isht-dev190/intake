@@ -33,8 +33,8 @@ def _marked(text: str, bbox: list[float], visible: str, *why: str) -> dict[str, 
     return {"text": text, "bbox": bbox, "hidden": list(why), "visible_text": visible}
 
 
-def test_the_rules_version_is_v5() -> None:
-    assert RULES_VERSION == "receipt-rules-v5"
+def test_the_rules_version_is_v6() -> None:
+    assert RULES_VERSION == "receipt-rules-v6"
 
 
 def test_a_marked_line_counts_its_visible_text_as_visible_and_its_text_as_hidden() -> None:
@@ -183,7 +183,7 @@ async def test_a_pdf_whose_total_is_only_in_marked_text_goes_to_review(
 
     assert _doc(admin_sql, doc_id)[0] == "needs_review"
     [row] = _results(admin_sql, doc_id)
-    assert row["verdict"]["version"] == "receipt-rules-v5"
+    assert row["verdict"]["version"] == "receipt-rules-v6"
     fields = row["verdict"]["fields"]
     assert fields["total"] == fields["line_items[0].price"] == "untrusted"
     assert fields["line_items[0].name"] == "trusted"  # printed visibly too
@@ -195,12 +195,25 @@ async def test_a_pdf_whose_total_is_only_in_marked_text_goes_to_review(
 
 # -- the real parser on the committed fixture ------------------------------------------------
 
-# Sent from inside parse-driver, the parser's only peer; the reply comes back on stdout.
+# Sent from inside parse-driver, the parser's only peer; the reply comes back on stdout. The
+# parser takes one document at a time and answers 503 "busy" to any other (supervisor.py), so a
+# parse the pipeline is running (another test run, the lead's checks) made this post exit 1 in
+# wave 13's parallel runs: like the parse driver, it waits for an idle parser, here for up to
+# 150 s, re-posting every second on 503 only.
 _POST = (
-    "import sys, urllib.request as u; "
-    "r = u.Request('http://parser:8080/parse', data=sys.stdin.buffer.read(), "
-    "headers={'Content-Type': 'application/pdf'}); "
-    "sys.stdout.buffer.write(u.urlopen(r, timeout=170).read())"
+    "import sys, time, urllib.error as e, urllib.request as u\n"
+    "body = sys.stdin.buffer.read()\n"
+    "end = time.monotonic() + 150\n"
+    "while True:\n"
+    "    r = u.Request('http://parser:8080/parse', data=body,"
+    " headers={'Content-Type': 'application/pdf'})\n"
+    "    try:\n"
+    "        sys.stdout.buffer.write(u.urlopen(r, timeout=170).read())\n"
+    "        break\n"
+    "    except e.HTTPError as x:\n"
+    "        if x.code != 503 or time.monotonic() > end:\n"
+    "            raise\n"
+    "        time.sleep(1)\n"
 )
 
 
@@ -224,10 +237,13 @@ def _running_parse(body: bytes) -> ParseResponse:
         ["docker", "compose", "exec", "-T", "parse-driver", "python", "-I", "-c", _POST],  # noqa: S607
         input=body,
         capture_output=True,
-        timeout=200,
-        check=True,
+        timeout=350,
+        check=False,
         cwd=REPO,
     )
+    # The error's last line only (an HTTP status or a connection error; the parser's error body
+    # is not printed, and the fixture is synthetic), so a failure says why.
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace").strip().splitlines()[-1:]
     reply = ParseResponse.model_validate_json(done.stdout)
     # A parser image older than this tree fails here, not further down.
     assert "+child.5+" in reply.parser.version, reply.parser.version

@@ -6,7 +6,12 @@ image-first and hybrid modes) to a validated receipt, through the provider route
   document) and the spend guard enforces the per-run and per-day caps, before any call: each
   call's estimate is reserved first (per day in Postgres, `DatabaseSpend`, so concurrent calls
   in every extract process can't pass the cap together; follow-up 38) and settled once the
-  call's run is recorded.
+  call's run is recorded. A call whose cost was never recorded (its run's write failed, or it
+  was cut off) keeps its database hold until the end of its UTC day (migration 0027, follow-up
+  213), and a cut-off call's estimate counts against the per-run total.
+- The per-run cap spans the extract worker's life (ADR 0015, amendment of 2026-12-24): midnight
+  starts only the per-day total again, so a document the per-run cap deferred passes only at a
+  resume after the worker restarts (follow-up 177 is open on what a "run" should be).
 - Every model call is recorded in `extraction_runs` with its provenance and cost, whatever
   its outcome, and the context window it was sent with (`context_tokens`, Ollama's `num_ctx`;
   migration 0025). Schema-invalid output gets one repair call in the same job attempt; a second
@@ -250,6 +255,9 @@ class _CallCost:
 
     actual: Decimal | None = None
     recorded: bool = False
+    # Set just before the provider is called: a cut-off before it (during the probe's
+    # bookkeeping) made no call, so nothing is charged or held (wave 13 fixer, Low).
+    started: bool = False
 
 
 @dataclass(frozen=True)
@@ -383,10 +391,18 @@ class ExtractStage:
         finally:
             # The database hold is dropped only once the call's run (with its cost) is recorded.
             # When the record failed, or the call was cut off (its cost unknown, and on a priced
-            # provider possibly billed), the hold stays until it expires (`SPEND_HOLD_S`), so
-            # the per-day cap counts the call for that long. Past the expiry a call whose cost
-            # was never recorded is not counted: the record is the only lasting count.
-            await self._settle(reservation, cost.actual, keep_hold=not cost.recorded)
+            # provider possibly billed), the hold stays until the end of its UTC day (migration
+            # 0027, follow-up 213), so the per-day cap counts the call's estimate for as long as
+            # it counts that day's spend. A cut-off call (no cost known, nothing recorded) also
+            # charges its estimate to the per-run total; a recorded failure (an error reply)
+            # charges nothing, and neither does a call never started.
+            if not cost.started:
+                await self._settle(reservation, None, keep_hold=False)
+            else:
+                charged = cost.actual
+                if charged is None and not cost.recorded:
+                    charged = reservation.estimated_usd
+                await self._settle(reservation, charged, keep_hold=not cost.recorded)
 
     async def _reserved_call(
         self,
@@ -413,6 +429,7 @@ class ExtractStage:
         if ticket is not None and ticket.probe is not None:
             # The probe's call starts now: its lease covers the whole call (follow-up 107).
             await self._contain(ticket, lambda p: p.calling(ticket, call_lease_s(cfg)))
+        cost.started = True
         try:
             completion = await provider.complete(request)
         except asyncio.CancelledError:
@@ -436,10 +453,10 @@ class ExtractStage:
                 unavailable = exc
                 await self._contain(ticket, lambda p: p.failed(ticket, unavailable))
             elif ticket is not None and isinstance(exc, ProviderRefusedError):
-                await self._contain(ticket, lambda p: p.answered(ticket))
+                await self._contain(ticket, lambda p: p.answered(ticket, cfg.max_concurrency))
             raise
         if ticket is not None:
-            await self._contain(ticket, lambda p: p.answered(ticket))
+            await self._contain(ticket, lambda p: p.answered(ticket, cfg.max_concurrency))
         cost.actual = completion.cost_usd
         record |= _provenance(completion)
         if context_full(completion, cfg.context_tokens):
@@ -475,7 +492,8 @@ class ExtractStage:
         self, reservation: SpendReservation, actual: Decimal | None, *, keep_hold: bool
     ) -> None:
         """Best effort, shielded from a cancel: a hold the database keeps expires on its own
-        (`SPEND_HOLD_S`), and a failure here never changes the document's outcome."""
+        (at the end of its UTC day, migration 0027), and a failure here never changes the
+        document's outcome."""
         try:
             await asyncio.shield(self.spend.settle(reservation, actual, keep_hold=keep_hold))
         except asyncio.CancelledError:
@@ -618,9 +636,9 @@ def deferral_for(exc: Exception, now: datetime, rng: random.Random) -> Deferred 
 
     - A spend cap: the next UTC midnight, when the per-day total starts again, plus a random
       0 to `MIDNIGHT_JITTER_MAX_S`. The per-run cap waits the same way, but midnight doesn't
-      reset it: in the extract worker it spans the worker's life (follow-up 38), so such a
-      document can only pass at a resume after the worker has restarted, and goes dead once
-      the stage runner's `MAX_DEFERRED_WAIT` is used up.
+      reset it: in the extract worker it spans the worker's life (ADR 0015; follow-up 177), so
+      such a document can only pass at a resume after the worker has restarted, and goes dead
+      once the stage runner's `MAX_DEFERRED_WAIT` is used up.
     - Not `SpendEstimateOverCap`: an estimate above a cap on its own never passes, so it is
       permanent (dead), not deferred.
     - HTTP 429 (a rate limit or a quota, Gemini's daily one included): the provider's
@@ -665,8 +683,11 @@ async def _pages(session: AsyncSession, document_id: UUID, generation: int) -> l
     return [dict(r._mapping) for r in rows]
 
 
-# How long a spend hold outlives a worker that died before settling it: twice the stage
-# timeout, which no call outlives. A first value.
+# The least a spend hold lasts (`intake_reserve_model_spend`'s lease): twice the stage timeout,
+# which no call outlives. Since migration 0027 (follow-up 213) a hold not settled lasts until the
+# end of its UTC day, or this long if that comes sooner, so a call whose cost was never
+# recorded (a killed worker's, a cut-off one's) counts against the per-day cap all its day.
+# A first value.
 SPEND_HOLD_S: Final = 600
 
 
@@ -675,7 +696,8 @@ class DatabaseSpend:
     """The per-day spend in Postgres (a `providers.SpendLedger`), through definer functions only
     `extract` may call: today's recorded spend across all tenants (UTC day; migration 0003), and
     holds on it (migration 0022) that make the per-day check and charge one step across every
-    extract process. The per-day cap is global, not per tenant."""
+    extract process; a hold not settled lasts until the end of its UTC day (migration 0027).
+    The per-day cap is global, not per tenant."""
 
     sessions: async_sessionmaker[AsyncSession]
     hold_s: int = SPEND_HOLD_S

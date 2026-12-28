@@ -307,4 +307,82 @@ describe("startPolling", () => {
     assert.equal(clock.pending(), 0);
     assert.equal(clock.listeners(), 0);
   });
+
+  test("hiding the tab aborts the check in flight; it counts as neither answer nor failure (follow-up 313)", async () => {
+    const clock = fakeEnv();
+    const signals = [];
+    const states = [];
+    let release = null;
+    const stop = startPolling({
+      intervalMs: 3000,
+      env: clock.env,
+      onState: (s) => states.push(s.kind),
+      tick: (signal) => {
+        signals.push(signal);
+        if (signals.length > 1) return Promise.resolve({ changed: false, resumeInMs: null });
+        // A check that answers only when aborted, as fetch does.
+        return new Promise((_, reject) => {
+          release = () => reject(new DOMException("aborted", "AbortError"));
+          signal.addEventListener("abort", () => release());
+        });
+      },
+    });
+    await clock.advance(3000);
+    assert.equal(signals.length, 1);
+    assert.equal(signals[0].aborted, false);
+    await clock.setHidden(true);
+    assert.equal(signals[0].aborted, true, "the check in flight is aborted");
+    assert.equal(states.at(-1), "hidden");
+    assert.ok(!states.includes("failing"), "an aborted check is not a failure");
+    assert.equal(clock.pending(), 0, "nothing scheduled while hidden");
+    await clock.setHidden(false);
+    assert.equal(signals.length, 2, "showing the tab checks at once");
+    assert.equal(states.at(-1), "polling");
+    stop();
+  });
+
+  test("a tab shown again before the aborted check ended checks once it has", async () => {
+    const clock = fakeEnv();
+    let calls = 0;
+    let reject = null;
+    const stop = startPolling({
+      intervalMs: 3000,
+      env: clock.env,
+      tick: (signal) => {
+        calls += 1;
+        if (calls > 1) return Promise.resolve("continue");
+        // Ignores the abort until the test lets it end.
+        return new Promise((_, no) => {
+          reject = () => no(new Error("late"));
+          void signal;
+        });
+      },
+    });
+    await clock.advance(3000);
+    await clock.setHidden(true);
+    await clock.setHidden(false);
+    assert.equal(calls, 1, "never two checks at once");
+    reject();
+    await clock.advance(0); // the aborted check ends and schedules the next at once
+    await clock.advance(0); // which runs
+    assert.equal(calls, 2);
+    stop();
+  });
+
+  test("stop() aborts the check in flight", async () => {
+    const clock = fakeEnv();
+    let seen = null;
+    const stop = startPolling({
+      intervalMs: 1000,
+      env: clock.env,
+      tick: (signal) => {
+        seen = signal;
+        return new Promise(() => {});
+      },
+    });
+    await clock.advance(1000);
+    assert.equal(seen.aborted, false);
+    stop();
+    assert.equal(seen.aborted, true);
+  });
 });

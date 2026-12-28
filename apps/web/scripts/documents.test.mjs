@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Tests for the inbox's writes and polls on the server (U1–U3): `src/lib/documents.ts` (upload,
- * retry, reprocess), the upload route `src/app/documents/upload/route.ts` and the Server
- * Actions in `src/app/documents/actions.ts`. They import the real TypeScript modules and replace
+ * retry, reprocess), the upload route `src/app/documents/upload/route.ts`, the Server Actions
+ * in `src/app/documents/actions.ts` and the poll route `src/app/documents/poll/route.ts`
+ * (follow-up 294). They import the real TypeScript modules and replace
  * only what needs a Next.js request, as scripts/auth.test.mjs does: `next/headers` and
  * `next/navigation` are fakes, `connection()` is a no-op, and `fetch` is stubbed, so no API or
  * network is involved.
@@ -124,6 +125,7 @@ const answerWith = (status, body, headers = {}) => async () =>
 const documents = await import(`${SRC}lib/documents.ts`);
 const route = await import(`${SRC}app/documents/upload/route.ts`);
 const actions = await import(`${SRC}app/documents/actions.ts`);
+const pollRoute = await import(`${SRC}app/documents/poll/route.ts`);
 
 beforeEach(() => {
   fake.cookieValue = undefined;
@@ -345,14 +347,65 @@ describe("Server Actions", () => {
     ]) {
       assert.equal(outcome.ok, false);
     }
-    assert.equal((await actions.pollResult("not-a-uuid")).ok, false);
-    assert.equal((await actions.pollInbox(42)).ok, false);
     assert.deepEqual(fake.calls, []);
+  });
+
+  test("the polls are no longer Server Actions (follow-up 294)", () => {
+    assert.equal(actions.pollResult, undefined);
+    assert.equal(actions.pollInbox, undefined);
+  });
+});
+
+/** A browser's poll: a same-origin GET with the poll header. */
+async function poll(query, { header = "1", site = "same-origin", host = "localhost:3000" } = {}) {
+  const headers = new Headers({ host });
+  if (header !== null) headers.set("x-intake-poll", header);
+  if (site !== null) headers.set("sec-fetch-site", site);
+  const res = await pollRoute.GET(new Request(`http://localhost:3000/documents/poll?${query}`, { headers }));
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  return { status: res.status, json: await res.json() };
+}
+
+describe("the poll route (follow-up 294)", () => {
+  test("refuses a cross-site or header-less request and a bad query before the API (negative)", async () => {
+    assert.equal((await poll(`document=${ID}`, { header: null })).status, 403);
+    assert.equal((await poll(`document=${ID}`, { header: "true" })).status, 403);
+    assert.equal((await poll(`document=${ID}`, { site: "cross-site" })).status, 403);
+    assert.equal((await poll(`document=${ID}`, { site: "same-site" })).status, 403);
+    assert.equal((await poll("")).status, 422);
+    assert.equal((await poll(`document=${ID}&inbox=`)).status, 422);
+    assert.equal((await poll(`document=${ID}&document=${ID}`)).status, 422);
+    const bad = await poll("document=..%2F..%2Fadmin");
+    assert.equal(bad.status, 200);
+    assert.equal(bad.json.ok, false);
+    const long = await poll(`inbox=${"a".repeat(8193)}`);
+    assert.equal(long.json.ok, false);
+    assert.deepEqual(fake.calls, []);
+  });
+
+  test("without a session, a foreign Host or required sign-in is a 401 in words, not a redirect (negative)", async () => {
+    const foreign = await poll(`document=${ID}`, { host: "evil.example:3000" });
+    assert.equal(foreign.status, 401);
+    assert.match(foreign.json.message, /sign in/);
+    process.env.INTAKE_WEB_REQUIRE_SIGN_IN = "1";
+    assert.equal((await poll(`document=${ID}`)).status, 401);
+    assert.deepEqual(fake.calls, []);
+    fake.cookieValue = TOKEN;
+    fake.answer = answerWith(200, { items: [], next_before: null });
+    assert.equal((await poll("inbox=")).status, 200);
+    assert.equal(fake.calls[0].headers.authorization, `Bearer ${TOKEN}`);
+  });
+
+  test("a browser without Sec-Fetch-Site is answered when it sends the poll header", async () => {
+    fake.answer = answerWith(200, { items: [], next_before: null });
+    assert.equal((await poll("inbox=", { site: null })).json.ok, true);
   });
 
   test("the inbox poll passes on only known filters to the API", async () => {
     fake.answer = answerWith(200, { items: [], next_before: null });
-    const answer = await actions.pollInbox("position=needs_review&status=x;drop&limit=100000");
+    const { json: answer } = await poll(
+      `inbox=${encodeURIComponent("position=needs_review&status=x;drop&limit=100000")}`,
+    );
     assert.equal(answer.ok, true);
     const url = new URL(fake.calls[0].url);
     assert.equal(url.searchParams.get("position"), "needs_review");
@@ -376,11 +429,11 @@ describe("Server Actions", () => {
       ...overrides,
     });
     fake.answer = answerWith(200, result({}));
-    assert.equal((await actions.pollResult(ID)).settled, false);
+    assert.equal((await poll(`document=${ID}`)).json.settled, false);
     fake.answer = answerWith(200, result({ stage_status: "dead", failed_stage: "extract" }));
-    assert.equal((await actions.pollResult(ID)).settled, true);
+    assert.equal((await poll(`document=${ID}`)).json.settled, true);
     fake.answer = answerWith(503, { detail: "database unavailable" });
-    const down = await actions.pollResult(ID);
+    const { json: down } = await poll(`document=${ID}`);
     assert.equal(down.ok, false);
     assert.match(down.message, /503/);
   });

@@ -536,3 +536,11 @@ swept_objects = Table(
     Column("blob_key", Text, primary_key=True),
     Column("swept_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
 )
+
+# -- migration 0028 (public samples held at parsed, follow-up 64) -----------------------------
+# True: the pipeline stops this document at `parsed` (no extract job is queued after its parse;
+# `queue.enqueue`). Only a dataset document in public-samples may be held; the importer holds
+# every import unless it is asked to extract (`intake-import --extract`).
+documents.append_column(
+    Column("hold_at_parsed", Boolean, nullable=False, server_default=FetchedValue())
+)

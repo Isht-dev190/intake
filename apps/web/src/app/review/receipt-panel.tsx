@@ -53,6 +53,50 @@ export function draftHeader(draft: Draft, key: HeaderField): string | null {
   return stored(draft.header[key]);
 }
 
+/** A field the reviewer asked to see on the page image (follow-up 299): a header field or one line's cell. */
+export type FieldRef =
+  | { kind: "header"; key: HeaderField; label: string }
+  | { kind: "item"; key: ItemField; line: number; label: string };
+
+/** The ref's value as the panel shows it now: the draft while editing, else the receipt. */
+export function refValue(ref: FieldRef, receipt: Receipt, draft: Draft | null): string | null {
+  if (ref.kind === "header") return draft ? draftHeader(draft, ref.key) : receipt[ref.key];
+  const rows = draft ? draftItems(draft) : receipt.line_items;
+  return rows[ref.line]?.[ref.key] ?? null;
+}
+
+function sameRef(a: FieldRef | null, b: FieldRef): boolean {
+  if (a === null || a.kind !== b.kind || a.key !== b.key) return false;
+  return a.kind === "header" || (b.kind === "item" && a.line === b.line);
+}
+
+/** The toggle that outlines a field's lines on the page image; pressed while it is shown. */
+function ShowOnPage({
+  field,
+  selected,
+  onSelect,
+  disabled,
+}: {
+  field: FieldRef;
+  selected: FieldRef | null;
+  onSelect: (ref: FieldRef | null) => void;
+  disabled: boolean;
+}) {
+  const pressed = sameRef(selected, field);
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      disabled={disabled}
+      onClick={() => onSelect(pressed ? null : field)}
+      className={`${buttonClass} whitespace-nowrap text-small`}
+    >
+      <span aria-hidden="true">{pressed ? "■ " : "□ "}</span>
+      Show on page<span className="sr-only">: {field.label}</span>
+    </button>
+  );
+}
+
 type Props = {
   receipt: Receipt;
   validation: Validation | null;
@@ -65,6 +109,9 @@ type Props = {
   problems: readonly FieldProblem[];
   firstInput: Ref<HTMLInputElement>;
   disabled: boolean;
+  // The field outlined on the page image, and how to change it (follow-up 299).
+  selected: FieldRef | null;
+  onSelect: (ref: FieldRef | null) => void;
 };
 
 function Value({ value }: { value: string | null }) {
@@ -105,6 +152,8 @@ export function ReceiptPanel({
   problems,
   firstInput,
   disabled,
+  selected,
+  onSelect,
 }: Props) {
   const fieldMark = (path: string): Mark => {
     const state = validation?.verdict.fields[path];
@@ -163,6 +212,7 @@ export function ReceiptPanel({
                           disabled={disabled}
                           aria-invalid={here.length > 0 || undefined}
                           aria-describedby={here.length > 0 ? `${id}-problem` : undefined}
+                          onFocus={() => onSelect({ kind: "header", key, label })}
                           onChange={(e) =>
                             onDraft({ ...draft, header: { ...draft.header, [key]: e.target.value } })
                           }
@@ -171,7 +221,17 @@ export function ReceiptPanel({
                         <Problems id={`${id}-problem`} problems={here} />
                       </span>
                     ) : (
-                      <Value value={receipt[key]} />
+                      <span className="flex flex-wrap items-baseline justify-between gap-2">
+                        <Value value={receipt[key]} />
+                        {receipt[key] !== null ? (
+                          <ShowOnPage
+                            field={{ kind: "header", key, label }}
+                            selected={selected}
+                            onSelect={onSelect}
+                            disabled={disabled}
+                          />
+                        ) : null}
+                      </span>
                     )}
                   </td>
                   <td className="px-3 py-2">
@@ -248,6 +308,9 @@ export function ReceiptPanel({
                                 disabled={disabled}
                                 aria-invalid={here.length > 0 || undefined}
                                 aria-describedby={here.length > 0 ? `${id}-problem` : undefined}
+                                onFocus={() =>
+                                  onSelect({ kind: "item", key, line: i, label: `Line ${i + 1} ${label.toLowerCase()}` })
+                                }
                                 onChange={(e) =>
                                   onDraft({
                                     ...draft,
@@ -261,9 +324,17 @@ export function ReceiptPanel({
                               <Problems id={`${id}-problem`} problems={here} />
                             </span>
                           ) : (
-                            <span className="flex flex-col gap-1">
+                            <span className="flex flex-col items-start gap-1">
                               <Value value={receipt.line_items[i][key]} />
                               {marks.length > 0 ? <Marks marks={marks} /> : null}
+                              {receipt.line_items[i][key] !== null ? (
+                                <ShowOnPage
+                                  field={{ kind: "item", key, line: i, label: `Line ${i + 1} ${label.toLowerCase()}` }}
+                                  selected={selected}
+                                  onSelect={onSelect}
+                                  disabled={disabled}
+                                />
+                              ) : null}
                             </span>
                           )}
                         </td>

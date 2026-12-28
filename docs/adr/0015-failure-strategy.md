@@ -252,3 +252,32 @@ a long delay alone) counts as one failure in a row, so the three-failure rule ab
 `containment.is_daily_quota` and `ProviderPauses.record_failure`; tests in `apps/api/tests/test_containment.py`
 (per-day pause, the `RetryInfo` fallback, and the negative cases: per-minute, no quota ID, the setting off). Only
 scripted providers have sent these replies so far; no real per-day 429 has been seen through the extract worker.
+
+## Amendment 2026-12-28: containment follow-ups of wave 13 (proposed)
+
+**Proposed, not accepted: awaiting the maintainer** (CLAUDE.md §3.3). Built on branch `s1-vertical-slice` with
+scripted providers only (`apps/api/tests/test_containment_wave13.py`); no real worker, drill or provider call has met
+any of it, and every number is a first value, not measured (follow-up 420). Until it is accepted, the code runs
+ahead of the amendment of 2026-12-27 and the A10 amendment on the points below; where it differs, the text of
+those amendments describes what was accepted, not what runs.
+- **Slot leases (179):** a lease lasts 60 s (`SLOT_LEASE_S`), not 300 s, and the call holding it renews it every
+  20 s (`SLOT_RENEW_S`), so a killed worker's slot frees within 60 s. A lease another call took over is never
+  renewed. If the database is unreachable for over 60 s the lease can lapse while the call runs, and another worker
+  may take the slot: the cap can be passed by one call for that time.
+- **Waking waiters (178):** when a success clears a pause, up to 50 documents (`WAKE_MAX`) deferred on it, out of
+  the 200 extract jobs due soonest (`WAKE_SCAN`), are rescheduled, staggered by the provider's cap (4 when it has
+  none) every 20 s plus 0 to 5 s of jitter, never later than their own schedule. A deferral does not record its
+  provider, so with two providers in use a document waiting on the other one is woken too and defers once more.
+- **Spend holds (213, migration 0027):** a hold not settled (the call's cost was never recorded: a killed worker, a
+  cut-off call, a failed record) lasts until the end of its UTC day, at least `SPEND_HOLD_S` (600 s), instead of
+  600 s, so the per-day cap counts its estimate all day; a cut-off call's estimate is also charged to the per-run
+  total. A call cancelled before the provider was called holds and charges nothing. A settle that fails after
+  the run was recorded counts the call twice until midnight (follow-up 421).
+- **Retry-After on a per-day quota (314):** the pause takes the longer of the Retry-After header (seconds or an
+  HTTP date) and the body's `RetryInfo` delay, at least 15 min and at most 24 h, where the A10 amendment takes the
+  header as sent (within 30 s to 24 h). A value over 24 h is cut to 24 h, not dropped.
+- **Not changed:** the per-run cap still spans the extract worker's life, as the amendment of 2026-12-24 says.
+  Wave 13 had made a run one UTC day of the worker's life; that was reverted before merge because it changes an
+  accepted decision on a hard cost guardrail. Options for the maintainer (follow-up 177): keep the worker's life;
+  a run per UTC day (a `SpendGuard.new_run()` called at the first call of each day); a run per deploy; or no
+  per-run cap in the worker, the per-day cap alone.

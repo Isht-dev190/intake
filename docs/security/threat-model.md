@@ -177,10 +177,15 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
 - **Residual**: no probe has run against the real GPU machine, so none of those controls is verified (follow-up 88);
   the manual checks are a person's answers, not measurements. Ollama itself has no
   authentication: any device the ACL lets through can use or replace models. The per-day spend cap is reserved
-  atomically before each call (a hold row in `model_spend_reservations`, migration 0022); the per-run cap spans the
-  extract worker's life (follow-up 177); a missing digest weakens provenance (follow-up 36); Gemini's temperature behaviour is unchecked
-  (follow-up 37); the eval reader holds the extract role's credential (follow-up 61); imports queue extract for every
-  CORD document (follow-up 64).
+  atomically before each call (a hold row in `model_spend_reservations`, migration 0022; a hold whose call's cost was
+  never recorded lasts until the end of its UTC day, migration 0027); the per-run cap spans the extract worker's life,
+  as ADR 0015 says, so a document it deferred passes only after a worker restart (follow-up 177); a missing digest
+  weakens provenance (follow-up 36); Gemini's temperature behaviour is unchecked (follow-up 37); the eval reader holds
+  the extract role's credential (follow-up 61). Public-sample imports and re-parses stop at `parsed` unless
+  `intake-import --extract` asks for extract (`documents.hold_at_parsed`, migration 0028), but the hold is checked in
+  `queue.enqueue` only, not in the database's `intake_enqueue_stage`: `intake-import --retry` of a sample already dead
+  at extract when 0028 ran still queues extract (follow-up 432), and a sample that was waiting on an extract deferral
+  then stays `waiting` with no job (follow-up 431).
 
 ### 3.7 Validate and review (validate worker, reviewers → API)
 - **T**: a wrong value accepted without a person seeing it. A field is trusted only if it passes the rules and appears

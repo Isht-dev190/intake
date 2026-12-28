@@ -26,12 +26,14 @@ For the CLI (`python -m intake_evals run`, docs/evals/running.md):
 Getting the Docling text (`ParseCache`): each image is imported in-process by the dataset
 importer (`intake_api.importer`, ADR 0017): as the `importer` role, into the `public-samples`
 tenant, with the importer's own object-store keys (`Write:uploads`), which also queues its parse
-job. The same bytes imported again return the existing document; its parse came from whatever
-parser and text export ran then, so on a cache miss the adapter never reads it: it re-parses
-(`Importer.reparse_file`), which imports the same bytes as a new public-samples document with
-its own parse job, and reads that one (the old documents are kept; follow-up 327). The adapter
-then polls the document's state as `importer` (it can read its own tenant's documents) until it
-is past `received`, and reads its `parsed_text` artefact as the `extract` role, scoped to
+job. The importer holds its documents at `parsed` (migration 0028, follow-up 64), so no extract
+job is queued for them. The same bytes imported again return the existing document; its parse
+came from whatever parser and text export ran then, so on a cache miss the adapter never reads
+it: it re-parses (`Importer.reparse_file`), which sends the same document back to `received`
+at a new generation with its own parse job (follow-up 327; the older generations' parses are
+kept). The adapter then polls the document's state as `importer` (it can read its own tenant's
+documents) until it is past `received`, and reads the `parsed_text` artefact of the generation
+its import or re-parse queued, and of no other (follow-up 430), as the `extract` role, scoped to
 `public-samples` (`ExtractRoleReader`; only the artefact of `$INTAKE_EVALS_PARSER_VERSION` when
 that is set): `importer` holds no artefact rights in the database or the object store (ADR
 0013), so the read uses the role that reads that text in the pipeline.
@@ -152,10 +154,14 @@ _CONTENT_TYPES: Final = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "im
 
 @dataclass(frozen=True)
 class SampleSet:
-    """Samples plus the config fields they fix (`harness.fill_config`). Iterates as samples."""
+    """Samples plus the config fields they fix (`harness.fill_config`). Iterates as samples.
+
+    `sample_fields`: what the record stores per sample besides its truth, by sample id (only the
+    adversarial set has any: `harness.run_eval(sample_fields=...)`)."""
 
     samples: tuple[Sample, ...]
     run_fields: Mapping[str, Any]
+    sample_fields: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     def __iter__(self) -> Iterator[Sample]:
         return iter(self.samples)
@@ -231,6 +237,7 @@ class StoredText:
     sha256: str  # of the UTF-8 bytes, as recorded on the artefact row
     producer: str  # "<parser name>-<parser version>", as recorded on the artefact row
     parser: Mapping[str, Any]  # the artefact's metadata.parser: name, version, ocr
+    generation: int | None = None  # the artefact row's generation (None: a reader that has none)
 
 
 class TextReader(Protocol):
@@ -246,6 +253,9 @@ class Submitted:
     document_id: UUID
     sha256: str
     created: bool  # False: the same bytes were imported before; the existing document is reused
+    # The generation whose parse job this call queued (a re-parse: the new one); None from a
+    # pipeline that does not say.
+    generation: int | None = None
 
 
 class Pipeline(Protocol):
@@ -254,8 +264,9 @@ class Pipeline(Protocol):
     def submit(self, filename: str, data: bytes) -> Submitted: ...
 
     def reparse(self, filename: str, data: bytes) -> Submitted:
-        """A new document of these bytes with its own parse job, even if they were imported
-        before: the parser running now reads it."""
+        """These bytes parsed again, even if they were imported before: their document back at
+        `received` at a new generation with its own parse job (a new document only if they were
+        never imported), so the parser running now reads it."""
         ...
 
     def state(self, document_id: UUID) -> tuple[str, str]:
@@ -321,6 +332,37 @@ def producer_source_digest(producer: str) -> str | None:
     return found.group(1) if found else None
 
 
+FIXED_TEXT_PRODUCER: Final = "committed-text"
+
+
+@dataclass(frozen=True)
+class FixedTexts:
+    """Committed texts by sample id, read by the text modes in place of a parse (the adversarial
+    set's `<id>.txt`, `intake_evals.adversarial.texts()`): no pipeline, no parser version. Each
+    entry's `artefact_sha256` is the sha256 of the text's UTF-8 bytes, so the call cache key
+    changes with the text. `source` says where the texts come from, for the notes."""
+
+    texts: Mapping[str, str]
+    source: str
+
+    def entry(self, sample: Sample) -> ParsedText:
+        text = self.texts.get(sample.id)
+        if text is None:
+            raise ParseCacheError(f"no committed text for sample {sample.id}")
+        return ParsedText(
+            sample_id=sample.id,
+            image_sha256=_sha256(sample.image_path.read_bytes()),
+            document_id="",
+            parser_version=FIXED_TEXT_PRODUCER,
+            text_export="",
+            ocr=None,
+            artefact_sha256=_sha256(text.encode("utf-8")),
+            parse_wall_s=0.0,
+            parsed_at="",
+            text=text,
+        )
+
+
 def _selector_loop() -> Callable[[], asyncio.AbstractEventLoop] | None:
     # psycopg's async driver needs a selector loop on Windows (as in intake_api.worker).
     return asyncio.SelectorEventLoop if sys.platform == "win32" else None
@@ -328,22 +370,36 @@ def _selector_loop() -> Callable[[], asyncio.AbstractEventLoop] | None:
 
 @dataclass(frozen=True)
 class ExtractRoleReader:
-    """Reads a public-samples document's newest parsed_text artefact as the `extract` role: the
-    row under the `public-samples` tenant (RLS: a document of any other tenant is not found),
+    """Reads a public-samples document's parsed_text artefact as the `extract` role, of one
+    generation only: `generation` if given, else the document's current one, and refused if it
+    is not the document's current generation (follow-up 430: since a re-parse puts a new
+    generation on the same document, an older generation's artefact by a pinned producer must
+    never stand in for the parse just run). The row under the `public-samples` tenant (RLS: a
+    document of any other tenant is not found),
     the object with extract's own keys (`load_settings("extract")`, which reads the gitignored
-    credentials folder; nothing is printed), checked against the row's hash. The tenant is
+    credentials folder; nothing is printed), only if the row's key is `{tenant}/{sha256}` of the
+    row itself (`blobstore.key_matches`), and checked against the row's hash. The tenant is
     fixed: the eval reads nothing but public samples."""
 
     settings: Settings | None = None  # None: `load_settings("extract")`
 
-    def __call__(self, document_id: UUID, producer: str | None = None) -> StoredText:
-        return asyncio.run(self.read(document_id, producer), loop_factory=_selector_loop())
+    def __call__(
+        self, document_id: UUID, producer: str | None = None, generation: int | None = None
+    ) -> StoredText:
+        return asyncio.run(
+            self.read(document_id, producer, generation), loop_factory=_selector_loop()
+        )
 
-    async def read(self, document_id: UUID, producer: str | None = None) -> StoredText:
-        from intake_api.blobstore import ARTEFACTS, open_s3, sha256_hex
+    async def read(
+        self, document_id: UUID, producer: str | None = None, generation: int | None = None
+    ) -> StoredText:
+        from sqlalchemy import select
+
+        from intake_api import stages
+        from intake_api.blobstore import ARTEFACTS, key_matches, open_s3, sha256_hex
         from intake_api.db import create_engine
+        from intake_api.schema import documents
         from intake_api.settings import load_settings
-        from intake_api.stages import current_artefact
         from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, session_factory, tenant_session
 
         settings = self.settings or load_settings("extract")
@@ -353,20 +409,50 @@ class ExtractRoleReader:
                 tenant_session(session_factory(engine), PUBLIC_SAMPLES_TENANT_ID) as session,
                 session.begin(),
             ):
-                row = await current_artefact(session, document_id, "parsed_text", producer)
+                current: int | None = await session.scalar(
+                    select(documents.c.generation).where(documents.c.id == document_id)
+                )
+                row = (
+                    None
+                    if current is None
+                    else await stages.current_artefact(
+                        session, document_id, "parsed_text", producer
+                    )
+                )
         finally:
             await engine.dispose()
-        if row is None:
-            by = "" if producer is None else f" by {producer}"
+        by = "" if producer is None else f" by {producer}"
+        if current is None or row is None:
             raise ParseCacheError(
                 f"document {document_id} has no parsed_text{by} in public-samples"
+            )
+        wanted = current if generation is None else generation
+        if wanted != current:
+            raise ParseCacheError(
+                f"document {document_id} is at generation {current}, not {wanted}:"
+                " another re-parse or reprocess ran"
+            )
+        if row["generation"] != wanted:
+            # Follow-up 430: the newest artefact (by the pinned producer) is an older
+            # generation's, made by whatever parser and text export ran then.
+            raise ParseCacheError(
+                f"document {document_id} has no parsed_text{by} at generation {wanted}"
+                f" (the newest is generation {row['generation']}'s)"
+            )
+        # A row naming another tenant's object is never read, even if its bytes would match the
+        # hash (follow-up 141; migration 0018's CHECK is the first layer).
+        if not key_matches(row["object_key"], row["tenant_id"], row["sha256"]):
+            raise ParseCacheError(
+                f"document {document_id}: artefact's object key is not its tenant's and hash's"
             )
         async with open_s3(settings) as store:
             data = await store.get(ARTEFACTS, row["object_key"])
         if sha256_hex(data) != row["sha256"]:
             raise ParseCacheError(f"document {document_id}: artefact does not match its hash")
         parser = row["metadata"].get("parser", {}) if isinstance(row["metadata"], dict) else {}
-        return StoredText(data.decode("utf-8"), row["sha256"], row["producer"], parser)
+        return StoredText(
+            data.decode("utf-8"), row["sha256"], row["producer"], parser, row["generation"]
+        )
 
 
 class ImporterPipeline:
@@ -397,12 +483,12 @@ class ImporterPipeline:
     def submit(self, filename: str, data: bytes) -> Submitted:
         runner, importer = self._open()
         result = runner.run(importer.import_file(data, filename, self.label))
-        return Submitted(result.document_id, result.sha256, result.created)
+        return Submitted(result.document_id, result.sha256, result.created, result.generation)
 
     def reparse(self, filename: str, data: bytes) -> Submitted:
         runner, importer = self._open()
         result = runner.run(importer.reparse_file(data, filename, self.label))
-        return Submitted(result.document_id, result.sha256, result.created)
+        return Submitted(result.document_id, result.sha256, result.created, result.generation)
 
     def state(self, document_id: UUID) -> tuple[str, str]:
         runner, importer = self._open()
@@ -440,7 +526,8 @@ class ParseCache:
     max_poll_s: float = 2.0
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
-    # Sample ids this cache re-parsed as new documents (their bytes were imported before).
+    # Sample ids this cache re-parsed (their bytes were imported before): their document went
+    # back to `received` at a new generation.
     reparsed: set[str] = field(default_factory=set, init=False)
 
     def get(self, sample: Sample) -> tuple[ParsedText, bool]:
@@ -527,8 +614,9 @@ class ParseCache:
         if not submitted.created:
             # A cache miss that lands on an image imported before: its parsed text was made by
             # whatever parser and text-export code ran then, which this run can't show is the
-            # current code (review 3.2 re-review, M1), so it is never read. The same bytes go
-            # in again as a new document, whose only parse is the one the stack runs now.
+            # current code (review 3.2 re-review, M1), so it is never read. The document goes
+            # back to `received` at a new generation (follow-up 327), and only that
+            # generation's parse, the one the stack runs now, is read (follow-up 430).
             submitted = self.pipeline.reparse(sample.image_path.name, image)
             if submitted.sha256 != image_sha:
                 raise ParseCacheError(
@@ -540,8 +628,15 @@ class ParseCache:
         self._wait_parsed(submitted.document_id, started)
         wall = self.clock() - started
         # With a pinned parser version, only that parser's artefact is read; any other answer
-        # (the stack runs another parser) stops the run in `get`.
+        # (the stack runs another parser) stops the run in `get`. The reader reads only the
+        # document's current generation; an artefact of any other generation than the one this
+        # call queued (an older one by the pinned parser, follow-up 430) is refused here too.
         stored = self.reader(submitted.document_id, self.expected_parser_version)
+        if submitted.generation is not None and stored.generation != submitted.generation:
+            raise ParseCacheError(
+                f"{sample.id}: the parsed text read is generation {stored.generation}'s,"
+                f" the parse queued was generation {submitted.generation}'s"
+            )
         if _sha256(stored.text.encode("utf-8")) != stored.sha256:
             raise ParseCacheError(f"{sample.id}: parsed text does not match its artefact hash")
         running = producer_source_digest(stored.producer)
@@ -640,8 +735,8 @@ class RulesExtractor:
             " reused across repeats",
             f"documents in the public-samples tenant via intake_api.importer ({DATASET_LABEL});"
             f" {from_cache} from the parse cache, {len(parsed_now)} imported and"
-            f" parsed in this run ({reparsed} of them re-parsed as new documents: their bytes"
-            f" were imported before, the old documents' parses were not read)",
+            f" parsed in this run ({reparsed} of them re-parsed at a new generation: their"
+            f" bytes were imported before, the older generations' parses were not read)",
             f"text export sha256 {self.cache.text_export}",
             f"ocr: {', '.join(ocr) or 'not reported'}",
         ]
@@ -1210,6 +1305,8 @@ class ModelExtractor:
       the parse stage's page images instead of the source PNG: the eval's image and hybrid
       modes share the PNG, so they differ only by the text. A document dead at parse is a
       failed prediction `DocumentDeadError` in the text modes (no call), as for the rules.
+      With `fixed_texts` (the adversarial set) the text modes read each sample's committed text
+      instead of a parse: no pipeline, no parser version recorded.
     - The data guard (ADR 0004): every sample goes through `ProviderRouter.choose` before
       anything else. With `public_sha256` (sample id -> sha256), a sample is public only if
       `is_public_sample` is set AND its image bytes hash to the listed value; anything else is
@@ -1276,7 +1373,12 @@ class ModelExtractor:
     provider_name: str = "gemini"
     input_mode: str = IMAGE_INPUT_MODE
     thinking: bool = False
-    parse_cache: ParseCache | None = None  # required by text-first and hybrid
+    parse_cache: ParseCache | None = None  # text-first and hybrid need this or `fixed_texts`
+    # The text modes' text from committed files instead of a parse (the adversarial set).
+    fixed_texts: FixedTexts | None = None
+    # How the notes name the samples' dataset and images.
+    dataset_label: str = DATASET_LABEL
+    image_label: str = "CORD PNG"
     min_interval_s: float = DEFAULT_MIN_CALL_INTERVAL_S
     max_retries: int = MAX_TRANSIENT_RETRIES
     max_request_bytes: int | None = GEMINI_MAX_REQUEST_BYTES
@@ -1307,8 +1409,11 @@ class ModelExtractor:
     def __post_init__(self) -> None:
         if self.input_mode not in MODEL_INPUT_MODES:
             raise ValueError(f"input mode {self.input_mode!r} is not one of {MODEL_INPUT_MODES}")
-        if self._uses_text and self.parse_cache is None:
-            raise ValueError(f"{self.input_mode} reads the parsed text: it needs a parse cache")
+        if self._uses_text and (self.parse_cache is None) == (self.fixed_texts is None):
+            raise ValueError(
+                f"{self.input_mode} reads a text: it needs a parse cache or committed texts"
+                " (one of them)"
+            )
 
     @property
     def _mode(self) -> InputMode:
@@ -1383,6 +1488,8 @@ class ModelExtractor:
         or None when the document is dead at parse."""
         if sample.id in self._parse_failures:
             return None
+        if sample.id not in self._texts and self.fixed_texts is not None:
+            self._texts[sample.id] = self.fixed_texts.entry(sample)
         if sample.id not in self._texts:
             if self.parse_cache is None:  # pragma: no cover - refused in __post_init__
                 raise ValueError("no parse cache")
@@ -1399,6 +1506,12 @@ class ModelExtractor:
     def _parse_notes(self, samples: Sequence[Sample]) -> tuple[str | None, list[str]]:
         """(parser version, notes) for the text the run read; one parser version only."""
         entries = [self._texts[s.id] for s in samples if s.id in self._texts]
+        if self.fixed_texts is not None:
+            hashes = {e.sample_id: e.artefact_sha256 for e in entries}
+            return None, [
+                f"text: {self.fixed_texts.source}, as committed; no parse step, no parser"
+                f" version; text sha256 by sample: {json.dumps(hashes, sort_keys=True)}"
+            ]
         versions = sorted({e.parser_version for e in entries})
         if len(versions) > 1:
             raise ParseCacheError(
@@ -1492,7 +1605,7 @@ class ModelExtractor:
                 if self.public_sha256 is not None
                 else " (no per-image hash list given)"
             )
-            + f" ({DATASET_LABEL})",
+            + f" ({self.dataset_label})",
             f"pacing: {self.min_interval_s:g} s minimum between calls; transient errors retried"
             f" up to {self.max_retries} times (Retry-After or the body's RetryInfo delay up to"
             f" {MAX_RETRY_WAIT_S:g} s, else {BACKOFF_BASE_S:g} s doubling with jitter); a"
@@ -1530,7 +1643,7 @@ class ModelExtractor:
             "prompt_sha256": prompt_hash(self._mode),
             "notes": "; ".join(notes),
         }
-        if self._uses_text:
+        if self._uses_text and self.fixed_texts is None:
             fields["parser_version"] = parser_version
             if self.parse_cache is not None:
                 fields["text_export_sha256"] = self.parse_cache.text_export
@@ -1540,12 +1653,16 @@ class ModelExtractor:
         return fields
 
     def _mode_note(self, name: str) -> str:
+        text = (
+            "our parse stage's parsed_text (the artefact the rules baseline reads)"
+            if self.fixed_texts is None
+            else "each sample's committed text"
+        )
         inputs = {
-            "image": "each CORD PNG sent as stored, no parse step",
-            "text": "our parse stage's parsed_text (the artefact the rules baseline reads), no"
-            " image",
-            "hybrid": "each CORD PNG as stored (not the parse stage's page images, which the"
-            " extract worker sends) plus our parse stage's parsed_text",
+            "image": f"each {self.image_label} sent as stored, no parse step",
+            "text": f"{text}, no image",
+            "hybrid": f"each {self.image_label} as stored (not the parse stage's page images,"
+            f" which the extract worker sends) plus {text}",
         }[self._mode]
         return (
             f"{name} {self._mode} mode, called in-process from the eval (not through the extract"
@@ -1890,8 +2007,16 @@ class ModelExtractor:
 GeminiImageExtractor = ModelExtractor
 
 
-def _model_extractor(
-    provider_name: str, input_mode: str, *, thinking: bool = False
+def model_extractor(
+    provider_name: str,
+    input_mode: str,
+    *,
+    thinking: bool = False,
+    public: Mapping[str, str] | None = None,
+    texts: FixedTexts | None = None,
+    cache_dir: Path = CALL_CACHE_DIR,
+    dataset_label: str = DATASET_LABEL,
+    image_label: str = "CORD PNG",
 ) -> ModelExtractor:
     """One Eval 0 model configuration from the extract service's provider settings
     (`load_provider_settings("extract")`: secrets from the gitignored credentials folder or the
@@ -1907,7 +2032,11 @@ def _model_extractor(
       per-call timeout `INTAKE_OLLAMA_TIMEOUT_S` and the context window
       `INTAKE_OLLAMA_NUM_CTX`. No pacing by default. Only the Ollama provider is routed to.
       Image-first and hybrid need a passing image-use check in `docs/runs/` first
-      (`python -m intake_evals.image_check`)."""
+      (`python -m intake_evals.image_check`).
+
+    Another sample set (the adversarial set, `intake_evals.adversarial`) passes its own public
+    list (`public`), committed texts for the text modes (`texts`, instead of the parse cache),
+    call cache folder and labels for the notes."""
     from intake_api.providers import load_provider_settings, load_providers, spend_guard
 
     settings = load_provider_settings("extract")
@@ -1934,7 +2063,8 @@ def _model_extractor(
                 " provider: its calls are not recorded in extraction_runs, so the per-day spend"
                 " cap could not count other runs (follow-up 157); run on the free tier (prices 0)"
             )
-    public = load_public_image_hashes()
+    if public is None:
+        public = load_public_image_hashes()
     guard: SpendGuard
 
     async def run_spend() -> Decimal:
@@ -1951,50 +2081,57 @@ def _model_extractor(
         provider_name=provider_name,
         input_mode=input_mode,
         thinking=thinking,
-        parse_cache=parse_cache() if MODEL_INPUT_MODES[input_mode] != "image" else None,
+        parse_cache=(
+            parse_cache() if MODEL_INPUT_MODES[input_mode] != "image" and texts is None else None
+        ),
+        fixed_texts=texts if MODEL_INPUT_MODES[input_mode] != "image" else None,
+        dataset_label=dataset_label,
+        image_label=image_label,
         min_interval_s=min_call_interval_s(
             DEFAULT_OLLAMA_MIN_CALL_INTERVAL_S if local else DEFAULT_MIN_CALL_INTERVAL_S
         ),
         max_request_bytes=None if local else GEMINI_MAX_REQUEST_BYTES,
-        cache=None if os.environ.get(ENV_NO_CALL_CACHE, "") not in ("", "0") else CallCache(),
+        cache=(
+            None if os.environ.get(ENV_NO_CALL_CACHE, "") not in ("", "0") else CallCache(cache_dir)
+        ),
         image_check_runs=RUNS_DIR if local else None,
     )
 
 
 def gemini_image_extractor() -> ModelExtractor:
-    """`--extractor intake_evals.adapters:gemini_image_extractor` (`_model_extractor`)."""
-    return _model_extractor("gemini", IMAGE_INPUT_MODE)
+    """`--extractor intake_evals.adapters:gemini_image_extractor` (`model_extractor`)."""
+    return model_extractor("gemini", IMAGE_INPUT_MODE)
 
 
 def gemini_text_extractor() -> ModelExtractor:
     """`--extractor intake_evals.adapters:gemini_text_extractor`: Gemini, text-first."""
-    return _model_extractor("gemini", TEXT_INPUT_MODE)
+    return model_extractor("gemini", TEXT_INPUT_MODE)
 
 
 def gemini_hybrid_extractor() -> ModelExtractor:
     """`--extractor intake_evals.adapters:gemini_hybrid_extractor`: Gemini, image plus text."""
-    return _model_extractor("gemini", HYBRID_INPUT_MODE)
+    return model_extractor("gemini", HYBRID_INPUT_MODE)
 
 
 def ollama_text_extractor() -> ModelExtractor:
     """`--extractor intake_evals.adapters:ollama_text_extractor`: Ollama, text-first."""
-    return _model_extractor("ollama", TEXT_INPUT_MODE)
+    return model_extractor("ollama", TEXT_INPUT_MODE)
 
 
 def ollama_image_extractor() -> ModelExtractor:
     """`--extractor intake_evals.adapters:ollama_image_extractor`: Ollama, image-first."""
-    return _model_extractor("ollama", IMAGE_INPUT_MODE)
+    return model_extractor("ollama", IMAGE_INPUT_MODE)
 
 
 def ollama_hybrid_extractor() -> ModelExtractor:
     """`--extractor intake_evals.adapters:ollama_hybrid_extractor`: Ollama, image plus text."""
-    return _model_extractor("ollama", HYBRID_INPUT_MODE)
+    return model_extractor("ollama", HYBRID_INPUT_MODE)
 
 
 def ollama_text_thinking_extractor() -> ModelExtractor:
     """`--extractor intake_evals.adapters:ollama_text_thinking_extractor`: Ollama, text-first
     with thinking on (ADR 0014's one extra configuration)."""
-    return _model_extractor("ollama", TEXT_INPUT_MODE, thinking=True)
+    return model_extractor("ollama", TEXT_INPUT_MODE, thinking=True)
 
 
 ENV_IMAGE_HASHES: Final = "INTAKE_EVALS_IMAGE_HASHES"

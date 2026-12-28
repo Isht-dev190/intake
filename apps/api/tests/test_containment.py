@@ -328,18 +328,19 @@ async def test_one_daily_quota_429_pauses_at_once_for_its_retry_after(
 ) -> None:
     """Decision A10 of 2026-12-27: one 429 naming a per-day quota pauses at once."""
     name, p = _name(), pauses()
-    await p.failed(await p.admit(name), _quota(name, DAILY, retry_after=600))
+    await p.failed(await p.admit(name), _quota(name, DAILY, retry_after=3600))
     row = _row(admin_sql, name)
     assert row is not None and row["pauses"] == 1 and row["last_status"] == 429
     wait = (row["paused_until"] - row["now"]).total_seconds()
-    assert 595 <= wait <= 600
-    # A later quota while paused can lengthen the pause, never shorten it.
+    assert 3595 <= wait <= 3600
+    # A later quota while paused can lengthen the pause, never shorten it (60 s: floored to the
+    # 15 min default, still shorter).
     await p.failed(_unadmitted(name), _quota(name, DAILY, retry_after=60))
     assert _row(admin_sql, name)["paused_until"] == row["paused_until"]  # type: ignore[index]
     # A per-minute 429 during the pause doesn't lengthen it.
     await p.failed(_unadmitted(name), _quota(name, PER_MINUTE, retry_after=7200))
     assert _row(admin_sql, name)["paused_until"] == row["paused_until"]  # type: ignore[index]
-    await p.failed(_unadmitted(name), _quota(name, DAILY, retry_after=3600))
+    await p.failed(_unadmitted(name), _quota(name, DAILY, retry_after=7200))
     longer = _row(admin_sql, name)
     assert longer is not None and longer["paused_until"] > row["paused_until"]
     assert longer["pauses"] == 1  # not a new pause: no extra backoff step
@@ -394,13 +395,18 @@ def test_the_recorded_daily_429_pauses_until_its_reset() -> None:
     assert quota_pause_s(error) == 76552.0
 
 
-def test_a_short_retry_info_on_a_daily_quota_pauses_at_least_the_default() -> None:
-    """Negative (review of wave 11): a per-day quota whose body says retry in a few seconds
-    would otherwise be probed every 30 s all day; a Retry-After header is kept as sent."""
+def test_a_short_wait_on_a_daily_quota_pauses_at_least_the_default() -> None:
+    """Negative (review of wave 11; follow-up 314): a per-day quota whose body or Retry-After
+    header says retry in a few seconds would otherwise be probed every 30 s all day. The header
+    is floored like the body's `RetryInfo` delay, and the longer of the two wins."""
     assert quota_pause_s(_quota("x", DAILY, retry_delay=4)) == QUOTA_WAIT_DEFAULT_S
     assert quota_pause_s(_quota("x", DAILY)) == QUOTA_WAIT_DEFAULT_S
-    assert quota_pause_s(_quota("x", DAILY, retry_after=600)) == 600.0
-    assert quota_pause_s(_quota("x", DAILY, retry_after=1)) == 30.0
+    assert quota_pause_s(_quota("x", DAILY, retry_after=600)) == QUOTA_WAIT_DEFAULT_S
+    assert quota_pause_s(_quota("x", DAILY, retry_after=1)) == QUOTA_WAIT_DEFAULT_S
+    assert quota_pause_s(_quota("x", DAILY, retry_after=7200)) == 7200.0
+    assert quota_pause_s(_quota("x", DAILY, retry_after=60, retry_delay=76552)) == 76552.0
+    assert quota_pause_s(_quota("x", DAILY, retry_after=7200, retry_delay=4)) == 7200.0
+    assert quota_pause_s(_quota("x", DAILY, retry_after=10**9)) == 24 * 3600.0
 
 
 async def test_a_failure_admitted_before_the_pause_neither_repauses_nor_takes_the_probe(

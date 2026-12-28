@@ -11,9 +11,10 @@ Provider pause
 - `pause_on_quota` (setting `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, on by default since the
   maintainer's decision A10 of 2026-12-27, ADR 0015 amendment): a single 429 whose body names a
   per-day quota (`is_daily_quota`: a `QuotaFailure` quotaId containing `PerDay`, the eval
-  harness's `_daily_quota` rule) pauses at once, for its Retry-After or else its `RetryInfo`
-  delay (a daily quota belongs to the provider, not to the document, and every call until it
-  resets would fail the same way), and such a 429 during a pause can lengthen it. Any other 429
+  harness's `_daily_quota` rule) pauses at once, for the longer of its Retry-After header and
+  its `RetryInfo` delay, at least `QUOTA_WAIT_DEFAULT_S` (`quota_pause_s`; a daily quota belongs
+  to the provider, not to the document, and every call until it resets would fail the same
+  way), and such a 429 during a pause can lengthen it. Any other 429
   (a per-minute rate limit, or one naming no quota) counts as one failure like a 5xx, so the
   `PAUSE_AFTER_FAILURES` rule applies to it.
 - Only a call admitted under the current pause epoch counts: `pause_epoch` goes up each time a
@@ -30,8 +31,8 @@ Provider pause
   end one call's timeout plus `PROBE_REPORT_S` from then, so it never runs out while the call is
   live. Every other caller defers to the lease's end plus a random 0 to `PROBE_JITTER_S`
   (follow-up 107: one deferred stage run per waiting document per probe, instead of one every
-  30 to 45 s). Nothing wakes them early when the probe succeeds: they wait out the lease. The
-  probe's success ends the pause; its transient failure pauses again with exponential backoff
+  30 to 45 s). The probe's success ends the pause and wakes the documents waiting on it
+  (follow-up 178; "Waking" below). Its transient failure pauses again with exponential backoff
   (`PAUSE_BASE_S` x 2^(pauses - 1), capped at `PAUSE_CAP_S`), or for the quota wait on a 429.
   A probe that ends with no outcome (cancelled, a spend cap, a bug) releases its lease, so the
   next caller probes; a lease left by a dead worker expires at its end.
@@ -50,6 +51,24 @@ Provider pause
   to another provider: the configured model stays the one that extracts (ADR 0014), and the
   data guard (ADR 0004) is untouched.
 
+Waking (follow-up 178)
+- A success that clears a pause (the probe's, or any other call's) brings forward the extract
+  jobs of the documents waiting on it, so they don't wait out the probe's lease (about 3.5 min
+  with Ollama's 120 s timeout) or the rest of the pause. A waiting document is one whose
+  scheduled extract job is `todo` and whose latest extract stage run is `deferred` with error
+  class `ProviderPaused`. At most `WAKE_MAX` of them, soonest first, from the `WAKE_SCAN` extract
+  jobs due soonest. They are staggered, not woken at once: the i-th (from 0) is rescheduled to
+  now + (i // cap) x `WAKE_STEP_S` plus a random 0 to `WAKE_JITTER_S`, where cap is the
+  provider's `max_concurrency` (`WAKE_PER_STEP` when it has none), and never later than its own
+  schedule. The bulkhead still caps the calls: a woken document that finds no slot defers
+  (`ProviderBusy`) as before. Documents past `WAKE_MAX` keep their schedule.
+- A deferral doesn't record which provider it waited on, so a document waiting on another
+  provider's pause can be woken too; it then finds that pause and defers again (one more
+  deferred stage run). With one configured provider, the usual extract worker, it is exact.
+- Extract reads the jobs (`procrastinate_jobs`, SELECT and UPDATE, migration 0002) and each
+  tenant's stage runs through the tenant session (RLS). Best effort: a failure is logged and
+  the documents wait out their schedule.
+
 Bulkheads
 - Per stage: one queue and one worker process per stage, each with its own `--concurrency`
   (ADR 0012). Procrastinate 3.12 limits concurrency per worker; it has no cap per queue across
@@ -59,9 +78,13 @@ Bulkheads
   sessions, the cap is shared by every extract worker process (follow-up 104): a call holds one
   of the provider's slot leases in `provider_slots` (migration 0022), taken and released in
   short transactions, so no transaction is open while the call runs. A lease lasts
-  `SLOT_LEASE_S` (the stage timeout, which the call can't outlive), so a killed worker's slot
-  frees itself. Within one process an in-process semaphore comes first, so a process never
-  polls the database for a slot it holds itself. A job waits at most `BUSY_WAIT_S` for a slot
+  `SLOT_LEASE_S` and a heartbeat renews it every `SLOT_RENEW_S` while the call holds the slot
+  (follow-up 179), so a killed worker's slot frees itself within `SLOT_LEASE_S` (it lasted the
+  stage timeout, 300 s, before). A renewal that fails is logged and tried again at the next
+  beat; one that finds the lease taken over (it ran out, say while the database was out of
+  reach, and another call took the slot) stops, logged, and the call goes on. Within one
+  process an in-process semaphore comes first, so a process never polls the database for a slot
+  it holds itself. A job waits at most `BUSY_WAIT_S` for a slot
   (polling every `SLOT_POLL_S` plus jitter for a database lease), then defers (`ProviderBusy`)
   for `BUSY_RETRY_S` plus jitter. The wait fits the stage timeout: 10 s plus two calls of at
   most 140 s is under 300 s. Without sessions (tests, a caller with no database) the cap is per
@@ -87,7 +110,7 @@ import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Final, Literal
+from typing import Any, Final, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel
@@ -96,6 +119,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionm
 
 from intake_api.providers import ProviderConfig, ProviderUnavailableError
 from intake_api.queue import STAGES, Deferred
+from intake_api.tenancy import tenant_session
 
 log = logging.getLogger(__name__)
 
@@ -113,9 +137,17 @@ PROBE_JITTER_S: Final = 15.0
 RESUME_JITTER_S: Final = 60.0
 BUSY_WAIT_S: Final = 10.0
 BUSY_RETRY_S: Final = 30.0
-# A slot lease: the stage timeout, which a call holding the slot can't outlive.
-SLOT_LEASE_S: Final = 300.0
+# A slot lease, renewed by a heartbeat while the call runs (follow-up 179): a killed worker's
+# slot frees itself within SLOT_LEASE_S. Three beats per lease, so two can fail in a row.
+SLOT_LEASE_S: Final = 60.0
+SLOT_RENEW_S: Final = 20.0
 SLOT_POLL_S: Final = 0.5
+# Waking the documents that wait on a pause once a success clears it (follow-up 178).
+WAKE_SCAN: Final = 200
+WAKE_MAX: Final = 50
+WAKE_PER_STEP: Final = 4
+WAKE_STEP_S: Final = 20.0
+WAKE_JITTER_S: Final = 5.0
 QUEUE_AGE_ALERT: Final = timedelta(minutes=15)
 
 # How long a quota or rate limit (HTTP 429) holds things up: the provider's Retry-After, kept
@@ -133,16 +165,16 @@ def is_daily_quota(exc: ProviderUnavailableError) -> bool:
 
 
 def quota_pause_s(exc: ProviderUnavailableError) -> float:
-    """How long a daily quota pauses its provider: the Retry-After header, else the body's
-    `RetryInfo` delay, bounded by `quota_wait_s`. A `RetryInfo` delay (or none) is taken as at
-    least `QUOTA_WAIT_DEFAULT_S`: a short one on a per-day quota would otherwise probe it every
-    `QUOTA_WAIT_MIN_S` until the reset (review of wave 11). A header is the provider's explicit
-    answer and is kept. The two real per-day 429s on record sent no Retry-After and `RetryInfo`
-    74808 s and 76552 s (docs/research/2026-12-26-gemini-free-tier-quota.md,
-    docs/runs/stopped-eval-20261227-103631-848-f94c.json), so the floor didn't apply to them."""
-    if exc.retry_after_s is not None:
-        return quota_wait_s(exc.retry_after_s)
-    return max(quota_wait_s(exc.retry_delay_s), QUOTA_WAIT_DEFAULT_S)
+    """How long a daily quota pauses its provider: the longer of the Retry-After header and the
+    body's `RetryInfo` delay, bounded by `quota_wait_s`, and at least `QUOTA_WAIT_DEFAULT_S`.
+    Both are taken alike (follow-up 314): a short wait on a per-day quota, from either, would
+    otherwise probe it every `QUOTA_WAIT_MIN_S` until the reset (review of wave 11). The two
+    real per-day 429s on record sent no Retry-After and `RetryInfo` 74808 s and 76552 s
+    (docs/research/2026-12-26-gemini-free-tier-quota.md,
+    docs/runs/stopped-eval-20261227-103631-848-f94c.json), so the floor didn't apply to them;
+    no per-day 429 with a Retry-After header has been seen."""
+    waits = [w for w in (exc.retry_after_s, exc.retry_delay_s) if w is not None]
+    return max(quota_wait_s(max(waits) if waits else None), QUOTA_WAIT_DEFAULT_S)
 
 
 def quota_wait_s(retry_after_s: float | None) -> float:
@@ -228,6 +260,28 @@ _RENEW = text("""
     SET probe_until = now() + make_interval(secs => :lease_s), updated_at = now()
     WHERE provider = :provider AND probe_token = :token
 """)
+# Waking (follow-up 178): the extract jobs scheduled ahead, soonest first; then, per tenant (RLS),
+# each one's document's latest extract stage run; then the chosen jobs brought forward, only if
+# still waiting and only to an earlier time.
+_WAITING_JOBS = text("""
+    SELECT id, scheduled_at, args ->> 'tenant_id' AS tenant, args ->> 'document_id' AS document,
+           args ->> 'generation' AS generation, now() AS now
+    FROM procrastinate_jobs
+    WHERE queue_name = 'extract' AND status = 'todo' AND scheduled_at > now()
+    ORDER BY scheduled_at, id
+    LIMIT :scan
+""")
+_LATEST_EXTRACT_RUNS = text("""
+    SELECT DISTINCT ON (document_id, generation) document_id, generation, outcome, error_class
+    FROM stage_runs
+    WHERE stage = 'extract' AND document_id = ANY(:ids)
+    ORDER BY document_id, generation, attempt DESC
+""")
+_WAKE = text("""
+    UPDATE procrastinate_jobs j SET scheduled_at = w.at
+    FROM unnest(CAST(:ids AS bigint[]), CAST(:times AS timestamptz[])) AS w(id, at)
+    WHERE j.id = w.id AND j.queue_name = 'extract' AND j.status = 'todo' AND j.scheduled_at > w.at
+""")
 
 
 @dataclass
@@ -282,9 +336,10 @@ class ProviderPauses:
         if renewed.rowcount == 0:  # type: ignore[attr-defined]
             ticket.probe = None
 
-    async def answered(self, ticket: Ticket) -> None:
+    async def answered(self, ticket: Ticket, cap: int | None = None) -> None:
         """The provider answered (a reply, or a refusal): its failures and any pause are
-        cleared."""
+        cleared. A cleared pause wakes the documents waiting on it (`wake_waiters`, staggered by
+        `cap`, the provider's `max_concurrency`)."""
         ticket.probe = None
         async with self.sessions() as session, session.begin():
             old = (await session.execute(_RESET, {"provider": ticket.provider})).one_or_none()
@@ -294,6 +349,64 @@ class ProviderPauses:
                 old.pauses,
                 extra={"provider": ticket.provider},
             )
+            try:
+                await self.wake_waiters(ticket.provider, cap)
+            except Exception as error:
+                log.warning(
+                    "waking the documents waiting on the provider failed (%s); they keep their"
+                    " schedule",
+                    type(error).__name__,
+                    extra={"provider": ticket.provider},
+                )
+
+    async def wake_waiters(self, provider: str, cap: int | None = None) -> int:
+        """Bring forward the extract jobs of documents waiting on a pause (follow-up 178; see
+        "Waking" in the module docstring). Returns how many were rescheduled."""
+        per_step = cap if cap is not None and cap > 0 else WAKE_PER_STEP
+        async with self.sessions() as session, session.begin():
+            jobs = (await session.execute(_WAITING_JOBS, {"scan": WAKE_SCAN})).all()
+        if not jobs:
+            return 0
+        now = jobs[0].now
+        by_tenant: dict[UUID, list[tuple[Any, UUID, int]]] = {}
+        for job in jobs:
+            try:
+                tenant, doc, generation = UUID(job.tenant), UUID(job.document), int(job.generation)
+            except (TypeError, ValueError):
+                continue  # not a stage job's arguments: never touched
+            by_tenant.setdefault(tenant, []).append((job, doc, generation))
+        waiting: list[Any] = []
+        for tenant, rows in by_tenant.items():
+            async with tenant_session(self.sessions, tenant) as session, session.begin():
+                latest = (
+                    await session.execute(_LATEST_EXTRACT_RUNS, {"ids": [r[1] for r in rows]})
+                ).all()
+            paused = {
+                (r.document_id, r.generation)
+                for r in latest
+                if r.outcome == "deferred" and r.error_class == "ProviderPaused"
+            }
+            waiting += [job for job, doc, generation in rows if (doc, generation) in paused]
+        waiting.sort(key=lambda j: (j.scheduled_at, j.id))
+        ids: list[int] = []
+        times: list[datetime] = []
+        for i, job in enumerate(waiting[:WAKE_MAX]):
+            step = (i // per_step) * WAKE_STEP_S + self.rng.uniform(0, WAKE_JITTER_S)
+            at = now + timedelta(seconds=step)
+            if at < job.scheduled_at:
+                ids.append(job.id)
+                times.append(at)
+        if not ids:
+            return 0
+        async with self.sessions() as session, session.begin():
+            result = await session.execute(_WAKE, {"ids": ids, "times": times})
+        woken = int(result.rowcount)  # type: ignore[attr-defined]
+        log.info(
+            "provider pause cleared: woke %d waiting document(s)",
+            woken,
+            extra={"provider": provider},
+        )
+        return woken
 
     async def failed(self, ticket: Ticket, exc: ProviderUnavailableError) -> None:
         """A transient failure: counted, and it may start or extend the pause. A failure from a
@@ -391,6 +504,12 @@ _FREE_SLOT = text("""
     UPDATE provider_slots SET lease_token = NULL, lease_until = NULL, updated_at = now()
     WHERE provider = :provider AND slot = :slot AND lease_token = :token
 """)
+# The heartbeat (follow-up 179): only this call's own lease, never one another call took over.
+_RENEW_SLOT = text("""
+    UPDATE provider_slots
+    SET lease_until = now() + make_interval(secs => :lease_s), updated_at = now()
+    WHERE provider = :provider AND slot = :slot AND lease_token = :token
+""")
 
 
 @dataclass(frozen=True)
@@ -408,9 +527,16 @@ class ProviderBulkhead:
     wait_s: float = BUSY_WAIT_S
     retry_s: float = BUSY_RETRY_S
     lease_s: float = SLOT_LEASE_S
+    renew_s: float = SLOT_RENEW_S
     poll_s: float = SLOT_POLL_S
     rng: random.Random = field(default_factory=random.Random, compare=False, repr=False)
     _slots: dict[str, asyncio.Semaphore] = field(default_factory=dict, init=False, repr=False)
+    # Running heartbeats, referenced until they end.
+    _beats: set[asyncio.Task[None]] = field(default_factory=set, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if not 0 < self.renew_s < self.lease_s:
+            raise ValueError("a slot lease must be renewed (renew_s) before it ends (lease_s)")
 
     @contextlib.asynccontextmanager
     async def slot(
@@ -433,16 +559,23 @@ class ProviderBulkhead:
         except TimeoutError:
             raise self._busy(config) from None
         lease: SlotLease | None = None
+        beat: asyncio.Task[None] | None = None
         try:
             if sessions is not None:
                 lease = await self._lease(sessions, config.name, cap, deadline)
                 if lease is None:
                     raise self._busy(config)
+                beat = asyncio.create_task(self._heartbeat(sessions, lease))
+                self._beats.add(beat)
+                beat.add_done_callback(self._beats.discard)
             yield
         finally:
             # Nested, so the in-process permit is released even if a second cancel lands while
-            # the database lease is being freed (`_free` re-raises CancelledError).
+            # the database lease is being freed (`_free` re-raises CancelledError). The beat is
+            # cancelled, not awaited: a renewal that still lands after the free matches no row.
             try:
+                if beat is not None:
+                    beat.cancel()
                 if sessions is not None and lease is not None:
                     await self._free(sessions, lease)
             finally:
@@ -479,6 +612,35 @@ class ProviderBulkhead:
             if loop.time() + pause > deadline:
                 return None
             await asyncio.sleep(pause)
+
+    async def _heartbeat(
+        self, sessions: async_sessionmaker[AsyncSession], lease: SlotLease
+    ) -> None:
+        """Renew the lease every `renew_s` until cancelled (follow-up 179). Each renewal is one
+        short transaction. A failed one is logged and tried at the next beat; one that finds the
+        lease no longer this call's stops."""
+        params = {
+            "provider": lease.provider,
+            "slot": lease.slot,
+            "token": lease.token,
+            "lease_s": self.lease_s,
+        }
+        ctx = {"provider": lease.provider}
+        while True:
+            await asyncio.sleep(self.renew_s)
+            try:
+                async with sessions() as session, session.begin():
+                    renewed = await session.execute(_RENEW_SLOT, params)
+            except Exception as error:
+                log.warning(
+                    "provider slot renewal failed (%s); trying again",
+                    type(error).__name__,
+                    extra=ctx,
+                )
+                continue
+            if renewed.rowcount == 0:  # type: ignore[attr-defined]
+                log.warning("provider slot lease lost: it ran out and was taken over", extra=ctx)
+                return
 
     async def _free(self, sessions: async_sessionmaker[AsyncSession], lease: SlotLease) -> None:
         """Best effort, shielded from a cancel: a lease left behind expires on its own."""

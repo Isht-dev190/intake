@@ -113,6 +113,8 @@ class SweepReport:
 # Per document waiting at an active stage with no live job: the latest job of that stage for
 # this generation (by id, so a manual retry's job counts, not the failed one before it; by task
 # name, so per-provider extract queues don't change it) and the stage runs it has had so far.
+# A document held at `parsed` (migration 0028, follow-up 64) waits there by design: `enqueue`
+# would refuse its extract job, so it is not counted as waiting for one.
 _WAITING_WITHOUT_JOB = text("""
     WITH waiting AS (
       SELECT d.id, d.position, d.generation, d.stage_status, d.updated_at,
@@ -120,6 +122,7 @@ _WAITING_WITHOUT_JOB = text("""
       FROM documents d
       WHERE d.position = ANY(:positions)
         AND d.stage_status IN ('ok', 'retrying', 'waiting')
+        AND NOT (d.position = 'parsed' AND d.hold_at_parsed)
         AND d.updated_at < now() - make_interval(secs => :grace_s)
         AND NOT EXISTS (
           SELECT 1 FROM procrastinate_jobs j

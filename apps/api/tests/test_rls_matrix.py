@@ -945,6 +945,32 @@ def _check_retry_public_sample(world: World, function: str) -> list[str]:
     return problems
 
 
+def _check_reparse_public_sample(world: World, function: str) -> list[str]:
+    """Migration 0028 (follow-up 327): only `importer` may call it, only with public-samples
+    set, and it never sends another tenant's document back to `received`, whatever tenant is
+    named (each call is rolled back)."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["importer"]:
+        problems.append(f"callers: {callers}")
+    b_doc = world.rows.row("documents", world.b)
+    call = "SELECT intake_reparse_public_sample(%s, %s, true) AS generation"
+    for role in callers:
+        conn = world.conns[role]
+        for tenant in (world.b, world.a, NO_TENANT):
+            with as_tenant(conn, tenant):
+                try:
+                    conn.execute(call, (b_doc["id"], b_doc["generation"]))
+                    problems.append(f"{role}: called it under {tenant}")
+                except errors.InsufficientPrivilege:
+                    pass
+        with as_tenant(conn, PUBLIC_SAMPLES_TENANT_ID):
+            row = conn.execute(call, (b_doc["id"], b_doc["generation"])).fetchone()
+            if row is None or row[0] is not None:
+                problems.append(f"{role}: re-parsed B's document under public-samples")
+    return problems
+
+
 # -- migration 0017 (follow-up sweep, API intake) ------------------------------------------
 
 
@@ -1188,6 +1214,7 @@ DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_enqueue_stage": _check_enqueue,
     "intake_model_spend_today": _check_spend,
     "intake_retry_public_sample": _check_retry_public_sample,  # migration 0016
+    "intake_reparse_public_sample": _check_reparse_public_sample,  # migration 0028
     "intake_cancel_superseded_jobs": _check_cancel_superseded,  # migration 0017
     "intake_release_idempotency_key": _check_release_key,  # migration 0017
     "intake_drive_due": _check_drive_due,  # migration 0019

@@ -17,6 +17,7 @@ import {
   sourceLabel,
   stageDetail,
   statusWordMark,
+  stopReason,
   wasParsed,
 } from "../src/app/documents/status-word.ts";
 
@@ -175,5 +176,29 @@ describe("resumeInMs (review of wave 11)", () => {
     assert.equal(resumeInMs({ stage_status: "retrying", resumes_after: "2026-12-28T00:00:00Z" }, NOW), null);
     assert.equal(resumeInMs({ stage_status: "waiting", resumes_after: null }, NOW), null);
     assert.equal(resumeInMs({ stage_status: "waiting", resumes_after: "tomorrow" }, NOW), null);
+  });
+});
+
+describe("stopReason (follow-up 296: the page says why it stopped checking)", () => {
+  const POSITIONS = ["received", "parsed", "extracted", "validated", "needs_review", "accepted", "rejected", "delivered"];
+  const STATUSES = ["ok", "retrying", "waiting", "dead"];
+
+  test("every settled state has its own reason, and each says how to check again", () => {
+    const reasons = new Map();
+    for (const position of POSITIONS) {
+      for (const status of STATUSES) {
+        if (!isSettled(position, status)) continue;
+        const reason = stopReason(position, status);
+        assert.match(reason, /stopped checking/);
+        assert.match(reason, /reload|Reload|Retry/);
+        reasons.set(status === "dead" ? "dead" : position, reason);
+      }
+    }
+    assert.deepEqual([...reasons.keys()].sort(), ["dead", "delivered", "needs_review", "rejected"]);
+    assert.equal(new Set(reasons.values()).size, 4);
+  });
+
+  test("a document waiting for review says a decision elsewhere shows only after a reload", () => {
+    assert.match(stopReason("needs_review", "ok"), /another tab shows after a reload/);
   });
 });

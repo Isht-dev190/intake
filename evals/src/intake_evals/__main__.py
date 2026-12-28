@@ -9,7 +9,10 @@
   (`harness.fill_config`); `prepare` runs once, before the timed repeats. An extractor that
   stops the run (`harness.StopRun`, for example a spent daily quota) gets one line on stderr
   naming the failure record written to the out dir (`stopped-eval-<id>.json`, never a result;
-  `harness.stopped_record`), no run record and exit 3.
+  `harness.stopped_record`), no run record and exit 3. The synthetic adversarial set runs the
+  same way (`--samples intake_evals.adversarial:samples`, configs
+  `evals/configs/adversarial-ollama-*.json`, docs/evals/adversarial.md): its records
+  (`eval-adversarial-*.json`) add the injection scores and are never gated or published.
 - `score RECORD.json ...`: re-score recorded predictions offline (no model calls); exit 1 if
   any recomputed result differs from the stored one, 2 if a record is of another metric,
   normalisation or schema version than the code's (not re-scored, `harness.NotRescorable`) or is
@@ -113,7 +116,11 @@ def _run(args: argparse.Namespace) -> int:
             config = fill_config(config, *found)
         except ValueError as exc:
             raise SystemExit(f"{args.config}: {exc}") from exc
-        record = run_eval(config, samples, extractor)
+        # Per-sample fields the record stores (the adversarial set's attacks), for the samples
+        # kept; none for CORD.
+        extra = getattr(sample_set, "sample_fields", None) or {}
+        fields = {s.id: extra[s.id] for s in samples if s.id in extra} or None
+        record = run_eval(config, samples, extractor, sample_fields=fields)
     except StopRun as exc:
         # One line, no traceback: the reason, the failure record (follow-up 175; a stop before
         # the repeats, in `prepare`, gets one too), and how to go on when the extractor says

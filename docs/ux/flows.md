@@ -49,7 +49,7 @@ now retryable with its first key. Not browser-checked.
 | 1''. Send an email | API client | none | `POST /emails` (`message/rfc822`) → 201 with one document per accepted attachment and the skipped parts, or 200 when every attachment was already a document |
 | 2. See it arrive | person | `/documents` (inbox) | `GET /documents?limit=50` (keyset page, newest first) |
 | 3. Open it | person | `/documents/<id>` (result page) | `GET /documents/<id>/result` |
-| 4. Read the result | person | same page | a Server Action every 3 s (`pollResult` → `GET /documents/<id>/result`) until the document settles; the page reloads only when what it shows changed |
+| 4. Read the result | person | same page | a GET every 3 s to the web route `/documents/poll?document=<id>` (→ `GET /documents/<id>/result`) until the document settles; the page reloads only when what it shows changed |
 | 5. Retry or reprocess | person | same page, Actions | `POST /documents/<id>/retry` `{generation}` or `POST /documents/<id>/reprocess` `{from_position, generation}`, through Server Actions |
 
 The result page (`documents/[id]/page.tsx`) has, top to bottom:
@@ -71,8 +71,16 @@ The result page (`documents/[id]/page.tsx`) has, top to bottom:
   page loaded"; "a job for that stage is already queued"). 404, 429 (with Retry-After), 503, timeout and unreachable
   each have a sentence. Sits after Provenance, as `DocumentResultView`'s children (follow-up 291).
 - **Live updates** (U3): "Checks for changes every 3 seconds", "paused while this tab is hidden", or after a failed
-  check "next try in n seconds" (the wait doubles per failure, up to 8 times; `lib/poll.ts`). Polling stops once the
-  document settles: delivered, rejected, waiting for review, or a dead stage. A retry or reprocess starts it again.
+  check "next try in n seconds" (the wait doubles per failure, up to 8 times; `lib/poll.ts`). The polls are GETs to
+  the web route `documents/poll/route.ts`, not Server Actions, so Retry and Reprocess never wait behind one
+  (follow-up 294); the route answers only same-site requests carrying `x-intake-poll: 1`, and a signed-out check
+  is a 401 in words. Hiding the tab aborts the check in flight and schedules none until it shows again, then one
+  runs at once (follow-up 313). Every open tab polls on its own.
+- **When polling stops** (follow-up 296; `status-word.ts` `isSettled`, `stopReason`): once the document is
+  delivered, rejected, at Needs review, or has a dead stage, and the line says which, in words. At Needs review an
+  approval or rejection made on `/review` or in another tab shows only after a reload. A retry, a reprocess or a
+  reload starts polling again. Before that it slows, never stops: after 10 unchanged answers toward every 15 s, and
+  a waiting document is next checked at its `resumes_after`, at most 5 minutes away (first values, `lib/poll.ts`).
 
 States: loading (`documents/[id]/loading.tsx`), not found for this tenant or not a UUID (`not-found.tsx`), API down
 (`documents/error.tsx`: "Can't reach the Intake API" with a Try again button and the error digest), no extraction
@@ -122,7 +130,18 @@ the type from the artefact's kind, `private` caching, no presigned URL); the pag
 through a Server Action. Zoom with `+` / `-` / `0` (when no text field has focus) or the buttons; the zoomed image
 scrolls in a focusable frame. States: loading, no image stored for the generation, list or image failed (Try again;
 the form works without it). The header fields are ordered Check, then Absent, then Trusted (then not validated); line
-items stay in printed order, since their numbers are the receipt's lines. Field boxes on the image are not built.
+items stay in printed order, since their numbers are the receipt's lines.
+
+Field outlines (U4, follow-up 299; built 2026-12-28, not browser-checked, and not yet drawn anywhere: the API serves no
+layout, follow-up 410): "Show on page" beside a printed value (a toggle, `aria-pressed`), or focusing a field while
+editing, outlines the lines of the parse's layout whose visible text holds that value, matched in the browser the
+way validate grounds a value (`lib/field-boxes.ts`; not the line validate checked, which it doesn't record). Each
+outline is a double line with a number; under the image the same lines are listed by number with their text, other
+pages' matches have "Go to page N", and "Clear outlines" removes them, so nothing depends on colour or on seeing the
+box. Text the parser marked as unseen is never outlined. States: layout loading, no layout served ("No field
+outlines: …", the form and image work without it), layout read failed (Try again), no field chosen, the value not
+printed, and the value on no visible line ("check it against the image"). The layout comes from
+`GET /documents/<id>/layout?generation=<n>` through a Server Action; that API route does not exist yet.
 
 ## 3. Inbox views
 
@@ -138,8 +157,9 @@ Route `/documents` (`documents/page.tsx`, `inbox-table.tsx`, URL state in `lib/i
   opens the chosen row, `/` focuses "Find on this page" (filters the loaded rows by filename), Escape leaves it.
 - **Peek panel** under the table (sticky at the bottom of the window): the chosen row's file, status word, stage,
   position, stage status (with the waiting reason and resume time), source and generation.
-- **Live updates** (U3): the page polls every 15 s (a Server Action reading the same page and filter), paused while
-  the tab is hidden, slower after failures; it reloads only when a row changed or a row arrived.
+- **Live updates** (U3): the page polls every 15 s (a GET to `/documents/poll?inbox=<query>` reading the same page and
+  filter), paused while the tab is hidden (the check in flight aborted), slower after failures; it reloads only when a
+  row changed or a row arrived. It stops only on a refused cursor.
 - **Pages**: Newest, Newer, Older, by keyset cursor; the trail of earlier cursors lives in the URL.
 
 API call: `GET /documents?limit=50&before=<cursor>&position=&stage_status=`: the API filters before it cuts the page
@@ -204,7 +224,12 @@ Route `/` (`app/page.tsx`, `loading.tsx`, `error.tsx`; U13, built 2026-12-27, no
 - **API line**: ready, up with the database unreachable, or unreachable (`GET /healthz/ready`).
 - **Documents**: one figure per inbox view (Needs review, Failed, Waiting, Retrying, Rejected, Delivered, All), each
   a link to that view, from `GET /overview` (`intake_api.overview`: the tenant's documents counted by position and
-  stage status in one query, with the database's count time). A link to `/review` when something needs review.
+  stage status in one query, with the database's count time).
+- **Review queue** (follow-up 340): `review_tasks` of the same answer, in words under the figures: how many tasks the
+  queue offers and how many are free to claim now (`lib/overview.ts` `reviewQueue`), with a link to `/review` when one
+  is free. States: no task open; every open task held by a reviewer (a claim lapses after 15 minutes); some free; an
+  older API that sends no task counts (only the document figure shows); and, as a second line, documents at Needs
+  review that no offered task covers (the figure counts documents, the queue counts tasks), linked to that view.
   Empty state: no documents yet.
 - **Recent stage runs**: the newest 5 from `GET /runs/stages?limit=5`, each linked to its document; link to `/runs`.
 - **Model providers**: `providers` of `GET /runs/summary?hours=24` (global, not the workspace's).
@@ -233,12 +258,14 @@ a Sign in link. Without a session cookie the header makes no API call (`lib/acco
    **Decided 2026-12-27 (U3):** the result page every 3 s until a final state, the inbox every 15 s, paused while the
    tab is hidden. Built (§1, §3); the review empty state doesn't poll. A waiting (deferred) document is next checked
    at its `resumes_after`, at most 5 minutes away, and a result whose answer stops changing slows to the inbox's 15 s
-   (`lib/poll.ts` `answerDelay`; review of wave 11), so a day-long quota pause doesn't poll every 3 s.
+   (`lib/poll.ts` `answerDelay`; review of wave 11), so a day-long quota pause doesn't poll every 3 s. The polls moved
+   from Server Actions to a GET route (follow-up 294), a hidden tab aborts its check in flight (313), and the result
+   page says why it stopped (296; §1).
 4. **Page image in review.** D16's split view needs the page image beside the form. Serving artefacts to the web app
    means presigned URLs after a tenant check (ADR 0013) or a proxied read through the API. Which, and should field
    boxes from the layout artefact be drawn on the image?
    **Decided 2026-12-27 (U4):** the image beside the form, served through the API (one access check), field boxes
-   later. Built (§2); field boxes not built.
+   later. Built (§2); field outlines built in the web app (§2), waiting on an API layout route (follow-up 410).
 5. **Flagged fields first.** Should review order fields Check first, then Absent, then Trusted, as D16 says, or keep
    the receipt's printed order and only mark them?
    **Decided 2026-12-27 (U5):** flagged fields first: Check, then Absent, then Trusted. Built for the header fields;

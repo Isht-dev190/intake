@@ -8,7 +8,7 @@ import { Timestamp } from "@/components/timestamp";
 import { ApiError, get } from "@/lib/api";
 import { config } from "@/lib/config";
 import { VIEWS, viewHref, type View } from "@/lib/inbox";
-import { countFor, parseOverview } from "@/lib/overview";
+import { countFor, parseOverview, reviewQueue, type ReviewQueue } from "@/lib/overview";
 import { STAGE_OUTCOME_MARK, outcomeMark, type RunSummary, type StageRunPage } from "@/lib/runs";
 import { POSITION_MARK, STAGE_STATUS_MARK, type Mark } from "@/lib/status";
 
@@ -169,15 +169,85 @@ async function DocumentFigures() {
           );
         })}
       </ul>
+      <ReviewQueueLine queue={reviewQueue(overview)} needsReview={needsReview} />
       <p className="text-small text-muted">
         Counted by the database <Timestamp iso={overview.countedAt} />. Reload for newer counts.
       </p>
-      {needsReview > 0 ? (
-        <p>
-          <Link href="/review">Review the oldest receipt first</Link>
+    </div>
+  );
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/**
+ * The review queue's own count beside the Needs review figure (follow-up 340): how many tasks
+ * the queue offers and how many of them fetch-next would hand out now. The figure above counts
+ * documents; this counts tasks, so the two can differ, and the difference is said in words.
+ */
+function ReviewQueueLine({ queue, needsReview }: { queue: ReviewQueue; needsReview: number }) {
+  const claim = (
+    <Link href="/review" className="whitespace-nowrap">
+      Review the oldest receipt first
+    </Link>
+  );
+  let line: ReactNode;
+  let untasked = 0;
+  switch (queue.kind) {
+    case "unknown":
+      line = (
+        <>
+          <span aria-hidden="true">– </span>
+          This Intake API doesn’t count review tasks, so only documents are counted here.
+          {needsReview > 0 ? <> {claim}</> : null}
+        </>
+      );
+      break;
+    case "empty":
+      untasked = queue.untasked;
+      line = (
+        <>
+          <span aria-hidden="true">✓ </span>No review task is open.
+        </>
+      );
+      break;
+    case "claimed":
+      untasked = queue.untasked;
+      line = (
+        <>
+          <span aria-hidden="true">◐ </span>
+          {plural(queue.open, "task is", "tasks are")} open, all held by reviewers now: none can be
+          claimed until a claim lapses (15 minutes after it was taken) or a reviewer decides.
+        </>
+      );
+      break;
+    case "free":
+      untasked = queue.untasked;
+      line = (
+        <>
+          <span aria-hidden="true">! </span>
+          {plural(queue.open, "task", "tasks")} open, {queue.free === queue.open ? "all" : queue.free}{" "}
+          free to claim now. {claim}
+        </>
+      );
+      break;
+  }
+  return (
+    <section aria-labelledby="review-queue-heading" className="flex flex-col gap-1">
+      <h3 id="review-queue-heading" className="font-semibold">
+        Review queue
+      </h3>
+      <p>{line}</p>
+      {untasked > 0 ? (
+        <p className="text-small text-muted">
+          {plural(untasked, "document", "documents")} at Needs review{" "}
+          {untasked === 1 ? "has" : "have"} no task the queue offers (reprocessed since, or moved
+          there without one), so {untasked === 1 ? "it isn’t" : "they aren’t"} counted as tasks.{" "}
+          <Link href={viewHref({ position: "needs_review", status: null })}>List Needs review</Link>
         </p>
       ) : null}
-    </div>
+    </section>
   );
 }
 

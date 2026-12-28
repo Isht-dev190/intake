@@ -22,6 +22,10 @@ version than the code's (`harness.version_differences`), are the same run, have 
 version (`harness.RETIRED_*`), with a warning, instead of failing it: a version bump never forces
 an edit of a recorded run. A missing or unknown version is refused (exit 2), never skipped.
 Line items and the fully-correct rate are printed, not gated (ADR 0014: they do not decide).
+Runs on the synthetic adversarial set (`harness.is_adversarial`, follow-up 87) are never a
+baseline or a candidate: `compare` refuses them, `gate-ci` re-scores them (or skips one recorded
+under earlier rules, with a warning) and refuses one pinned as a baseline, and `gate-changes`
+does not count one as the new recorded run.
 Arithmetic is exact (`Fraction`), so a drop equal to the allowance never fails by float rounding.
 """
 
@@ -44,6 +48,7 @@ from intake_evals.harness import (
     UnknownVersion,
     check_same_sample,
     compute_results,
+    is_adversarial,
     is_fixture,
     load_record,
     version_differences,
@@ -207,6 +212,12 @@ def compare(
     """Gate `candidate` against `baseline`. Raises `GateRefused` when no decision can be made."""
     if baseline["run_id"] == candidate["run_id"]:
         raise GateRefused(f"baseline and candidate are the same run ({baseline['run_id']})")
+    for record in (baseline, candidate):
+        if is_adversarial(record):
+            raise GateRefused(
+                f"{record['run_id']} is a run on the adversarial set: an injection measurement, "
+                "never a gate baseline or candidate"
+            )
     try:
         check_same_sample([baseline, candidate])
     except ValueError as exc:
@@ -405,13 +416,15 @@ def run_ci(
         if not same:
             status = 1
             print(f"{record['run_id']}: re-scored results DIFFER from the stored results")
+    adversarial = {r["run_id"] for r in records.values() if is_adversarial(r)}
     if records:
         skipped = (
             f"; {len(other_version)} of another version not re-scored" if other_version else ""
         )
+        never = f"; {len(adversarial)} on the adversarial set, never gated" if adversarial else ""
         print(
             f"eval gate: re-scored {len(records) - len(other_version)} eval record(s) in "
-            f"{runs_dir.name}/{skipped}"
+            f"{runs_dir.name}/{skipped}{never}"
         )
 
     if not config.baselines:
@@ -426,6 +439,13 @@ def run_ci(
     missing = [b for b in config.baselines if b not in by_id]
     if missing:
         print(f"eval gate: refused: baseline(s) not in {runs_dir}: {', '.join(missing)}")
+        return 2
+    pinned_adversarial = [b for b in config.baselines if b in adversarial]
+    if pinned_adversarial:
+        print(
+            "eval gate: refused: adversarial-set run(s) pinned as a baseline (an injection "
+            f"measurement, never gated): {', '.join(pinned_adversarial)}"
+        )
         return 2
     baselines = [by_id[b] for b in config.baselines]
     keys = [_key(b) for b in baselines]
@@ -450,7 +470,10 @@ def run_ci(
         later = [
             r
             for r in records.values()
-            if _key(r) == _key(base) and r["run_id"] != base["run_id"] and _date(r) > _date(base)
+            if _key(r) == _key(base)
+            and r["run_id"] != base["run_id"]
+            and _date(r) > _date(base)
+            and r["run_id"] not in adversarial
         ]
         if not later:
             done = "not re-scored" if base["run_id"] in other_version else "re-scored only"
@@ -507,6 +530,8 @@ EXTRACTION_PATHS: Final = (
     "apps/api/uv.lock",
 )
 NEW_RUN_GLOB: Final = "docs/runs/eval-*.json"
+# A run on the adversarial set measures prompt injection, not the extraction's accuracy.
+ADVERSARIAL_RUN_GLOB: Final = "docs/runs/eval-adversarial-*.json"
 WARN_UNRECORDED: Final = "eval gate: warning: extraction changed without a new recorded run"
 
 GitDiff = Callable[[str], list[tuple[str, str]]]
@@ -534,11 +559,17 @@ def git_diff(base: str) -> list[tuple[str, str]]:
 def unrecorded_extraction_changes(changes: Iterable[tuple[str, str]]) -> list[str]:
     """The extraction files changed when no eval record was added; empty otherwise.
 
-    Any added `docs/runs/eval-*.json` counts as the new run: which configuration it ran is the
-    PR review's call (docs/evals/gate.md), this only catches the PR that recorded none.
+    Any added `docs/runs/eval-*.json` counts as the new run, except a run on the adversarial set
+    (`eval-adversarial-*.json`): which configuration it ran is the PR review's call
+    (docs/evals/gate.md), this only catches the PR that recorded none.
     """
     changes = list(changes)
-    if any(status == "A" and PurePosixPath(path).match(NEW_RUN_GLOB) for status, path in changes):
+    if any(
+        status == "A"
+        and PurePosixPath(path).match(NEW_RUN_GLOB)
+        and not PurePosixPath(path).match(ADVERSARIAL_RUN_GLOB)
+        for status, path in changes
+    ):
         return []
     return sorted({path for _, path in changes if path in EXTRACTION_PATHS})
 

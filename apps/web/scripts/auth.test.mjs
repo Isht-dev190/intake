@@ -389,6 +389,7 @@ const CLIENTS = {
   "app/review/page-images-api.ts": async (m) => {
     await m.listPages(ID, 1);
     await m.fetchPageImage({ documentId: ID, page: 1, generation: 1 }, null);
+    await m.fetchLayout(ID, 1);
   },
 };
 const CALLS_PER_CLIENT = {
@@ -397,7 +398,7 @@ const CALLS_PER_CLIENT = {
   "lib/review.ts": 5,
   "app/integrations/drive/drive-api.ts": 5,
   "lib/documents.ts": 3,
-  "app/review/page-images-api.ts": 2,
+  "app/review/page-images-api.ts": 3,
 };
 // Exported functions of a client that make no API call (helpers, an error class), so CLIENTS
 // doesn't call them. Every other exported function must be called in CLIENTS.
@@ -426,6 +427,9 @@ const EXEMPT = {
   "lib/account.ts":
     "the header's GET /whoami: it sends only the session's own token, makes no call without one, " +
     "and must not redirect, since the sign-in page renders the header (checked below)",
+  "lib/poll-request.ts":
+    "the browser's poll (follow-up 294): a same-origin fetch to this web server's own " +
+    "/documents/poll route, never the API; the route reads through lib/api.ts, which forwards the session",
 };
 const json = () =>
   new Response(JSON.stringify({ items: [], next_before: null, task: null }), {

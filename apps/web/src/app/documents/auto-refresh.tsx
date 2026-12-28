@@ -11,7 +11,10 @@ import {
   type PollState,
 } from "@/lib/poll";
 
-import { pollInbox, pollResult, type PollAnswer } from "./actions";
+import { askServer, type PollAnswer } from "@/lib/poll-request";
+import type { Position, StageStatus } from "@/lib/api";
+
+import { stopReason } from "./status-word";
 
 const BROWSER: PollEnv = {
   setTimeout: (run, ms) => window.setTimeout(run, ms),
@@ -29,8 +32,10 @@ function seconds(ms: number): string {
 }
 
 /**
- * Polls while `enabled`: each check asks the server for a fingerprint of the page and reloads
- * the page (router.refresh, which keeps scroll, focus and client state) only when it changed.
+ * Polls while `enabled`: each check asks the server for a fingerprint of the page (a GET to
+ * the poll route, not a Server Action, so Retry and Reprocess never wait behind it; follow-up
+ * 294) and reloads the page (router.refresh, which keeps scroll, focus and client state) only
+ * when it changed. Hiding the tab aborts the check in flight and pauses the checks (lib/poll.ts).
  * The line it renders says what it is doing, in words; it is not a live region, since it changes
  * every few seconds, except for the failure text, which is announced once.
  */
@@ -41,7 +46,7 @@ function AutoRefresh({
   enabled,
   settledText,
 }: {
-  check: () => Promise<PollAnswer>;
+  check: (signal: AbortSignal) => Promise<PollAnswer>;
   fingerprint: string;
   intervalMs: number;
   enabled: boolean;
@@ -64,8 +69,9 @@ function AutoRefresh({
       intervalMs,
       env: BROWSER,
       onState: setState,
-      tick: async () => {
-        const answer = await checkRef.current();
+      tick: async (signal) => {
+        const answer = await checkRef.current(signal);
+        if (signal.aborted) return "continue"; // dropped by lib/poll.ts
         if (!answer.ok) {
           setProblem(answer.message);
           return "failed";
@@ -110,23 +116,27 @@ function AutoRefresh({
   );
 }
 
-/** The result page: every 3 s until the document settles (U3). */
+/** The result page: every 3 s until the document settles (U3), then says why it stopped. */
 export function ResultAutoRefresh({
   id,
   fingerprint,
   settled,
+  position,
+  stageStatus,
 }: {
   id: string;
   fingerprint: string;
   settled: boolean;
+  position: Position;
+  stageStatus: StageStatus;
 }) {
   return (
     <AutoRefresh
-      check={() => pollResult(id)}
+      check={(signal) => askServer({ document: id }, signal)}
       fingerprint={fingerprint}
       intervalMs={RESULT_POLL_MS}
       enabled={!settled}
-      settledText="The document has stopped moving on its own (final, failed or waiting for review), so this page no longer checks for changes. Reload to check again."
+      settledText={stopReason(position, stageStatus)}
     />
   );
 }
@@ -143,11 +153,11 @@ export function InboxAutoRefresh({
 }) {
   return (
     <AutoRefresh
-      check={() => pollInbox(search)}
+      check={(signal) => askServer({ inbox: search }, signal)}
       fingerprint={fingerprint}
       intervalMs={INBOX_POLL_MS}
       enabled={enabled}
-      settledText="This page doesn’t check for changes. Reload to see new documents."
+      settledText="This page doesn’t check for changes (its page link was refused). Reload to see new documents."
     />
   );
 }

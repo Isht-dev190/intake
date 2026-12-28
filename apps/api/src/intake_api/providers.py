@@ -33,13 +33,16 @@
 
 import asyncio
 import base64
+import email.utils
 import json
 import logging
+import math
 import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Generator, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final, Literal, Protocol, runtime_checkable
@@ -77,8 +80,9 @@ class ProviderUnavailableError(Exception):
 
     `quota_ids` and `retry_delay_s` are what a Google-style error body's `details` said (the
     `QuotaFailure` violations' `quotaId`s; the `RetryInfo` `retryDelay`, in seconds); empty and
-    None otherwise. Only the eval adapter reads them (a daily quota stops an eval run); the
-    extract stage still goes by `retry_after_s`, the Retry-After header."""
+    None otherwise. The eval adapter reads them (a daily quota stops an eval run), and so does
+    the provider pause (`containment.is_daily_quota`, `quota_pause_s`); a document's own
+    deferral goes by `retry_after_s`, the Retry-After header."""
 
     def __init__(
         self,
@@ -220,13 +224,31 @@ class _Reply:
     latency_ms: int
 
 
-def _retry_after(response: httpx.Response) -> float | None:
-    value = response.headers.get("retry-after", "")
+# The longest Retry-After kept: a longer one is taken as this, not dropped (follow-up 314: a
+# dropped header left a per-day quota with the 15 min default).
+MAX_RETRY_AFTER_S: Final = 86_400.0
+
+
+def _retry_after(response: httpx.Response, now: datetime | None = None) -> float | None:
+    """The Retry-After header in seconds (RFC 9110 §10.2.3: delay-seconds, or an HTTP-date,
+    counted from `now`), within 0 to `MAX_RETRY_AFTER_S`; None when absent or unreadable (a
+    negative, infinite or NaN delay included). A date already past is 0 s."""
+    value = response.headers.get("retry-after", "").strip()
+    if not value:
+        return None
     try:
         seconds = float(value)
     except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if when.tzinfo is None:  # "-0000": UTC, as RFC 5322 reads it
+            when = when.replace(tzinfo=UTC)
+        seconds = max((when - (now or datetime.now(UTC))).total_seconds(), 0.0)
+    if not math.isfinite(seconds) or seconds < 0:
         return None
-    return seconds if 0 <= seconds <= 86_400 else None
+    return min(seconds, MAX_RETRY_AFTER_S)
 
 
 _STATUS_TOKEN = re.compile(r"[A-Z_]{1,64}")
@@ -812,8 +834,11 @@ class SpendGuard:
       `SpendLedger` (the extract worker's `extract.spent_today`), the per-day check and its hold
       are one step in Postgres, across every extract process. The hold is dropped once the
       call's cost is recorded; when it was not (the record failed, the call was cut off), or the
-      worker was killed, the hold stays until it expires, and after that such a call is not
-      counted (its cost is unknown).
+      worker was killed, the hold stays until the end of its UTC day (migration 0027, follow-up
+      213; at least `extract.SPEND_HOLD_S`), so the per-day cap counts the call's estimate for
+      the whole day it counts; after that such a call is not counted (its cost is unknown).
+    - The per-run total spans this guard's life: in the extract worker, the worker's life (ADR
+      0015; nothing resets it at midnight, follow-up 177).
       With a plain function for `spent_today` (the eval harness) the per-day check reads it and
       holds nothing.
     - `check(estimated)` and `record(actual)`: the older, non-atomic pair (check-then-call),
@@ -880,7 +905,8 @@ class SpendGuard:
         """Once per reservation (later calls do nothing). The in-process part is done before
         anything awaits; the database hold is dropped last. With `keep_hold` (the call's cost
         was not recorded: the record failed, or the call was cut off) the database hold is left
-        to expire, so the per-day cap keeps counting the call until then."""
+        to expire (at the end of its UTC day, migration 0027), so the per-day cap keeps counting
+        the call until then."""
         if reservation.settled:
             return
         if actual_usd is not None and actual_usd < 0:

@@ -9,6 +9,16 @@
  * The scheduler is plain code with its timers and the page's visibility passed in, so
  * `scripts/poll.test.mjs` drives it with a fake clock; `documents/auto-refresh.tsx` gives it the
  * browser's. One check at a time: the next is scheduled only after the last has answered.
+ *
+ * Each check gets an AbortSignal: hiding the tab or stopping the poller aborts the check in
+ * flight (follow-up 313), and an aborted check is neither an answer nor a failure. When the tab
+ * shows again a check runs at once.
+ *
+ * When polling stops (follow-up 296): the result page stops for good once its document has
+ * settled (`documents/status-word.ts` `isSettled`: delivered, rejected, at Needs review, or a
+ * stage dead) and says why (`stopReason`); a retry, a reprocess or a reload starts it again. The
+ * inbox never settles, except on a refused cursor. Every open tab polls on its own; a hidden tab
+ * sends nothing.
  */
 
 export const RESULT_POLL_MS = 3000;
@@ -81,8 +91,11 @@ export type PollEnv = {
 
 export type PollOptions = {
   intervalMs: number;
-  /** One check. A throw counts as a failed check. */
-  tick: () => Promise<TickOutcome>;
+  /**
+   * One check. A throw counts as a failed check, unless `signal` was aborted (the tab was
+   * hidden or the poller stopped): that check is dropped, not counted.
+   */
+  tick: (signal: AbortSignal) => Promise<TickOutcome>;
   env: PollEnv;
   onState?: (state: PollState) => void;
 };
@@ -98,6 +111,7 @@ export function startPolling({ intervalMs, tick, env, onState }: PollOptions): (
   let failures = 0;
   let unchanged = 0;
   let timer: unknown = null;
+  let inFlight: AbortController | null = null;
 
   const report = (state: PollState) => onState?.(state);
   const clear = () => {
@@ -124,14 +138,23 @@ export function startPolling({ intervalMs, tick, env, onState }: PollOptions): (
       return;
     }
     running = true;
+    const controller = new AbortController();
+    inFlight = controller;
     let outcome: TickOutcome;
     try {
-      outcome = await tick();
+      outcome = await tick(controller.signal);
     } catch {
       outcome = "failed";
     }
     running = false;
+    inFlight = null;
     if (stopped) return;
+    if (controller.signal.aborted) {
+      // Cut short by the tab hiding: not a failure. If it showed again meanwhile, check now.
+      if (env.hidden()) report({ kind: "hidden" });
+      else schedule(0);
+      return;
+    }
     if (outcome === "stop") {
       stop();
       report({ kind: "stopped" });
@@ -158,6 +181,7 @@ export function startPolling({ intervalMs, tick, env, onState }: PollOptions): (
     if (stopped) return;
     if (env.hidden()) {
       clear();
+      inFlight?.abort();
       report({ kind: "hidden" });
     } else if (!running && timer === null) {
       void run(); // catch up at once: the page may be minutes old
@@ -167,6 +191,7 @@ export function startPolling({ intervalMs, tick, env, onState }: PollOptions): (
   function stop() {
     stopped = true;
     clear();
+    inFlight?.abort();
     unsubscribe();
   }
 

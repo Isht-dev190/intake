@@ -24,7 +24,7 @@ import {
 } from "@/lib/review";
 import { REVIEWER_COOKIE, isReviewerName } from "@/lib/reviewer";
 
-import { listPages, type PagesOutcome } from "./page-images-api";
+import { fetchLayout, listPages, type LayoutOutcome, type PagesOutcome } from "./page-images-api";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EDIT_PATH = /^[a-z_]+(\/([a-z_]+|[0-9]{1,4}))*$/;
@@ -166,4 +166,17 @@ export async function pagesAction(documentId: unknown, generation: unknown): Pro
     return { ok: false, message: "Not a document ID and generation." };
   }
   return listPages(documentId.toLowerCase(), generation as number);
+}
+
+/** The parse's layout for the generation under review, for the field boxes (follow-up 299). */
+export async function layoutAction(documentId: unknown, generation: unknown): Promise<LayoutOutcome> {
+  if (
+    typeof documentId !== "string" ||
+    !UUID.test(documentId) ||
+    !Number.isSafeInteger(generation) ||
+    (generation as number) < 1
+  ) {
+    return { ok: false, absent: false, message: "Not a document ID and generation." };
+  }
+  return fetchLayout(documentId.toLowerCase(), generation as number);
 }

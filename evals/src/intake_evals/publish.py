@@ -12,7 +12,8 @@ Refused (exit 2, nothing written; `PublishRefused`):
   record;
 - a run that used opt-in label exclusions (`configuration.label_exclusions`): the table and
   the page can't show them yet (follow-up 188);
-- a test fixture (`harness.is_fixture`), or a purpose its split does not allow
+- a test fixture (`harness.is_fixture`), a run on the adversarial set (`harness.is_adversarial`:
+  an injection measurement, not an accuracy result), or a purpose its split does not allow
   (`harness.PURPOSE_FOR_SPLIT`), or fewer than `harness.MIN_REPEATS` repeats;
 - a record whose re-scored results differ from its stored ones, or that names an unknown version;
 - a record of a retired metric, normalisation or schema version, unless `--historical` says so
@@ -56,6 +57,7 @@ from intake_evals.harness import (
     NotRescorable,
     StoppedRunRecord,
     UnknownVersion,
+    is_adversarial,
     is_fixture,
     is_stopped,
     rescore,
@@ -123,6 +125,11 @@ def published_row(record: Mapping[str, Any], sha256: str, *, historical: bool) -
         per_repeat = record["results"]["per_repeat"]
         if is_fixture(record):
             raise PublishRefused(f"{run_id} is a test fixture: never a result")
+        if is_adversarial(record):
+            raise PublishRefused(
+                f"{run_id} is a run on the adversarial set: an injection measurement, not an "
+                "accuracy result; eval_results has no place for it"
+            )
         # Opt-in label exclusions drop samples before a run, and eval_results has no column or
         # mark for them, so such a run would read as one on the full sample (CLAUDE.md §4).
         # Refused until exclusions are accepted (follow-up 188) and the table and page show them.

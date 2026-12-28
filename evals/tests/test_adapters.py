@@ -299,7 +299,7 @@ def test_a_cache_miss_on_an_already_imported_image_re_parses_into_a_new_document
     assert fields["parser_version"] == PARSER
     assert "docling-0.0.1" not in fields["notes"] and "OLD TOTAL" not in fields["notes"]
     assert (
-        "1 imported and parsed in this run (1 of them re-parsed as new documents"
+        "1 imported and parsed in this run (1 of them re-parsed at a new generation"
         in (fields["notes"])
     )
     (path,) = (tmp_path / "parsed").glob("*.json")

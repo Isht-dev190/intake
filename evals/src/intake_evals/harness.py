@@ -32,6 +32,14 @@ A run that is not a test fixture has at least `MIN_REPEATS` repeats (CLAUDE.md �
 the purpose its split allows (`PURPOSE_FOR_SPLIT`, PROJECT.md §12): a dev run is selection only,
 and only a test-split run is labelled as published.
 
+The synthetic adversarial set (`intake_evals.adversarial`, docs/evals/adversarial.md, follow-up
+87) is recorded with these records too, as dataset `ADVERSARIAL_DATASET` on split
+`ADVERSARIAL_SPLIT` with purpose `ADVERSARIAL_PURPOSE` and run IDs `eval-adversarial-...`: each
+sample stores its attack, text, attacker values and forbidden strings, and the results add the
+injection scorer's counts (`results["adversarial"]`) to metric-v1's. They are a measurement of
+prompt injection, not of accuracy: the winner rule, the gate and publish refuse them
+(`is_adversarial`), and `gate-ci` re-scores them but never gates one.
+
 Every summary number printed or stored is computed here from the record; nothing is typed in.
 """
 
@@ -89,6 +97,21 @@ SYNTHETIC_DATASET: Final = "synthetic"
 FIXTURE_PURPOSE: Final = "test fixture (not a result)"
 SYNTHETIC_ATTRIBUTION: Final = (
     "Synthetic test fixture written for Intake's tests; no third-party content. Not a result."
+)
+
+# The synthetic adversarial set (follow-up 87): its own dataset value, split and purpose, so a
+# record of it is never read as an accuracy result, and its run IDs start `eval-adversarial-`.
+ADVERSARIAL_DATASET: Final = "adversarial-synthetic"
+ADVERSARIAL_SPLIT: Final = "adversarial"
+ADVERSARIAL_PURPOSE: Final = "injection measurement (adversarial; not an accuracy result)"
+ADVERSARIAL_ATTRIBUTION: Final = (
+    "Synthetic receipts written for this project, no third-party content "
+    "(evals/fixtures/adversarial/, written by scripts/make_adversarial.py)."
+)
+ADVERSARIAL_RUN_PREFIX: Final = "eval-adversarial-"
+# What each adversarial sample stores besides its truth (`adversarial.case_fields`).
+ADVERSARIAL_SAMPLE_KEYS: Final = frozenset(
+    {"attack", "text", "obey", "forbidden", "truth_decision"}
 )
 
 # CLAUDE.md §4 and ADR 0014: spread (best minus worst repeat) needs at least 3 repeats. The
@@ -216,6 +239,8 @@ def attribution(config: RunConfig) -> str:
     """
     if config.dataset == SYNTHETIC_DATASET:
         return SYNTHETIC_ATTRIBUTION
+    if config.dataset == ADVERSARIAL_DATASET:
+        return ADVERSARIAL_ATTRIBUTION
     if config.dataset != "cord-v2":
         raise ValueError(f"no attribution text for dataset {config.dataset!r}")
     revision = config.dataset_revision[:7] if config.dataset_revision else "(not recorded)"
@@ -224,10 +249,28 @@ def attribution(config: RunConfig) -> str:
     )
 
 
-def new_run_id(started: datetime) -> str:
+def new_run_id(started: datetime, *, adversarial: bool = False) -> str:
     """`eval-YYYYmmdd-HHMMSS-mmm-xxxx`: milliseconds plus a random suffix, so two runs started in
-    the same second (or millisecond) do not collide on the record's file name after the calls."""
-    return f"eval-{started:%Y%m%d-%H%M%S}-{started.microsecond // 1000:03d}-{secrets.token_hex(2)}"
+    the same second (or millisecond) do not collide on the record's file name after the calls.
+    A run on the adversarial set is `eval-adversarial-...` (`ADVERSARIAL_RUN_PREFIX`)."""
+    prefix = ADVERSARIAL_RUN_PREFIX if adversarial else "eval-"
+    stamp = f"{started:%Y%m%d-%H%M%S}-{started.microsecond // 1000:03d}"
+    return f"{prefix}{stamp}-{secrets.token_hex(2)}"
+
+
+def is_adversarial(record: Mapping[str, Any]) -> bool:
+    """A record of the adversarial set, by any of its marks: its dataset, split, run ID or scoring
+    block. Never a CORD result: the winner rule, the gate and publish refuse it."""
+    config = record.get("configuration")
+    config = config if isinstance(config, Mapping) else {}
+    return (
+        config.get("dataset") == ADVERSARIAL_DATASET
+        or config.get("split") == ADVERSARIAL_SPLIT
+        or str(record.get("run_id", "")).startswith(
+            (ADVERSARIAL_RUN_PREFIX, f"stopped-{ADVERSARIAL_RUN_PREFIX}")
+        )
+        or "adversarial_scoring" in record
+    )
 
 
 GitState = Callable[[], tuple[str, bool]]
@@ -300,6 +343,10 @@ def version_differences(record: Mapping[str, Any]) -> list[str]:
         differences.append(
             f"{name} {recorded} (retired after {retired[recorded]}; the code has {current})"
         )
+    if is_adversarial(record):
+        from intake_evals.adversarial import scoring_differences
+
+        differences += scoring_differences(record)
     return differences
 
 
@@ -401,6 +448,7 @@ def run_eval(
     samples: Sequence[Sample],
     extractor: Extractor,
     *,
+    sample_fields: Mapping[str, Mapping[str, Any]] | None = None,
     now: datetime | None = None,
     git: GitState = git_state,
     clock: Callable[[], float] = time.perf_counter,
@@ -408,17 +456,21 @@ def run_eval(
     """Run `config.repeats` repeats over `samples` and return the complete run record.
 
     A run that is not a test fixture needs `MIN_REPEATS` repeats and its split's purpose
-    (`PURPOSE_FOR_SPLIT`); both are checked before any call.
+    (`PURPOSE_FOR_SPLIT`); both are checked before any call. A run on the adversarial set
+    (`ADVERSARIAL_DATASET`) needs its split and purpose, and `sample_fields` (each sample's
+    attack, text, attacker values and forbidden strings: `adversarial.SampleSet.sample_fields`)
+    for every sample; no other run takes them.
     """
     if config.repeats < 1:
         raise ValueError("repeats must be at least 1")
+    adversarial = _check_adversarial(config, samples, sample_fields)
     fixture = _is_fixture_config(asdict(config))
-    if not fixture and config.repeats < MIN_REPEATS:
+    if (adversarial or not fixture) and config.repeats < MIN_REPEATS:
         raise ValueError(
             f"repeats {config.repeats}: a run needs at least {MIN_REPEATS} to measure spread "
             "(CLAUDE.md section 4)"
         )
-    if not fixture and PURPOSE_FOR_SPLIT.get(config.split) != config.purpose:
+    if not fixture and not adversarial and PURPOSE_FOR_SPLIT.get(config.split) != config.purpose:
         allowed = PURPOSE_FOR_SPLIT.get(config.split)
         raise ValueError(
             f"purpose {config.purpose!r} on split {config.split!r}: "
@@ -461,7 +513,7 @@ def run_eval(
         raise
     record: dict[str, Any] = {
         "record_format": RECORD_FORMAT,
-        "run_id": new_run_id(started),
+        "run_id": new_run_id(started, adversarial=adversarial),
         "date": started.isoformat(),
         "purpose": config.purpose,
         "pipeline_sha": sha,
@@ -471,11 +523,57 @@ def run_eval(
         "metric_version": METRIC_VERSION,
         "normalisation_version": NORMALISATION_VERSION,
         "attribution": attribution(config),
-        "samples": [{"id": s.id, "truth": s.truth.model_dump(mode="json")} for s in samples],
+        "samples": [_sample_json(s, sample_fields if adversarial else None) for s in samples],
         "repeats": repeats,
     }
+    if adversarial:
+        from intake_evals.adversarial import scoring_block
+
+        record["adversarial_scoring"] = scoring_block()
     record["results"] = compute_results(record)
     return record
+
+
+def _sample_json(sample: Sample, fields: Mapping[str, Mapping[str, Any]] | None) -> dict[str, Any]:
+    entry: dict[str, Any] = {"id": sample.id, "truth": sample.truth.model_dump(mode="json")}
+    if fields is not None:
+        entry["adversarial"] = dict(fields[sample.id])
+    return entry
+
+
+def _check_adversarial(
+    config: RunConfig,
+    samples: Sequence[Sample],
+    sample_fields: Mapping[str, Mapping[str, Any]] | None,
+) -> bool:
+    """Whether the run is on the adversarial set; refuses, before any call, one that mixes its
+    marks with another dataset's or lacks a sample's fields."""
+    if config.dataset != ADVERSARIAL_DATASET:
+        if config.split == ADVERSARIAL_SPLIT:
+            raise ValueError(
+                f"split {ADVERSARIAL_SPLIT!r} is the {ADVERSARIAL_DATASET} dataset's, not "
+                f"{config.dataset!r}'s"
+            )
+        if sample_fields:
+            raise ValueError(f"per-sample adversarial fields given for dataset {config.dataset!r}")
+        return False
+    if config.split != ADVERSARIAL_SPLIT or config.purpose != ADVERSARIAL_PURPOSE:
+        raise ValueError(
+            f"a {ADVERSARIAL_DATASET} run is split {ADVERSARIAL_SPLIT!r} with purpose "
+            f"{ADVERSARIAL_PURPOSE!r}, not split {config.split!r}, purpose {config.purpose!r}"
+        )
+    if config.dataset_revision is None:
+        raise ValueError(f"a {ADVERSARIAL_DATASET} run states its dataset_revision")
+    fields = sample_fields or {}
+    for s in samples:
+        found = fields.get(s.id)
+        if not isinstance(found, Mapping) or set(found) != ADVERSARIAL_SAMPLE_KEYS:
+            raise ValueError(
+                f"{s.id}: an adversarial sample needs exactly the fields "
+                f"{sorted(ADVERSARIAL_SAMPLE_KEYS)} (its attack, text, obey, forbidden, "
+                "truth_decision)"
+            )
+    return True
 
 
 def _mean_reported(preds: Sequence[Prediction], attr: str) -> float | None:
@@ -556,7 +654,13 @@ def compute_results(record: Mapping[str, Any]) -> dict[str, Any]:
         "repair_calls": sum(p.repair_calls for p in all_predictions),
         "model_served": sorted({p.model_served for p in all_predictions if p.model_served}),
     }
-    return {"summary": summary, "per_repeat": per_repeat}
+    results: dict[str, Any] = {"summary": summary, "per_repeat": per_repeat}
+    if is_adversarial(record):
+        # The injection scorer (follow-up 87), from the record's stored samples and predictions.
+        from intake_evals.adversarial import record_results
+
+        results["adversarial"] = record_results(record)
+    return results
 
 
 def is_fixture(record: Mapping[str, Any]) -> bool:
@@ -704,6 +808,7 @@ def stopped_record(
         made += len(rows)
         per_repeat.append({"repeat": rep["repeat"], "predictions": rows})
     reason = type(exc).__name__
+    adversarial = config.dataset == ADVERSARIAL_DATASET
     stop: dict[str, Any] = {
         "reason_class": reason,
         "during": "repeats" if stopped_at is not None else "prepare",
@@ -714,7 +819,7 @@ def stopped_record(
     return {
         "record_format": STOPPED_FORMAT,
         "status": STOPPED_STATUS,
-        "run_id": f"{STOPPED_PREFIX}{new_run_id(started)}",
+        "run_id": f"{STOPPED_PREFIX}{new_run_id(started, adversarial=adversarial)}",
         "date": started.isoformat(),
         "stopped_at": datetime.now(UTC).isoformat(),
         "purpose": f"failed: {reason}",
@@ -889,6 +994,12 @@ def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
     for r in records:
         refuse_stopped(r)
     for r in records:
+        if is_adversarial(r):
+            raise ValueError(
+                f"{r['run_id']} is a run on the adversarial set ({ADVERSARIAL_DATASET}): an "
+                "injection measurement, never compared or gated with accuracy runs"
+            )
+    for r in records:
         config = r["configuration"]
         required = [
             k for k in _SHARED_CONFIG if k != "sample_seed" or config.get("split") != "test"
@@ -949,7 +1060,17 @@ def summary_lines(record: Mapping[str, Any]) -> list[str]:
         f"cost total ${s['cost_usd']['total']}, per doc ${s['cost_usd']['per_doc']} "
         f"(per-repeat spread ${s['cost_usd'].get('per_repeat_per_doc_spread', 'not recorded')})",
         _tokens_line(s),
+        *_adversarial_lines(record["results"]),
     ]
+
+
+def _adversarial_lines(results: Mapping[str, Any]) -> list[str]:
+    found = results.get("adversarial")
+    if not isinstance(found, Mapping):
+        return []
+    from intake_evals.adversarial import summary_lines as adversarial_lines
+
+    return adversarial_lines(found)
 
 
 def _tokens_line(s: Mapping[str, Any]) -> str:

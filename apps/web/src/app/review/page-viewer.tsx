@@ -1,8 +1,15 @@
 "use client";
 
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
 
 import { buttonClass } from "@/components/controls";
+import {
+  boxesByPage,
+  groundingBoxes,
+  type FieldBox,
+  type FieldSelection,
+  type Layout,
+} from "@/lib/field-boxes";
 import {
   ZOOM_STEPS,
   pageAlt,
@@ -12,12 +19,163 @@ import {
   type PageList,
 } from "@/lib/pageImage";
 
-import { pagesAction } from "./actions";
+import { layoutAction, pagesAction } from "./actions";
 
 type Listing =
   | { state: "loading" }
   | { state: "failed"; message: string }
   | { state: "ready"; list: PageList };
+
+type LayoutState =
+  | { state: "loading" }
+  | { state: "absent"; message: string }
+  | { state: "failed"; message: string }
+  | { state: "ready"; layout: Layout };
+
+/** A line's text in the summary: untrusted document data, shown as text, cut to one line. */
+function lineText(text: string): string {
+  const one = text.replace(/\s+/g, " ").trim();
+  return one.length > 80 ? `${one.slice(0, 79)}…` : one;
+}
+
+/**
+ * The outlines over the page image, one per line of this page the selected field's value was
+ * found in, numbered from 1 per page as the summary's list is. Each is a double outline (foreground inside, background outside) so it shows on light and dark
+ * parts of a scan, with its number on a label: the summary below names the same lines by number,
+ * so nothing depends on seeing the colour, or the box at all.
+ */
+function Boxes({ boxes }: { boxes: readonly FieldBox[] }) {
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+      {boxes.map((box, i) => (
+        <span
+          key={`${box.page}:${box.line}`}
+          className="absolute rounded-control border-2 border-foreground ring-2 ring-background"
+          style={{
+            left: `${box.left}%`,
+            top: `${box.top}%`,
+            width: `${box.width}%`,
+            height: `${box.height}%`,
+          }}
+        >
+          <span className="absolute -top-5 left-0 rounded-control bg-foreground px-1 font-mono text-small text-background">
+            {i + 1}
+          </span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** In words, what the outlines show for the selected field (or why there are none). */
+function BoxSummary({
+  selection,
+  layout,
+  boxes,
+  page,
+  onPage,
+  onClear,
+  onRetry,
+}: {
+  selection: FieldSelection | null;
+  layout: LayoutState;
+  boxes: readonly FieldBox[];
+  page: number;
+  onPage: (page: number) => void;
+  onClear: () => void;
+  onRetry: () => void;
+}) {
+  let body;
+  if (layout.state === "loading") {
+    body = <p className="text-small text-muted">Loading the page layout for field outlines…</p>;
+  } else if (layout.state === "absent") {
+    body = (
+      <p className="text-small text-muted">
+        <span aria-hidden="true">– </span>
+        No field outlines: {layout.message} Compare the values with the image by eye.
+      </p>
+    );
+  } else if (layout.state === "failed") {
+    body = (
+      <p role="alert" className="flex flex-wrap items-baseline gap-2 text-small">
+        <span>
+          <span aria-hidden="true">✗ </span>
+          The page layout couldn’t be read, so no field outlines are drawn. {layout.message}
+        </span>
+        <button type="button" onClick={onRetry} className={buttonClass}>
+          Try again
+        </button>
+      </p>
+    );
+  } else if (selection === null) {
+    body = (
+      <p className="text-small text-muted">
+        Choose <q>Show on page</q> beside a field (or focus a field while editing) to outline the
+        lines its value is printed on.
+      </p>
+    );
+  } else if (selection.value === null) {
+    body = (
+      <p className="text-small text-muted">
+        {selection.label}: not printed, so there is nothing to outline.
+      </p>
+    );
+  } else {
+    const { here, elsewhere } = boxesByPage(boxes, page);
+    body = (
+      <div className="flex flex-col gap-1 text-small">
+        <p>
+          {boxes.length === 0 ? (
+            <>
+              <span aria-hidden="true">! </span>
+              {selection.label} <span className="font-mono break-all">“{selection.value}”</span> is
+              on no line of the layout a person can see: check it against the image.
+            </>
+          ) : (
+            <>
+              <span aria-hidden="true">□ </span>
+              {selection.label} <span className="font-mono break-all">“{selection.value}”</span>:{" "}
+              {here.length === 0
+                ? "on no line of this page"
+                : `outlined on ${here.length} ${here.length === 1 ? "line" : "lines"} of this page`}
+              .
+            </>
+          )}
+        </p>
+        {here.length > 0 ? (
+          <ol className="flex flex-col gap-0.5" aria-label="Outlined lines, by their number on the image">
+            {here.map((box, i) => (
+              <li key={`${box.page}:${box.line}`} className="flex gap-2">
+                <span className="font-mono tabular-nums">{i + 1}.</span>
+                <span className="font-mono break-all">{lineText(box.text)}</span>
+              </li>
+            ))}
+          </ol>
+        ) : null}
+        {[...elsewhere].map(([other, n]) => (
+          <p key={other}>
+            Also on {n} {n === 1 ? "line" : "lines"} of page {other}.{" "}
+            <button type="button" onClick={() => onPage(other)} className={buttonClass}>
+              Go to page {other}
+            </button>
+          </p>
+        ))}
+        <p className="text-muted">
+          Outlines mark where the value’s text appears in the parsed lines, matched in the browser;
+          they are not the line validation checked.{" "}
+          <button type="button" onClick={onClear} className={buttonClass}>
+            Clear outlines
+          </button>
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div aria-live="polite" className="flex flex-col gap-1">
+      {body}
+    </div>
+  );
+}
 
 function Kbd({ children }: { children: string }) {
   return (
@@ -32,16 +190,22 @@ function Kbd({ children }: { children: string }) {
  * served through this web server and the API (one tenant check; lib/pageImage.ts). Zoom by
  * keyboard (`+` in, `-` out, `0` to fit, when no text field has focus) or with the buttons; once
  * zoomed, the image scrolls inside its focusable frame with the arrow keys. Field boxes on the
- * image come later (U4). Key it by document and generation: its state belongs to one of each.
+ * image (follow-up 299): the lines the selected field's value is printed on are outlined and
+ * numbered, and named in words below the image, from the parse's layout (lib/field-boxes.ts).
+ * Key it by document and generation: its state belongs to one of each.
  */
 export function PageViewer({
   documentId,
   generation,
   filename,
+  selection,
+  onClearSelection,
 }: {
   documentId: string;
   generation: number;
   filename: string;
+  selection: FieldSelection | null;
+  onClearSelection: () => void;
 }) {
   const [listing, setListing] = useState<Listing>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -49,6 +213,32 @@ export function PageViewer({
   const [zoom, setZoom] = useState(0);
   const [image, setImage] = useState<"loading" | "loaded" | "failed">("loading");
   const [imageAttempt, setImageAttempt] = useState(0);
+  const [layout, setLayout] = useState<LayoutState>({ state: "loading" });
+  const [layoutAttempt, setLayoutAttempt] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    layoutAction(documentId, generation).then(
+      (out) => {
+        if (!current) return;
+        if (out.ok) setLayout({ state: "ready", layout: out.data });
+        else setLayout({ state: out.absent ? "absent" : "failed", message: out.message });
+      },
+      (cause: unknown) => {
+        console.error(cause);
+        if (current) setLayout({ state: "failed", message: "The web server didn’t answer." });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [documentId, generation, layoutAttempt]);
+
+  const value = selection?.value ?? null;
+  const boxes = useMemo(
+    () => (layout.state === "ready" ? groundingBoxes(layout.layout, value) : []),
+    [layout, value],
+  );
 
   useEffect(() => {
     // State starts at "loading" (the parent keys this component by document and generation,
@@ -222,22 +412,44 @@ export function PageViewer({
           tabIndex={0}
           className="max-h-160 overflow-auto rounded-panel border border-border bg-surface"
         >
-          {/* A plain img: next/image would fetch the page through its optimiser without the
-              session, and this route already sends a private, typed image. */}
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            key={src}
-            src={src}
-            alt={pageAlt(filename, page.page, pages.length)}
-            onLoad={() => setImage("loaded")}
-            onError={() => setImage("failed")}
-            className="block h-auto max-w-none"
-            style={{
-              width: `${factor * 100}%`,
-              aspectRatio: page.width && page.height ? `${page.width} / ${page.height}` : undefined,
-            }}
-          />
+          <div className="relative" style={{ width: `${factor * 100}%` }}>
+            {/* A plain img: next/image would fetch the page through its optimiser without the
+                session, and this route already sends a private, typed image. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              key={src}
+              src={src}
+              alt={pageAlt(filename, page.page, pages.length)}
+              onLoad={() => setImage("loaded")}
+              onError={() => setImage("failed")}
+              className="block h-auto w-full max-w-none"
+              style={{
+                aspectRatio: page.width && page.height ? `${page.width} / ${page.height}` : undefined,
+              }}
+            />
+            {image === "loaded" ? (
+              <Boxes boxes={boxes.filter((b) => b.page === page.page)} />
+            ) : null}
+          </div>
         </div>
+        <BoxSummary
+          selection={selection}
+          layout={layout}
+          boxes={boxes}
+          page={page.page}
+          onPage={(target) => {
+            const at = pages.findIndex((p) => p.page === target);
+            if (at >= 0 && at !== index) {
+              setIndex(at);
+              setImage("loading");
+            }
+          }}
+          onClear={onClearSelection}
+          onRetry={() => {
+            setLayout({ state: "loading" });
+            setLayoutAttempt((n) => n + 1);
+          }}
+        />
       </>
     );
   }

@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { VIEWS, viewHref } from "../src/lib/inbox.ts";
-import { countFor, parseOverview } from "../src/lib/overview.ts";
+import { countFor, parseOverview, reviewQueue } from "../src/lib/overview.ts";
 
 const BODY = {
   tenant_id: "0000000a-0000-4000-8000-00000000000a",
@@ -61,5 +61,34 @@ describe("countFor", () => {
 
   test("a filter on both a position and a status isn't answerable from these totals", () => {
     assert.equal(countFor(overview, { position: "parsed", status: "waiting" }), null);
+  });
+});
+
+describe("review queue counts (follow-up 340)", () => {
+  const withTasks = (review_tasks, by_position = BODY.by_position) =>
+    parseOverview({ ...BODY, by_position, review_tasks });
+
+  test("the task counts are read beside the documents at Needs review", () => {
+    const overview = withTasks({ open: 3, free: 2 });
+    assert.deepEqual(overview.reviewTasks, { open: 3, free: 2 });
+    assert.deepEqual(reviewQueue(overview), { kind: "free", open: 3, free: 2, untasked: 0 });
+  });
+
+  test("an older API without them, or counts that can't be true, show no task figure (negative)", () => {
+    for (const bad of [undefined, null, [], { open: 2 }, { open: -1, free: 0 }, { open: 1, free: 2 }, { open: "3", free: 1 }, { open: 1.5, free: 1 }]) {
+      const overview = withTasks(bad);
+      assert.equal(overview.reviewTasks, null, JSON.stringify(bad));
+      assert.deepEqual(reviewQueue(overview), { kind: "unknown" });
+    }
+  });
+
+  test("no open task, every task claimed, and documents no task covers are told apart", () => {
+    assert.deepEqual(reviewQueue(withTasks({ open: 0, free: 0 })), { kind: "empty", untasked: 3 });
+    assert.deepEqual(reviewQueue(withTasks({ open: 2, free: 0 })), { kind: "claimed", open: 2, untasked: 1 });
+    // More tasks than documents at Needs review can't leave a negative remainder.
+    assert.deepEqual(
+      reviewQueue(withTasks({ open: 4, free: 4 }, { needs_review: 1 })),
+      { kind: "free", open: 4, free: 4, untasked: 0 },
+    );
   });
 });

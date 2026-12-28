@@ -20,8 +20,10 @@ the deterministic rules in `intake_api.rules`, to `accepted` or `needs_review`.
   from the line's own text (its characters, in order, spaces aside) counts as empty: the marks
   can only take trust away. Since `+child.5` every PDF page is `visibility_checked`, and a value
   must then be found in visible text (`rules.Layout.checked`), so parsed text no layout line
-  holds fails closed. Layouts from older parsers have no marks and read as before. Images are
-  not checked: their text is OCR of the rendered pixels, never a text layer.
+  holds fails closed. On such a layout the parsed text is Docling's Markdown export, and the
+  rules read it with Docling's escapes undone (`rules.markdown_plain`, follow-up 368); the
+  layout's lines are plain text already. Layouts from older parsers have no marks and read as
+  before. Images are not checked: their text is OCR of the rendered pixels, never a text layer.
 - One `validation_results` row per run records the verdict: every rule result and each field's
   state. The decision is the rules' alone; the model's confidence is never consulted.
 - A `needs_review` verdict also creates the document generation's review task.

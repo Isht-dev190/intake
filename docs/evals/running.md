@@ -11,13 +11,15 @@ PROJECT.md registry.
 - `--extractor intake_evals.adapters:rules_extractor` runs the rules baseline on the Docling text of **our** parse
   stage. Before the timed repeats it imports each image in-process with the dataset importer
   (`intake_api.importer`: the `importer` role, the `public-samples` tenant, the importer's own object-store keys
-  with `Write:uploads` only; ADR 0017), which also queues the parse job. Re-importing the same bytes returns the
-  existing document, whose parse came from whatever parser ran then, so on a parse-cache miss it is never read:
-  the image is **re-parsed** instead (`Importer.reparse_file`, CLI `intake-import --reparse`), imported again as a
-  new `public-samples` document with its own parse job, and only that document's text is used. This is how the
-  eval reads a rebuilt parser's text for images already imported (for example the 30 dev ids after follow-up
-  144). Each re-parse adds a document; the old ones and their artefacts are kept, never deleted (follow-up 327).
-  It polls the document as `importer` until it is past `received`, and reads its
+  with `Write:uploads` only; ADR 0017), which also queues the parse job. The importer holds its documents at
+  `parsed` (`documents.hold_at_parsed`, migration 0028): no extract job follows the parse. Re-importing the same
+  bytes returns the existing document, whose parse came from whatever parser ran then, so on a parse-cache miss
+  it is never read: the image is **re-parsed** instead (`Importer.reparse_file`, CLI `intake-import --reparse`),
+  which sends the same document back to `received` at a new generation with its own parse job, and only that
+  generation's text is used (`ExtractRoleReader` refuses an artefact of any other generation, follow-up 430).
+  This is how the eval reads a rebuilt parser's text for images already imported (for example the 30 dev ids
+  after follow-up 144). Older generations and their artefacts are kept, never deleted (follow-up 327).
+  It polls the document as `importer` until it is past `received`, and reads that generation's
   `parsed_text` artefact as the `extract` role scoped to `public-samples` (its database role and object-store keys
   from `infra/local/credentials/extract`, ADR 0013; `importer` has no artefact rights). The text is cached in the
   gitignored `evals/data/cord-v2/parsed/` per sample id, image sha256, parser version and text export (the
@@ -73,13 +75,19 @@ PROJECT.md registry.
    docker compose up -d --build        # db, object store, parser, parse driver
    cd apps/api && uv run intake-db setup
    ```
-   If `intake-dev credentials` added a service's keys, restart the gateway: `docker compose restart s3`. For a
+   If `intake-dev credentials` added a service's keys, restart the gateway: `docker compose restart s3`.
+   Imports and re-parses **stop at `parsed`** unless asked (`documents.hold_at_parsed`, migration 0028): no
+   extract job is queued for them, so a running extract worker, in a model mode too, makes no call for the eval's
+   documents (public samples pass the data guard, so this hold is what keeps a model-mode worker off them). The
    parse-only eval (the rules baseline, and the in-process text and hybrid modes, which read only `parsed_text`)
-   keep the **extract worker stopped**: every import and every re-parse queues extract after parse, and a running
-   worker would extract each re-parsed document again, in a model mode with a model call per CORD document
-   (public samples pass the data guard). Documents then wait at `parsed`, which is all the eval reads. A worker in
-   `INTAKE_EXTRACT_MODE=rules` calls no model but still runs extract and the later stages on every re-parse, which
-   the eval does not need.
+   needs nothing more. Two gaps remain: a sample already dead at extract when 0028 ran still gets an extract job
+   from `--retry` (follow-up 432), and one that was waiting on an extract deferral then stays `waiting` (431).
+
+   To send a sample through extract and the later stages (for example for the showcase snapshot, which exports
+   delivered results), release it: `intake-import --reparse --extract <files...>` parses it again at a new
+   generation with the hold off, so extract follows the parse (`--extract` on a plain import works only for new
+   files; an existing held document needs `--reparse`). With the extract worker in a model mode that is one model
+   call per released document.
 
    To import files by hand (prints `imported` or `exists`, the document id and the hash prefix; the label is
    stored in `documents.source_label` on new documents, and a re-import keeps the first label):
@@ -285,6 +293,14 @@ INTAKE_OLLAMA_URL=http://<tailscale address>:11434 INTAKE_OLLAMA_MODEL=qwen3.5:9
   --samples intake_evals.adapters:dev_sample \
   --extractor intake_evals.adapters:ollama_text_extractor
 ```
+
+## The synthetic adversarial set (follow-up 87)
+The same `run` command runs the Ollama image-first, text-first and hybrid configurations on the synthetic adversarial
+set (`evals/configs/adversarial-ollama-{image,text,hybrid}.json`, `--samples intake_evals.adversarial:samples`,
+`--extractor intake_evals.adversarial:ollama_{image,text,hybrid}_extractor`). It needs no stack and no CORD snapshot:
+the text modes read each sample's committed text, not a parse. Its records (`docs/runs/eval-adversarial-*.json`,
+dataset `adversarial-synthetic`) carry the injection scores and are never gated, compared by the winner rule or
+published. The exact commands, the scoring and what the record holds are in `docs/evals/adversarial.md`.
 
 ## Label audit and opt-in label exclusions (3.1)
 - `uv run --no-sync python -m intake_evals audit-labels` (from `apps/api`) checks the CORD v2 dev and test labels for

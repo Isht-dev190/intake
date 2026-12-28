@@ -8,6 +8,7 @@
 
 import { sessionHeaders } from "@/lib/auth";
 import { config } from "@/lib/config";
+import { parseLayout, type Layout } from "@/lib/field-boxes";
 import { parsePageList, type ImageRequest, type PageList } from "@/lib/pageImage";
 
 const LIST_TIMEOUT_MS = 5000;
@@ -81,4 +82,63 @@ export async function fetchPageImage(
     console.error(`page image ${path}: the API didn't answer (${String(cause)})`);
     return null;
   }
+}
+
+export type LayoutOutcome =
+  | { ok: true; data: Layout }
+  | { ok: false; absent: boolean; message: string };
+
+/**
+ * The parse's layout for a generation (its lines and their boxes), for the field boxes on the
+ * page image (follow-up 299), read from `GET /documents/{id}/layout?generation=N`.
+ *
+ * That route is not built in the API yet (follow-up 410 says what it needs to return): until it
+ * is, the API answers 404 and the viewer says that no field boxes can be drawn. A 404 is
+ * `absent` (no such route, no layout for the generation, or no such document: the image's own
+ * listing already tells the last apart). Never throws for the API.
+ */
+export async function fetchLayout(documentId: string, generation: number): Promise<LayoutOutcome> {
+  const session = await sessionHeaders(); // outside the try: it may redirect to /sign-in
+  const path = `/documents/${documentId}/layout?generation=${generation}`;
+  let res: Response;
+  try {
+    res = await fetch(`${config.apiUrl}${path}`, {
+      cache: "no-store",
+      headers: { accept: "application/json", ...session },
+      signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
+    });
+  } catch (cause) {
+    console.error(`layout ${path} failed: ${String(cause)}`);
+    return { ok: false, absent: false, message: "The Intake API didn’t answer." };
+  }
+  if (res.status === 404) {
+    return {
+      ok: false,
+      absent: true,
+      message: "The Intake API serves no layout for this generation.",
+    };
+  }
+  if (!res.ok) {
+    console.error(`layout ${path}: the API answered ${res.status}`);
+    return {
+      ok: false,
+      absent: false,
+      message:
+        res.status === 503
+          ? "The Intake API is up, but its database is unreachable."
+          : `The Intake API answered ${res.status}.`,
+    };
+  }
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    // Not JSON: refused below.
+  }
+  const layout = parseLayout(body);
+  // A layout of another generation than the one under review would put boxes on the wrong page.
+  if (layout === null || (layout.generation !== null && layout.generation !== generation)) {
+    return { ok: false, absent: false, message: "The Intake API sent an unexpected layout." };
+  }
+  return { ok: true, data: layout };
 }

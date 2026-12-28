@@ -111,6 +111,27 @@ export function isSettled(position: Position, stageStatus: StageStatus): boolean
 }
 
 /**
+ * Why the result page no longer checks for changes, in words (follow-up 296), for a document
+ * `isSettled` calls settled. A decision made elsewhere (on /review, in another tab, by the API)
+ * shows only after a reload or an action on this page, which starts the checks again.
+ */
+export function stopReason(position: Position, stageStatus: StageStatus): string {
+  if (stageStatus === "dead") {
+    return "A stage failed on every attempt, so nothing changes until someone retries or reprocesses it: this page stopped checking for changes. Retry or reprocess here, or reload to check again.";
+  }
+  switch (position) {
+    case "needs_review":
+      return "The document waits for a reviewer, so this page stopped checking for changes: an approval or rejection made on the review screen or in another tab shows after a reload.";
+    case "delivered":
+      return "Delivered: no stage runs any more, so this page stopped checking for changes. Reload to check again.";
+    case "rejected":
+      return "Rejected: no stage runs any more, so this page stopped checking for changes. Reload to check again.";
+    default:
+      return "This page stopped checking for changes. Reload to check again.";
+  }
+}
+
+/**
  * How long until a waiting document's stage runs again (`resumes_after`), in ms from `nowMs`;
  * null unless the stage is waiting with a readable resume time. The poll waits that long, capped
  * (lib/poll.ts `answerDelay`), instead of asking every 3 s through a day-long quota pause.

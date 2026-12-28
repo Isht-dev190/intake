@@ -463,6 +463,9 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
     # Migration 0016: the operator retry for public samples (follow-up 63).
     retry = "intake_retry_public_sample(uuid, integer)"
     assert [r for r in SERVICE_ROLES if can_execute(r, retry)] == ["importer"]
+    # Migration 0028: the in-place re-parse for public samples (follow-up 327).
+    reparse = "intake_reparse_public_sample(uuid, integer, boolean)"
+    assert [r for r in ROLES if can_execute(r, reparse)] == ["importer"]
     # Migration 0025: the backlog ages for the maintenance queue-age alert (197, 173).
     for signature in ("intake_imap_due_age()", "intake_sheets_pending_age()"):
         assert [r for r in SERVICE_ROLES if can_execute(r, signature)] == ["maintenance"]
@@ -513,6 +516,7 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "intake_imap_due_age()",  # migration 0025 (follow-up 197)
         "intake_model_spend_today()",
         "intake_release_idempotency_key(text)",  # migration 0017 (follow-up 90)
+        "intake_reparse_public_sample(uuid,integer,boolean)",  # migration 0028 (follow-up 327)
         "intake_reserve_model_spend(numeric,numeric,integer)",  # migration 0022 (follow-up 38)
         "intake_retry_public_sample(uuid,integer)",  # migration 0016
         "intake_settle_model_spend(uuid)",  # migration 0022 (follow-up 38)
