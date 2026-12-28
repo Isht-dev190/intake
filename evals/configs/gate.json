@@ -1,5 +1,9 @@
 {
-  "_note": "The CI eval gate (docs/evals/gate.md, ADR 0020). baselines: run ids of recorded eval runs in docs/runs/ (one per configuration name and split). Empty until a real baseline is recorded: CI then prints 'skipped: no recorded baseline'. tolerance: exact slack added to the larger spread.",
+  "_note": "The CI eval gate (docs/evals/gate.md, ADR 0020). baselines: run ids of recorded eval runs in docs/runs/ (one per configuration name and split). First baselines pinned 2026-12-28: the rules baseline under receipt-rules-v7 (spread 0, as ADR 0020 asks), and Ollama hybrid and image-first on dev (selection only, labels unaudited). tolerance: exact slack added to the larger spread.",
   "tolerance": "0",
-  "baselines": []
+  "baselines": [
+    "eval-20261228-085703-980-9310",
+    "eval-20261227-161641-598-2228",
+    "eval-20261227-121951-199-9ee0"
+  ]
 }

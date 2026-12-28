@@ -1,6 +1,6 @@
 # The CI eval gate (3.4)
 
-Status: built 2026-12-25; the rule is proposed in [ADR 0020](../adr/0020-ci-eval-gate.md). No number in this file is
+Status: built 2026-12-25; the rule is accepted in [ADR 0020](../adr/0020-ci-eval-gate.md); first baselines pinned 2026-12-28. No number in this file is
 a result.
 
 The gate re-scores recorded run records offline and fails a change whose recorded accuracy is worse than its
@@ -67,7 +67,8 @@ records may come from different models or modes. The gate also needs at least 3 
      skipped, never failed: a version bump must not force an edit of a recorded run (`docs/runs/README.md`). A
      missing, malformed or unknown version is refused (exit 2, `eval gate: FAIL: refused: ...`), never skipped;
    - if `evals/configs/gate.json` pins no baseline, prints **`eval gate: skipped: no recorded baseline`** and a
-     workflow notice. This is what CI prints today: no eval run is recorded yet (the CORD download is not approved);
+     workflow notice. CI printed this until 2026-12-28, when the first baselines were pinned (the rules baseline under
+     `receipt-rules-v7` and Ollama hybrid and image-first on dev; `evals/configs/gate.json`);
    - otherwise, for each pinned baseline, gates the newest later record with the same configuration name and split.
      A baseline with no later run is re-scored only, and says so.
 
