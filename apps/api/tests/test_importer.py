@@ -250,7 +250,11 @@ async def test_the_retry_takes_the_stage_of_the_documents_position(
     sessions_for: SessionsFor, store_for: StoreFor, admin_sql: psycopg.Connection
 ) -> None:
     sessions = sessions_for("importer")
-    doc = await import_file(sessions, store_for("importer"), _png(), "e.png", max_bytes=MAX)
+    # Not held (`--extract`): a held document dead at extract is not retried (follow-up 432,
+    # `tests/test_hold_in_sql.py`).
+    doc = await import_file(
+        sessions, store_for("importer"), _png(), "e.png", max_bytes=MAX, extract=True
+    )
     admin_sql.execute("UPDATE documents SET position = 'parsed' WHERE id = %s", (doc.document_id,))
     _kill(admin_sql, doc.document_id, "extract")
     assert await retry_dead(sessions, doc.document_id) == "extract"

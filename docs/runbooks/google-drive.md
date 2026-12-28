@@ -75,9 +75,13 @@ Then, in the browser:
    with a one-use state and PKCE. (`POST` to the same path returns the URL as JSON instead; open it in the same
    browser.)
 3. Choose the test account and allow "See and download all your Google Drive files". Google returns to the callback,
-   which sends the browser back to the Drive screen (`INTAKE_DRIVE_RETURN_URL`, default
-   `http://127.0.0.1:3000/integrations/drive`; it must be on one of the API's `INTAKE_ALLOWED_ORIGINS`; set it empty
-   to get the connection's status as JSON instead). The screen says the account is connected, or what went wrong.
+   which sends the browser back (303) to the Drive screen (`INTAKE_DRIVE_RETURN_URL`, default
+   `http://127.0.0.1:3000/integrations/drive`; set it empty to get the connection's status as JSON instead) with
+   `?drive=<outcome>&reason=<reason>`, fixed words only (never the state, the code or Google's text). Its origin must
+   be one of the API's `INTAKE_ALLOWED_ORIGINS` (scheme, host case and default port normalised): otherwise the
+   callback answers JSON and the API logs a warning, once when Drive's settings load and on each such callback
+   (ADR 0024). A deployment that changes `INTAKE_ALLOWED_ORIGINS` sets `INTAKE_DRIVE_RETURN_URL` to its web app's
+   Drive screen too. The screen says the account is connected, or what went wrong with the reason code (table below).
 4. In Drive, have a folder kept for receipts at the top of My Drive (everything in it is imported, what is already
    there included). Intake has read-only access, so it can't create one: create it in Drive, then **List again**.
    The screen lists the account's top-level folders by name (`GET /integrations/google-drive/folders`, a Google call
@@ -105,6 +109,11 @@ Record the outcome of this first real connect, or what failed, in follow-up 147.
 
 | Status / message | Meaning | Do |
 | --- | --- | --- |
+| callback answers JSON in the browser; API log "INTAKE_DRIVE_RETURN_URL is not on INTAKE_ALLOWED_ORIGINS" or "return_url is not on an allowed origin" | the return URL names a web origin the API doesn't trust | add the web app's origin to `INTAKE_ALLOWED_ORIGINS`, or set `INTAKE_DRIVE_RETURN_URL` on an allowed one (or empty) |
+| Drive screen after the callback, code `browser`, `state` or `expired` | the rows below: another browser, a used or unknown attempt, or one older than 10 minutes | connect again from this browser |
+| code `access_denied` / `scope` | consent was refused, or given without the Drive permission | connect again and allow "See and download all your Google Drive files" |
+| code `google`, `no_code`, `code_refused` | Google returned an error or no usable authorization code; its own text is not passed on | connect again; the API log has a `google drive callback` line |
+| code `unreachable`, `exchange`, `no_refresh_token`, `unconfigured`, `database`, `conflict`, `error` | the code exchange timed out or was refused (`exchange`: check the client file), Google sent no refresh token (remove the app's access, then connect again), no OAuth client (section 2), the database was down, or two callbacks raced | as the screen says; the API log names the error class |
 | callback: "this browser did not start the connection" | the binding cookie didn't come back (another browser, cookies blocked, or the API runs with Secure cookies on plain http) | start again from `/connect` in the same browser, with `INTAKE_SESSION_COOKIE_SECURE=false` locally |
 | callback: "unknown or already used state" / "expired" | a state works once, for 10 minutes | start again from `/connect` |
 | `reconnect_needed` (`InvalidGrant`) | Google refused the refresh token: revoked, or the 7-day Testing expiry | open `/connect` again; the same connection is re-armed |
@@ -118,6 +127,8 @@ Record the outcome of this first real connect, or what failed, in follow-up 147.
 | callback: 429 "too many callback requests" | more than `callback_limit` (20, a first value) callbacks from one address within `callback_window_s` (60 s) in this API process | wait the `Retry-After` seconds, then connect again |
 | poller exits with code 2 | no or unusable client file in the poller's credentials folder | section 2; for Compose, the file must be in `infra/local/credentials/api` before `up` |
 | revoke `pending` for long, `consecutive_failures` > 0 | Google's revoke endpoint failed transiently; retried with backoff | nothing; the poller must be running for a revoke to happen |
+| revoke `pending`, "the revoke at Google is still pending ... if it has not happened by <time> UTC" | no poller has run the revoke within `INTAKE_DRIVE_REVOKE_WARN_S` (900 s, a first value) of the disconnect | start the poller (section 3) before the deadline shown |
+| revoke `failed` (`RevokeDeadline`) | no poller revoked it within `INTAKE_DRIVE_REVOKE_DEADLINE_S` (86 400 s, a first value): the API deleted the token without a revoke | remove the app at [myaccount.google.com/connections](https://myaccount.google.com/connections) by hand |
 | revoke `failed` (`RevokeRefused`, `GoogleUnavailable` after 8 tries, `TokenMissing`, `UnexpectedError`) | Google refused the revoke, or it kept failing; the token is deleted anyway | remove the app at [myaccount.google.com/connections](https://myaccount.google.com/connections) by hand |
 | revoke `skipped_shared` | the workspace had a Google Sheets export when the poller ran the revoke: both use one OAuth client, and Google's revoke may end the Sheets grant too, so the Drive token was deleted unrevoked | nothing, to keep the export; to remove the access, disconnect Sheets, then remove the app at [myaccount.google.com/connections](https://myaccount.google.com/connections) |
 | `failed` with `UnexpectedError` | a poll raised an exception of a class no check expects (a bug, or a Google answer of an unknown shape); the API log names the class | report it; `POST .../retry` re-arms the connection |
@@ -137,6 +148,16 @@ If Google refuses the revoke, or it still fails after 8 tries, the token is dele
 cancels it (`superseded`): the old token is deleted unrevoked, because the new consent may be the same account's and
 the revoke could end it too; if you switched to another Google account, remove the old one's access by hand.
 That a revoke of one refresh token ends the whole grant is assumed from Google's docs, not yet seen (follow-up 147).
+
+The poller is opt-in (Compose profile `drive`), so a revoke has a deadline (follow-up 174):
+`INTAKE_DRIVE_REVOKE_DEADLINE_S`, 86 400 s after the disconnect (a first value, 600 s to 30 days). The status shows it
+(`revoke_deadline_at`; the screen's **Revoke deadline**), and from `INTAKE_DRIVE_REVOKE_WARN_S` (900 s) on it warns
+that the revoke is still pending. Past the deadline, with no poller holding the revoke, the API deletes the stored
+token without a revoke at Google the next time the workspace's Drive status is read or a connection is started (a
+revoke a poller has claimed, or put back with a retry time still ahead, is left to it until that time passes)
+(`revoke_status: failed`, `last_error_class: RevokeDeadline`, one warning log line and one Sentry dead-letter event);
+the screen then says to remove the access by hand. Until then the token stays: a workspace that never opens the
+Drive screen again keeps it until a poller runs (follow-up 174).
 While a Google Sheets export is connected, the revoke is skipped (`skipped_shared`) for that reason: the export uses
 the same OAuth client (follow-up 172). A reconnect that lands after the poller already sent the revoke can't stop
 it: if Google ends the new grant too, its first poll shows `reconnect_needed`; connect once more.

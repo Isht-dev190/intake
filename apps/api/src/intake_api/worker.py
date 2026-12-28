@@ -133,7 +133,7 @@ async def stage_work(
     if stage == "validate":
         # Read-only artefact keys: validate grounds each value in the parsed text (D36).
         async with open_s3(settings) as store:
-            yield ValidateStage(store, sessions)
+            yield ValidateStage(store, sessions, ocr_tolerance=settings.validate_ocr_tolerance)
         return
     if stage == "deliver":
         # Webhook secrets are readable by the `deliver` role only (ADR 0018); no object store.

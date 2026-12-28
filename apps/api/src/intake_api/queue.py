@@ -7,7 +7,10 @@ hand-rolled queue could replace it.
   held at `parsed` (`documents.hold_at_parsed`: a public sample imported without
   `intake-import --extract`, migration 0028, follow-up 64) gets no extract job: `enqueue`
   returns None for it, so no stage handoff or sweep turns a dataset import into model
-  calls (the SQL-side retry of a dead extract does not pass here: follow-up 432).
+  calls. The database refuses one too (`intake_enqueue_stage`, migration 0029, follow-up 432),
+  so a definer such as the importer's retry can't go round the hold; and a held document's
+  deferred extract is settled at `parsed` instead of re-queued (`stages.StageRunner._defer`,
+  follow-up 431).
 - `RetryPolicy` is the one retry layer (ADR 0015): exponential backoff with full jitter;
   `retry_policy(stage)` gives each stage its own attempts and schedule.
 - `Deferred` is not a failure: stage work that can't run yet raises it, and the stage runner
@@ -69,7 +72,7 @@ async def enqueue(
         raise ValueError(f"unknown stage {stage!r}")
     if at is not None and at.tzinfo is None:
         raise ValueError("a schedule time must be timezone-aware")
-    if stage == "extract" and await session.scalar(_HELD, {"document_id": document_id}):
+    if stage == "extract" and await held_at_parsed(session, document_id):
         log.info(
             "extract not enqueued: document held at parsed",
             extra={"document_id": str(document_id), "stage": stage, "generation": generation},
@@ -85,6 +88,12 @@ async def enqueue(
         extra={"document_id": str(document_id), "stage": stage, "generation": generation},
     )
     return job_id
+
+
+async def held_at_parsed(session: AsyncSession, document_id: UUID) -> bool:
+    """Whether the document is held at `parsed` (follow-up 64): no extract job is queued for it.
+    False for a document not visible under the session's tenant."""
+    return bool(await session.scalar(_HELD, {"document_id": document_id}))
 
 
 class Deferred(Exception):

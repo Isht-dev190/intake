@@ -12,6 +12,7 @@ import { describe, test } from "node:test";
 import {
   EMPTY_LIST,
   FOLDER_NAME_MAX,
+  REVOKE_DEADLINE_CLASS,
   callbackNotice,
   folderIdOf,
   folderLabel,
@@ -107,28 +108,75 @@ describe("folderLabel", () => {
 
 describe("callbackNotice", () => {
   test("connected: only for an active connection", () => {
-    assert.match(callbackNotice("connected", "active", null)?.text ?? "", /Choose the folder/);
-    assert.match(callbackNotice("connected", "active", "f_1")?.text ?? "", /still watched/);
-    assert.equal(callbackNotice("connected", "active", null)?.ok, true);
-    assert.equal(callbackNotice("connected", "reconnect_needed", null), null);
-    assert.equal(callbackNotice("connected", null, null), null);
+    assert.match(callbackNotice("connected", undefined, "active", null)?.text ?? "", /Choose the folder/);
+    assert.match(callbackNotice("connected", undefined, "active", "f_1")?.text ?? "", /still watched/);
+    assert.equal(callbackNotice("connected", undefined, "active", null)?.ok, true);
+    assert.equal(callbackNotice("connected", undefined, "reconnect_needed", null), null);
+    assert.equal(callbackNotice("connected", undefined, null, null), null);
   });
 
   test("each failure code the API sends has its own words and is not a success", () => {
     const texts = new Set();
     for (const code of ["refused", "denied", "failed", "busy"]) {
-      const notice = callbackNotice(code, null, null);
+      const notice = callbackNotice(code, undefined, null, null);
       assert.equal(notice?.ok, false, code);
+      assert.equal(notice?.reason, null, code);
       texts.add(notice?.text);
     }
     assert.equal(texts.size, 4);
   });
 
+  test("each reason the API pairs with an outcome says what happened and keeps its code", () => {
+    // drive.py `_OUTCOME`: every reason with the outcome the API sends it under.
+    const pairs = {
+      state: "refused",
+      browser: "refused",
+      expired: "refused",
+      access_denied: "denied",
+      google: "refused",
+      no_code: "refused",
+      code_refused: "refused",
+      scope: "refused",
+      no_refresh_token: "failed",
+      unconfigured: "failed",
+      unreachable: "failed",
+      exchange: "failed",
+      conflict: "failed",
+      database: "failed",
+      rate_limit: "busy",
+    };
+    const texts = new Set();
+    for (const [reason, outcome] of Object.entries(pairs)) {
+      const notice = callbackNotice(outcome, reason, null, null);
+      assert.equal(notice?.ok, false, reason);
+      assert.equal(notice?.reason, reason, reason);
+      texts.add(notice?.text);
+    }
+    assert.ok(texts.size >= Object.keys(pairs).length - 1); // busy and rate_limit may share words
+    assert.match(callbackNotice("refused", "expired", null, null)?.text ?? "", /expired/);
+    assert.match(callbackNotice("refused", "browser", null, null)?.text ?? "", /another browser/);
+  });
+
+  test("an unknown reason, or one under another outcome, shows the outcome's words only", () => {
+    const general = callbackNotice("refused", undefined, null, null);
+    for (const reason of ["unconfigured", "Expired", "__proto__", "toString", "", ["state"]]) {
+      const notice = callbackNotice("refused", reason, null, null);
+      assert.deepEqual(notice, general, String(reason));
+    }
+    // A forged query can't make a failure look like a success, or name a reason on it.
+    assert.equal(callbackNotice("connected", "state", "active", null)?.ok, true);
+    assert.equal(callbackNotice("connected", "state", "active", null)?.reason, undefined);
+  });
+
   test("anything else in the query shows nothing", () => {
     for (const param of ["Connected", "toString", "__proto__", "", undefined, ["connected"]]) {
-      assert.equal(callbackNotice(param, "active", null), null, String(param));
+      assert.equal(callbackNotice(param, "state", "active", null), null, String(param));
     }
   });
+});
+
+test("the revoke deadline class matches the API's", () => {
+  assert.equal(REVOKE_DEADLINE_CLASS, "RevokeDeadline");
 });
 
 test("the empty list says why there is no create button", () => {

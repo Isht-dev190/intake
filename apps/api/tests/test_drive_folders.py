@@ -4,9 +4,11 @@ takes the picked one with its name, and a browser's callback goes back to the we
 Google is the scripted transport of `test_drive`; every name, ID and token is synthetic."""
 
 import asyncio
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import Any, get_args
 from uuid import UUID
 
 import httpx
@@ -22,6 +24,7 @@ from intake_api.drive import (
     DriveSettings,
     folder_display_name,
 )
+from tests.conftest import service_settings
 from tests.test_drive import ACCESS, REFRESH, FakeGoogle, _api, _connect, _start
 
 pytestmark = pytest.mark.anyio
@@ -216,11 +219,13 @@ async def test_a_browser_returns_to_the_web_screen_after_connecting(
 
 
 @pytest.mark.parametrize(
-    ("params", "outcome"),
+    ("params", "outcome", "reason"),
     [
-        ({"error": "access_denied"}, "denied"),
-        ({"code": "wrong-code"}, "refused"),
-        ({}, "refused"),
+        ({"error": "access_denied"}, "denied", "access_denied"),
+        ({"error": "server_error"}, "refused", "google"),
+        ({"error": "Not a <code>"}, "refused", "google"),  # Google's text is never passed on
+        ({"code": "wrong-code"}, "refused", "code_refused"),
+        ({}, "refused", "no_code"),
     ],
 )
 async def test_a_failed_callback_sends_a_browser_back_with_a_code_only(
@@ -228,8 +233,9 @@ async def test_a_failed_callback_sends_a_browser_back_with_a_code_only(
     admin_sql: psycopg.Connection,
     params: dict[str, str],
     outcome: str,
+    reason: str,
 ) -> None:
-    """Negative (follow-up 162): a refusal goes back to the screen with a fixed word, never the
+    """Negative (follow-up 162): a refusal goes back to the screen with fixed words, never the
     state, the code or Google's text, and nothing is connected; an API client still gets the
     error itself."""
     tenant, google = new_tenant(), FolderGoogle()
@@ -245,29 +251,185 @@ async def test_a_failed_callback_sends_a_browser_back_with_a_code_only(
         )
     assert response.status_code == 303
     assert response.headers["location"] == (
-        f"http://127.0.0.1:3000/integrations/drive?drive={outcome}"
+        f"http://127.0.0.1:3000/integrations/drive?drive={outcome}&reason={reason}"
     )
     assert as_api.status_code == 400
+    assert "set-cookie" not in response.headers  # a refusal leaves the binding cookie alone
     connections = admin_sql.execute(
         "SELECT count(*) FROM drive_connections WHERE tenant_id = %s", (tenant,)
     ).fetchone()
     assert connections == (0,)
 
 
-async def test_a_return_url_off_the_allowed_origins_is_not_followed(
-    new_tenant: Callable[[], UUID],
+async def test_the_state_and_binding_checks_decide_the_outcome_not_the_query(
+    new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
 ) -> None:
-    google = FolderGoogle()
-    elsewhere = DriveSettings(return_url="https://elsewhere.example/integrations/drive")
-    async with _api(new_tenant(), google, settings=elsewhere) as client:
+    """Negative (follow-up 162): a forged callback naming `error=access_denied` with a bad or
+    used state, another browser's flow or an expired one is told why it was refused, and
+    nothing reaches Google or the database."""
+    tenant, google = new_tenant(), FolderGoogle()
+    html = {"accept": "text/html"}
+    callback = "/integrations/google-drive/callback"
+    async with _api(tenant, google) as client:
+        forged = await client.get(
+            callback, params={"state": "not-a-state", "error": "access_denied"}, headers=html
+        )
+        query = await _start(client, google)
+        client.cookies.delete(BINDING_COOKIE, path="/integrations/google-drive/callback")
+        other_browser = await client.get(
+            callback, params={"state": query["state"], "code": "synthetic-code"}, headers=html
+        )
+        query = await _start(client, google)
+        admin_sql.execute(
+            "UPDATE drive_oauth_states SET expires_at = now() - interval '1 second'"
+            " WHERE tenant_id = %s AND used_at IS NULL",
+            (tenant,),
+        )
+        expired = await client.get(
+            callback, params={"state": query["state"], "code": "synthetic-code"}, headers=html
+        )
+        replayed = await client.get(
+            callback, params={"state": query["state"], "code": "synthetic-code"}, headers=html
+        )
+    base = "http://127.0.0.1:3000/integrations/drive?drive="
+    assert forged.headers["location"] == f"{base}refused&reason=state"
+    assert other_browser.headers["location"] == f"{base}refused&reason=browser"
+    assert expired.headers["location"] == f"{base}refused&reason=expired"
+    assert replayed.headers["location"] == f"{base}refused&reason=state"
+    assert google.requests == []  # no code exchange for any of them
+    connections = admin_sql.execute(
+        "SELECT count(*) FROM drive_connections WHERE tenant_id = %s", (tenant,)
+    ).fetchone()
+    assert connections == (0,)
+
+
+@dataclass
+class ExchangeGoogle(FolderGoogle):
+    """FolderGoogle whose code exchange fails as told."""
+
+    token_status: int = 200
+    no_refresh: bool = False
+
+    def _token(self, form: dict[str, str]) -> httpx.Response:
+        if form.get("grant_type") == "authorization_code":
+            if self.token_status != 200:
+                return httpx.Response(self.token_status, json={"error": "invalid_client"})
+            if self.no_refresh:
+                body = {"access_token": ACCESS, "scope": self.granted_scope, "expires_in": 3599}
+                return httpx.Response(200, json=body)
+        return super()._token(form)
+
+
+@pytest.mark.parametrize(
+    ("google_setup", "outcome", "reason"),
+    [
+        ({"token_status": 503}, "failed", "unreachable"),
+        ({"token_status": 401}, "failed", "exchange"),
+        ({"no_refresh": True}, "failed", "no_refresh_token"),
+        ({"granted_scope": "openid"}, "refused", "scope"),
+    ],
+)
+async def test_a_failed_code_exchange_names_its_class_to_the_browser(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    google_setup: dict[str, Any],
+    outcome: str,
+    reason: str,
+) -> None:
+    tenant, google = new_tenant(), ExchangeGoogle(**google_setup)
+    async with _api(tenant, google) as client:
         query = await _start(client, google)
         response = await client.get(
             "/integrations/google-drive/callback",
             params={"state": query["state"], "code": "synthetic-code"},
             headers={"accept": "text/html"},
         )
+    assert response.status_code == 303
+    assert response.headers["location"] == (
+        f"http://127.0.0.1:3000/integrations/drive?drive={outcome}&reason={reason}"
+    )
+    for secret in (REFRESH, ACCESS, query["state"], "synthetic-code"):
+        assert secret not in response.headers["location"]
+    tokens = admin_sql.execute(
+        "SELECT count(*) FROM drive_tokens WHERE tenant_id = %s", (tenant,)
+    ).fetchone()
+    assert tokens == (0,)
+
+
+async def test_an_unconfigured_api_sends_a_browser_back_with_its_reason(
+    new_tenant: Callable[[], UUID],
+) -> None:
+    async with _api(new_tenant(), FolderGoogle(), configured=False) as client:
+        response = await client.get(
+            "/integrations/google-drive/callback",
+            params={"state": "x", "code": "synthetic-code"},
+            headers={"accept": "text/html"},
+        )
+    assert response.headers["location"] == (
+        "http://127.0.0.1:3000/integrations/drive?drive=failed&reason=unconfigured"
+    )
+
+
+async def test_a_return_url_off_the_allowed_origins_is_not_followed(
+    new_tenant: Callable[[], UUID], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Negative (ADR 0024, follow-up 309): a return URL on an origin the API doesn't trust is
+    never followed; the callback answers JSON and says why in the log."""
+    google = FolderGoogle()
+    elsewhere = DriveSettings(return_url="https://elsewhere.example/integrations/drive")
+    with caplog.at_level("WARNING", logger="intake_api.drive"):
+        async with _api(new_tenant(), google, settings=elsewhere) as client:
+            query = await _start(client, google)
+            response = await client.get(
+                "/integrations/google-drive/callback",
+                params={"state": query["state"], "code": "synthetic-code"},
+                headers={"accept": "text/html"},
+            )
     assert response.status_code == 200
     assert response.json()["connection"]["status"] == "active"
+    assert "return_url is not on an allowed origin" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("url", "origins", "allowed"),
+    [
+        ("http://127.0.0.1:3000/integrations/drive", ["http://127.0.0.1:3000"], True),
+        ("https://web.example:443/integrations/drive", ["https://web.example"], True),
+        ("https://WEB.example/integrations/drive", ["https://web.example:443"], True),
+        ("HTTP://Localhost:3000/integrations/drive", ["http://localhost:3000"], True),
+        ("http://[::1]:3000/integrations/drive", ["http://[::1]:3000"], True),
+        # Negative: another port, scheme or host is another origin.
+        ("http://127.0.0.1:3001/integrations/drive", ["http://127.0.0.1:3000"], False),
+        ("https://127.0.0.1:3000/integrations/drive", ["http://127.0.0.1:3000"], False),
+        ("https://web.example:8443/integrations/drive", ["https://web.example"], False),
+        ("https://web.example.evil/integrations/drive", ["https://web.example"], False),
+        ("https://web.example/integrations/drive", ["not a url", "ftp://web.example"], False),
+    ],
+)
+def test_the_return_url_origin_is_compared_as_a_browser_compares_it(
+    url: str, origins: list[str], allowed: bool
+) -> None:
+    assert drive_module.return_url_allowed(url, origins) is allowed
+
+
+def test_a_return_url_never_stops_another_service_from_loading() -> None:
+    """The return URL is Drive's own setting (`DriveSettings`, loaded by the API and its poller
+    only): origins the default URL is not on load fine for every service (wave 14 review)."""
+    for service in ("api", "validate", "extract", "deliver", "maintenance"):
+        loaded = service_settings(service, allowed_origins=["https://web.example"])
+        assert loaded.allowed_origins == ["https://web.example"]
+        assert not hasattr(loaded, "drive_return_url")
+
+
+def test_the_return_url_env_variable_is_the_one_the_runbook_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("INTAKE_DRIVE_RETURN_URL", "http://localhost:3000/integrations/drive")
+    assert DriveSettings().return_url == "http://localhost:3000/integrations/drive"
+    monkeypatch.setenv("INTAKE_DRIVE_RETURN_URL", "")
+    assert DriveSettings().return_url is None
+    monkeypatch.delenv("INTAKE_DRIVE_RETURN_URL")
+    assert DriveSettings().return_url == "http://127.0.0.1:3000/integrations/drive"
 
 
 async def test_without_a_return_url_a_browser_gets_the_json_status(
@@ -406,3 +568,17 @@ async def test_tenant_b_cannot_rename_or_pick_tenant_a_folders(
         ).fetchall()
     )
     assert rows == {a_connection: "A's receipts", b_connection: "B's receipts"}
+
+
+def test_the_web_screen_knows_each_callback_reason_under_its_outcome() -> None:
+    """The web screen's words per reason (apps/web folders.ts `REASON_TEXT`) pair each reason
+    with the outcome the callback sends it under (`drive._OUTCOME`): a drift would show a
+    person the general words, or none."""
+    source = (
+        Path(__file__).resolve().parents[2] / "web/src/app/integrations/drive/folders.ts"
+    ).read_text(encoding="utf-8")
+    block = source.split("const REASON_TEXT", 1)[1].split("\n};", 1)[0]
+    pairs = dict(re.findall(r"\n  (\w+): \{\s*outcome: \"(\w+)\"", block))
+    expected = {k: v for k, v in drive_module._OUTCOME.items() if k != "error"}
+    assert pairs == expected
+    assert set(drive_module._OUTCOME) == set(get_args(drive_module.CallbackReason))

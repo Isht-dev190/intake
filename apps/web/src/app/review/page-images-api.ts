@@ -1,6 +1,7 @@
 /**
  * Server-side calls for the page image beside the review form (U4): the page list
- * (GET /documents/{id}/pages) and one page's image (GET /documents/{id}/pages/{n}/image;
+ * (GET /documents/{id}/pages), one page's image (GET /documents/{id}/pages/{n}/image) and the
+ * parse's layout for the field outlines (GET /documents/{id}/layout; all three in
  * apps/api/src/intake_api/page_images.py). Only the review Server Action and the page-image
  * route call these, so the API URL never reaches the browser. Each takes the session first
  * (`sessionHeaders`): the API makes the one tenant check.
@@ -92,10 +93,11 @@ export type LayoutOutcome =
  * The parse's layout for a generation (its lines and their boxes), for the field boxes on the
  * page image (follow-up 299), read from `GET /documents/{id}/layout?generation=N`.
  *
- * That route is not built in the API yet (follow-up 410 says what it needs to return): until it
- * is, the API answers 404 and the viewer says that no field boxes can be drawn. A 404 is
- * `absent` (no such route, no layout for the generation, or no such document: the image's own
- * listing already tells the last apart). Never throws for the API.
+ * The API answers 409 when parse stored no layout for the generation (it hasn't run, or failed)
+ * and 404 for a document the tenant doesn't have (or an API without the route): both are
+ * `absent`, and the viewer says that no field outlines can be drawn. A line the API marks as
+ * unseen (`hidden`: by the parser, or off its page or too small, as validate reads it) comes with
+ * its visible part only. Never throws for the API.
  */
 export async function fetchLayout(documentId: string, generation: number): Promise<LayoutOutcome> {
   const session = await sessionHeaders(); // outside the try: it may redirect to /sign-in
@@ -111,11 +113,14 @@ export async function fetchLayout(documentId: string, generation: number): Promi
     console.error(`layout ${path} failed: ${String(cause)}`);
     return { ok: false, absent: false, message: "The Intake API didn’t answer." };
   }
+  if (res.status === 409) {
+    return { ok: false, absent: true, message: "Parse stored no layout for this generation." };
+  }
   if (res.status === 404) {
     return {
       ok: false,
       absent: true,
-      message: "The Intake API serves no layout for this generation.",
+      message: "The Intake API serves no layout for this document.",
     };
   }
   if (!res.ok) {

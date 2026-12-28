@@ -4,6 +4,15 @@ shows the receipt beside the form.
 - `GET /documents/{id}/pages`: the page images parse stored for a generation (the document's
   current one unless `generation` names another), with each page's size, in page order.
 - `GET /documents/{id}/pages/{n}/image`: the bytes of page `n`'s image.
+- `GET /documents/{id}/layout`: the generation's layout (follow-up 410), for the field outlines
+  on the image (follow-up 299): each page's size and its lines' boxes, in page points, origin
+  top-left (`parse.Line`), with what of each line a person can see. Visibility is validate's own
+  (`validate.layout_of`): a line the parser marked (`Line.hidden`) and a line wholly off its page
+  or under `validate.MIN_VISIBLE_HEIGHT_PT` high come with `hidden` reasons, and their `text` is
+  only the part a person can see (`visible_text`, empty when none, or when it is not drawn from
+  the line's text), so hidden text never leaves the API through this route. A generation with no
+  stored layout (parse hasn't run, or failed) is a 409; the stored layout is read with the same
+  key check, bounded (`MAX_LAYOUT_BYTES`) and validated with the parse driver's own model of it.
 
 One access check, the tenant's: both read the `artefacts` row in a tenant session as the `api`
 role, so RLS (ADR 0017) shows only the caller's rows, and a document of another tenant, or one
@@ -27,6 +36,8 @@ tenant's document; the URL names a generation, but one without `generation` foll
 Logs carry IDs only.
 """
 
+import asyncio
+import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Annotated, Any, Final
@@ -34,7 +45,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Path, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,9 +61,10 @@ from intake_api.blobstore import (
     key_matches,
 )
 from intake_api.documents import Tenant, _db_error
-from intake_api.parse import MAX_IMAGE_B64_CHARS, MAX_PAGES
+from intake_api.parse import MAX_IMAGE_B64_CHARS, MAX_PAGES, Line, Page
 from intake_api.schema import artefacts, documents
 from intake_api.tenancy import tenant_session
+from intake_api.validate import _hidden, drawn_from
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents", tags=["page images"])
@@ -78,6 +90,13 @@ Generation = Annotated[
 ]
 PageNumber = Annotated[int, Path(ge=1, le=MAX_PAGES)]
 
+# The largest stored layout the API reads (a first value, not measured): parse bounds a layout
+# only by its reply (`parse.MAX_RESPONSE_BYTES`, images included); a receipt's layout is
+# expected to be far smaller (follow-up 461). A row claiming more, or an object that turns out
+# larger, is refused, not cut.
+MAX_LAYOUT_BYTES: Final = 16 * 1024 * 1024
+_LAYOUT_PAGES: Final = TypeAdapter(list[Page])
+
 
 class PageOut(BaseModel):
     page: int
@@ -92,6 +111,30 @@ class PagesOut(BaseModel):
     document_id: UUID
     generation: int
     pages: list[PageOut]
+
+
+class LayoutLineOut(BaseModel):
+    # What of the line a person can see: the whole text for a visible line, else `visible_text`.
+    text: str
+    # x0, y0, x1, y1 in page points, origin top-left, as parse stored them.
+    bbox: tuple[float, float, float, float]
+    # Why part or all of the line can't be seen (`parse.HiddenReason`); empty when it all can.
+    hidden: list[str]
+    # Set with `hidden` (null otherwise): the visible part, "" when there is none.
+    visible_text: str | None
+
+
+class LayoutPageOut(BaseModel):
+    page: int
+    width: float
+    height: float
+    lines: list[LayoutLineOut]
+
+
+class LayoutOut(BaseModel):
+    document_id: UUID
+    generation: int
+    pages: list[LayoutPageOut]
 
 
 def _not_found() -> HTTPException:
@@ -255,3 +298,136 @@ async def page_image(
         media_type=CONTENT_TYPES[row.kind],
         headers={**_IMAGE_HEADERS, "ETag": etag},
     )
+
+
+def _layout(document_id: UUID, generation: int) -> Any:
+    # A parse retried after an upgrade may have stored more than one: the newest row wins, as
+    # for the page images.
+    return (
+        select(artefacts)
+        .where(
+            artefacts.c.document_id == document_id,
+            artefacts.c.generation == generation,
+            artefacts.c.kind == "layout",
+        )
+        .order_by(artefacts.c.created_at.desc(), artefacts.c.id.desc())
+        .limit(1)
+    )
+
+
+def _line_out(line: Line, width: float, height: float) -> LayoutLineOut:
+    """The line as the review page may see it: validate's visibility (`validate.layout_of`)."""
+    reasons: list[str] = list(line.hidden)
+    shown = line.visible_text
+    if shown is not None and not drawn_from(shown, line.text):
+        shown = ""  # validate reads nothing visible from it either
+    if _hidden(line.bbox, width, height):
+        x0, x1 = sorted((line.bbox[0], line.bbox[2]))
+        y0, y1 = sorted((line.bbox[1], line.bbox[3]))
+        off_page = x1 <= 0 or y1 <= 0 or x0 >= width or y0 >= height
+        reason = "off_page" if off_page else "tiny"
+        if reason not in reasons:
+            reasons.append(reason)
+        shown = ""
+    if not reasons:
+        return LayoutLineOut(text=line.text, bbox=line.bbox, hidden=[], visible_text=None)
+    text = shown or ""
+    return LayoutLineOut(text=text, bbox=line.bbox, hidden=reasons, visible_text=text)
+
+
+def _layout_pages(data: bytes) -> list[LayoutPageOut] | None:
+    """The stored layout's pages, or None when it isn't the parse driver's layout. Nothing of a
+    validation error is kept: Pydantic's errors quote the input (document text)."""
+    try:
+        pages = _LAYOUT_PAGES.validate_python(json.loads(data)["pages"])
+    # ValidationError and JSONDecodeError are ValueErrors; RecursionError: nesting json refuses.
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return [
+        LayoutPageOut(
+            page=p.page,
+            width=p.width,
+            height=p.height,
+            lines=[_line_out(line, p.width, p.height) for line in p.lines],
+        )
+        for p in pages
+    ]
+
+
+# The layout answer's version: a change to what the route sends for the same stored bytes (its
+# visibility marks, say) changes it, so an ETag a client holds never matches a new reading.
+LAYOUT_ETAG_VERSION: Final = "layout-v1"
+# Unlike a page image, a layout is always revalidated: without `generation` the URL names the
+# newest one, which a reprocess changes, and a 304 costs no store read.
+LAYOUT_CACHE_CONTROL: Final = "private, no-cache"
+
+
+@router.get(
+    "/{document_id}/layout",
+    response_model=None,
+    responses={
+        200: {"model": LayoutOut, "description": "The generation's layout"},
+        304: {"description": "Not modified (If-None-Match)"},
+        404: {},
+        409: {"description": "No layout stored for the generation"},
+        502: {"description": "The stored layout is unreadable"},
+        503: {},
+    },
+)
+async def page_layout(
+    request: Request,
+    tenant_id: Tenant,
+    document_id: UUID,
+    generation: Generation = None,
+    if_none_match: Annotated[str | None, Header(max_length=200)] = None,
+) -> Response:
+    """The generation's layout, after the tenant check: a 404 for a document the tenant doesn't
+    have, a 409 when parse stored no layout for the generation. Its ETag names the generation,
+    the stored layout's hash and `LAYOUT_ETAG_VERSION`; a matching If-None-Match is a 304 before
+    the layout is read, so a client asking again costs no store read or validation (wave 14
+    review)."""
+    try:
+        async with tenant_session(request.app.state.sessions, tenant_id) as session:
+            chosen = await _generation(session, document_id, generation)
+            row = (
+                None
+                if chosen is None
+                else (await session.execute(_layout(document_id, chosen))).one_or_none()
+            )
+    except DBAPIError as exc:
+        raise _db_error(exc, "layout") from exc
+    if chosen is None:
+        raise _not_found()
+    if row is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "no layout stored for this generation")
+    context = {"document_id": str(document_id), "generation": chosen}
+    etag = f'"{LAYOUT_ETAG_VERSION}-{chosen}-{row.sha256}"'
+    headers = {"Cache-Control": LAYOUT_CACHE_CONTROL, "ETag": etag}
+    if if_none_match is not None and etag in {t.strip() for t in if_none_match.split(",")}:
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    unreadable = HTTPException(status.HTTP_502_BAD_GATEWAY, "stored layout is unreadable")
+    if not key_matches(row.object_key, row.tenant_id, row.sha256) or row.tenant_id != tenant_id:
+        log.error("layout key does not match its row", extra=context)
+        raise unreadable
+    if row.size_bytes > MAX_LAYOUT_BYTES:
+        log.error("layout larger than the API reads", extra=context)
+        raise unreadable
+    store: BlobStore = request.app.state.blobstore
+    chunks: list[bytes] = []
+    try:
+        async for chunk in store.stream(ARTEFACTS, row.object_key, max_bytes=MAX_LAYOUT_BYTES):
+            chunks.append(chunk)
+    except BlobUnavailableError as exc:
+        log.warning("layout: object store unavailable", extra=context)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "object store unavailable, retry later"
+        ) from exc
+    except BlobStoreError as exc:  # not found, corrupt, too large, refused
+        log.error("layout unreadable: %s", type(exc).__name__, extra=context)
+        raise unreadable from exc
+    pages = await asyncio.to_thread(_layout_pages, b"".join(chunks))
+    if pages is None:
+        log.error("layout does not match the parser's layout", extra=context)
+        raise unreadable
+    body = LayoutOut(document_id=document_id, generation=chosen, pages=pages)
+    return Response(body.model_dump_json(), media_type="application/json", headers=headers)

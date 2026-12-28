@@ -68,6 +68,12 @@ Waking (follow-up 178)
 - Extract reads the jobs (`procrastinate_jobs`, SELECT and UPDATE, migration 0002) and each
   tenant's stage runs through the tenant session (RLS). Best effort: a failure is logged and
   the documents wait out their schedule.
+- The extract stage wakes after its provider slot is released (follow-up 440): its success
+  only marks the ticket (`answered(..., wake_now=False)`), and `wake_after` runs once the call
+  and its repair are over and the slot is back, so a wake over many tenants never holds a slot
+  the cap counts. Either way the wake is bounded by `WAKE_TIMEOUT_S` (a first value, not
+  measured): a slow one is logged and the rest of the documents keep their schedule; it still
+  runs within the stage's own timeout.
 
 Bulkheads
 - Per stage: one queue and one worker process per stage, each with its own `--concurrency`
@@ -148,6 +154,7 @@ WAKE_MAX: Final = 50
 WAKE_PER_STEP: Final = 4
 WAKE_STEP_S: Final = 20.0
 WAKE_JITTER_S: Final = 5.0
+WAKE_TIMEOUT_S: Final = 10.0
 QUEUE_AGE_ALERT: Final = timedelta(minutes=15)
 
 # How long a quota or rate limit (HTTP 429) holds things up: the provider's Retry-After, kept
@@ -210,6 +217,10 @@ class Ticket:
     probe: UUID | None = None
     # The provider's pause epoch at admission (0 for a provider with no row yet).
     epoch: int = 0
+    # A success of this ticket cleared a pause and the wake waits for `wake_after` (follow-up
+    # 440); `wake_cap` is the provider's `max_concurrency` for the stagger.
+    wake: bool = False
+    wake_cap: int | None = None
 
 
 _ADMIT = text("""
@@ -293,6 +304,7 @@ class ProviderPauses:
     pause_after: int = PAUSE_AFTER_FAILURES
     pause_on_quota: bool = True
     failure_window: timedelta = timedelta(seconds=FAILURE_WINDOW_S)
+    wake_timeout_s: float = WAKE_TIMEOUT_S
     rng: random.Random = field(default_factory=random.Random, compare=False, repr=False)
 
     async def admit(self, provider: str, lease_s: float = PROBE_LEASE_S) -> Ticket:
@@ -336,10 +348,13 @@ class ProviderPauses:
         if renewed.rowcount == 0:  # type: ignore[attr-defined]
             ticket.probe = None
 
-    async def answered(self, ticket: Ticket, cap: int | None = None) -> None:
+    async def answered(
+        self, ticket: Ticket, cap: int | None = None, *, wake_now: bool = True
+    ) -> None:
         """The provider answered (a reply, or a refusal): its failures and any pause are
         cleared. A cleared pause wakes the documents waiting on it (`wake_waiters`, staggered by
-        `cap`, the provider's `max_concurrency`)."""
+        `cap`, the provider's `max_concurrency`, within `wake_timeout_s`): here, or with
+        `wake_now=False` only when the caller calls `wake_after` (follow-up 440)."""
         ticket.probe = None
         async with self.sessions() as session, session.begin():
             old = (await session.execute(_RESET, {"provider": ticket.provider})).one_or_none()
@@ -349,15 +364,33 @@ class ProviderPauses:
                 old.pauses,
                 extra={"provider": ticket.provider},
             )
-            try:
-                await self.wake_waiters(ticket.provider, cap)
-            except Exception as error:
-                log.warning(
-                    "waking the documents waiting on the provider failed (%s); they keep their"
-                    " schedule",
-                    type(error).__name__,
-                    extra={"provider": ticket.provider},
-                )
+            if wake_now:
+                await self._wake(ticket.provider, cap)
+            else:
+                ticket.wake, ticket.wake_cap = True, cap
+
+    async def wake_after(self, ticket: Ticket) -> int:
+        """The wake a `wake_now=False` success left on the ticket, once (follow-up 440): how
+        many documents were rescheduled; 0 when there is none, or it failed (logged)."""
+        if not ticket.wake:
+            return 0
+        ticket.wake = False
+        return await self._wake(ticket.provider, ticket.wake_cap)
+
+    async def _wake(self, provider: str, cap: int | None) -> int:
+        """`wake_waiters` within `wake_timeout_s`, best effort: a failure or a timeout is
+        logged, and the documents keep their schedule."""
+        try:
+            async with asyncio.timeout(self.wake_timeout_s):
+                return await self.wake_waiters(provider, cap)
+        except Exception as error:  # a TimeoutError too
+            log.warning(
+                "waking the documents waiting on the provider failed (%s); they keep their"
+                " schedule",
+                type(error).__name__,
+                extra={"provider": provider},
+            )
+            return 0
 
     async def wake_waiters(self, provider: str, cap: int | None = None) -> int:
         """Bring forward the extract jobs of documents waiting on a pause (follow-up 178; see

@@ -188,8 +188,11 @@ async def _api(
     oauth: OAuthClient | None = None,
     configured: bool = True,
     settings: DriveSettings | None = None,
+    **app_settings: Any,
 ) -> AsyncIterator[httpx.AsyncClient]:
-    app = create_app(api_settings(dev_tenant_id=tenant, session_cookie_secure=False))
+    app = create_app(
+        api_settings(dev_tenant_id=tenant, session_cookie_secure=False, **app_settings)
+    )
     app.state.drive = DriveRuntime(
         settings or DriveSettings(),
         (oauth or _oauth()) if configured else None,

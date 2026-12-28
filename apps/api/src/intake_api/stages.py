@@ -40,6 +40,7 @@ from intake_api.queue import (
     PermanentError,
     RetryPolicy,
     enqueue,
+    held_at_parsed,
 )
 from intake_api.schema import artefacts, documents, stage_runs
 from intake_api.tenancy import tenant_session
@@ -444,32 +445,49 @@ class StageRunner:
         lock only covers jobs still waiting. If one is already waiting, that one runs.
 
         A stage that has already waited `max_wait` raises `DeferralLimitReached` instead,
-        before anything is written: the runner records it as a permanent failure (dead)."""
+        before anything is written: the runner records it as a permanent failure (dead).
+
+        An extract of a document held at `parsed` (follow-ups 64, 431) is not re-queued:
+        `enqueue` would queue nothing for it, and `waiting` with no job is a wait the sweeper
+        never ends (it skips held documents at `parsed`). The document goes back to `ok` at
+        `parsed`, the state a held document is in after its parse, and the run closes
+        `deferred`; `intake-import --reparse --extract` is the way on. Only a job queued before
+        the hold, or through the gap migration 0029 closed (follow-up 432), gets here."""
         doc = job.document
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
             if not await self._hold_run(session, run_id):
                 return Outcome.FENCED
-            waited = await self._waited(session, doc, run_id)
+            held = self.stage == "extract" and await held_at_parsed(session, doc.id)
+            waited = None if held else await self._waited(session, doc, run_id)
             if waited is not None and waited >= self.max_wait:
                 raise DeferralLimitReached(
                     f"still deferred ({deferred.reason}) after waiting {waited}"
                 )
+            status, failed_stage = ("ok", None) if held else ("waiting", self.stage)
             changed = (
                 await session.execute(
                     update(documents)
                     .where(*self._guard(doc))
-                    .values(stage_status="waiting", failed_stage=self.stage, updated_at=func.now())
+                    .values(stage_status=status, failed_stage=failed_stage, updated_at=func.now())
                     .returning(documents.c.id)
                 )
             ).one_or_none()
             if changed is not None:
                 await self._close_run(session, run_id, "deferred", deferred.reason)
+                ctx = {"document_id": str(doc.id), "stage": self.stage}
+                if held:
+                    log.warning(
+                        "stage deferred (%s) but not re-queued: the document is held at parsed",
+                        deferred.reason,
+                        extra=ctx,
+                    )
+                    return Outcome.DEFERRED
                 await enqueue(session, self.stage, doc.id, doc.generation, at=deferred.until)
                 log.warning(
                     "stage deferred until %s: %s",
                     deferred.until.isoformat(),
                     deferred.reason,
-                    extra={"document_id": str(doc.id), "stage": self.stage},
+                    extra=ctx,
                 )
                 return Outcome.DEFERRED
         return await self._explain_no_change(job, run_id, error_class=deferred.reason)

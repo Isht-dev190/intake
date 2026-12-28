@@ -17,7 +17,7 @@ import {
   type RevokeStatus,
 } from "./drive-api";
 import { DisconnectButton, FolderForm, FolderPicker, RetryButton } from "./drive-controls";
-import { callbackNotice, folderLabel } from "./folders";
+import { REVOKE_DEADLINE_CLASS, callbackNotice, folderLabel } from "./folders";
 
 export const metadata: Metadata = { title: "Google Drive · Intake" };
 
@@ -40,6 +40,24 @@ const REVOKE_MARK: Record<RevokeStatus, Mark> = {
     tone: "warn",
   },
 };
+
+// A revoke that passed its deadline with no poller (follow-up 174): `failed`, by its class.
+const REVOKE_DEADLINE_MARK: Mark = {
+  symbol: "!",
+  label: "Access not revoked: no poller finished the revoke in time; remove it by hand",
+  tone: "danger",
+};
+
+function revokeMark(connection: DriveConnection): Mark | null {
+  if (connection.revoke_status === null) return null;
+  if (
+    connection.revoke_status === "failed" &&
+    connection.last_error_class === REVOKE_DEADLINE_CLASS
+  ) {
+    return REVOKE_DEADLINE_MARK;
+  }
+  return REVOKE_MARK[connection.revoke_status];
+}
 
 const panelClass = "flex flex-col gap-3 rounded-panel border border-border bg-surface px-4 py-4";
 
@@ -133,22 +151,33 @@ function FolderName({ connection }: { connection: DriveConnection }) {
 function ConnectionDetails({
   connection,
   refused,
+  revokeDeadline,
 }: {
   connection: DriveConnection;
   refused: number | null;
+  revokeDeadline: string | null;
 }) {
   const live = connection.status !== "disconnected";
+  const revoke = revokeMark(connection);
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
       <dt className="text-muted">Status</dt>
       <dd>
         <StatusMark mark={STATUS_MARK[connection.status]} />
       </dd>
-      {connection.revoke_status ? (
+      {revoke ? (
         <>
           <dt className="text-muted">Access at Google</dt>
           <dd>
-            <StatusMark mark={REVOKE_MARK[connection.revoke_status]} />
+            <StatusMark mark={revoke} />
+          </dd>
+        </>
+      ) : null}
+      {connection.revoke_status === "pending" && revokeDeadline ? (
+        <>
+          <dt className="text-muted">Revoke deadline</dt>
+          <dd>
+            <Timestamp iso={revokeDeadline} />
           </dd>
         </>
       ) : null}
@@ -206,8 +235,10 @@ export default async function DrivePage({
   const status = await getDriveStatus(); // failures render error.tsx
   const connection = status.connection;
   const live = connection !== null && connection.status !== "disconnected";
+  const query = await searchParams;
   const notice = callbackNotice(
-    (await searchParams).drive,
+    query.drive,
+    query.reason,
     connection?.status ?? null,
     connection?.folder_id ?? null,
   );
@@ -250,6 +281,12 @@ export default async function DrivePage({
         <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "text-ok" : "text-danger"}>
           <span aria-hidden="true">{notice.ok ? "✓ " : "× "}</span>
           {notice.text}
+          {notice.reason ? (
+            <span className="text-small text-muted">
+              {" "}
+              (code <code>{notice.reason}</code>)
+            </span>
+          ) : null}
         </p>
       ) : null}
 
@@ -269,7 +306,11 @@ export default async function DrivePage({
           <h2 id="drive-connection" className="text-heading font-semibold">
             {live ? "Connection" : "Last connection"}
           </h2>
-          <ConnectionDetails connection={connection} refused={status.files_refused} />
+          <ConnectionDetails
+            connection={connection}
+            refused={status.files_refused}
+            revokeDeadline={status.revoke_deadline_at ?? null}
+          />
         </section>
       )}
 
@@ -326,7 +367,9 @@ export default async function DrivePage({
           <p className="text-muted">
             Stops polling at once. The poller then revokes Intake’s access at Google and deletes
             the stored token; if Google refuses, this page says so and how to remove the access
-            by hand.
+            by hand. The poller runs only where an operator started it: if it hasn’t revoked
+            the access by the deadline this page then shows, the stored token is deleted without
+            a revoke, and the access must be removed by hand.
           </p>
           <p className="text-muted">
             Google Sheets export uses the same Google app access. While a Sheets export is

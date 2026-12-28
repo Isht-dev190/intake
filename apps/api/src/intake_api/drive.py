@@ -19,7 +19,9 @@ Pieces:
   /integrations/google-drive`). The web screen `/integrations/drive` uses these through the
   Next.js server, except connect: the browser opens `connect_url` on the API itself, so the
   binding cookie is set on the callback's own origin. After the callback a browser (one that
-  asks for HTML) is sent back to `return_url`, the web screen, with a short outcome code
+  asks for HTML) is sent back to `return_url`, the web screen, when its origin is one of
+  `allowed_origins` (compared with scheme, host case and default port normalised; otherwise a
+  warning and the JSON answer, as ADR 0024 says), with a short outcome and reason code
   (follow-up 162); after a success the screen offers the folder list (decision A3 of
   2026-12-27: connecting is a few clicks, no IDs to paste). Any other client gets the JSON
   status or error. The folder list is the second Google call made inside a
@@ -39,6 +41,10 @@ Pieces:
   While the tenant has a Google Sheets target (ADR 0025), the revoke is skipped
   (`skipped_shared`) and the token deleted unrevoked: Sheets uses the same OAuth client, and
   Google's revoke may end the whole grant of that client for the account, Sheets' included.
+  The poller is opt-in, so a revoke has a deadline (`revoke_deadline_s`, follow-up 174): past
+  it, with no poller holding the revoke, the token is deleted unrevoked the next time the
+  tenant's status is read or a connection started (`failed`, `RevokeDeadline`), and the status
+  says to remove the access by hand; from `revoke_warn_s` on, the status warns of it.
 - **Poller** (`intake-worker drive`, or `python -m intake_api.drive poll`): the API service's
   second process, with the API's database role, object-store keys and OAuth client (ADR 0024
   P4; Compose profile `drive`). Every `tick_s` it asks `intake_drive_due` for due
@@ -95,7 +101,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 from urllib.parse import urlencode, urlsplit
@@ -183,6 +189,9 @@ SkipReason = Literal[
 # Refusals a person can fix (a file's sharing or abuse flag in Drive, the object store's
 # configuration): `POST .../retry` forgets them, so the next poll tries those files again.
 RETRYABLE_SKIPS: Final[tuple[SkipReason, ...]] = ("download_refused", "store_refused")
+# The error class of a revoke that passed its deadline with no poller (follow-up 174): the token
+# was deleted without a revoke at Google (`revoke_status = 'failed'`).
+REVOKE_DEADLINE_CLASS: Final = "RevokeDeadline"
 
 
 # -- configuration --------------------------------------------------------------------------
@@ -221,10 +230,18 @@ class DriveSettings(BaseSettings):
     # 0 is off. First values, not measured: a person needs one callback per connect.
     callback_limit: int = Field(default=20, ge=0, le=10_000)
     callback_window_s: int = Field(default=60, ge=1, le=3600)
-    # Where a browser goes after the callback, with `?drive=<outcome>`: the web screen, which
-    # then lists the folders to pick from. Its origin must be one of the API's
-    # `allowed_origins`. Empty: the callback answers with JSON, as for an API client. Default:
-    # the local web app (apps/web binds to 127.0.0.1:3000).
+    # A disconnect's revoke waits for the opt-in poller (follow-up 174). Past this long after
+    # the disconnect, with no poller working on it, the API deletes the token without a revoke
+    # at Google (`revoke_status = 'failed'`, `RevokeDeadline`) the next time the tenant's Drive
+    # routes are used; the status then says to remove the access by hand. First values, not
+    # measured: a day for the deadline, and a warning on the status after `revoke_warn_s`.
+    revoke_deadline_s: int = Field(default=86_400, ge=600, le=30 * 86_400)
+    revoke_warn_s: int = Field(default=900, ge=60, le=86_400)
+    # Where a browser goes after the callback, with `?drive=<outcome>&reason=<reason>`: the web
+    # screen, which then lists the folders to pick from. Its origin must be one of the API's
+    # `allowed_origins`, or the callback answers JSON with a warning (ADR 0024). Empty: the
+    # callback answers with JSON, as for an API client. Default: the local web app (apps/web
+    # binds to 127.0.0.1:3000). Drive's own setting, so no other service checks it.
     return_url: str | None = "http://127.0.0.1:3000/integrations/drive"
 
     @field_validator("return_url", mode="before")
@@ -371,12 +388,50 @@ class DriveRuntime:
         )
 
 
+_DEFAULT_PORTS: Final = {"http": 80, "https": 443}
+
+
+def web_origin(url: str) -> str | None:
+    """`url`'s origin as a browser compares it: scheme and host lower case, the scheme's default
+    port left out; None when it has no http(s) scheme and host."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    scheme, host = parts.scheme.lower(), parts.hostname
+    if scheme not in _DEFAULT_PORTS or not host:
+        return None
+    host = f"[{host}]" if ":" in host else host
+    return (
+        f"{scheme}://{host}"
+        if port in (None, _DEFAULT_PORTS[scheme])
+        else (f"{scheme}://{host}:{port}")
+    )
+
+
+def return_url_allowed(url: str, allowed_origins: list[str]) -> bool:
+    """Whether the return URL's origin is one of `allowed_origins` (`web_origin` on both)."""
+    origin = web_origin(url)
+    return origin is not None and origin in {web_origin(o) for o in allowed_origins}
+
+
 def runtime(request: Request) -> DriveRuntime:
-    """Loaded on first use and kept on the app; a test sets `app.state.drive` itself."""
+    """Loaded on first use and kept on the app; a test sets `app.state.drive` itself. A return
+    URL off the allowed origins is logged here once, as well as on each callback that it turns
+    into a JSON answer."""
     found = getattr(request.app.state, "drive", None)
     if isinstance(found, DriveRuntime):
         return found
     settings = load_drive_settings()
+    app_settings: Settings = request.app.state.settings
+    if settings.return_url is not None and not return_url_allowed(
+        settings.return_url, app_settings.allowed_origins
+    ):
+        log.warning(
+            "google drive: INTAKE_DRIVE_RETURN_URL is not on INTAKE_ALLOWED_ORIGINS; callbacks"
+            " answer JSON (docs/runbooks/google-drive.md)"
+        )
     try:
         oauth = load_oauth_client(settings)
     except DriveConfigError as exc:
@@ -750,6 +805,9 @@ class DriveStatus(BaseModel):
     files_refused: int | None = None
     # What the person should do next, in words; null when nothing is needed.
     action: str | None
+    # A queued revoke's deadline (follow-up 174): if no poller has revoked the grant at Google
+    # by then, the token is deleted here unrevoked. Null unless a revoke is pending.
+    revoke_deadline_at: datetime | None = None
 
 
 class ConnectOut(BaseModel):
@@ -785,12 +843,30 @@ class FolderList(BaseModel):
 _CONNECTION_COLUMNS = [drive_connections.c[name] for name in ConnectionOut.model_fields]
 
 
+def _revoke_deadline(settings: DriveSettings, connection: ConnectionOut | None) -> datetime | None:
+    if connection is None or connection.revoke_status != "pending":
+        return None
+    if connection.disconnected_at is None:  # a disconnect always sets it
+        return None
+    return connection.disconnected_at + timedelta(seconds=settings.revoke_deadline_s)
+
+
 def _action(
-    configured: bool, connection: ConnectionOut | None, refused: int | None = None
+    configured: bool,
+    connection: ConnectionOut | None,
+    refused: int | None = None,
+    settings: DriveSettings | None = None,
+    now: datetime | None = None,
 ) -> str | None:
     if not configured:
         return "configure the OAuth client (docs/runbooks/google-drive.md)"
     if connection is not None and connection.revoke_status == "failed":
+        if connection.last_error_class == REVOKE_DEADLINE_CLASS:
+            return (
+                "Google access was not revoked: no Drive poller finished the revoke before its"
+                " deadline, so the token was deleted here without it. Remove this app at"
+                " https://myaccount.google.com/connections, or connect a Google account again"
+            )
         return (
             f"Google access was not revoked ({connection.last_error_class}): remove this app at"
             " https://myaccount.google.com/connections, or connect a Google account again"
@@ -801,6 +877,16 @@ def _action(
             " Drive token was deleted; to remove the access, disconnect Sheets too, then remove"
             " this app at https://myaccount.google.com/connections"
         )
+    deadline = None if settings is None else _revoke_deadline(settings, connection)
+    if deadline is not None and settings is not None:
+        warn_at = deadline - timedelta(seconds=settings.revoke_deadline_s - settings.revoke_warn_s)
+        if (now or datetime.now(UTC)) >= warn_at:
+            return (
+                "the revoke at Google is still pending (the Drive poller runs it, Compose profile"
+                " `drive`): if it has not happened by"
+                f" {deadline.astimezone(UTC).strftime('%Y-%m-%d %H:%M')} UTC, the token is"
+                " deleted here without it and the access must be removed by hand"
+            )
     if connection is None or connection.status == "disconnected":
         return "connect a Google account"
     if connection.status == "reconnect_needed":
@@ -834,7 +920,8 @@ def _status_out(
         connect_url=drive.settings.connect_url() if configured else None,
         connection=connection,
         files_refused=refused,
-        action=_action(configured, connection, refused),
+        action=_action(configured, connection, refused, drive.settings),
+        revoke_deadline_at=_revoke_deadline(drive.settings, connection),
     )
 
 
@@ -853,9 +940,14 @@ def _db_unavailable(exc: DBAPIError, action: str) -> HTTPException:
 
 @router.get("")
 async def drive_status(request: Request, tenant_id: Tenant, drive: Runtime) -> DriveStatus:
-    """The tenant's connection, its poll state, and what to do next."""
+    """The tenant's connection, its poll state, and what to do next. A queued revoke past its
+    deadline is ended first (`_expire_revokes`, its own transaction), so the status never shows
+    it as pending: this GET may write (the connection's revoke state) and delete (its token)."""
     try:
         async with tenant_session(request.app.state.sessions, tenant_id) as session:
+            async with session.begin():
+                expired = await _expire_revokes(session, drive.settings)
+            _report_expired(expired)
             connection = await _live_connection(session)
             if connection is None:
                 row = (
@@ -887,6 +979,14 @@ async def _start(
     verifier = secrets.token_urlsafe(64)  # 86 unreserved characters (RFC 7636: 43 to 128)
     ttl = drive.settings.state_ttl_s
     try:
+        # Its own transaction, reported once committed: a refusal below rolls back only the new
+        # state, never an expiry already logged and reported.
+        async with (
+            tenant_session(request.app.state.sessions, tenant_id) as session,
+            session.begin(),
+        ):
+            expired = await _expire_revokes(session, drive.settings)
+        _report_expired(expired)
         async with (
             tenant_session(request.app.state.sessions, tenant_id) as session,
             session.begin(),
@@ -966,13 +1066,76 @@ async def connect_redirect(request: Request, tenant_id: RunTenant, drive: Runtim
     return redirect
 
 
-def _refused(detail: str) -> HTTPException:
-    return HTTPException(status.HTTP_400_BAD_REQUEST, detail)
-
-
-# The outcome codes a browser is sent back with (`?drive=<code>`): fixed words only, never the
-# state, the code, a token or Google's own text (follow-up 162).
+# Why a callback did not connect, as a browser is told it (`?drive=<outcome>&reason=<reason>`,
+# follow-up 162): fixed words only, never the state, the code, a token or Google's own text.
+CallbackReason = Literal[
+    "state",  # unknown, malformed or already used: connect again
+    "browser",  # no binding cookie, or another browser's: start and finish in one browser
+    "expired",  # the attempt outlived `state_ttl_s`
+    "access_denied",  # the person did not allow access at Google
+    "google",  # Google returned another error (its code is not passed on)
+    "no_code",
+    "code_refused",  # Google refused the authorization code
+    "scope",  # consent without the Drive scope
+    "no_refresh_token",
+    "unconfigured",  # the API has no OAuth client
+    "unreachable",  # the code exchange timed out or Google was unavailable
+    "exchange",  # the code exchange failed otherwise
+    "conflict",  # two callbacks for one tenant at once
+    "database",  # the database was unavailable
+    "rate_limit",  # too many callbacks from this address
+    "error",  # anything else
+]
+# The outcome codes (`?drive=<code>`), each reason's.
 CallbackOutcome = Literal["connected", "refused", "denied", "failed", "busy"]
+_OUTCOME: Final[dict[str, CallbackOutcome]] = {
+    "state": "refused",
+    "browser": "refused",
+    "expired": "refused",
+    "access_denied": "denied",
+    "google": "refused",
+    "no_code": "refused",
+    "code_refused": "refused",
+    "scope": "refused",
+    "no_refresh_token": "failed",
+    "unconfigured": "failed",
+    "unreachable": "failed",
+    "exchange": "failed",
+    "conflict": "failed",
+    "database": "failed",
+    "rate_limit": "busy",
+    "error": "failed",
+}
+
+
+class CallbackRefused(HTTPException):
+    """A callback that connected nothing, with the reason a browser is sent back with. An API
+    client gets the status and the detail, as from any HTTPException."""
+
+    def __init__(
+        self,
+        status_code: int,
+        detail: str,
+        reason: CallbackReason,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(status_code, detail, headers=headers)
+        self.reason: CallbackReason = reason
+
+
+def _refused(detail: str, reason: CallbackReason) -> CallbackRefused:
+    return CallbackRefused(status.HTTP_400_BAD_REQUEST, detail, reason)
+
+
+def _reason_of(exc: HTTPException) -> CallbackReason:
+    if isinstance(exc, CallbackRefused):
+        return exc.reason
+    # Raised by shared helpers (`_db_unavailable`, `_save_connection`) without a reason.
+    if exc.status_code == status.HTTP_409_CONFLICT:
+        return "conflict"
+    if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+        return "database"
+    return "error"
 
 
 @router.get("/callback")
@@ -987,23 +1150,21 @@ async def callback(
     session (the session cookie is SameSite=Strict, which a cross-site redirect doesn't send).
     Counted per client address first, before any database work (follow-up 154).
 
-    A browser (it asks for `text/html`) is sent back to the web screen (`return_url`, when its
-    origin is one of `allowed_origins`) with a short outcome code, whatever happened; any other
-    client gets the JSON status, or the error, as before."""
+    A browser (it asks for `text/html`) is sent back (303) to the web screen (`return_url`,
+    when its origin is one of `allowed_origins`) with `?drive=<outcome>&reason=<reason>`,
+    whatever happened (follow-up 162). The
+    outcome comes from what the checks found, never from the query alone: a Google `error`
+    counts only once the state and the binding are good. Any other client gets the JSON status,
+    or the error, as before."""
     back = _return_url(request, drive)
     try:
         response = await _callback(request, drive, state, code, error)
     except HTTPException as exc:
         if back is None:
             raise
-        outcome: CallbackOutcome
-        if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
-            outcome = "busy"
-        elif exc.status_code == status.HTTP_400_BAD_REQUEST:
-            outcome = "denied" if error == "access_denied" else "refused"
-        else:
-            outcome = "failed"
-        return RedirectResponse(f"{back}?drive={outcome}", status_code=status.HTTP_303_SEE_OTHER)
+        reason = _reason_of(exc)
+        query = urlencode({"drive": _OUTCOME[reason], "reason": reason})
+        return RedirectResponse(f"{back}?{query}", status_code=status.HTTP_303_SEE_OTHER)
     if back is not None:
         redirect = RedirectResponse(
             f"{back}?drive=connected", status_code=status.HTTP_303_SEE_OTHER
@@ -1016,13 +1177,13 @@ async def callback(
 def _return_url(request: Request, drive: DriveRuntime) -> str | None:
     """Where to send a person's browser after the callback, or None for the JSON answer: only
     for a browser navigating, and only to a configured URL on an origin the API already trusts
-    (`allowed_origins`; otherwise a warning, once per callback, and JSON)."""
+    (`allowed_origins`, `return_url_allowed`; otherwise a warning, once per callback, and JSON,
+    as ADR 0024 says)."""
     url = drive.settings.return_url
     if url is None or "text/html" not in request.headers.get("accept", "").lower():
         return None
-    parts = urlsplit(url)
     settings: Settings = request.app.state.settings
-    if f"{parts.scheme}://{parts.netloc}" not in settings.allowed_origins:
+    if not return_url_allowed(url, settings.allowed_origins):
         log.warning("google drive callback: return_url is not on an allowed origin; answering JSON")
         return None
     return url
@@ -1038,21 +1199,26 @@ async def _callback(
     wait = drive.callbacks.check(request.client.host if request.client else "")
     if wait is not None:
         log.info("google drive callback refused: rate limit")
-        raise HTTPException(
+        raise CallbackRefused(
             status.HTTP_429_TOO_MANY_REQUESTS,
             f"too many callback requests; retry after {wait} s",
+            "rate_limit",
             headers={"Retry-After": str(wait)},
         )
     if drive.oauth is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Google Drive is not configured")
+        raise CallbackRefused(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Google Drive is not configured", "unconfigured"
+        )
     tenant_id = parse_state(state)
     if tenant_id is None:
-        raise _refused("unknown or malformed state; connect again")
+        raise _refused("unknown or malformed state; connect again", "state")
     logs.bind(tenant_id=tenant_id)
     binding = request.cookies.get(BINDING_COOKIE)
     if binding is None:
         log.info("google drive callback refused: no binding cookie")
-        raise _refused("this browser did not start the connection; connect again from it")
+        raise _refused(
+            "this browser did not start the connection; connect again from it", "browser"
+        )
     sessions: async_sessionmaker[AsyncSession] = request.app.state.sessions
     try:
         async with tenant_session(sessions, tenant_id) as session, session.begin():
@@ -1077,18 +1243,23 @@ async def _callback(
         raise _db_unavailable(exc, "callback") from exc
     if row is None:
         log.info("google drive callback refused: unknown or used state")
-        raise _refused("unknown or already used state; connect again")
+        raise _refused("unknown or already used state; connect again", "state")
     if not hmac.compare_digest(bytes(row.binding_hash), _digest(binding)):
         log.warning("google drive callback refused: binding mismatch")
-        raise _refused("this browser did not start the connection; connect again from it")
+        raise _refused(
+            "this browser did not start the connection; connect again from it", "browser"
+        )
     if not row.live:
-        raise _refused("the connection attempt expired; connect again")
+        raise _refused("the connection attempt expired; connect again", "expired")
     if error is not None:
         reason = error if re.fullmatch(r"[a-z_]{1,64}", error) else "error"
         log.info("google drive callback: Google returned %s", reason)
-        raise _refused(f"Google returned {reason}; nothing was connected")
+        raise _refused(
+            f"Google returned {reason}; nothing was connected",
+            "access_denied" if reason == "access_denied" else "google",
+        )
     if not code:
-        raise _refused("no authorization code; connect again")
+        raise _refused("no authorization code; connect again", "no_code")
 
     async with drive.http() as http:
         try:
@@ -1096,23 +1267,27 @@ async def _callback(
                 code, row.code_verifier
             )
         except ReconnectNeeded:
-            raise _refused("Google refused the authorization code; connect again") from None
+            raise _refused(
+                "Google refused the authorization code; connect again", "code_refused"
+            ) from None
         except DriveError as exc:
             log.warning("google drive callback: code exchange failed: %s", exc.error_class)
-            code_ = 503 if exc.transient else 502
-            raise HTTPException(
-                code_, "the code exchange with Google failed; connect again"
+            raise CallbackRefused(
+                503 if exc.transient else 502,
+                "the code exchange with Google failed; connect again",
+                "unreachable" if exc.transient else "exchange",
             ) from None
         except httpx.HTTPError as exc:
             log.warning("google drive callback: code exchange failed: %s", type(exc).__name__)
-            raise HTTPException(503, "Google unreachable; connect again") from None
+            raise CallbackRefused(503, "Google unreachable; connect again", "unreachable") from None
     if drive.settings.scope not in grant.scopes():
-        raise _refused("Drive access was not granted; connect again and allow it")
+        raise _refused("Drive access was not granted; connect again and allow it", "scope")
     if grant.refresh_token is None:
-        raise HTTPException(
+        raise CallbackRefused(
             status.HTTP_502_BAD_GATEWAY,
             "Google returned no refresh token; remove the app's access in your Google account"
             " and connect again",
+            "no_refresh_token",
         )
     connection = await _save_connection(
         sessions, tenant_id, row.caller, drive.settings.scope, grant.refresh_token
@@ -1211,6 +1386,61 @@ async def _supersede_revokes(session: AsyncSession) -> None:
             drive_tokens.delete().where(drive_tokens.c.connection_id.in_(superseded))
         )
         log.info("google drive: %d queued revoke(s) superseded by a reconnect", len(superseded))
+
+
+async def _expire_revokes(session: AsyncSession, settings: DriveSettings) -> list[UUID]:
+    """The tenant's queued revokes past their deadline (follow-up 174): the poller is opt-in,
+    so with none running a disconnected workspace would keep a usable refresh token for good.
+    Past `revoke_deadline_s` the token is deleted here without a revoke at Google, recorded as
+    `failed` with `REVOKE_DEADLINE_CLASS`; the status then says to remove the access by hand.
+    A revoke a poller holds is left to it: one with a live lease, or one a poller put back with
+    a retry time still ahead (`next_poll_at` is set in the future only by a poller's claim or
+    its backoff; a disconnect sets it to now), so a revoke in backoff is never taken from the
+    poller that would retry it (wave 14 review); its end, or the time lapsing, decides. Run in
+    the caller's transaction, for the caller's tenant only (RLS), whenever the tenant's Drive
+    status is read or a connection started, so the deadline is enforced on the tenant's next
+    visit, not at the minute it passes. Returns the expired connections' IDs: the caller
+    reports them (`_report_expired`) once the transaction has committed."""
+    c = drive_connections.c
+    held = c.next_poll_at > func.now()
+    expired = (
+        (
+            await session.execute(
+                update(drive_connections)
+                .where(
+                    c.revoke_status == "pending",
+                    c.disconnected_at < func.now() - timedelta(seconds=settings.revoke_deadline_s),
+                    ~held,
+                )
+                .values(
+                    revoke_status="failed",
+                    last_error_class=REVOKE_DEADLINE_CLASS,
+                    poll_lease=None,
+                    updated_at=func.now(),
+                )
+                .returning(c.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if expired:
+        await session.execute(
+            drive_tokens.delete().where(drive_tokens.c.connection_id.in_(expired))
+        )
+    return list(expired)
+
+
+def _report_expired(expired: list[UUID]) -> None:
+    """One warning and one dead-letter event per revoke `_expire_revokes` ended, called after its
+    transaction committed (a rolled-back expiry is never reported)."""
+    for connection_id in expired:
+        log.warning(
+            "google drive revoke: deadline passed with no poller (connection %s); token"
+            " deleted unrevoked, the access must be removed by hand",
+            connection_id,
+        )
+        observability.capture_dead(DriveDeadLetter(REVOKE_DEADLINE_CLASS))
 
 
 @router.get("/folders", responses={404: {}, 409: {}, 429: {}, 502: {}, 503: {}})

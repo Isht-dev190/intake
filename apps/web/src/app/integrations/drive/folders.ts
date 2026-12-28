@@ -62,7 +62,9 @@ export function folderLabel(folderId: string | null, folderName: string | null |
   return { name, id: folderId, text: name ? `${name} (${folderId})` : folderId };
 }
 
-export type CallbackNotice = { ok: boolean; text: string };
+/** A failed callback's notice: what happened, and the short reason code the API sent (shown
+ * so a person can quote it; null when the query carried none the screen knows). */
+export type CallbackNotice = { ok: boolean; text: string; reason?: string | null };
 
 // drive.py `CallbackOutcome`: the codes the API's callback sends a browser back with.
 const FAILED_CALLBACK: Record<string, string> = {
@@ -73,11 +75,78 @@ const FAILED_CALLBACK: Record<string, string> = {
   busy: "Too many connection attempts at once. Wait a minute, then connect again.",
 };
 
-/** The notice after the API's callback sends the browser back (`?drive=<code>`). Only the
- * known codes are shown (the query is the browser's, not the API's), and "connected" only
- * while the page shows an active connection. */
+// drive.py `CallbackReason` (`&reason=<code>`, follow-up 162), each under the one outcome the
+// API pairs it with (drive.py `_OUTCOME`): a pair the API never sends shows the outcome's
+// general words only.
+const REASON_TEXT: Record<string, { outcome: string; text: string }> = {
+  state: {
+    outcome: "refused",
+    text: "The connection attempt was unknown or already used. Nothing was connected; connect again.",
+  },
+  browser: {
+    outcome: "refused",
+    text: "The connection was started in another browser, or this browser’s connection cookie was missing. Nothing was connected; start and finish in this browser.",
+  },
+  expired: {
+    outcome: "refused",
+    text: "The connection attempt expired before Google sent you back. Nothing was connected; connect again.",
+  },
+  access_denied: {
+    outcome: "denied",
+    text: "Google access wasn’t allowed, so nothing was connected.",
+  },
+  google: {
+    outcome: "refused",
+    text: "Google returned an error instead of access. Nothing was connected; connect again.",
+  },
+  no_code: {
+    outcome: "refused",
+    text: "Google sent no authorization code. Nothing was connected; connect again.",
+  },
+  code_refused: {
+    outcome: "refused",
+    text: "Google refused the authorization code. Nothing was connected; connect again.",
+  },
+  scope: {
+    outcome: "refused",
+    text: "Drive access wasn’t granted on Google’s consent screen. Nothing was connected; connect again and allow it.",
+  },
+  no_refresh_token: {
+    outcome: "failed",
+    text: "Google sent no lasting access. Remove Intake’s access at myaccount.google.com/connections, then connect again.",
+  },
+  unconfigured: {
+    outcome: "failed",
+    text: "This Intake API has no Google OAuth client, so nothing can be connected yet.",
+  },
+  unreachable: {
+    outcome: "failed",
+    text: "Google didn’t answer in time. Nothing was connected; try again.",
+  },
+  exchange: {
+    outcome: "failed",
+    text: "Google refused the Intake API’s request for access. Nothing was connected; the operator should check the OAuth client.",
+  },
+  conflict: {
+    outcome: "failed",
+    text: "Two connections were finished at once. Reload this page; connect again if it shows none.",
+  },
+  database: {
+    outcome: "failed",
+    text: "The Intake API’s database was unavailable. Nothing was connected; try again.",
+  },
+  rate_limit: {
+    outcome: "busy",
+    text: "Too many connection attempts at once. Wait a minute, then connect again.",
+  },
+};
+
+/** The notice after the API's callback sends the browser back (`?drive=<code>&reason=<code>`).
+ * Only the known codes are shown (the query is the browser's, not the API's), and "connected"
+ * only while the page shows an active connection. */
 export function callbackNotice(
   param: string | string[] | undefined,
+  reasonParam: string | string[] | undefined,
   status: string | null,
   folderId: string | null,
 ): CallbackNotice | null {
@@ -93,8 +162,18 @@ export function callbackNotice(
     };
   }
   const text = Object.hasOwn(FAILED_CALLBACK, param) ? FAILED_CALLBACK[param] : undefined;
-  return text === undefined ? null : { ok: false, text };
+  if (text === undefined) return null;
+  const known =
+    typeof reasonParam === "string" && Object.hasOwn(REASON_TEXT, reasonParam)
+      ? REASON_TEXT[reasonParam]
+      : undefined;
+  if (known === undefined || known.outcome !== param) return { ok: false, text, reason: null };
+  return { ok: false, text: known.text, reason: reasonParam as string };
 }
+
+/** drive.py `REVOKE_DEADLINE_CLASS`: the revoke passed its deadline with no poller, and the
+ * token was deleted without a revoke at Google (follow-up 174). */
+export const REVOKE_DEADLINE_CLASS = "RevokeDeadline";
 
 /** What the picker says about an empty list. drive.readonly can't create a folder, so the
  * person makes one in Drive; there is no "create a folder" button (decision A3). */

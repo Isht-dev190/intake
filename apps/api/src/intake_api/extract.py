@@ -40,7 +40,9 @@ image-first and hybrid modes) to a validated receipt, through the provider route
 - Containment (ADR 0015 §2.3; `intake_api.containment`): with `pauses` set (the worker sets
   it), each stage attempt is admitted by the provider pause before it reads its inputs, and
   every call's outcome is reported back; a paused provider defers the document
-  (`ProviderPaused`); a probe renews its lease as its call starts. The bulkhead caps calls in
+  (`ProviderPaused`); a probe renews its lease as its call starts; a success that clears a
+  pause wakes the documents waiting on it after the provider slot is released (follow-up
+  440). The bulkhead caps calls in
   flight per provider across every extract process (slot leases in Postgres; `ProviderBusy`
   defers). Neither applies to the rules mode.
 """
@@ -334,6 +336,10 @@ class ExtractStage:
                 # A probe that ended with no outcome (cancelled, a spend cap, the bulkhead, a
                 # bug): the next caller probes. Shielded, and never replaces the real error.
                 await self._contain(ticket, lambda p: p.release(ticket))
+            if ticket is not None and ticket.wake:
+                # A success cleared a pause: the documents waiting on it are woken now, with
+                # the provider slot released (follow-up 440), within the wake's own bound.
+                await self._contain(ticket, lambda p: p.wake_after(ticket))
 
     async def _rules(self, job: StageJob) -> StageResult:
         """The rules baseline: no router, no spend guard, no provider. Recorded like a call."""
@@ -453,10 +459,14 @@ class ExtractStage:
                 unavailable = exc
                 await self._contain(ticket, lambda p: p.failed(ticket, unavailable))
             elif ticket is not None and isinstance(exc, ProviderRefusedError):
-                await self._contain(ticket, lambda p: p.answered(ticket, cfg.max_concurrency))
+                await self._contain(
+                    ticket, lambda p: p.answered(ticket, cfg.max_concurrency, wake_now=False)
+                )
             raise
         if ticket is not None:
-            await self._contain(ticket, lambda p: p.answered(ticket, cfg.max_concurrency))
+            await self._contain(
+                ticket, lambda p: p.answered(ticket, cfg.max_concurrency, wake_now=False)
+            )
         cost.actual = completion.cost_usd
         record |= _provenance(completion)
         if context_full(completion, cfg.context_tokens):
@@ -502,7 +512,7 @@ class ExtractStage:
             log.warning("spend reservation settle failed (%s); it expires", type(error).__name__)
 
     async def _contain(
-        self, ticket: Ticket, report: Callable[[ProviderPauses], Awaitable[None]]
+        self, ticket: Ticket, report: Callable[[ProviderPauses], Awaitable[object]]
     ) -> None:
         """Pause bookkeeping, best effort: shielded from a cancel, and a failure is logged,
         never raised, so it can't change the document's outcome or hide the call's error."""

@@ -24,6 +24,13 @@ the deterministic rules in `intake_api.rules`, to `accepted` or `needs_review`.
   rules read it with Docling's escapes undone (`rules.markdown_plain`, follow-up 368); the
   layout's lines are plain text already. Layouts from older parsers have no marks and read as
   before. Images are not checked: their text is OCR of the rendered pixels, never a text layer.
+- With `ocr_tolerance` (`INTAKE_VALIDATE_OCR_TOLERANCE`, off by default: it widens D36's
+  grounding and waits for the maintainer's D36 amendment, follow-up 500), an image upload
+  extracted in image or hybrid mode (`ocr_tolerant`) is grounded with OCR tolerance
+  (`rules.check(..., ocr_image=True)`, follow-up 353): the model read the photo, the text is
+  Tesseract's reading of it, and the two differ by OCR noise on honest values. Text mode (the
+  model read the same OCR text) and PDFs (a text layer, or OCR checked against the layout) are
+  grounded exactly whatever the setting.
 - One `validation_results` row per run records the verdict: every rule result and each field's
   state. The decision is the rules' alone; the model's confidence is never consulted.
 - A `needs_review` verdict also creates the document generation's review task.
@@ -123,9 +130,19 @@ def _is_pdf(content_type: str) -> bool:
     return content_type.split(";", 1)[0].strip().casefold() == PDF
 
 
-def _verdict(receipt: Receipt, text: str, layout_bytes: bytes | None) -> rules.Verdict:
+def _verdict(
+    receipt: Receipt, text: str, layout_bytes: bytes | None, *, ocr_image: bool = False
+) -> rules.Verdict:
     layout = None if layout_bytes is None else layout_of(layout_bytes)
-    return rules.check(receipt, text, layout=layout)
+    return rules.check(receipt, text, layout=layout, ocr_image=ocr_image)
+
+
+def ocr_tolerant(content_type: str, input_mode: str) -> bool:
+    """Whether an extraction is grounded with OCR tolerance (`rules.check`'s `ocr_image`): the
+    upload is an image (its text is OCR of the photo) and the model read the photo (image or
+    hybrid mode). Never for a PDF, never for text mode."""
+    image = content_type.split(";", 1)[0].strip().casefold().startswith("image/")
+    return image and input_mode in ("image", "hybrid")
 
 
 def grounding_text(text: str, input_mode: str) -> str:
@@ -149,10 +166,13 @@ def _stored_receipt(output: dict[str, Any]) -> Receipt:
 @dataclass(frozen=True)
 class ValidateStage:
     """The validate stage's work function for `StageRunner("validate", ...)`. `sessions` connect
-    as `validate`; `store` holds validate's read-only artefact keys."""
+    as `validate`; `store` holds validate's read-only artefact keys. `ocr_tolerance`: whether
+    `ocr_tolerant` extractions are grounded with OCR tolerance (`Settings.validate_ocr_tolerance`,
+    off by default, follow-up 500)."""
 
     store: BlobStore
     sessions: async_sessionmaker[AsyncSession]
+    ocr_tolerance: bool = False
 
     async def __call__(self, job: StageJob) -> StageResult:
         doc = job.document
@@ -160,7 +180,8 @@ class ValidateStage:
         receipt = _stored_receipt(inputs.output)
         text = grounding_text(await self._text(inputs.artefact), inputs.input_mode)
         layout = None if inputs.layout is None else await self._read(inputs.layout, "layout")
-        verdict = await asyncio.to_thread(_verdict, receipt, text, layout)
+        ocr_image = self.ocr_tolerance and ocr_tolerant(doc.content_type, inputs.input_mode)
+        verdict = await asyncio.to_thread(_verdict, receipt, text, layout, ocr_image=ocr_image)
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
             result_id = await session.scalar(
                 insert(validation_results)

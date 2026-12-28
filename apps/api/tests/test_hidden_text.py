@@ -33,8 +33,8 @@ def _marked(text: str, bbox: list[float], visible: str, *why: str) -> dict[str, 
     return {"text": text, "bbox": bbox, "hidden": list(why), "visible_text": visible}
 
 
-def test_the_rules_version_is_v6() -> None:
-    assert RULES_VERSION == "receipt-rules-v6"
+def test_the_rules_version_is_v7() -> None:
+    assert RULES_VERSION == "receipt-rules-v7"
 
 
 def test_a_marked_line_counts_its_visible_text_as_visible_and_its_text_as_hidden() -> None:
@@ -183,7 +183,7 @@ async def test_a_pdf_whose_total_is_only_in_marked_text_goes_to_review(
 
     assert _doc(admin_sql, doc_id)[0] == "needs_review"
     [row] = _results(admin_sql, doc_id)
-    assert row["verdict"]["version"] == "receipt-rules-v6"
+    assert row["verdict"]["version"] == RULES_VERSION
     fields = row["verdict"]["fields"]
     assert fields["total"] == fields["line_items[0].price"] == "untrusted"
     assert fields["line_items[0].name"] == "trusted"  # printed visibly too

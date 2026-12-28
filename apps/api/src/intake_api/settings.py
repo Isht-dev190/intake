@@ -82,6 +82,12 @@ class Settings(BaseSettings):
     # N-consecutive-failures pause. Off: every 429 counts as one failure.
     extract_pause_on_quota: bool = True
 
+    # The validate stage (`intake_api.validate`): whether an image upload read in image or hybrid
+    # mode is grounded with OCR tolerance (`rules.check(..., ocr_image=True)`, `receipt-rules-v7`,
+    # follow-up 353). It widens what D36 counts as a value appearing in the parsed text, so it is
+    # off until the maintainer records a D36 amendment (follow-up 500); off, grounding is exact.
+    validate_ocr_tolerance: bool = False
+
     # Structured logs (S7.2, `intake_api.logs`, docs/runbooks/logs.md): one JSON object per line
     # by default; `text` is plain lines for reading in a local terminal.
     log_format: Literal["json", "text"] = "json"

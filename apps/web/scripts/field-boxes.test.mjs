@@ -8,12 +8,14 @@
  * Usage: node --test scripts/field-boxes.test.mjs (run by `pnpm lint` and `pnpm test`).
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 
 import {
   MAX_BOXES,
   MAX_LINE_CHARS,
   boxesByPage,
+  casefold,
   groundedIn,
   groundingBoxes,
   normText,
@@ -66,6 +68,38 @@ describe("groundedIn (rules.grounded, mirrored)", () => {
   });
 });
 
+// Follow-up 441: the vectors validate’s own tests run (apps/api/tests/test_grounding_vectors.py).
+const VECTORS = JSON.parse(
+  readFileSync(new URL("../../api/tests/data/grounding-vectors.json", import.meta.url), "utf8"),
+);
+
+describe("shared grounding vectors (rules.grounded and rules._norm)", () => {
+  test("every grounded answer is validate’s", () => {
+    assert.ok(VECTORS.grounded.length >= 20);
+    for (const c of VECTORS.grounded) {
+      assert.equal(groundedIn(c.value, normText(c.text)), c.grounded, JSON.stringify(c));
+    }
+  });
+
+  test("every normalised text is validate’s", () => {
+    for (const c of VECTORS.norm) assert.equal(normText(c.text), c.norm, JSON.stringify(c));
+  });
+
+  test("every character casefold maps unlike toLowerCase is folded as Python folds it", () => {
+    assert.equal(normText(VECTORS.casefold_exceptions), VECTORS.casefold_exceptions_norm);
+    const chars = VECTORS.casefold_exceptions.split(" ");
+    const folded = VECTORS.casefold_exceptions_norm.split(" ");
+    assert.equal(chars.length, folded.length);
+    chars.forEach((c, i) => assert.equal(casefold(c), folded[i], c));
+  });
+
+  test("toLowerCase alone would differ (negative: the table is needed)", () => {
+    assert.notEqual("Stra\u00dfe".toLowerCase(), casefold("Stra\u00dfe"));
+    assert.equal(casefold("\u039f\u0394\u039f\u03a3"), "\u03bf\u03b4\u03bf\u03c3");
+    assert.equal(casefold("TOTAL 4.50"), "total 4.50");
+  });
+});
+
 describe("parseLayout", () => {
   test("keeps pages in order once each, and the usable lines", () => {
     const layout = parseLayout({
@@ -106,6 +140,12 @@ describe("parseLayout", () => {
     });
     assert.equal(layout.pages[0].lines.length, 1);
     assert.equal(layout.pages[0].lines[0].text.length, MAX_LINE_CHARS);
+    // Cut by code points, never inside a surrogate pair.
+    const astral = parseLayout({
+      pages: [{ page: 1, width: 10, height: 10, lines: [{ text: "\u{1f600}".repeat(MAX_LINE_CHARS + 1), bbox: [0, 0, 1, 1] }] }],
+    });
+    assert.equal(Array.from(astral.pages[0].lines[0].text).length, MAX_LINE_CHARS);
+    assert.equal(astral.pages[0].lines[0].text.length, 2 * MAX_LINE_CHARS);
     assert.equal(parseLayout(null), null);
     assert.equal(parseLayout({ pages: "x" }), null);
   });

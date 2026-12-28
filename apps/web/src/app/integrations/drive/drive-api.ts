@@ -47,6 +47,9 @@ export type DriveStatus = {
   connection: DriveConnection | null;
   files_refused: number | null;
   action: string | null;
+  // A queued revoke's deadline (follow-up 174): past it, with no poller having revoked the
+  // grant at Google, the API deletes the token unrevoked. Absent from an older API.
+  revoke_deadline_at?: string | null;
 };
 
 export type DriveOutcome = { ok: true; status: DriveStatus | null } | { ok: false; message: string };

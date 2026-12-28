@@ -347,7 +347,7 @@ async def test_validate_reads_a_checked_pdfs_export_unescaped(
 
     assert _doc(admin_sql, doc_id)[0] == decision
     [row] = _results(admin_sql, doc_id)
-    assert row["verdict"]["version"] == "receipt-rules-v6"
+    assert row["verdict"]["version"] == "receipt-rules-v7"
     assert row["verdict"]["fields"]["line_items[0].name"] == name_state
     assert row["verdict"]["fields"]["total"] == "trusted"
     assert "CHIPS" not in json.dumps(row["verdict"])  # the verdict quotes no document text

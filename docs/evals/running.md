@@ -80,8 +80,8 @@ PROJECT.md registry.
    extract job is queued for them, so a running extract worker, in a model mode too, makes no call for the eval's
    documents (public samples pass the data guard, so this hold is what keeps a model-mode worker off them). The
    parse-only eval (the rules baseline, and the in-process text and hybrid modes, which read only `parsed_text`)
-   needs nothing more. Two gaps remain: a sample already dead at extract when 0028 ran still gets an extract job
-   from `--retry` (follow-up 432), and one that was waiting on an extract deferral then stays `waiting` (431).
+   needs nothing more. Migration 0029 also refuses extract for a held document in the database itself (so
+   `--retry` can't queue it) and settles held samples left `waiting` at `parsed`.
 
    To send a sample through extract and the later stages (for example for the showcase snapshot, which exports
    delivered results), release it: `intake-import --reparse --extract <files...>` parses it again at a new

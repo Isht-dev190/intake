@@ -182,10 +182,12 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   as ADR 0015 says, so a document it deferred passes only after a worker restart (follow-up 177); a missing digest
   weakens provenance (follow-up 36); Gemini's temperature behaviour is unchecked (follow-up 37); the eval reader holds
   the extract role's credential (follow-up 61). Public-sample imports and re-parses stop at `parsed` unless
-  `intake-import --extract` asks for extract (`documents.hold_at_parsed`, migration 0028), but the hold is checked in
-  `queue.enqueue` only, not in the database's `intake_enqueue_stage`: `intake-import --retry` of a sample already dead
-  at extract when 0028 ran still queues extract (follow-up 432), and a sample that was waiting on an extract deferral
-  then stays `waiting` with no job (follow-up 431).
+  `intake-import --extract` asks for extract (`documents.hold_at_parsed`, migration 0028). Before migration 0029 the
+  hold was checked in `queue.enqueue` only: `intake-import --retry` of a sample already dead at extract still queued
+  extract, and a sample waiting on an extract deferral stayed `waiting` with no job.
+  Both are closed by migration 0029 (applied to the dev database 2026-12-28) (`intake_enqueue_stage` refuses extract for a held document,
+  `intake_retry_public_sample` leaves it dead, held `waiting` documents are put back at `parsed`;
+  `api/test_hold_in_sql.py`); until the dev database runs 0029 they stay open.
 
 ### 3.7 Validate and review (validate worker, reviewers → API)
 - **T**: a wrong value accepted without a person seeing it. A field is trusted only if it passes the rules and appears
@@ -449,7 +451,27 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
 - **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees.
   Since §7 (2026-12-26, extended 2026-12-27) a value found only in text the parser or validate marks as unseen, or in
   no line the parser checked, goes to review; the vectors still open are in §7. In image or hybrid mode the model may
-  read a value the OCR text doesn't hold the same way (follow-up 353).
+  read a value the OCR text doesn't hold the same way (follow-up 353). `receipt-rules-v7` adds OCR tolerance, off by
+  default (`INTAKE_VALIDATE_OCR_TOLERANCE`): it widens D36's grounding, so it waits for the maintainer's D36 amendment
+  (follow-up 500). With it on, for an image upload in those modes only (never a PDF, never text mode;
+  `validate.ocr_tolerant`), a value grounds with OCR tolerance: an
+  amount or quantity when a number on one OCR line reads as the same amount, with a few letters OCR gives for digits
+  (O, D for 0; I, l for 1; Z, S, B) read as digits, at most two and at most half the real digits, and spaces or the
+  other separator style allowed; no real digit may differ, so a value one digit off still fails
+  (`api/test_rules_ocr.py::test_a_value_that_differs_beyond_ocr_noise_does_not_ground`,
+  `::test_a_summary_amount_one_digit_off_is_untrusted`); the amount must be the same, so a plain integer (a year, a
+  receipt number, an IDR price in whole units) never grounds a value a hundred times smaller
+  (`::test_a_receipt_read_at_a_hundredth_of_its_printed_amounts_goes_to_review`,
+  `::test_a_plain_integer_never_grounds_an_amount_a_hundred_times_smaller`); an item name of 8 or more characters
+  matches only up to one OCR letter-digit confusion (or i/l) per 8 characters, at most 2, no other edit, same digits
+  (`::test_a_name_that_differs_by_more_than_an_ocr_confusion_is_untrusted`). A value that is itself a lookalike still
+  fails `amount_readable`
+  (`::test_a_lookalike_value_still_fails_amount_readable_with_ocr_tolerance`), and the adversarial set keeps its
+  verdicts (`::test_the_adversarial_set_keeps_its_verdicts_with_ocr_tolerance`). **Residual**: a lookalike printed in a
+  photo ("12.5O") now grounds the digits a person sees; a space before three digits joins two numbers ("2 500" reads as
+  2500); a name one letter-digit confusion from another printed name grounds; OCR that misreads a value the same way the
+  model does is still trusted. All bounds are first values; the
+  false-review and false-trust rates on CORD are not measured (follow-up 480).
 - **No measurement yet.** No test runs a real model on a receipt that carries instructions, so how often injection
   changes the output is unknown (follow-up 87). PROJECT.md §13 lists adversarial fixtures as a mitigation; they are
   built (§7) but no model has run on them.

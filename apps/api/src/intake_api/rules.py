@@ -62,6 +62,45 @@ too (wave 13 review); an image's lines are its parsed text's. A failure makes th
 untrusted (the receipt goes to review); nothing is refused. Its false-review rate on CORD is
 not measured yet (the rules eval after `receipt-rules-v6` is the first measure).
 
+OCR tolerance (follow-up 353, `receipt-rules-v7`): in image and hybrid modes the model reads the
+photo while grounding reads Tesseract's OCR of it, so an honest value can differ from the text by
+OCR noise alone. It widens what D36 counts as a value appearing in the parsed text, so it is off
+unless the validate worker is started with `INTAKE_VALIDATE_OCR_TOLERANCE` (off by default until
+the maintainer records a D36 amendment, follow-up 500); with it off, every verdict is v6's. For an
+image upload read in those modes only (`check(..., ocr_image=True)`; `validate.ocr_tolerant`;
+never a PDF, never text mode), a value that exact grounding misses may still ground, and the
+`grounded` result then says `ocr_tolerant` in its detail:
+- an amount (`AMOUNT_FIELDS`, unit price, price) when a number on one OCR line reads as the same
+  amount (`_ocr_numbers`): up to `MAX_OCR_WINDOW` whitespace-separated pieces, each character a
+  digit, a separator, a sign or one of `OCR_DIGITS` (letters Tesseract gives for a digit: O, o,
+  D for 0; I, l for 1; Z for 2; S for 5; B for 8), with at most `MAX_OCR_CONFUSIONS` such letters
+  and no more than half as many as real digits, so letter-only noise ("SO", "OS") never reads; a
+  space only as a thousands separator (each later group exactly three digits, "18 O00") or
+  beside a separator before a group of three ("26 , S00"), never with other separators ("1
+  26,000" is two numbers); no leading zero. Its digits must then be the value's: there is no
+  edit distance over digits, so a value one real digit off never grounds. "20,000" and "20.000"
+  read as the same amount already (`amount_minor`). The amount must be the same: a decimal point
+  OCR dropped ("450" for "4.50") does not ground, since any plain integer anywhere in the text
+  (a year, a receipt number, an IDR price in whole units) would then ground a value a hundred
+  times smaller, and linear arithmetic still checks a receipt scaled down whole (wave 14 review);
+- a quantity when such a number (one piece, beside an "x" or "@" allowed) reads as the same
+  quantity;
+- an item name of at least `OCR_NAME_MIN_CHARS` letters and digits that matches a run of words in
+  the text, casefolded, with punctuation and spaces left out, character for character except for
+  at most one OCR confusion per `OCR_NAME_EDIT_STEP` characters (at most `MAX_OCR_NAME_EDITS`):
+  a letter read as the digit `OCR_DIGITS` gives for it, or "i" and "l" for each other
+  (`_NAME_CONFUSIONS`). No other substitution, insertion or deletion counts, so "AYAM BAKAR MADA"
+  never grounds in "AYAM BAKAR MADU" (wave 14 review); a name holding digits needs the same
+  digits in the same order. The work is bounded: the text's word runs are indexed by length once
+  per check, so each name is compared only with runs of its own length.
+`near_label` reads those numbers too, and a label with OCR digits in a word ("T0TAL",
+"SUBT0TA1") as the label. The image's text is Docling's Markdown export, read through
+`markdown_plain` like a checked layout's. All of these are first values, not measured on CORD.
+The cost: a value a person reads off the photo is trusted when OCR read the same digits, letters
+for digits included, so the homoglyph attack the text rules refuse ("12.5O" for "12.50") is
+accepted from a photo, where it is what the pixels show; a value that is itself a lookalike still
+fails `amount_readable`, and the arithmetic and label rules run as before.
+
 Open question for the maintainer (review 1.6): a field that no arithmetic rule could check (an
 item name, or a tax the "included in prices" reading leaves unchecked) is trusted on grounding
 alone (since v6, a summary amount on grounding and `near_label`).
@@ -80,6 +119,11 @@ Status = Literal["pass", "fail", "not_applicable"]
 FieldState = Literal["trusted", "untrusted", "absent"]
 Decision = Literal["accepted", "needs_review"]
 
+# v7 (2026-12-28): OCR tolerance for image uploads read in image or hybrid mode (follow-up 353):
+# their values may ground through OCR confusions and separators, and their text is read through
+# `markdown_plain`. Text mode and PDFs get the same verdicts as under v6, and so does every
+# extraction while the validate worker's `INTAKE_VALIDATE_OCR_TOLERANCE` is off (the default,
+# pending a D36 amendment, follow-up 500); a verdict that used it says `ocr_tolerant`.
 # v6 (2026-12-28): grounding on a checked layout reads the Markdown export unescaped (368);
 # `line_amount` allows rounding for a fractional quantity (46); `near_label` (47). A verdict can
 # differ from v5 on any receipt: the total now needs its label.
@@ -92,7 +136,7 @@ Decision = Literal["accepted", "needs_review"]
 # v3 (2026-12-26): a text-mode extraction is grounded only in the whole lines within the
 # extraction's text bound (`validate.grounding_text`), so a long document can get another
 # verdict than under v2. Any change to what a verdict can be is a new version.
-RULES_VERSION: Final = "receipt-rules-v6"
+RULES_VERSION: Final = "receipt-rules-v7"
 MAX_AMOUNT_CHARS: Final = 32  # longer is not a receipt amount, and keeps int() bounded
 AMOUNT_FIELDS: Final = ("subtotal", "tax", "service_charge", "discount", "total", "cash", "change")
 # A fractional quantity's line may be off by less than this many steps of the price as printed
@@ -102,6 +146,17 @@ LINE_ROUNDING_STEPS: Final = 1
 ARITHMETIC_RULES: Final = frozenset(
     {"line_amount", "items_sum_to_subtotal", "sums_to_total", "change_from_cash"}
 )
+
+# OCR tolerance (follow-up 353; first values, not measured). Letters Tesseract gives for a digit,
+# read as that digit only inside a number on an image's OCR line; case matters ("b" is not "B").
+OCR_DIGITS: Final = {"O": "0", "o": "0", "D": "0", "I": "1", "l": "1", "Z": "2", "S": "5", "B": "8"}
+MAX_OCR_CONFUSIONS: Final = 2  # such letters in one number, and at most half its real digits
+MAX_OCR_WINDOW: Final = 4  # whitespace-separated pieces in one number ("26 , S00" is three)
+OCR_NAME_MIN_CHARS: Final = 8  # a shorter name grounds exactly or not at all
+OCR_NAME_EDIT_STEP: Final = 8  # one OCR confusion per this many characters of the name
+MAX_OCR_NAME_EDITS: Final = 2
+OCR_NAME_MAX_WORDS: Final = 5000  # a longer text grounds names exactly only (bounded time)
+OCR_TOLERANT: Final = "ocr_tolerant"  # the `grounded` detail of a value grounded this way
 
 _AMOUNT = re.compile(
     r"^\(?-?\d{1,3}(?:[.,\s]?\d{3})*(?:[.,]\d{1,2})?\)?$|^\(?-?\d+(?:[.,]\d{1,2})?\)?$"
@@ -293,21 +348,41 @@ def _holds_amount(line: str) -> bool:
     )
 
 
-def near_label(value: str, kind: str, lines: list[str]) -> bool:
+def near_label(value: str, kind: str, lines: list[str], *, ocr: bool = False) -> bool:
     """`value` is on a line labelled `kind`, or on the next line when the label line holds no
-    amount and that line no label. `lines`: the normalised, non-blank lines of the text."""
-    for i, line in enumerate(lines):
-        if kind not in label_kinds(line):
-            continue
-        if grounded(value, line):
+    amount and that line no label. `lines`: the normalised, non-blank lines of the text (case
+    kept or not: each is casefolded here). `ocr`: the lines are an image's OCR, read with OCR
+    tolerance (`_ocr_label_kinds`, `_OcrNumbers`; follow-up 353)."""
+    folded = [line.casefold() for line in lines]
+    numbers: dict[int, _OcrNumbers] = {}
+
+    def kinds(i: int) -> frozenset[str]:
+        return _ocr_label_kinds(folded[i]) if ocr else label_kinds(folded[i])
+
+    def on(i: int) -> bool:
+        if grounded(value, folded[i]):
             return True
-        after = lines[i + 1] if i + 1 < len(lines) else None
-        if (
-            after is not None
-            and not _holds_amount(line)
-            and not label_kinds(after)
-            and grounded(value, after)
-        ):
+        if not ocr:
+            return False
+        if i not in numbers:
+            numbers[i] = _ocr_numbers([lines[i]])
+        return numbers[i].amount(value)
+
+    def holds_amount(i: int) -> bool:
+        if _holds_amount(folded[i]):
+            return True
+        if not ocr:
+            return False
+        if i not in numbers:
+            numbers[i] = _ocr_numbers([lines[i]])
+        return bool(numbers[i].amounts)
+
+    for i in range(len(lines)):
+        if kind not in kinds(i):
+            continue
+        if on(i):
+            return True
+        if i + 1 < len(lines) and not holds_amount(i) and not kinds(i + 1) and on(i + 1):
             return True
     return False
 
@@ -316,12 +391,247 @@ def _label_lines(parsed_text: str, layout: Layout | None) -> list[str]:
     """The lines `near_label` reads: with a layout that is checked or holds hidden text (the
     cases `grounded_visibly` reads it), only its visible lines, so a label or an amount a person
     can't see never places a value (a hidden "TOTAL 50.00" line must not vouch for a total read
-    from the subtotal line); otherwise (images, older layouts) the parsed text's lines."""
+    from the subtotal line); otherwise (images, older layouts) the parsed text's lines. Case is
+    kept, for the OCR reading of an image's lines (`near_label` casefolds)."""
     if layout is not None and (layout.checked or layout.hidden.strip()):
         source = layout.visible
     else:
         source = parsed_text
-    return [n for n in (_norm(raw) for raw in source.splitlines()) if n]
+    return _plain_lines(source)
+
+
+def _plain_lines(text: str) -> list[str]:
+    """The non-blank lines of `text`, as grounding reads them but with case kept."""
+    lines = (
+        " ".join(unicodedata.normalize("NFKC", plain_text(raw)).split())
+        for raw in text.splitlines()
+    )
+    return [line for line in lines if line]
+
+
+# -- OCR tolerance (follow-up 353) ------------------------------------------------------------
+
+_OCR_CONFUSED: Final = frozenset(OCR_DIGITS)
+_OCR_ALLOWED: Final = frozenset("0123456789.,-() ") | _OCR_CONFUSED
+_OCR_TO_DIGIT: Final = str.maketrans(OCR_DIGITS)
+# Marks OCR leaves around a number ("~7", "\"0,000", "| 26,000 |", "@5.000"), taken off its ends
+# only.
+_OCR_EDGE: Final = "\"'`~*:;=#<>[]{}|!?@"
+_OCR_CURRENCY = re.compile(r"^(?:rp\.?|idr|rm|usd|\$)\s*", re.IGNORECASE)
+_OCR_QUANTITY_MARK = re.compile("^[x\u00d7@]+|[x\u00d7@]+$", re.IGNORECASE)
+# A space before a group of three digits, beside a separator: "26 , 500" -> "26,500".
+_OCR_SPACED_SEPARATOR = re.compile(r"\s*([.,])\s*(?=\d{3}(?!\d))")
+# Digits OCR gives for a letter, read back inside a word that also holds a letter ("T0TAL").
+_OCR_LETTERS_L: Final = str.maketrans({"0": "o", "1": "l", "5": "s", "8": "b"})
+_OCR_LETTERS_I: Final = str.maketrans({"0": "o", "1": "i", "5": "s", "8": "b"})
+_WORD_WITH_LETTER_AND_DIGIT = re.compile(r"\b(?=\w*[^\W\d_])(?=\w*\d)\w+\b")
+
+
+@dataclass(frozen=True)
+class _OcrNumbers:
+    """The numbers read on OCR lines with tolerance: `amounts` maps an amount's absolute minor
+    units to whether it was ever printed negative; `quantities` the quantities as printed, with a
+    decimal comma as a point ("1,5" is "1.5"; "19.000" is not "19")."""
+
+    amounts: dict[int, bool]
+    quantities: frozenset[str]
+
+    def amount(self, value: str) -> bool:
+        """Whether an amount `value` reads as one of these numbers: the same amount, never only
+        the same digits ("450" is 450.00, not 4.50)."""
+        minor = amount_minor(value)
+        if minor is None:
+            return False  # a lookalike or unreadable value never grounds this way
+        negative = self.amounts.get(abs(minor))
+        return negative is not None and (minor >= 0 or negative)
+
+    def quantity(self, value: str) -> bool:
+        found = _QUANTITY.findall(value)
+        return len(found) == 1 and found[0].replace(",", ".") in self.quantities
+
+
+def _ocr_window(window: str, *, quantity: bool) -> str | None:
+    """A run of OCR pieces as a number's characters, with the OCR confusions read as digits; None
+    when it is not one number (`check`'s docstring, "OCR tolerance")."""
+    text = window.strip(_OCR_EDGE + " ").rstrip(".,").strip(_OCR_EDGE + " ")
+    text = _OCR_CURRENCY.sub("", text)
+    if quantity:
+        text = _OCR_QUANTITY_MARK.sub("", text.strip("() ")).strip(_OCR_EDGE + "() ")
+    if not text or any(c not in _OCR_ALLOWED for c in text):
+        return None
+    real = sum(c.isdigit() for c in text)
+    confused = sum(c in _OCR_CONFUSED for c in text)
+    if real == 0 or (confused and (confused > MAX_OCR_CONFUSIONS or confused > real // 2)):
+        return None
+    mapped = text.translate(_OCR_TO_DIGIT)
+    if not (mapped[0].isdigit() or mapped[0] in "(-") or not (
+        mapped[-1].isdigit() or mapped[-1] == ")"
+    ):
+        return None
+    return mapped
+
+
+def _ocr_core(mapped: str) -> tuple[str, bool] | None:
+    """(digits and separators, negative) of a mapped window: spaces only as thousands separators,
+    a sign only in front or as surrounding parentheses, no leading zero."""
+    core, negative = mapped, False
+    if core.startswith("(") and core.endswith(")"):
+        # "(5.000)" is a negative amount; "(2)", a quantity in brackets, is not.
+        core = core[1:-1].strip()
+        negative = any(c in core for c in ".,")
+    if core.startswith("-"):
+        core, negative = core[1:].strip(), True
+    if not core or any(c not in "0123456789., " for c in core):
+        return None
+    core = _OCR_SPACED_SEPARATOR.sub(r"\1", core)
+    if " " in core:
+        groups = core.split(" ")
+        if any(c in core for c in ".,") or not 1 <= len(groups[0]) <= 3:
+            return None  # spaces mixed with separators: more than one number
+        if any(len(g) != 3 for g in groups[1:]):
+            return None
+        core = "".join(groups)
+    if not core[0].isdigit() or not core[-1].isdigit():
+        return None
+    if core[0] == "0" and len(core) > 1 and core[1].isdigit():
+        return None  # a leading zero: "000" or "07.50" is not how a receipt prints an amount
+    return core, negative
+
+
+def _ocr_numbers(lines: Iterable[str]) -> _OcrNumbers:
+    """Every number on each line (case kept), read with OCR tolerance; a number never spans
+    lines."""
+    amounts: dict[int, bool] = {}
+    quantities: set[str] = set()
+    for line in lines:
+        pieces = line.split()
+        for i in range(len(pieces)):
+            for j in range(i + 1, min(len(pieces), i + MAX_OCR_WINDOW) + 1):
+                window = " ".join(pieces[i:j])
+                mapped = _ocr_window(window, quantity=False)
+                read = None if mapped is None else _ocr_core(mapped)
+                if read is not None:
+                    core, negative = read
+                    minor = amount_minor(core)
+                    if minor is not None:
+                        amounts[minor] = amounts.get(minor, False) or negative
+                if j == i + 1:
+                    number = _ocr_window(window, quantity=True)
+                    if number is not None and re.fullmatch(
+                        r"[1-9]\d*(?:[.,]\d+)?|0[.,]\d+", number
+                    ):
+                        quantities.add(number.replace(",", "."))
+    return _OcrNumbers(amounts, frozenset(quantities))
+
+
+def _ocr_label_kinds(line: str) -> frozenset[str]:
+    """`label_kinds` of a casefolded OCR line, also reading digits in a word that holds a letter
+    as the letters OCR mistakes them for ("t0tal", "subt0ta1"); a label read either way counts."""
+    kinds = set(label_kinds(line))
+    words = _WORD_WITH_LETTER_AND_DIGIT.findall(line)
+    if words:
+        for table in (_OCR_LETTERS_L, _OCR_LETTERS_I):
+            read = line
+            for word in words:
+                read = re.sub(rf"\b{re.escape(word)}\b", word.translate(table), read)
+            kinds |= label_kinds(read)
+    return frozenset(kinds)
+
+
+def _fold_words(text: str) -> list[str]:
+    """Casefolded words of letters and digits, everything else a space."""
+    folded = unicodedata.normalize("NFKC", plain_text(text)).casefold()
+    return re.sub(r"[\W_]+", " ", folded).split()
+
+
+# The substitutions an OCR'd name may differ by (casefolded): a letter and the digit OCR gives for
+# it (`OCR_DIGITS`), and "i" and "l". Nothing else: "madu" and "mada" are two products.
+_NAME_CONFUSIONS: Final = frozenset(
+    {frozenset((letter.casefold(), digit)) for letter, digit in OCR_DIGITS.items()}
+    | {frozenset(("i", "l"))}
+)
+
+
+def _confusions_within(a: str, b: str, limit: int) -> bool:
+    """Whether same-length `a` and `b` differ only by at most `limit` `_NAME_CONFUSIONS`."""
+    differ = 0
+    for x, y in zip(a, b, strict=True):
+        if x != y:
+            differ += 1
+            if differ > limit or frozenset((x, y)) not in _NAME_CONFUSIONS:
+                return False
+    return True
+
+
+@dataclass
+class _NameIndex:
+    """An OCR text's words (`_fold_words`) for name grounding: runs of `span` words are indexed
+    by their length without spaces, once per span, so a name is compared only with runs of its
+    own length (bounded work, wave 14 review)."""
+
+    words: list[str]
+    _by_span: dict[int, dict[int, list[int]]] = field(default_factory=dict)
+
+    def _runs(self, span: int, size: int) -> list[int]:
+        index = self._by_span.get(span)
+        if index is None:
+            index = {}
+            lengths = [len(w) for w in self.words]
+            run = sum(lengths[:span])
+            for i in range(len(self.words) - span + 1):
+                if i:
+                    run += lengths[i + span - 1] - lengths[i - 1]
+                index.setdefault(run, []).append(i)
+            self._by_span[span] = index
+        return index.get(size, [])
+
+    def grounds(self, value: str) -> bool:
+        name_words = _fold_words(value)
+        name = "".join(name_words)
+        size = len(name)
+        if size < OCR_NAME_MIN_CHARS or len(self.words) > OCR_NAME_MAX_WORDS:
+            return False
+        limit = min(MAX_OCR_NAME_EDITS, size // OCR_NAME_EDIT_STEP)
+        digits = "".join(c for c in name if c.isdigit())
+        count = len(name_words)
+        for span in range(max(1, count - 1), count + 2):
+            for i in self._runs(span, size):
+                candidate = "".join(self.words[i : i + span])
+                if digits and "".join(c for c in candidate if c.isdigit()) != digits:
+                    continue
+                if _confusions_within(candidate, name, limit):
+                    return True
+        return False
+
+
+def ocr_name_grounded(value: str, words: list[str]) -> bool:
+    """An item name that matches a run of `words` (the text's `_fold_words`) up to
+    `_NAME_CONFUSIONS` (one per `OCR_NAME_EDIT_STEP` characters, at most `MAX_OCR_NAME_EDITS`);
+    a name under `OCR_NAME_MIN_CHARS` never, and a name holding digits only next to the same
+    digits in the same order."""
+    return _NameIndex(words).grounds(value)
+
+
+@dataclass(frozen=True)
+class _OcrText:
+    """An image's OCR text, indexed once for tolerant grounding."""
+
+    numbers: _OcrNumbers
+    names: _NameIndex
+
+    @classmethod
+    def of(cls, text: str) -> "_OcrText":
+        return cls(_ocr_numbers(_plain_lines(text)), _NameIndex(_fold_words(text)))
+
+    def grounds(self, path: str, value: str) -> bool:
+        name = path.rsplit(".", 1)[-1]
+        if name in AMOUNT_FIELDS or name in ("unit_price", "price"):
+            return self.numbers.amount(value)
+        if name == "quantity":
+            return self.numbers.quantity(value)
+        if name == "name":
+            return self.names.grounds(value)
+        return False
 
 
 def _norm(text: str) -> str:
@@ -331,10 +641,16 @@ def _norm(text: str) -> str:
 def grounded(value: str, normalised_text: str) -> bool:
     """`value` appears in the text as a whole token run: "4.50" is not found inside "14.50",
     "1" not inside "12", and "13" not inside "13.42" (a separator between digits joins them).
-    Case and spacing are ignored."""
-    pattern = (
-        r"(?<![0-9a-z])(?<![0-9][.,])" + re.escape(_norm(value)) + r"(?![0-9a-z])(?![.,][0-9])"
-    )
+    Case and spacing are ignored. A value with nothing a person can see is never found (the
+    empty pattern would match "." or ""). No schema-valid value normalises to nothing, so no
+    verdict changes: `tests/test_grounding_vectors.py` scans every code point for one that
+    `_norm` empties and the schema keeps. The review page's matcher
+    (`apps/web/src/lib/field-boxes.ts`) runs the same shared vectors
+    (`tests/data/grounding-vectors.json`, follow-up 441)."""
+    norm = _norm(value)
+    if not norm:
+        return False
+    pattern = r"(?<![0-9a-z])(?<![0-9][.,])" + re.escape(norm) + r"(?![0-9a-z])(?![.,][0-9])"
     return re.search(pattern, normalised_text) is not None
 
 
@@ -364,13 +680,22 @@ def _sum_or_none(values: Iterable[int | None]) -> int | None:
     return total
 
 
-def check(receipt: Receipt, parsed_text: str, *, layout: Layout | None = None) -> Verdict:
+def check(
+    receipt: Receipt, parsed_text: str, *, layout: Layout | None = None, ocr_image: bool = False
+) -> Verdict:
     """Run every rule and decide. Pure: the same inputs always give the same verdict. `layout`
     is given for a PDF (`validate.layout_of`); the two text rules add a result only when they
-    find something. On a checked layout the text is read through `markdown_plain`."""
-    if layout is not None and layout.checked:
+    find something. On a checked layout the text is read through `markdown_plain`.
+    `ocr_image`: the text is the OCR of an image upload the model read itself (image or hybrid
+    mode; `validate.ocr_tolerant`), so values also ground with OCR tolerance (follow-up 353) and
+    the text, Docling's Markdown export, is read through `markdown_plain`. An image has no
+    layout: both together are a ValueError."""
+    if ocr_image and layout is not None:
+        raise ValueError("OCR tolerance is for image uploads, which have no layout")
+    if ocr_image or (layout is not None and layout.checked):
         parsed_text = markdown_plain(parsed_text)
     text = _norm(parsed_text)
+    ocr = _OcrText.of(parsed_text) if ocr_image else None
     results: list[RuleResult] = []
     values = _values(receipt)
     present = [path for path, value in values if value is not None]
@@ -379,8 +704,10 @@ def check(receipt: Receipt, parsed_text: str, *, layout: Layout | None = None) -
     found: list[tuple[str, str]] = []
     for path, value in values:
         if value is not None:
-            in_text = grounded(value, text)
-            results.append(_check("grounded", [path], in_text))
+            in_text, detail = grounded(value, text), ""
+            if not in_text and ocr is not None and ocr.grounds(path, value):
+                in_text, detail = True, OCR_TOLERANT
+            results.append(_check("grounded", [path], in_text, detail))
             if in_text:
                 found.append((path, value))
 
@@ -482,7 +809,7 @@ def check(receipt: Receipt, parsed_text: str, *, layout: Layout | None = None) -
             continue
         if lines is None:
             lines = _label_lines(parsed_text, layout)
-        ok = near_label(value, name, lines)
+        ok = near_label(value, name, lines, ocr=ocr_image)
         detail = "" if ok else "not on or just after a line labelled as this field"
         results.append(_check("near_label", [name], ok, detail))
 
