@@ -6,8 +6,8 @@ the dev database `intake` unless `INTAKE_MIGRATOR_DATABASE_URL` names another (`
 Never paste a key or secret into a log, an issue, a commit or a chat.
 
 The runbook drill script runs both procedures below as written, apart from the receiver-side steps a person does
-(`scripts/runbook_drill.py`, steps `api-key-rotation` and `webhook-secret-rotation`; `runbook-drill.md`); no
-recorded run yet (follow-up 550).
+(`scripts/runbook_drill.py`, steps `api-key-rotation` and `webhook-secret-rotation`; `runbook-drill.md`); recorded
+run `runbook-drill-20261228-155604-543-f183`.
 
 ## API keys (ADR 0019; `intake_api/apikeys.py`)
 

@@ -5,8 +5,7 @@ details live in the record it names (`docs/incidents/`, `docs/runs/`), and every
 its row in the results registry (`docs/PROJECT.md` §12). Failures and partial runs stay in, written plainly.
 Runbooks: `docs/runbooks/README.md`. Runbook drills (roadmap 7.4: key and secret rotation, a dead-letter retry,
 clearing a live provider pause, a restore) are recorded by `scripts/runbook_drill.py` as
-`docs/runs/runbook-drill-*.json` (`docs/runbooks/runbook-drill.md`) and get an entry here like a fault drill; no
-recorded run yet (follow-up 550).
+`docs/runs/runbook-drill-*.json` (`docs/runbooks/runbook-drill.md`) and get an entry here like a fault drill.
 
 ## Format
 
@@ -22,6 +21,19 @@ recorded run yet (follow-up 550).
 Real incidents so far: none recorded. `docs/incidents/` holds drill records only.
 
 ## Entries
+
+### 2026-12-28: runbook drill, 6 of 6 passed, clean commit (drill)
+- Record: `runbook-drill-20261228-155604-543-f183` (`docs/runs/runbook-drill-20261228-155604-543-f183.json`)
+- Impact: none: scratch database `intake_drill_runbook` and a restore copy, both dropped; the run tenant's own store
+  objects removed (uploads 8, artefacts 24, 0 left). Code under test: `6c55695`, clean tree.
+- Detection: each step's checks passed: API key rotation (both keys work during the switch, the old one refused
+  after revoke), webhook secret rotation (signed with old, then both during the overlap, then new), a dead letter at
+  deliver retried to delivered, a live provider pause cleared by the runbook's UPDATE (readiness back to `ok`), a
+  dump restored into a new database (same revision; the database ACL needed the runbook's `REVOKE TEMPORARY`,
+  found by the trial run and fixed in wave 15), no key or secret in any of 8 process logs.
+- Fix: none needed.
+- Follow-ups: 550 (not drilled: the rotations that restart shared services, replacing the live database, reprocess,
+  a real provider or a quota pause, the web UI's buttons; listed in the record's `not_covered`).
 
 ### 2026-12-27: fault drill, 5 of 5 passed, clean commit (drill)
 - Record: `fault-drill-20261227-084148` (`docs/incidents/fault-drill-20261227-084148.md`)

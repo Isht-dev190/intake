@@ -131,7 +131,7 @@ A deploy workflow (8.0) must build with `build:showcase`, never the fixture scri
   published eval rows to be quoted as results, and those rows are measurements (follow-up 129).
   `apps/api/tests/test_showcase_registry.py` checks each run ID is a registry row and each number in an entry is in it.
 - `tools/browser-check/check_screens.py --showcase-only --showcase-url <url>` checks every showcase page, light and
-  dark, with Tab focus. The faults it found on a fixture build are fixed; browser check pending (follow-ups 530, 126):
+  dark, with Tab focus. The faults it found on a fixture build are fixed; browser check pending (follow-up 126):
   a fixture build is never a `docs/runs` record, so no recorded check exists yet. No build from a real snapshot, and
   no real static host (8.0), yet (follow-up 126).
 - On Windows, `next build` writes the segment prefetch files under nested folders instead of the flat names the

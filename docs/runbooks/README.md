@@ -34,7 +34,7 @@ from; when the code changes, the runbook changes in the same PR. Incidents and d
 | Runbook | For |
 |---|---|
 | [fault-drill.md](fault-drill.md) | running the fault drill (ADR 0015 2.4) and recording it |
-| [runbook-drill.md](runbook-drill.md) | the runbook drill (roadmap 7.4): key rotation, webhook secret rotation, a dead-letter retry, clearing a live provider pause and a restore, run as written on a scratch database and recorded as `docs/runs/runbook-drill-*.json`; no recorded run yet (follow-up 550) |
+| [runbook-drill.md](runbook-drill.md) | the runbook drill (roadmap 7.4): key rotation, webhook secret rotation, a dead-letter retry, clearing a live provider pause and a restore, run as written on a scratch database and recorded as `docs/runs/runbook-drill-*.json`; first recorded run `runbook-drill-20261228-155604-543-f183` |
 | [e2e-slice.md](e2e-slice.md) | the end-to-end slice (roadmap 1.5): CORD dev receipts through the real API and workers with one real Ollama model call each, recorded as `docs/runs/e2e-*.json`; a smoke, not an eval |
 | [docker-vmm.md](docker-vmm.md) | Docker Desktop on Docker VMM, sharing only `infra/` (follow-up 29) |
 | [github-bootstrap.md](github-bootstrap.md) | creating the repo and applying its settings from `infra/github/` |

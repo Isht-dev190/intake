@@ -157,8 +157,8 @@ Route `/documents` (`documents/page.tsx`, `inbox-table.tsx`, URL state in `lib/i
   opens the chosen row, `/` focuses "Find on this page" (filters the loaded rows by filename), Escape leaves it.
 - **Peek panel** under the table (sticky at the bottom of the window): the chosen row's file, status word, stage,
   position, stage status (with the waiting reason and resume time), source and generation. The table scrolls under
-  it, so a row chosen with `j`/`k` (or Tab) is scrolled clear of the panel, never left beneath it (fixed; browser
-  check pending, follow-up 530).
+  it, so a row chosen with `j`/`k` (or Tab) is scrolled clear of the panel, never left beneath it (seen in
+  `browser-check-20261228-160147-5f5d`, clean `6c55695`).
 - **Live updates** (U3): the page polls every 15 s (a GET to `/documents/poll?inbox=<query>` reading the same page and
   filter), paused while the tab is hidden (the check in flight aborted), slower after failures; it reloads only when a
   row changed or a row arrived. It stops only on a refused cursor.
@@ -201,8 +201,8 @@ Route `/runs` (`runs/page.tsx`, `summary-panel.tsx`, `tables.tsx`, `accuracy-pan
 - **Stage runs**: every stage attempt, newest first, keyset pages. API: `GET /runs/stages?stage=&outcome=&before=`.
 - **Model calls**: every recorded extraction run without the model's output. API: `GET /runs/models?before=`.
   Identifiers (model names, hashes, document IDs, error classes) never break inside themselves; requested and served
-  wrap only at the arrow between them, and file names wrap only when one is longer than its column (fixed; browser
-  check pending, follow-up 530).
+  wrap only at the arrow between them, and file names wrap only when one is longer than its column (seen in
+  `browser-check-20261228-160147-5f5d`, clean `6c55695`).
 - **Accuracy**: always the empty state "No eval run recorded yet". Eval results are run records in `docs/runs/`, not
   database rows, and no API serves them (follow-up 97).
 

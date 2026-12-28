@@ -12,7 +12,8 @@ database, and records the outcome as `docs/runs/runbook-drill-<ts>-<ms>-<hex>.js
 | `database-restore` | [database-restore.md](database-restore.md) | dump, `createdb`, `pg_restore`, the database-ACL step, the runbook's checks, a catalog and row-count comparison, a service role's tenant read on the copy, the clean-up |
 | `secret-hygiene` | key-rotation.md | no key or webhook secret of the run in any process log |
 
-No recorded run yet (follow-up 550): one trial on a dirty tree, its output not kept, is not a record.
+Recorded runs: `runbook-drill-20261228-155604-543-f183` (2026-12-28, clean `6c55695`, 6 of 6 passed). What it does not cover is listed in each record's
+`not_covered` (follow-up 550).
 
 ## Run it
 

@@ -71,12 +71,11 @@ There is no command to bring them forward; they run then.
 
 - Drilled with refused connections only (runs `fault-drill-20261225-060606` and `fault-drill-20261225-062043`,
   `docs/incidents/`): the pause started after 3 failures and the document recovered on its own. Not drilled: a 429,
-  `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, a pause outlasting a document's attempts (follow-ups 84, 118), and clearing by
-  hand (the SQL above is the code's reset, not run against a live pause in any recorded run).
+  `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, a pause outlasting a document's attempts (follow-ups 84, 118),.
 - The runbook drill script runs Inspect and Clear as written (`scripts/runbook_drill.py`, step
   `provider-pause-clear`; `runbook-drill.md`) against a live pause from refused connections (a fake Ollama), on a
   scratch database: readiness `degraded` with the provider `paused`, the UPDATE, readiness `ok`, a new document
-  extracted with no deferral, the deferred one left at its schedule. No recorded run yet (follow-up 550); not
+  extracted with no deferral, the deferred one left at its schedule. Recorded run `runbook-drill-20261228-155604-543-f183`; not
   against a quota pause or a real provider.
 - Each failed probe uses one of the probing document's 5 attempts (follow-up 118).
 - The `/runs` screen's provider line has not been seen in a browser with a provider paused (follow-up 105); no

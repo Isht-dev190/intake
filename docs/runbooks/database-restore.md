@@ -57,7 +57,7 @@ kept, so no counts are quoted here; both databases and the dump were removed aft
 compare the database's own ACL: a trial of the runbook drill on 2026-12-28 (dirty tree, record not kept) found
 `TEMPORARY` granted to PUBLIC again on the copy right after `pg_restore`, hence the `REVOKE` step above. The drill
 (`scripts/runbook_drill.py`, step `database-restore`; `runbook-drill.md`) runs this section and Clean up as written
-and compares the database ACL too; no recorded run yet (follow-up 550).
+and compares the database ACL too; recorded run `runbook-drill-20261228-155604-543-f183`.
 
 ## Replace the live database (destructive; maintainer only)
 

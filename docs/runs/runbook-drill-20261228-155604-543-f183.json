@@ -1,0 +1,1127 @@
+{
+  "run_id": "runbook-drill-20261228-155604-543-f183",
+  "kind": "runbook drill (roadmap 7.4); not an eval, no real model call",
+  "started_at": "2026-12-28T15:56:04.543267+00:00",
+  "finished_at": "2026-12-28T16:00:59.263679+00:00",
+  "commit": "6c55695",
+  "tree_dirty": false,
+  "python": "3.12.16",
+  "procrastinate": "3.12.0",
+  "parse_driver_image": "sha256:ef5cae6acaa89915a7ad8c7eadfe2b769a5cb28ded625fbb3bb535edabe6cb26",
+  "scratch_database": "intake_drill_runbook",
+  "restore_database": "intake_drill_runbook_restore",
+  "database_dropped": true,
+  "restore_dropped": true,
+  "dump_removed": true,
+  "tenant_id": "a2fdf93b-352e-4e9f-9adc-2ddb435a5ef2",
+  "config": {
+    "orphan_sweep": "off (INTAKE_ORPHAN_SWEEP=off in every process; no maintenance worker)",
+    "dev_tenant": "none: every API call carries an API key",
+    "fake_model": "drill-fake:0",
+    "provider": "ollama",
+    "pause_after_failures": 3,
+    "pause_base_s": 60.0,
+    "resume_jitter_s": 60.0,
+    "deliver_retry": {
+      "max_attempts": 10,
+      "base_s": 5.0,
+      "cap_s": 1800.0,
+      "jitter": "full"
+    },
+    "doc_wait_s": 180.0,
+    "documents_uploaded": 8
+  },
+  "setup_error": null,
+  "teardown_error": null,
+  "interrupted": false,
+  "store_cleanup": {
+    "uploads": {
+      "removed": 8,
+      "left": 0
+    },
+    "artefacts": {
+      "removed": 24,
+      "left": 0
+    }
+  },
+  "passed_count": 6,
+  "steps": [
+    {
+      "step": "api-key-rotation",
+      "runbook": "docs/runbooks/key-rotation.md#api-keys",
+      "expectation": "Steps 1 to 5 of the runbook: a new key is created and shown once, both keys work while the client switches, an upload retried with the new key and the same Idempotency-Key gets the first document back, the new key's `last used` is set, the revoked key gets the same 401 as an unknown one on the next request, and revoking it again exits 1.",
+      "passed": true,
+      "duration_s": 25.2,
+      "commands": [
+        "intake-keys create --tenant a2fdf93b-352e-4e9f-9adc-2ddb435a5ef2 --name drill-old",
+        "intake-keys create --tenant a2fdf93b-352e-4e9f-9adc-2ddb435a5ef2 --name drill-new",
+        "intake-keys list --tenant a2fdf93b-352e-4e9f-9adc-2ddb435a5ef2",
+        "intake-keys list --tenant a2fdf93b-352e-4e9f-9adc-2ddb435a5ef2",
+        "intake-keys revoke --tenant a2fdf93b-352e-4e9f-9adc-2ddb435a5ef2 <old-prefix>",
+        "intake-keys revoke --tenant a2fdf93b-352e-4e9f-9adc-2ddb435a5ef2 <old-prefix>",
+        "intake-keys list --tenant a2fdf93b-352e-4e9f-9adc-2ddb435a5ef2"
+      ],
+      "checks": [
+        {
+          "name": "create old: exit 0, the key once on stdout, its prefix in the stderr line",
+          "ok": true,
+          "detail": "created key <old-prefix> for tenant a2fdf93b-352e-4e9f-9adc-2ddb435a5ef2; it is shown only now:"
+        },
+        {
+          "name": "no credential: 401 (the API has no dev tenant)",
+          "ok": true,
+          "detail": 401
+        },
+        {
+          "name": "the old key acts for the drill tenant",
+          "ok": true,
+          "detail": 200
+        },
+        {
+          "name": "create new: exit 0, the key once on stdout, its prefix in the stderr line",
+          "ok": true,
+          "detail": "created key <new-prefix> for tenant a2fdf93b-352e-4e9f-9adc-2ddb435a5ef2; it is shown only now:"
+        },
+        {
+          "name": "list: two active keys, prefixes only",
+          "ok": true,
+          "detail": [
+            "<old-prefix>  documents  created 2026-12-28T15:56:17+00:00  last used 2026-12-28T15:56:17+00:00  active  drill-old",
+            "<new-prefix>  documents  created 2026-12-28T15:56:18+00:00  last used -  active  drill-new"
+          ]
+        },
+        {
+          "name": "the new key acts for the same tenant while the old one is still active",
+          "ok": true,
+          "detail": 200
+        },
+        {
+          "name": "the upload retried with the new key and the same Idempotency-Key gets the first document back (200, same id)",
+          "ok": true,
+          "detail": {
+            "first": 201,
+            "again": 200
+          }
+        },
+        {
+          "name": "list: the new key's `last used` is set",
+          "ok": true,
+          "detail": [
+            "<new-prefix>  documents  created 2026-12-28T15:56:18+00:00  last used 2026-12-28T15:56:19+00:00  active  drill-new"
+          ]
+        },
+        {
+          "name": "revoke: exit 0, prints `revoked <prefix>`",
+          "ok": true,
+          "detail": "revoked <old-prefix>"
+        },
+        {
+          "name": "the revoked key is refused on the next request: 401",
+          "ok": true,
+          "detail": 401
+        },
+        {
+          "name": "the same 401 as an unknown key (body and WWW-Authenticate)",
+          "ok": true,
+          "detail": {
+            "revoked": {
+              "detail": "invalid API key"
+            },
+            "unknown": {
+              "detail": "invalid API key"
+            }
+          }
+        },
+        {
+          "name": "the new key still works",
+          "ok": true,
+          "detail": 200
+        },
+        {
+          "name": "revoking it again: exit 1, `no active key`",
+          "ok": true,
+          "detail": "intake-keys: no active key <old-prefix> for that tenant"
+        },
+        {
+          "name": "list: the old key revoked, the new one active",
+          "ok": true,
+          "detail": [
+            "<old-prefix>  documents  created 2026-12-28T15:56:17+00:00  last used 2026-12-28T15:56:17+00:00  revoked 2026-12-28T15:56:22+00:00  drill-old",
+            "<new-prefix>  documents  created 2026-12-28T15:56:18+00:00  last used 2026-12-28T15:56:19+00:00  active  drill-new"
+          ]
+        },
+        {
+          "name": "the document uploaded during the switch was delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        }
+      ],
+      "observed": {
+        "list_during_switch": [
+          "<old-prefix>  documents  created 2026-12-28T15:56:17+00:00  last used 2026-12-28T15:56:17+00:00  active  drill-old",
+          "<new-prefix>  documents  created 2026-12-28T15:56:18+00:00  last used -  active  drill-new"
+        ],
+        "list_after_switch": [
+          "<old-prefix>  documents  created 2026-12-28T15:56:17+00:00  last used 2026-12-28T15:56:17+00:00  active  drill-old",
+          "<new-prefix>  documents  created 2026-12-28T15:56:18+00:00  last used 2026-12-28T15:56:19+00:00  active  drill-new"
+        ],
+        "list_after_revoke": [
+          "<old-prefix>  documents  created 2026-12-28T15:56:17+00:00  last used 2026-12-28T15:56:17+00:00  revoked 2026-12-28T15:56:22+00:00  drill-old",
+          "<new-prefix>  documents  created 2026-12-28T15:56:18+00:00  last used 2026-12-28T15:56:19+00:00  active  drill-new"
+        ],
+        "upload_document": {
+          "id": "88c3f42f-7eb6-4cd5-8165-7e3d7782bcc5",
+          "position": "delivered",
+          "stage_status": "ok",
+          "failed_stage": null,
+          "generation": 1
+        }
+      },
+      "error": null
+    },
+    {
+      "step": "webhook-secret-rotation",
+      "runbook": "docs/runbooks/key-rotation.md#webhook-signing-secrets",
+      "expectation": "Steps 1 to 6 of the runbook: a second endpoint on the same URL gets its own secret; while both are enabled an event goes to both with one webhook-id, each request signed with its own endpoint's secret; disabling the old endpoint skips its undelivered rows as `dead` with `EndpointDisabled` (not moved to the new endpoint) and the document is still delivered; after the disable only the new secret signs.",
+      "passed": true,
+      "duration_s": 88.6,
+      "commands": [
+        "POST /webhooks",
+        "POST /webhooks",
+        "GET /webhooks",
+        "GET /documents/{id}/deliveries",
+        "POST /webhooks/{old id}/disable",
+        "POST /webhooks/{old id}/disable"
+      ],
+      "checks": [
+        {
+          "name": "before: one request, signed with the old secret",
+          "ok": true,
+          "detail": [
+            {
+              "webhook_id": "evt_237943bc658250d4990ee54f062d6913",
+              "signed_with": [
+                "old"
+              ],
+              "answered": 200
+            }
+          ]
+        },
+        {
+          "name": "step 1: two enabled endpoints on the same URL, each with its own secret",
+          "ok": true,
+          "detail": [
+            {
+              "id": "d02190ae-84a1-4bb2-9640-515bee776dd4",
+              "enabled": true
+            },
+            {
+              "id": "7eb961a3-a0f7-44e0-bf3f-ffb8132239c9",
+              "enabled": true
+            }
+          ]
+        },
+        {
+          "name": "step 3: during the overlap one event goes to both, one webhook-id, one request per secret",
+          "ok": true,
+          "detail": [
+            {
+              "webhook_id": "evt_6478589e252952e6b2caf90dce307a70",
+              "signed_with": [
+                "new"
+              ],
+              "answered": 200
+            },
+            {
+              "webhook_id": "evt_6478589e252952e6b2caf90dce307a70",
+              "signed_with": [
+                "old"
+              ],
+              "answered": 200
+            }
+          ]
+        },
+        {
+          "name": "step 4: the deliveries log shows one delivered row per endpoint",
+          "ok": true,
+          "detail": [
+            {
+              "endpoint_id": "7eb961a3-a0f7-44e0-bf3f-ffb8132239c9",
+              "status": "delivered"
+            },
+            {
+              "endpoint_id": "d02190ae-84a1-4bb2-9640-515bee776dd4",
+              "status": "delivered"
+            }
+          ]
+        },
+        {
+          "name": "a delivery to the old endpoint is still failing (503) while the new one delivered",
+          "ok": true,
+          "detail": [
+            {
+              "endpoint_id": "d02190ae-84a1-4bb2-9640-515bee776dd4",
+              "event_id": "evt_6d1315190e005122b57279011f7d7a0c",
+              "status": "failed",
+              "attempts": 1,
+              "last_status_code": 503,
+              "last_error_class": "HttpStatus"
+            },
+            {
+              "endpoint_id": "7eb961a3-a0f7-44e0-bf3f-ffb8132239c9",
+              "event_id": "evt_6d1315190e005122b57279011f7d7a0c",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error_class": null
+            }
+          ]
+        },
+        {
+          "name": "step 5: disable answers 200 with enabled false, and again (idempotent)",
+          "ok": true,
+          "detail": [
+            200,
+            200
+          ]
+        },
+        {
+          "name": "step 5: the old endpoint's row is skipped as dead (EndpointDisabled), not moved; the document is delivered through the new endpoint",
+          "ok": true,
+          "detail": {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "old": "dead",
+            "new": "delivered"
+          }
+        },
+        {
+          "name": "after the disable: one request, signed with the new secret only, one delivery row",
+          "ok": true,
+          "detail": [
+            {
+              "webhook_id": "evt_4f5a075a39385e779608774552f1060e",
+              "signed_with": [
+                "new"
+              ],
+              "answered": 200
+            }
+          ]
+        },
+        {
+          "name": "step 6: with the old secret removed from the receiver, the new one verifies",
+          "ok": true,
+          "detail": null
+        }
+      ],
+      "observed": {
+        "before_rotation": {
+          "document": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "hits": [
+            {
+              "webhook_id": "evt_237943bc658250d4990ee54f062d6913",
+              "signed_with": [
+                "old"
+              ],
+              "answered": 200
+            }
+          ]
+        },
+        "overlap": {
+          "document": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "hits": [
+            {
+              "webhook_id": "evt_6478589e252952e6b2caf90dce307a70",
+              "signed_with": [
+                "new"
+              ],
+              "answered": 200
+            },
+            {
+              "webhook_id": "evt_6478589e252952e6b2caf90dce307a70",
+              "signed_with": [
+                "old"
+              ],
+              "answered": 200
+            }
+          ]
+        },
+        "pending_at_disable": {
+          "document": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "deliveries": [
+            {
+              "endpoint_id": "d02190ae-84a1-4bb2-9640-515bee776dd4",
+              "event_id": "evt_6d1315190e005122b57279011f7d7a0c",
+              "status": "dead",
+              "attempts": 1,
+              "last_status_code": 503,
+              "last_error_class": "EndpointDisabled"
+            },
+            {
+              "endpoint_id": "7eb961a3-a0f7-44e0-bf3f-ffb8132239c9",
+              "event_id": "evt_6d1315190e005122b57279011f7d7a0c",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error_class": null
+            }
+          ],
+          "hits": [
+            {
+              "webhook_id": "evt_6d1315190e005122b57279011f7d7a0c",
+              "signed_with": [
+                "old"
+              ],
+              "answered": 503
+            },
+            {
+              "webhook_id": "evt_6d1315190e005122b57279011f7d7a0c",
+              "signed_with": [
+                "new"
+              ],
+              "answered": 200
+            }
+          ],
+          "old_secret_requests_after_disable": 0
+        },
+        "after_disable": {
+          "document": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "hits": [
+            {
+              "webhook_id": "evt_4f5a075a39385e779608774552f1060e",
+              "signed_with": [
+                "new"
+              ],
+              "answered": 200
+            }
+          ]
+        },
+        "endpoints": {
+          "old": "d02190ae-84a1-4bb2-9640-515bee776dd4",
+          "new": "7eb961a3-a0f7-44e0-bf3f-ffb8132239c9"
+        }
+      },
+      "error": null
+    },
+    {
+      "step": "dead-letter-retry",
+      "runbook": "docs/runbooks/dead-letters.md",
+      "expectation": "Sections 1, 2, 3a and 4: a receiver answering 410 sends the deliver stage `dead` with `PermanentError` at `accepted`; `GET /runs/stages?outcome=dead` lists it and the deliveries log shows the 410; once the receiver is fixed, `POST /documents/{id}/retry` with the current generation delivers the same event (same webhook-id); a second retry is a 409.",
+      "passed": true,
+      "duration_s": 18.2,
+      "commands": [
+        "GET /documents/{id}",
+        "GET /runs/stages?outcome=dead&limit=200",
+        "GET /documents/{id}/deliveries",
+        "POST /documents/{id}/retry {\"generation\": <current>}",
+        "POST /documents/{id}/retry {\"generation\": <current>}"
+      ],
+      "checks": [
+        {
+          "name": "the deliver stage went dead at `accepted`",
+          "ok": true,
+          "detail": {
+            "position": "accepted",
+            "stage_status": "dead",
+            "failed_stage": "deliver",
+            "generation": 1
+          }
+        },
+        {
+          "name": "section 1: `/runs/stages?outcome=dead` lists it: deliver, PermanentError",
+          "ok": true,
+          "detail": [
+            {
+              "stage": "deliver",
+              "attempt": 1,
+              "error_class": "PermanentError"
+            }
+          ]
+        },
+        {
+          "name": "section 1: the deliveries log shows the row dead with the receiver's 410",
+          "ok": true,
+          "detail": [
+            {
+              "status": "dead",
+              "attempts": 1,
+              "last_status_code": 410
+            }
+          ]
+        },
+        {
+          "name": "section 3a: the retry is accepted",
+          "ok": true,
+          "detail": 200
+        },
+        {
+          "name": "section 4: delivered, the same webhook-id as the refused attempt, row delivered",
+          "ok": true,
+          "detail": {
+            "hits": 2,
+            "rows": [
+              "delivered"
+            ]
+          }
+        },
+        {
+          "name": "a second retry is a 409 (no failed stage at that generation)",
+          "ok": true,
+          "detail": 409
+        }
+      ],
+      "observed": {
+        "document": {
+          "before_retry": {
+            "position": "accepted",
+            "stage_status": "dead",
+            "failed_stage": "deliver",
+            "generation": 1
+          },
+          "after_retry": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        "hits": [
+          {
+            "webhook_id": "evt_76d65a53259c5c39afe0db38277b0554",
+            "signed_with": [
+              "new"
+            ],
+            "answered": 410
+          },
+          {
+            "webhook_id": "evt_76d65a53259c5c39afe0db38277b0554",
+            "signed_with": [
+              "new"
+            ],
+            "answered": 200
+          }
+        ],
+        "deliveries": [
+          {
+            "endpoint_id": "7eb961a3-a0f7-44e0-bf3f-ffb8132239c9",
+            "event_id": "evt_76d65a53259c5c39afe0db38277b0554",
+            "status": "delivered",
+            "attempts": 2,
+            "last_status_code": 200,
+            "last_error_class": null
+          }
+        ]
+      },
+      "error": null
+    },
+    {
+      "step": "provider-pause-clear",
+      "runbook": "docs/runbooks/provider-pause.md#clear",
+      "expectation": "Inspect and Clear: a provider refusing connections is paused after 3 failures, `/healthz/ready` reports it (`degraded`, state `paused`) and the document waits; with the provider back, the runbook's UPDATE clears the row, readiness is `ok` again, a new document extracts at once with no deferral, and the document that deferred keeps its schedule (no wake) and finishes on its own.",
+      "passed": true,
+      "duration_s": 146.3,
+      "commands": [
+        "docker compose exec -T db psql -U intake -d intake_drill_runbook -c \"UPDATE provider_pauses SET consecutive_failures = 0, pauses = 0, paused_until = NULL, reason = NULL,\n   last_status = NULL, probe_token = NULL, probe_until = NULL, updated_at = now() WHERE provider = 'ollama'\""
+      ],
+      "checks": [
+        {
+          "name": "the provider pause started",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 3,
+            "pauses": 1,
+            "paused_until": "2026-12-28 15:59:56.673174+00:00",
+            "reason": "ProviderUnavailableError",
+            "probing": false,
+            "pause_epoch": 1
+          }
+        },
+        {
+          "name": "Inspect: `/healthz/ready` is degraded (HTTP 200) with the provider `paused`",
+          "ok": true,
+          "detail": {
+            "status": "degraded",
+            "providers": [
+              {
+                "provider": "ollama",
+                "state": "paused",
+                "paused_until": "2026-12-28T15:59:56.673174Z",
+                "reason": "ProviderUnavailableError"
+              }
+            ]
+          }
+        },
+        {
+          "name": "the document waits at `parsed`",
+          "ok": true,
+          "detail": {
+            "position": "parsed",
+            "stage_status": "waiting",
+            "failed_stage": "extract",
+            "generation": 1
+          }
+        },
+        {
+          "name": "Clear: the runbook's UPDATE ran (exit 0, `UPDATE 1`)",
+          "ok": true,
+          "detail": {
+            "exit": 0,
+            "stdout": "UPDATE 1",
+            "stderr": ""
+          }
+        },
+        {
+          "name": "the row is reset (no failures, no pause, no probe); pause_epoch kept",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 0,
+            "pauses": 0,
+            "paused_until": null,
+            "reason": null,
+            "probing": false,
+            "pause_epoch": 1
+          }
+        },
+        {
+          "name": "readiness is `ok` with no provider listed",
+          "ok": true,
+          "detail": {
+            "status": "ok",
+            "providers": []
+          }
+        },
+        {
+          "name": "a new document extracts at once: delivered, one extract run, no deferral",
+          "ok": true,
+          "detail": [
+            [
+              "succeeded",
+              null
+            ]
+          ]
+        },
+        {
+          "name": "the deferred document was not woken by the clear or the next success (still scheduled at its deferred time after the new document's success)",
+          "ok": true,
+          "detail": {
+            "scheduled_at": "2026-12-28 16:00:41.640037+00:00",
+            "job_now": {
+              "status": "todo",
+              "scheduled_at": "2026-12-28 16:00:41.640037+00:00"
+            }
+          }
+        },
+        {
+          "name": "the deferred document finished on its own at its schedule, never dead",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        }
+      ],
+      "observed": {
+        "pause_when_started": {
+          "consecutive_failures": 3,
+          "pauses": 1,
+          "paused_until": "2026-12-28 15:59:56.673174+00:00",
+          "reason": "ProviderUnavailableError",
+          "probing": false,
+          "pause_epoch": 1
+        },
+        "ready_while_paused": {
+          "status_code": 200,
+          "body": {
+            "status": "degraded",
+            "database": "ok",
+            "object_store": "ok",
+            "providers": [
+              {
+                "provider": "ollama",
+                "state": "paused",
+                "paused_until": "2026-12-28T15:59:56.673174Z",
+                "reason": "ProviderUnavailableError"
+              }
+            ]
+          }
+        },
+        "deferred_job": {
+          "status": "todo",
+          "scheduled_at": "2026-12-28 16:00:41.640037+00:00"
+        },
+        "pause_after_clear": {
+          "consecutive_failures": 0,
+          "pauses": 0,
+          "paused_until": null,
+          "reason": null,
+          "probing": false,
+          "pause_epoch": 1
+        },
+        "new_document": {
+          "state": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "extract_runs": [
+            {
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "started_at": "2026-12-28 15:59:13.753150+00:00"
+            }
+          ]
+        },
+        "deferred_document": {
+          "state": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "extract_runs": [
+            {
+              "attempt": 1,
+              "outcome": "retrying",
+              "error_class": "ProviderUnavailableError",
+              "started_at": "2026-12-28 15:58:40.328944+00:00"
+            },
+            {
+              "attempt": 2,
+              "outcome": "retrying",
+              "error_class": "ProviderUnavailableError",
+              "started_at": "2026-12-28 15:58:47.466805+00:00"
+            },
+            {
+              "attempt": 3,
+              "outcome": "retrying",
+              "error_class": "ProviderUnavailableError",
+              "started_at": "2026-12-28 15:58:54.600222+00:00"
+            },
+            {
+              "attempt": 4,
+              "outcome": "deferred",
+              "error_class": "ProviderPaused",
+              "started_at": "2026-12-28 15:59:01.711145+00:00"
+            },
+            {
+              "attempt": 5,
+              "outcome": "succeeded",
+              "error_class": null,
+              "started_at": "2026-12-28 16:00:44.096528+00:00"
+            }
+          ]
+        }
+      },
+      "error": null
+    },
+    {
+      "step": "database-restore",
+      "runbook": "docs/runbooks/database-restore.md",
+      "expectation": "Back up, restore into a new database and clean up, as written: `pg_dump -Fc` in the db container, `createdb -O migrator`, `pg_restore --exit-on-error`, the database-ACL step, the runbook's two checks, then the source and the copy compared on RLS, policies, privileges, owners, the database ACL, the Alembic revision and row counts, and a service role's tenant read on the copy; then the dump removed and the copy dropped.",
+      "passed": true,
+      "duration_s": 3.4,
+      "commands": [
+        "docker compose exec -T db pg_dump -U intake -d intake_drill_runbook -Fc -f /tmp/runbook-drill-20261228-155604-543-f183.dump",
+        "docker compose exec -T db createdb -U intake -O migrator intake_drill_runbook_restore",
+        "docker compose exec -T db pg_restore -U intake -d intake_drill_runbook_restore --exit-on-error /tmp/runbook-drill-20261228-155604-543-f183.dump",
+        "docker compose exec -T db psql -U intake -d intake_drill_runbook_restore -c \"REVOKE TEMPORARY ON DATABASE intake_drill_runbook_restore FROM PUBLIC\"",
+        "docker compose exec -T db psql -U intake -d intake_drill_runbook -Atc \"SELECT count(*) FILTER (WHERE relrowsecurity AND relforcerowsecurity), count(*) FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace\"",
+        "docker compose exec -T db psql -U intake -d intake_drill_runbook_restore -Atc \"SELECT count(*) FILTER (WHERE relrowsecurity AND relforcerowsecurity), count(*) FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace\"",
+        "docker compose exec -T db psql -U intake -d intake_drill_runbook -Atc \"SELECT version_num FROM alembic_version\"",
+        "docker compose exec -T db psql -U intake -d intake_drill_runbook_restore -Atc \"SELECT version_num FROM alembic_version\"",
+        "docker compose exec -T db rm /tmp/runbook-drill-20261228-155604-543-f183.dump",
+        "docker compose exec -T db dropdb -U intake intake_drill_runbook_restore"
+      ],
+      "checks": [
+        {
+          "name": "pg_dump exit 0",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "createdb exit 0",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "pg_restore --exit-on-error exit 0",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "the database-ACL step: exit 0, `REVOKE`",
+          "ok": true,
+          "detail": "REVOKE"
+        },
+        {
+          "name": "the runbook's RLS check gives the same answer on both",
+          "ok": true,
+          "detail": {
+            "source": "25|35",
+            "copy": "25|35"
+          }
+        },
+        {
+          "name": "the runbook's Alembic check gives the same answer on both",
+          "ok": true,
+          "detail": {
+            "source": "0030",
+            "copy": "0030"
+          }
+        },
+        {
+          "name": "source and copy match on every compared item",
+          "ok": true,
+          "detail": []
+        },
+        {
+          "name": "TEMPORARY stays revoked from PUBLIC on the copy (migration 0002)",
+          "ok": true,
+          "detail": "false"
+        },
+        {
+          "name": "the `api` role reads the tenant's documents on the copy, and nothing without a tenant (RLS)",
+          "ok": true,
+          "detail": {
+            "source": {
+              "with_tenant": 8,
+              "without_tenant": 0
+            },
+            "copy": {
+              "with_tenant": 8,
+              "without_tenant": 0
+            }
+          }
+        },
+        {
+          "name": "clean up: the dump removed (exit 0)",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "clean up: the copy dropped (exit 0)",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "observed": {
+        "database_acl_right_after_pg_restore": {
+          "database_owner_acl": "migrator (default)",
+          "api_may_create_temporary_tables": "true"
+        },
+        "compared": {
+          "alembic_revision": {
+            "source": "0030",
+            "copy": "0030",
+            "same": true
+          },
+          "api_may_create_temporary_tables": {
+            "source": "false",
+            "copy": "false",
+            "same": true
+          },
+          "column_acls": {
+            "source": "125 36b911a6b7223470e1f9eacf2a1c3970",
+            "copy": "125 36b911a6b7223470e1f9eacf2a1c3970",
+            "same": true
+          },
+          "database_owner_acl": {
+            "source": "migrator {=c/migrator,migrator=CTc/migrator}",
+            "copy": "migrator {=c/migrator,migrator=CTc/migrator}",
+            "same": true
+          },
+          "default_acls": {
+            "source": "1 3d5874f69762d32c0e9852e75792c52d",
+            "copy": "1 3d5874f69762d32c0e9852e75792c52d",
+            "same": true
+          },
+          "functions_owner_acl": {
+            "source": "34 87f6a148a04cbf340a3d568d2478c006",
+            "copy": "34 87f6a148a04cbf340a3d568d2478c006",
+            "same": true
+          },
+          "policies": {
+            "source": "63 308208930ba4a19de2bd8e30803a5682",
+            "copy": "63 308208930ba4a19de2bd8e30803a5682",
+            "same": true
+          },
+          "relations_owner_acl": {
+            "source": "40 08a392287bc25183db835e90af6893ca",
+            "copy": "40 08a392287bc25183db835e90af6893ca",
+            "same": true
+          },
+          "rows.api_keys": {
+            "source": 2,
+            "copy": 2,
+            "same": true
+          },
+          "rows.deliveries": {
+            "source": 9,
+            "copy": 9,
+            "same": true
+          },
+          "rows.documents": {
+            "source": 8,
+            "copy": 8,
+            "same": true
+          },
+          "rows.extraction_runs": {
+            "source": 11,
+            "copy": 11,
+            "same": true
+          },
+          "rows.procrastinate_jobs": {
+            "source": 34,
+            "copy": 34,
+            "same": true
+          },
+          "rows.provider_pauses": {
+            "source": 1,
+            "copy": 1,
+            "same": true
+          },
+          "rows.stage_runs": {
+            "source": 38,
+            "copy": 38,
+            "same": true
+          },
+          "rows.tenants": {
+            "source": 2,
+            "copy": 2,
+            "same": true
+          },
+          "rows.webhook_endpoints": {
+            "source": 2,
+            "copy": 2,
+            "same": true
+          },
+          "rows.webhook_secrets": {
+            "source": 2,
+            "copy": 2,
+            "same": true
+          },
+          "table_owners": {
+            "source": "migrator",
+            "copy": "migrator",
+            "same": true
+          },
+          "tables_rls_forced_of_all": {
+            "source": "25/35",
+            "copy": "25/35",
+            "same": true
+          }
+        },
+        "api_role_reads": {
+          "source": {
+            "with_tenant": 8,
+            "without_tenant": 0
+          },
+          "copy": {
+            "with_tenant": 8,
+            "without_tenant": 0
+          }
+        }
+      },
+      "error": null
+    },
+    {
+      "step": "secret-hygiene",
+      "runbook": "docs/runbooks/key-rotation.md (never paste a key or secret into a log)",
+      "expectation": "No API key (old, new, the unknown one) or webhook secret of this run appears in any log of the API, the workers or the parse driver.",
+      "passed": true,
+      "duration_s": 0.1,
+      "commands": [],
+      "checks": [
+        {
+          "name": "logs were scanned",
+          "ok": true,
+          "detail": 8
+        },
+        {
+          "name": "no key or secret in any log",
+          "ok": true,
+          "detail": {}
+        }
+      ],
+      "observed": {
+        "logs_scanned": 8,
+        "values_checked": 7
+      },
+      "error": null
+    }
+  ],
+  "not_covered": [
+    "Object-store key rotation (`intake-dev credentials --rotate`), database password rotation (local-db-auth.md) and people's passwords (sign-in-accounts.md): they restart the shared Compose services, which the drill never touches.",
+    "Replacing the live database (database-restore.md, maintainer only) and a backup of the object store: not run; the restore goes into a new database only.",
+    "Reprocess (dead-letters.md 3b) and the other dead-letter causes in its table: only a receiver's 4xx at deliver is drilled.",
+    "A real Ollama or Gemini: a fake Ollama on loopback with its listener closed stands in; no 429 or quota pause, and no pause long enough to use up a document's attempts.",
+    "The web UI: every step goes through the API, the CLI and psql."
+  ],
+  "events": [
+    {
+      "at": "2026-12-28T15:56:05.300602+00:00",
+      "event": "scratch database built",
+      "database": "intake_drill_runbook"
+    },
+    {
+      "at": "2026-12-28T15:56:07.886927+00:00",
+      "event": "API ready",
+      "port": 58309
+    },
+    {
+      "at": "2026-12-28T15:56:10.678928+00:00",
+      "event": "parse driver started",
+      "container": "intake-runbook-drill-parse-ec316fc3"
+    },
+    {
+      "at": "2026-12-28T15:56:12.703497+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 6292,
+      "concurrency": 2
+    },
+    {
+      "at": "2026-12-28T15:56:14.229551+00:00",
+      "event": "worker started",
+      "stage": "validate",
+      "pid": 35452,
+      "concurrency": 1
+    },
+    {
+      "at": "2026-12-28T15:56:16.255813+00:00",
+      "event": "worker started",
+      "stage": "deliver",
+      "pid": 26156,
+      "concurrency": 1
+    },
+    {
+      "at": "2026-12-28T15:56:16.289053+00:00",
+      "event": "step starts",
+      "step": "api-key-rotation"
+    },
+    {
+      "at": "2026-12-28T15:56:41.491113+00:00",
+      "event": "step ends",
+      "step": "api-key-rotation",
+      "passed": true
+    },
+    {
+      "at": "2026-12-28T15:56:41.491113+00:00",
+      "event": "step starts",
+      "step": "webhook-secret-rotation"
+    },
+    {
+      "at": "2026-12-28T15:58:10.093440+00:00",
+      "event": "step ends",
+      "step": "webhook-secret-rotation",
+      "passed": true
+    },
+    {
+      "at": "2026-12-28T15:58:10.094033+00:00",
+      "event": "step starts",
+      "step": "dead-letter-retry"
+    },
+    {
+      "at": "2026-12-28T15:58:28.283349+00:00",
+      "event": "step ends",
+      "step": "dead-letter-retry",
+      "passed": true
+    },
+    {
+      "at": "2026-12-28T15:58:28.283349+00:00",
+      "event": "step starts",
+      "step": "provider-pause-clear"
+    },
+    {
+      "at": "2026-12-28T16:00:54.624690+00:00",
+      "event": "step ends",
+      "step": "provider-pause-clear",
+      "passed": true
+    },
+    {
+      "at": "2026-12-28T16:00:54.625234+00:00",
+      "event": "step starts",
+      "step": "database-restore"
+    },
+    {
+      "at": "2026-12-28T16:00:55.079852+00:00",
+      "event": "services stopped"
+    },
+    {
+      "at": "2026-12-28T16:00:57.980671+00:00",
+      "event": "step ends",
+      "step": "database-restore",
+      "passed": true
+    },
+    {
+      "at": "2026-12-28T16:00:57.981218+00:00",
+      "event": "step starts",
+      "step": "secret-hygiene"
+    },
+    {
+      "at": "2026-12-28T16:00:58.043887+00:00",
+      "event": "step ends",
+      "step": "secret-hygiene",
+      "passed": true
+    },
+    {
+      "at": "2026-12-28T16:00:58.409620+00:00",
+      "event": "restore copy and dump removed",
+      "dump_removed": true,
+      "dropped": true
+    },
+    {
+      "at": "2026-12-28T16:00:59.229933+00:00",
+      "event": "store objects removed",
+      "uploads": {
+        "removed": 8,
+        "left": 0
+      },
+      "artefacts": {
+        "removed": 24,
+        "left": 0
+      }
+    },
+    {
+      "at": "2026-12-28T16:00:59.263679+00:00",
+      "event": "teardown done",
+      "database_dropped": true
+    }
+  ],
+  "log_dir": "(local, not recorded)",
+  "passed": true,
+  "withheld_values_redacted": []
+}

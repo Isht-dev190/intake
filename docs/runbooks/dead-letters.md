@@ -77,8 +77,8 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 lists the new attempt. In drill `fault-drill-20261224-203321` both recoveries were done this way (provider down, then
 webhook 500) and each document was delivered once; in `fault-drill-20261225-062043` the webhook-500 one was. The
 runbook drill (`scripts/runbook_drill.py`, step `dead-letter-retry`; `runbook-drill.md`) runs sections 1, 2, 3a and
-4 as written for a receiver's 410 at deliver (`PermanentError`), including the 409 of a second retry; no recorded
-run yet (follow-up 550).
+4 as written for a receiver's 410 at deliver (`PermanentError`), including the 409 of a second retry; recorded run
+`runbook-drill-20261228-155604-543-f183`.
 
 ## Limits
 
