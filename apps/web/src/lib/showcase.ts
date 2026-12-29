@@ -45,11 +45,11 @@ export const REGISTRY_ENTRIES: readonly RegistryEntry[] = [
     record: "docs/runs/parse-soak-20261224-103349.json",
   },
   {
-    runId: "fault-drill-20261225-062043",
+    runId: "fault-drill-20261229-131242",
     label: "Measurement: fault drill (ADR 0015), not an extraction eval",
     scope:
-      "Baseline, worker killed, provider down with the provider pause, webhook 500, held replies; against a fake Ollama served by the drill script, not a real model, on a dirty tree, with the Ollama bulkhead raised to 5 for the drill. The record has each fault's outcome.",
-    record: "docs/incidents/fault-drill-20261225-062043.json",
+      "On a clean commit: baseline, a receipt with a subtotal, worker killed, provider down, an unreachable peer, a long outage, quota 429s, the bulkhead at its default, the queue-age alert, a 5-minute webhook outage and held replies; against a fake Ollama served by the drill script, not a real model. The record has each fault's outcome.",
+    record: "docs/incidents/fault-drill-20261229-131242.json",
   },
 ];
 

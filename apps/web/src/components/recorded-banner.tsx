@@ -1,5 +1,6 @@
 import { repoCommit } from "@/lib/showcase";
 import { shortCommit, type Snapshot } from "@/lib/snapshot";
+import { sourceTreeDirty } from "@/lib/snapshot-tree";
 
 const DATE = new Intl.DateTimeFormat("en-GB", {
   year: "numeric",
@@ -36,7 +37,7 @@ export function RecordedBanner({ snapshot }: { snapshot: Snapshot }) {
         ) : (
           <span className="font-mono">{shortCommit(commit)}</span>
         )}
-        {snapshot.source.tree_dirty ? " (with uncommitted changes)" : ""}. A static copy: nothing
+        {sourceTreeDirty(snapshot.source) ? " (with uncommitted changes)" : ""}. A static copy: nothing
         here is live, and nothing can be changed.
       </p>
     </section>

@@ -150,12 +150,15 @@ export default function ShowcaseHome() {
       <Section id="security-heading" title="Security model, in brief">
         <ul className="flex list-disc flex-col gap-2 pl-5">
           <li>
-            Documents, and everything extracted from them, are data, never instructions: model
-            output is checked by deterministic rules against the parsed text, not trusted.
+            Documents, and everything extracted from them, are treated as data. The prompt marks
+            document text as data, but that does not stop prompt injection: on a synthetic attack
+            set some attacks changed the model&apos;s output. Model output is therefore checked by
+            deterministic rules against the parsed text, and anything unconfirmed goes to review.
           </li>
           <li>
-            Untrusted files are parsed in an isolated worker: non-root with no capabilities, a
-            read-only root filesystem, no network except the trusted parse driver on an internal
+            Untrusted files are parsed in an isolated container: its supervisor holds only the
+            SETUID, SETGID and KILL capabilities and parses each document in a fresh non-root child
+            with none, on a read-only root filesystem, no network except the trusted parse driver on an internal
             network, no secrets, and CPU, memory and time limits.
           </li>
           <li>

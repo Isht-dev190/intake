@@ -17,6 +17,7 @@ import { resolve } from "node:path";
 
 import type { DocumentResult, DocumentSummary } from "@/lib/api";
 import type { ModelCall, RunSummary, StageRun } from "@/lib/runs";
+import { isWorkingTree, type SnapshotSource } from "@/lib/snapshot-tree";
 
 export const SNAPSHOT_SCHEMA = "intake-recorded-snapshot";
 export const SNAPSHOT_VERSION = 3;
@@ -66,7 +67,7 @@ export type Snapshot = {
   /** The snapshot's results-registry row (PROJECT.md §12); `showcase-test-fixture` for the fixture. */
   snapshot_id: string;
   generator: { name: string; version: string };
-  source: { commit: string; tree_dirty: boolean };
+  source: SnapshotSource;
   /** What every document was checked against: each one is a file of the fetched dataset. */
   dataset: { filename_pattern: string; manifest_files: number; manifest_sha256: string };
   exported_at: string;
@@ -105,6 +106,9 @@ export function checkSnapshot(raw: unknown, path: string): Snapshot {
   const source = raw.source;
   if (!isObject(source) || typeof source.commit !== "string" || typeof source.tree_dirty !== "boolean") {
     fail(path, "source must name the commit and whether the tree was dirty");
+  }
+  if ("working_tree" in source && !isWorkingTree(source.working_tree)) {
+    fail(path, "source.working_tree must hold the booleans verified and dirty");
   }
   if (typeof raw.exported_at !== "string" || Number.isNaN(Date.parse(raw.exported_at))) {
     fail(path, "exported_at is not a timestamp");
