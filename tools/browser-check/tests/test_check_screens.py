@@ -688,6 +688,17 @@ def test_a_panel_that_keeps_focus_on_escape_fails(browser: Browser, base_url: st
     assert status(screen, cs.ACCOUNT_CHECK) == "fail", screen.checks
 
 
+def test_an_open_panel_over_the_heading_still_closes_on_an_outside_click(
+    browser: Browser, base_url: str
+) -> None:
+    """The 2026-12-30 live run: the open account panel covered the inbox's h1, which the check
+    clicked as "outside", so the click timed out (and was recorded under the upload check)."""
+    screen = _rows_signed_in(browser, base_url, "signed-in&covering")
+    assert status(screen, cs.ACCOUNT_CHECK) == "pass", screen.checks
+    assert status(screen, "upload rows kept across a move") == "pass", screen.checks
+    assert screen.ok, screen.failures()
+
+
 def test_a_second_post_is_aborted_and_fails_the_no_write_check(
     browser: Browser, base_url: str
 ) -> None:

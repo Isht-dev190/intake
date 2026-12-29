@@ -166,7 +166,8 @@ if (!location.search.includes("broken")) {
 // Escape closes alone (it marks the event handled), the panel closes on Escape (focus back on
 // its button) and on a click outside. The panel's Escape listener is on document, as React's is.
 // ?leaky: that listener ignores a handled Escape, so the warning's Escape closes the whole
-// panel. ?sticky: the panel's Escape leaves focus where it was.
+// panel. ?sticky: the panel's Escape leaves focus where it was. ?covering: the open panel lies
+// over the page's h1, as the app's wide panel does on a narrow window (2026-12-30 live run).
 if (location.search.includes("signed-in")) {
   const q = location.search;
   const nav = document.querySelector("header nav");
@@ -176,6 +177,7 @@ if (location.search.includes("signed-in")) {
     '<div id="panel" hidden><div id="signout"></div></div>';
   nav.appendChild(root);
   const acct = root.querySelector("#acct"), panel = root.querySelector("#panel");
+  if (q.includes("covering")) panel.style.cssText = "position:fixed;top:0;left:0;width:60%;height:160px;background:#fff;z-index:10";
   const area = root.querySelector("#signout");
   const setOpen = (open) => {
     panel.hidden = !open;

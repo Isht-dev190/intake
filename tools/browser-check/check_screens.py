@@ -1423,7 +1423,15 @@ def check_upload_rows_kept(context: BrowserContext, base: str, screen: Screen) -
             _not_reached(screen, later, "the failed row was not kept")
             return
         screen.add(name, True, "failed row with Retry kept across g u and the Documents link")
-        check_sign_out_warning(page, screen)
+        try:
+            check_sign_out_warning(page, screen)
+        except PlaywrightError as exc:
+            # Recorded under the check that raised it, not under the upload check above.
+            recorded = {c.name for c in screen.checks}
+            failed = ACCOUNT_CHECK if SIGN_OUT_CHECK in recorded else SIGN_OUT_CHECK
+            screen.add(failed, False, f"{type(exc).__name__}: {str(exc).splitlines()[0]}")
+            if failed == SIGN_OUT_CHECK:
+                _not_reached(screen, (ACCOUNT_CHECK,), "the sign-out check raised")
     finally:
         with contextlib.suppress(PlaywrightError):
             page.close()
@@ -1519,6 +1527,29 @@ ACCOUNT_JS = """() => {
 }"""
 
 
+# A point inside <main> whose topmost element is outside the account menu (its button and panel)
+# and is not a control (a click there must do nothing but close the panel): the corners, edges
+# and middle of the visible part of <main>, the first that qualifies. Null when none does.
+OUTSIDE_POINT_JS = """() => {
+  const b = [...document.querySelectorAll('header button[aria-expanded]')]
+    .find((x) => x.textContent.includes('Account:'));
+  const menu = b && b.parentElement;
+  const main = document.querySelector('main');
+  if (!menu || !main) return null;
+  const r = main.getBoundingClientRect();
+  const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, innerHeight);
+  const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth);
+  const xs = [left + 4, (left + right) / 2, right - 4];
+  const ys = [bottom - 4, (top + bottom) / 2, top + 4];
+  for (const y of ys) for (const x of xs) {
+    const el = document.elementFromPoint(x, y);
+    if (el && main.contains(el) && !menu.contains(el)
+        && !el.closest('a, button, input, select, textarea, label, summary, [tabindex]')) return {x, y};
+  }
+  return null;
+}"""
+
+
 def check_account_panel(page: Page, screen: Screen) -> None:
     """Follow-up 302: the header's account panel (a disclosure) closes on Escape with focus back
     on its button, and on a click outside it. Run while the panel is open."""
@@ -1533,7 +1564,13 @@ def check_account_panel(page: Page, screen: Screen) -> None:
     page.locator("header button[aria-expanded]").filter(has_text="Account:").click()
     page.wait_for_timeout(100)
     reopened = page.evaluate(ACCOUNT_JS)["open"]
-    page.locator("main h1").first.click()
+    # Outside means outside the open panel: the panel lies over the page (the inbox's h1 under
+    # it took the click once), so the point is one in <main> that the panel does not cover.
+    point = page.evaluate(OUTSIDE_POINT_JS)
+    if point is None:
+        screen.add(name, False, "no point in <main> outside the open account panel")
+        return
+    page.mouse.click(point["x"], point["y"])
     page.wait_for_timeout(100)
     outside = page.evaluate(ACCOUNT_JS)
     ok = (not escaped["open"]) and escaped["focused"] and reopened and not outside["open"]
