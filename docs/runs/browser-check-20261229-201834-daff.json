@@ -1,0 +1,1805 @@
+{
+ "run_id": "browser-check-20261229-201834-daff",
+ "record_version": 4,
+ "kind": "browser-check",
+ "label": "browser smoke, not an accessibility audit",
+ "started_at": "2026-12-29T20:18:34+00:00",
+ "finished_at": "2026-12-29T20:20:49+00:00",
+ "commit": "6b791acc83d96fdf36392a21663704ec2246f125",
+ "tree_verified": true,
+ "dirty": false,
+ "dirty_tracked": false,
+ "untracked_count": 1,
+ "untracked_other_count": 0,
+ "untracked_records": [
+  "docs/runs/browser-check-20261229-201548-f0ee.json"
+ ],
+ "chrome_version": "159.0.8154.113",
+ "headless": true,
+ "viewport": {
+  "width": 1280,
+  "height": 800
+ },
+ "web_url": "http://127.0.0.1:3010",
+ "showcase_url": null,
+ "showcase_only": false,
+ "allow_writes": false,
+ "screens_checked": [
+  "sign-in:/sign-in (first account)",
+  "/",
+  "/documents",
+  "/documents/90cff93b-749a-46ca-a6d9-94d3f8fb8a53",
+  "/documents/203df76a-7e98-4350-b7d6-9b62541ebac3",
+  "/review",
+  "/runs",
+  "/design",
+  "/sign-in",
+  "/integrations/drive",
+  "/integrations/imap",
+  "/documents",
+  "sign-in:/sign-in (wrong password)",
+  "sign-in:/documents (second account)",
+  "sign-in:/documents/<first tenant's> (cross-tenant)",
+  "sign-in:/sign-in (sign out)",
+  "sign-in:/review (ended session)",
+  "sign-in:/documents (sign in again)",
+  "sign-in:every page (first account, ended session)",
+  "sign-in:every page (web sign-in setting)",
+  "sign-in:/review (junk cookie)"
+ ],
+ "sign_in": {
+  "mode": "accounts",
+  "writes": "one tenant, two accounts and their sessions in the database the API uses; every account tried is disabled at the end, the tenant stays (no delete command)",
+  "web_requires_sign_in_declared": true,
+  "web_requires_sign_in_seen": true,
+  "ended_session": "revoked by sign-out. The web cookie expires with the session's absolute expiry, so only an idle timeout or a revocation reaches the API's 401; a revocation stands in for the idle timeout (same path, sessions.verify_session)",
+  "rows": {
+   "can_close_if_all_pass": {
+    "108": "signed in to a second tenant, the first tenant's documents are not found",
+    "298": "the header shows the account and tenant_name on every app screen",
+    "850": "Next task with an ended session shows 'Your session ended' and Sign in",
+    "320": "a refused upload offers Sign in; it forgets the cookie and shows the form's note (a revoked session stands in for an expired one)"
+   },
+   "narrows_only": {
+    "112": "left: sign-in with the API down (not reachable by this tool)",
+    "114": "left: approve, edit and reject on an ended session (not reached)",
+    "132": "left: the sign-out-failed state (needs the API stopped mid-run); the localhost Host is checked only without sign-in required",
+    "334": "left: code changes (a warning before sign-out drops unsent rows; the in-flight count kept across forget)"
+   }
+  },
+  "accounts": [
+   {
+    "role": "first",
+    "tenant_id": "00000000-0000-4000-8000-000000000002",
+    "tenant_label": "local-dev",
+    "tenant_name": "Local development",
+    "email": "browser-check-20261229-201834-daff-first@example.test",
+    "created": true,
+    "at_end": "disabled"
+   },
+   {
+    "role": "second",
+    "tenant_id": "0c6b2eed-cca9-4afc-81aa-5e51650223f3",
+    "tenant_label": "made for this run",
+    "tenant_name": "Browser check 20261229-201834-daff",
+    "email": "browser-check-20261229-201834-daff-second@example.test",
+    "created": true,
+    "at_end": "disabled"
+   }
+  ],
+  "second_tenant": {
+   "id": "0c6b2eed-cca9-4afc-81aa-5e51650223f3",
+   "name": "Browser check 20261229-201834-daff",
+   "slug": "bc-20261229-201834-daff"
+  },
+  "first_tenant_documents_tried": 2,
+  "uploaded_by_mistake": null,
+  "gaps_seen": [
+   "an ended session's document page says 'Can’t reach the Intake API'"
+  ],
+  "admin_commands": [
+   {
+    "command": "intake-tenants create --name Browser check 20261229-201834-daff --slug bc-20261229-201834-daff",
+    "exit_code": 0
+   },
+   {
+    "command": "intake-users create --tenant 00000000-0000-4000-8000-000000000002 --email browser-check-20261229-201834-daff-first@example.test",
+    "exit_code": 0
+   },
+   {
+    "command": "intake-users create --tenant 0c6b2eed-cca9-4afc-81aa-5e51650223f3 --email browser-check-20261229-201834-daff-second@example.test",
+    "exit_code": 0
+   },
+   {
+    "command": "intake-users disable --tenant 00000000-0000-4000-8000-000000000002 --email browser-check-20261229-201834-daff-first@example.test",
+    "exit_code": 0
+   },
+   {
+    "command": "intake-users disable --tenant 0c6b2eed-cca9-4afc-81aa-5e51650223f3 --email browser-check-20261229-201834-daff-second@example.test",
+    "exit_code": 0
+   }
+  ],
+  "credentials": "passwords generated in this process, sent on stdin to intake-users and typed into the form; tokens only copied between browser contexts; none printed or recorded",
+  "notes": [
+   "tenant 0c6b2eed-cca9-4afc-81aa-5e51650223f3 (bc-20261229-201834-daff) stays: intake-tenants has no delete; its account is disabled"
+  ],
+  "secrets_withheld_from_record": 0
+ },
+ "dev_data": {
+  "inbox_rows_first_page": 50,
+  "cord_named_rows": 2,
+  "all_cord_named": false,
+  "note": "screenshots are not committed (gitignored folder); this record holds no page text beyond error messages and element descriptions"
+ },
+ "screenshot_dir": "tools/browser-check/screenshots/browser-check-20261229-201834-daff",
+ "summary": {
+  "screens": 21,
+  "passed": 21,
+  "failed": 0,
+  "not_checked": 0,
+  "skipped_checks": 5
+ },
+ "ok": true,
+ "error": null,
+ "screens": [
+  {
+   "path": "/sign-in (first account)",
+   "url": "http://127.0.0.1:3010/sign-in",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "sign-in form (first account)",
+     "status": "pass",
+     "detail": "workspace, email, password labelled=True, password masked=True, Sign in buttons=1"
+    },
+    {
+     "name": "signs in and lands on /documents (first account)",
+     "status": "pass",
+     "detail": "/documents"
+    },
+    {
+     "name": "session cookie is HttpOnly",
+     "status": "pass",
+     "detail": "set, HttpOnly"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-first@example.test' (want 'browser-check-20261229-201834-daff-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "/sign-in shows the session",
+     "status": "pass",
+     "detail": "email and workspace ID shown"
+    }
+   ],
+   "screenshots": {
+    "signed-in": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/sign-in-sign-in-first-account-signed-in.png"
+   },
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/",
+   "url": "http://127.0.0.1:3010/",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-first@example.test' (want 'browser-check-20261229-201834-daff-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-dark.png"
+   },
+   "facts": {
+    "title": "Overview · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents",
+   "url": "http://127.0.0.1:3010/documents",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/documents",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-first@example.test' (want 'browser-check-20261229-201834-daff-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-documents-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-documents-dark.png"
+   },
+   "facts": {
+    "title": "Documents · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ],
+    "document_pages_added": 2
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents/90cff93b-749a-46ca-a6d9-94d3f8fb8a53",
+   "url": "http://127.0.0.1:3010/documents/90cff93b-749a-46ca-a6d9-94d3f8fb8a53",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/documents/90cff93b-749a-46ca-a6d9-94d3f8fb8a53",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-first@example.test' (want 'browser-check-20261229-201834-daff-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "field states shown in words",
+     "status": "pass",
+     "detail": "19 cells: Absent 6, Check 6, Trusted 7"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-documents-90cff93b-749a-46ca-a6d9-94d3f8fb8a53-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-documents-90cff93b-749a-46ca-a6d9-94d3f8fb8a53-dark.png"
+   },
+   "facts": {
+    "title": "Document · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents/203df76a-7e98-4350-b7d6-9b62541ebac3",
+   "url": "http://127.0.0.1:3010/documents/203df76a-7e98-4350-b7d6-9b62541ebac3",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/documents/203df76a-7e98-4350-b7d6-9b62541ebac3",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-first@example.test' (want 'browser-check-20261229-201834-daff-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "field states shown in words",
+     "status": "pass",
+     "detail": "19 cells: Absent 6, Check 6, Trusted 7"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-documents-203df76a-7e98-4350-b7d6-9b62541ebac3-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-documents-203df76a-7e98-4350-b7d6-9b62541ebac3-dark.png"
+   },
+   "facts": {
+    "title": "Document · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/review",
+   "url": "http://127.0.0.1:3010/review",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/review",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-first@example.test' (want 'browser-check-20261229-201834-daff-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-review-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-review-dark.png"
+   },
+   "facts": {
+    "title": "Review · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/runs",
+   "url": "http://127.0.0.1:3010/runs",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/runs",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-first@example.test' (want 'browser-check-20261229-201834-daff-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-runs-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-runs-dark.png"
+   },
+   "facts": {
+    "title": "Runs · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/design",
+   "url": "http://127.0.0.1:3010/design",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/design",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-first@example.test' (want 'browser-check-20261229-201834-daff-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-design-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-design-dark.png"
+   },
+   "facts": {
+    "title": "Design · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/sign-in",
+   "url": "http://127.0.0.1:3010/sign-in",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/sign-in",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-first@example.test' (want 'browser-check-20261229-201834-daff-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-sign-in-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-sign-in-dark.png"
+   },
+   "facts": {
+    "title": "Sign in · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/integrations/drive",
+   "url": "http://127.0.0.1:3010/integrations/drive",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/integrations/drive",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-first@example.test' (want 'browser-check-20261229-201834-daff-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-integrations-drive-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-integrations-drive-dark.png"
+   },
+   "facts": {
+    "title": "Google Drive · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/integrations/imap",
+   "url": "http://127.0.0.1:3010/integrations/imap",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/integrations/imap",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-first@example.test' (want 'browser-check-20261229-201834-daff-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-integrations-imap-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/app-integrations-imap-dark.png"
+   },
+   "facts": {
+    "title": "Mail intake · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents",
+   "url": "http://127.0.0.1:3010/documents",
+   "build": "interaction",
+   "final_url": "http://127.0.0.1:3010/documents",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "inbox j/k",
+     "status": "pass",
+     "detail": "50 rows: j->0, j->1, k->0"
+    },
+    {
+     "name": "Ctrl+K palette",
+     "status": "pass",
+     "detail": "opened=True, focus inside=True, open after Escape=False"
+    },
+    {
+     "name": "? opens help",
+     "status": "pass",
+     "detail": "opened=True, closed by Escape=True"
+    },
+    {
+     "name": "upload: Choose files button",
+     "status": "pass",
+     "detail": "focusable=True, enabled=True, visible=True"
+    },
+    {
+     "name": "upload: drop zone",
+     "status": "pass",
+     "detail": "zone mentions drop=True, file inputs=1"
+    },
+    {
+     "name": "inbox j keeps the row in view",
+     "status": "pass",
+     "detail": "rows 1 to 50 of 50 each in view"
+    },
+    {
+     "name": "keyboard help: keys go no further",
+     "status": "pass",
+     "detail": "j with the help open: active row 1 -> 1"
+    },
+    {
+     "name": "keyboard help: focus kept and returned",
+     "status": "pass",
+     "detail": "focus on Close, 12 Tabs inside, Escape back to Keys, ? toggles"
+    },
+    {
+     "name": "inbox saved views",
+     "status": "pass",
+     "detail": "All documents 50 rows, Needs review 49 rows, Waiting empty, Retrying empty, Failed 1 rows, Rejected empty, Delivered 50 rows"
+    },
+    {
+     "name": "inbox Older and Newer",
+     "status": "pass",
+     "detail": "first row ['/documents/90cff93b-749a-46ca-a6d9-94d3f8fb8a53'], older page's ['/documents/99f9fec7-a886-4643-8192-8fb771cd5f98'], after Newer ['/documents/90cff93b-749a-46ca-a6d9-94d3f8fb8a53']"
+    },
+    {
+     "name": "g u goes to /runs",
+     "status": "pass",
+     "detail": "/runs"
+    },
+    {
+     "name": "upload rows kept across a move",
+     "status": "pass",
+     "detail": "failed row with Retry kept across g u and the Documents link"
+    },
+    {
+     "name": "sign-out warns about unsent rows",
+     "status": "pass",
+     "detail": "warning focused='Signing out drops 1 upload row in this t', Sign out anyway shown=True, after Escape focus='Sign out…', account panel still open=True"
+    },
+    {
+     "name": "account panel: Escape and outside click",
+     "status": "pass",
+     "detail": "Escape closed=True focus back=True, reopened=True, outside click closed=True"
+    },
+    {
+     "name": "upload rows check sent nothing",
+     "status": "pass",
+     "detail": "POSTs aborted in the browser: 1 (/documents/upload)"
+    },
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "review image loads",
+     "status": "skip",
+     "detail": "claiming a review task is a write; run with --allow-writes"
+    },
+    {
+     "name": "upload: one CORD dev PNG",
+     "status": "skip",
+     "detail": "no upload without --allow-writes"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/sign-in (wrong password)",
+   "url": "http://127.0.0.1:3010/sign-in",
+   "build": "sign-in",
+   "final_url": "http://127.0.0.1:3010/sign-in",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "a wrong password shows the error",
+     "status": "pass",
+     "detail": "Wrong workspace, email or password. (at /sign-in)"
+    },
+    {
+     "name": "no session after a wrong password",
+     "status": "pass",
+     "detail": "cookie=False"
+    },
+    {
+     "name": "the password field is emptied",
+     "status": "pass",
+     "detail": "empty=True"
+    },
+    {
+     "name": "sign-in with the API down",
+     "status": "skip",
+     "detail": "needs the API stopped while the web app runs; not reachable by this tool"
+    }
+   ],
+   "screenshots": {
+    "wrong-password": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/sign-in-sign-in-wrong-password-wrong-password.png"
+   },
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents (second account)",
+   "url": "http://127.0.0.1:3010/sign-in",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "sign-in form (second account)",
+     "status": "pass",
+     "detail": "workspace, email, password labelled=True, password masked=True, Sign in buttons=1"
+    },
+    {
+     "name": "signs in and lands on /documents (second account)",
+     "status": "pass",
+     "detail": "/documents"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261229-201834-daff-second@example.test' (want 'browser-check-20261229-201834-daff-second@example.test'), workspace 'Browser check 20261229-201834-daff' (want 'Browser check 20261229-201834-daff')"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents/<first tenant's> (cross-tenant)",
+   "url": "http://127.0.0.1:3010/",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "first tenant's documents not in this inbox",
+     "status": "pass",
+     "detail": "0 of 2 listed"
+    },
+    {
+     "name": "first tenant's documents not found",
+     "status": "pass",
+     "detail": "2 pages: HTTP 200 Document not found; HTTP 200 Document not found"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/sign-in (sign out)",
+   "url": "http://127.0.0.1:3010/sign-in",
+   "build": "sign-in",
+   "final_url": "http://127.0.0.1:3010/sign-in",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "/sign-in shows the session",
+     "status": "pass",
+     "detail": "Signed in section"
+    },
+    {
+     "name": "sign out forgets the cookie",
+     "status": "pass",
+     "detail": "'You’re signed out.' shown=True, cookie gone=True"
+    },
+    {
+     "name": "the signed-out token is refused",
+     "status": "pass",
+     "detail": "form shown=True, Signed in shown=False, header says ended=True"
+    },
+    {
+     "name": "sign-out failed state",
+     "status": "skip",
+     "detail": "needs the API stopped between page and click; not reachable by this tool"
+    }
+   ],
+   "screenshots": {
+    "signed-out": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/sign-in-sign-in-sign-out-signed-out.png"
+   },
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/review (ended session)",
+   "url": "http://127.0.0.1:3010/review",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "a review action refuses (ended session)",
+     "status": "pass",
+     "detail": "alert 'Your session ended', Sign in offered=True; task images 0"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents (sign in again)",
+   "url": "http://127.0.0.1:3010/documents",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "a refused upload offers Sign in",
+     "status": "pass",
+     "detail": "Sign in button in the upload row"
+    },
+    {
+     "name": "Sign in forgets the refused cookie and says why",
+     "status": "pass",
+     "detail": "note shown=True, cookie gone=True, at /sign-in"
+    },
+    {
+     "name": "sign-in form (second account)",
+     "status": "pass",
+     "detail": "workspace, email, password labelled=True, password masked=True, Sign in buttons=1"
+    },
+    {
+     "name": "signs in and lands on /documents (second account)",
+     "status": "pass",
+     "detail": "/documents"
+    },
+    {
+     "name": "the upload row is kept for the same account",
+     "status": "pass",
+     "detail": "row kept=True, Retry offered=True (not pressed)"
+    }
+   ],
+   "screenshots": {
+    "session-ended": "tools/browser-check/screenshots/browser-check-20261229-201834-daff/sign-in-documents-sign-in-again-session-ended.png"
+   },
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "every page (first account, ended session)",
+   "url": "http://127.0.0.1:3010/",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "sign-in form (first account)",
+     "status": "pass",
+     "detail": "workspace, email, password labelled=True, password masked=True, Sign in buttons=1"
+    },
+    {
+     "name": "signs in and lands on /documents (first account)",
+     "status": "pass",
+     "detail": "/documents"
+    },
+    {
+     "name": "sign out forgets the cookie (first account)",
+     "status": "pass",
+     "detail": "'You’re signed out.' shown=True, cookie gone=True"
+    },
+    {
+     "name": "no screen shows data with an ended session",
+     "status": "pass",
+     "detail": "/: header says the session ended; no rows; /documents: header says the session ended; no rows; /review: header says the session ended; no rows; task shown=False; /runs: header says the session ended; no rows; /design: header says the session ended; no rows; /integrations/drive: header says the session ended; no rows; /integrations/imap: header says the session ended; no rows"
+    },
+    {
+     "name": "no document with an ended session",
+     "status": "pass",
+     "detail": "error page 'Can’t reach the Intake API' with the session-ended note; error page 'Can’t reach the Intake API' with the session-ended note"
+    },
+    {
+     "name": "the page-image route serves no page image",
+     "status": "pass",
+     "detail": "HTTP 502 text/plain; charset=utf-8; HTTP 502 text/plain; charset=utf-8"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "every page (web sign-in setting)",
+   "url": "http://127.0.0.1:3010/",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "web server's sign-in setting matches the flag",
+     "status": "pass",
+     "detail": "declared on, seen on (/documents without a cookie)"
+    },
+    {
+     "name": "no cookie redirects every page to /sign-in",
+     "status": "pass",
+     "detail": "9 pages"
+    },
+    {
+     "name": "the page-image route redirects to /sign-in",
+     "status": "pass",
+     "detail": "HTTP 307 - -> /sign-in; HTTP 307 - -> /sign-in"
+    },
+    {
+     "name": "a junk cookie redirects every page to /sign-in",
+     "status": "pass",
+     "detail": "9 pages"
+    },
+    {
+     "name": "the page-image route redirects to /sign-in",
+     "status": "pass",
+     "detail": "HTTP 307 - -> /sign-in; HTTP 307 - -> /sign-in"
+    },
+    {
+     "name": "dev tenant served under the localhost Host",
+     "status": "skip",
+     "detail": "sign-in is required on this web server"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/review (junk cookie)",
+   "url": "http://127.0.0.1:3010/review",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "sign-in form (second account)",
+     "status": "pass",
+     "detail": "workspace, email, password labelled=True, password masked=True, Sign in buttons=1"
+    },
+    {
+     "name": "signs in and lands on /documents (second account)",
+     "status": "pass",
+     "detail": "/documents"
+    },
+    {
+     "name": "a review action refuses (junk cookie)",
+     "status": "pass",
+     "detail": "redirected to /sign-in; task images 0"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  }
+ ]
+}
