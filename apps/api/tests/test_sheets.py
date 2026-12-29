@@ -18,6 +18,7 @@ import httpx
 import psycopg
 import pytest
 
+from intake_api import sheets as sheets_module
 from intake_api import worker
 from intake_api.app import create_app
 from intake_api.dbadmin import libpq_dsn
@@ -35,15 +36,20 @@ from intake_api.sheets import (
     BINDING_COOKIE,
     CELL_RULE,
     HEADER,
+    KEY_SCAN_MARGIN_ROWS,
     MAX_CELL_CHARS,
+    ROW_KEY_PREFIX,
     SCOPE,
     TAB,
     DeliverStageWithSheets,
     Exporter,
+    RunReport,
     SheetsRuntime,
     SheetsSettings,
     grant_refusal,
     guard_cell,
+    key_range,
+    range_end_row,
     row_cells,
     row_key,
     write_outbox,
@@ -201,7 +207,13 @@ class FakeGoogle:
                     sheet.header = [v["userEnteredValue"]["stringValue"] for v in values]
             return httpx.Response(200, json={"replies": []})
         if kind == "keys":
-            keys = [*(sheet.header or [])[:1], *(row[0] for row in sheet.rows)]
+            # The column from the range's first row down: row 1 is the header, row n is
+            # `rows[n - 2]` (follow-up 169 reads from a row; `A:A` is the whole column).
+            column = [*(sheet.header or [])[:1], *(row[0] for row in sheet.rows)]
+            a1 = request.url.path.rsplit("/values/", 1)[1]
+            start = re.fullmatch(rf"{TAB}!A(?:(\d+))?:A", a1)
+            assert start, a1
+            keys = column[int(start.group(1) or 1) - 1 :]
             return httpx.Response(200, json={"values": [keys] if keys else []})
         if kind == "append":
             params = request.url.params
@@ -613,6 +625,108 @@ async def test_a_timeout_after_google_applied_the_append_never_duplicates_the_ro
     assert len(google.calls("keys")) == 1
     assert sorted(r[0] for r in sheet.rows) == sorted(row_key(d, 1) for d in documents)
     assert [r[1] for r in _exports(admin_sql, tenant)] == ["exported"] * 2
+
+
+def test_the_end_row_of_an_append_range() -> None:
+    assert range_end_row(f"{TAB}!A12:Q14") == 14
+    assert range_end_row(f"'{TAB}'!$A$3:$Q$3") == 3
+    assert range_end_row(f"{TAB}!A7") == 7
+    for odd in (None, "", TAB, f"{TAB}!A:A", f"{TAB}!A12:Q14 trailing", f"{TAB}!A1:Q99999999"):
+        assert range_end_row(odd) is None
+    assert key_range(None) == f"{TAB}!A:A"
+    assert key_range(5) == f"{TAB}!A2:A"  # never above the first data row
+    assert key_range(5000) == f"{TAB}!A{5001 - KEY_SCAN_MARGIN_ROWS}:A"
+
+
+async def _retry_after_a_lost_answer(
+    tenant: UUID,
+    google: FakeGoogle,
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    old_rows: int,
+) -> tuple[RunReport, FakeSheet, int, list[UUID]]:
+    """A sheet with `old_rows` rows from earlier runs, one export recorded after them, then a
+    batch of two whose append Google applied but whose answer was lost, and its retry."""
+    sheet = google.with_sheet()
+    sheet.rows.extend([[f"{ROW_KEY_PREFIX}old{n}"] for n in range(old_rows)])
+    target = _target(admin_sql, tenant)
+    _export(admin_sql, tenant, target, _document(admin_sql, tenant))
+    async with _exporter(sessions_for, google) as exporter:
+        assert (await exporter.run(tenant, target)).exported == 1
+        last = old_rows + 2  # the header, the old rows, then this one
+        assert _exports(admin_sql, tenant)[0][5] == f"{TAB}!A{last}:Q{last}"
+        google.append_script = ["applied_then_timeout"]
+        documents = [_document(admin_sql, tenant) for _ in range(2)]
+        for document in documents:
+            _export(admin_sql, tenant, target, document)
+        _due(admin_sql, target)
+        first = await exporter.run(tenant, target)
+        assert (first.outcome, first.error_class) == ("retrying", "GoogleTimeout")
+        _due(admin_sql, target)
+        second = await exporter.run(tenant, target)
+    return second, sheet, last, documents
+
+
+async def test_a_retried_batch_reads_the_whole_key_column_first(
+    new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection, sessions_for: SessionsFor
+) -> None:
+    """ADR 0025's guarantee: a retried batch looks in the whole key column, however the rows
+    above were edited, while that answer fits its cap."""
+    tenant, google = new_tenant(), FakeGoogle()
+    second, sheet, _, documents = await _retry_after_a_lost_answer(
+        tenant, google, admin_sql, sessions_for, KEY_SCAN_MARGIN_ROWS + 20
+    )
+    assert (second.outcome, second.found, second.exported) == ("ok", 2, 0), second
+    [keys] = google.calls("keys")
+    assert keys.url.path.endswith(f"/values/{TAB}!A:A")
+    assert sorted(r[0] for r in sheet.rows[-2:]) == sorted(row_key(d, 1) for d in documents)
+
+
+async def test_a_key_column_over_its_cap_is_read_below_the_last_recorded_append(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Follow-up 169: a sheet whose key column is over the read cap no longer fails every
+    retry. The whole column is asked for first; on `GoogleResponseTooLarge` the read starts
+    `KEY_SCAN_MARGIN_ROWS` above the end of the last append recorded before the retried rows
+    existed, and still finds the rows the lost answer had written."""
+    monkeypatch.setattr(sheets_module, "_MAX_KEYS_RESPONSE", 40_000)  # about 2,000 keys
+    tenant, google = new_tenant(), FakeGoogle()
+    old_rows = 3 * KEY_SCAN_MARGIN_ROWS
+    second, sheet, last, documents = await _retry_after_a_lost_answer(
+        tenant, google, admin_sql, sessions_for, old_rows
+    )
+    assert (second.outcome, second.found, second.exported) == ("ok", 2, 0), second
+    whole, window = google.calls("keys")
+    assert whole.url.path.endswith(f"/values/{TAB}!A:A")
+    assert window.url.path.endswith(f"/values/{TAB}!A{last + 1 - KEY_SCAN_MARGIN_ROWS}:A")
+    assert len(sheet.rows) == old_rows + 3  # no row twice
+    assert sorted(r[0] for r in sheet.rows[-2:]) == sorted(row_key(d, 1) for d in documents)
+
+
+async def test_a_key_column_over_its_cap_with_no_recorded_append_still_fails(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no append recorded before the retried rows there is no row to start from: the
+    error stands (transient, as before), and nothing is appended twice."""
+    monkeypatch.setattr(sheets_module, "_MAX_KEYS_RESPONSE", 1_000)
+    tenant, google = new_tenant(), FakeGoogle(append_script=["applied_then_timeout"])
+    sheet = google.with_sheet()
+    sheet.rows.extend([[f"{ROW_KEY_PREFIX}old{n}"] for n in range(200)])
+    target = _target(admin_sql, tenant)
+    _export(admin_sql, tenant, target, _document(admin_sql, tenant))
+    async with _exporter(sessions_for, google) as exporter:
+        await exporter.run(tenant, target)
+        _due(admin_sql, target)
+        second = await exporter.run(tenant, target)
+    assert (second.outcome, second.error_class) == ("retrying", "GoogleResponseTooLarge")
+    assert len(google.calls("keys")) == 1 and len(google.calls("append")) == 1
+    assert len(sheet.rows) == 201
 
 
 async def test_a_429_backs_off_with_jitter_then_dead_letters_and_retry_rearms(

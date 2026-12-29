@@ -136,3 +136,15 @@ reached a real mail server (follow-up 193). Mail is untrusted data, and so is ev
 
 **Revisit when** the first real run (follow-up 193) shows a server answering differently; a tenant needs OAuth2
 (Gmail, Microsoft 365 without app passwords); more than one mailbox per tenant is wanted; or latency matters (IDLE).
+
+## Proposed 2026-12-30 (waiting for the maintainer): the receiving provider's DMARC verdict (follow-up 209)
+
+The sender allow-list matches `From` and `Return-Path` as written, so a forged From of a listed domain passes. Built,
+opt-in per mailbox: `trusted_authserv_id` (only with `allowed_sender_domains`). With it, a message is also taken only
+if the topmost `Authentication-Results` header names that authserv-id and says `dmarc=pass` with `header.from` equal
+to the From domain (`intake_api.authresults`, an RFC 8601 subset). The header is read raw, never RFC 2047-decoded,
+and a value holding an encoded word, an unclosed comment or quote, or two DMARC results is no verdict. Limits: it
+trusts the provider to add that header to every message and to drop copies claiming its id (RFC 8601 §5); a
+provider that adds none leaves the sender's own on top. Microsoft 365 writes no authserv-id, so there it never
+passes (fails closed). Unchecked against a real provider (follow-up 193). For the maintainer: accept it as an
+option, and decide whether the allow-list (and this check) becomes required.

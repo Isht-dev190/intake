@@ -30,6 +30,7 @@ from intake_api.drive import (
     DriveSettings,
     OAuthClient,
     Poller,
+    PollReport,
     code_challenge,
     file_key,
     parse_oauth_client,
@@ -820,6 +821,109 @@ async def test_a_file_the_store_refuses_is_recorded_and_the_scan_goes_on(
     assert report.skipped["store_refused"] == 1
     assert _connection(admin_sql, connection_id)["status"] == "active"
     assert _refused_files(admin_sql, tenant) == [(key, "store_refused")]
+
+
+@dataclass
+class _RefusingSome:
+    """The real store, except that it refuses every file whose bytes are in `refused`."""
+
+    inner: S3BlobStore
+    refused: frozenset[bytes]
+
+    async def put(self, bucket: str, key: str, data: bytes, content_type: str) -> None:
+        if data in self.refused:
+            raise BlobAccessDeniedError("synthetic refusal")
+        await self.inner.put(bucket, key, data, content_type)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+
+async def _poll_with_refusals(
+    tenant: UUID,
+    google: FakeGoogle,
+    sessions_for: SessionsFor,
+    store: S3BlobStore,
+    refused: list[bytes],
+    streak: int = 3,
+) -> tuple[UUID, PollReport]:
+    async with _api(tenant, google) as client:
+        connection_id = await _connected_with_folder(client, google)
+    drive = DriveRuntime(DriveSettings(max_store_refusals_in_a_row=streak), _oauth())
+    refusing = _RefusingSome(store, frozenset(refused))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(google.handler)) as http:
+        poller = Poller(sessions_for("api"), refusing, drive, http, 20 * 1024 * 1024)
+        return connection_id, await poller.poll(tenant, connection_id)
+
+
+async def test_store_refusals_in_a_row_fail_the_connection(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    """Follow-up 159 (opt-in, the ADR 0024 proposal of 2026-12-30): with a streak of 3 set, a
+    store that refuses file after file is taken for a misconfigured store, not bad files: the
+    third refusal in a row fails the connection as `StoreRefused`, the file that tipped it is
+    not recorded, and the scan stops before the next file."""
+    tenant, google = new_tenant(), FakeGoogle()
+    bad = [PNG + f"refused {n}".encode() for n in range(3)]
+    keys = [google.add(f"fileBad{n:02d}", data, "image/png") for n, data in enumerate(bad)]
+    google.add("fileLater1", PNG + b"never reached", "image/png")
+    connection_id, report = await _poll_with_refusals(
+        tenant, google, sessions_for, store_for("api"), bad
+    )
+    assert (report.outcome, report.error_class) == ("failed", "StoreRefused")
+    assert report.skipped["store_refused"] == 2
+    row = _connection(admin_sql, connection_id)
+    assert (row["status"], row["last_error_class"]) == ("failed", "StoreRefused")
+    assert sorted(k for k, _ in _refused_files(admin_sql, tenant)) == sorted(keys[:2])
+    assert _drive_documents(admin_sql, tenant) == []
+    assert "fileLater1" not in google.downloads()
+
+
+async def test_by_default_store_refusals_in_a_row_skip_each_file(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    """The default, 0, is ADR 0024 as accepted: however many refusals in a row, each file is
+    recorded and skipped and the connection stays active."""
+    assert DriveSettings().max_store_refusals_in_a_row == 0
+    tenant, google = new_tenant(), FakeGoogle()
+    bad = [PNG + f"default {n}".encode() for n in range(4)]
+    for n, data in enumerate(bad):
+        google.add(f"fileDef{n:02d}", data, "image/png")
+    connection_id, report = await _poll_with_refusals(
+        tenant, google, sessions_for, store_for("api"), bad, streak=0
+    )
+    assert (report.outcome, report.skipped["store_refused"]) == ("ok", 4)
+    assert _connection(admin_sql, connection_id)["status"] == "active"
+    assert len(_refused_files(admin_sql, tenant)) == 4
+
+
+async def test_store_refusals_with_a_stored_file_between_them_skip_each(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    """The streak counts refusals one after another only: a stored file ends it, so three
+    refusals spread out skip each file and the connection stays active."""
+    tenant, google = new_tenant(), FakeGoogle()
+    bad = [PNG + f"spread {n}".encode() for n in range(3)]
+    google.add("fileSpr00", bad[0], "image/png")
+    google.add("fileSpr01", bad[1], "image/png")
+    google.add("fileGoodA", PNG + b"stored between", "image/png")
+    google.add("fileSpr02", bad[2], "image/png")
+    connection_id, report = await _poll_with_refusals(
+        tenant, google, sessions_for, store_for("api"), bad
+    )
+    assert (report.outcome, report.created) == ("ok", 1)
+    assert report.skipped["store_refused"] == 3
+    assert _connection(admin_sql, connection_id)["status"] == "active"
+    assert len(_refused_files(admin_sql, tenant)) == 3
 
 
 async def test_bytes_that_never_match_their_checksum_are_downloaded_once(

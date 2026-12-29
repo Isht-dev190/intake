@@ -388,13 +388,29 @@ the message itself. Tested with a scripted session and a scripted server on 127.
   subdomain) is refused as `sender_not_allowed` before any write is charged, and left unread
   (`api/test_imap.py::test_the_sender_allow_list_refuses_other_senders_before_any_write`,
   `::test_sender_domains_must_be_listed_as_lowercase_domain_names`). Neither header is authenticated by the poller:
-  a sender forging a listed domain passes, and the list is off unless configured (follow-up 209).
+  a sender forging a listed domain passes, and the list is off unless configured (follow-up 209). An optional
+  `trusted_authserv_id` adds the receiving provider's own DMARC verdict: the topmost `Authentication-Results` header
+  must name that id and say `dmarc=pass` for the From domain; comments and quoted strings can't fake a pass
+  (`::test_with_a_trusted_authserv_id_only_a_dmarc_pass_for_the_from_domain_is_allowed`,
+  `::test_the_poller_refuses_a_forged_listed_sender_with_a_trusted_authserv_id`,
+  `api/test_authresults.py::test_anything_else_is_no_verdict`). The header is read raw, never RFC 2047-decoded, and a
+  value holding an encoded word is no verdict: a decoding parser would let `=?utf-8?q?;_dmarc=3Dpass?=` add a pass, or
+  an encoded `(` and `)` hide the provider's own `dmarc=fail` in a comment
+  (`api/test_imap.py::test_an_encoded_word_never_makes_a_dmarc_pass`). Residual: it is only as good as the provider's
+  own header (one that adds none leaves the sender's on top; Microsoft 365's has no authserv-id, so there it fails
+  closed); an honest provider that ever writes an encoded word into its verdict is refused; unchecked against a real
+  provider (follow-up 193).
 - **D (flood and backlog)**: at most `max_messages_per_pass` (25) messages a pass; each message's writes are charged,
   all or nothing, first to the mailbox's own counter (`imap:<name>`, `INTAKE_IMAP_RATE_LIMIT_WRITES`, 60 per window, a
   first value; 0 or at least 10, the most one message charges) and then to the tenant's
   (`::test_a_full_mailbox_counter_refuses_while_the_tenants_still_has_room`); a refused message is recorded once and
   never retried. A new mailbox starts at UIDNEXT by default, so a folder's existing backlog is never read
-  (`::test_start_new_never_reads_mail_already_in_the_folder`). Residual: a flood from an allowed (or forged) sender, or
+  (`::test_start_new_never_reads_mail_already_in_the_folder`); on a server that omits UIDNEXT in SELECT and STATUS,
+  after the last message's UID (`UID FETCH * (UID)`), every search staying windowed, and a folder counted non-empty
+  whose last UID can't be read dead-letters instead of reading nothing
+  (`::test_without_uidnext_start_new_begins_after_the_highest_uid`,
+  `::test_without_uidnext_the_search_is_windowed_up_to_the_last_messages_uid`,
+  `::test_without_uidnext_a_full_folder_with_no_last_uid_dead_letters`). Residual: a flood from an allowed (or forged) sender, or
   with no list, uses at most the mailbox's limit per window, so a tenant's API keys keep the rest of its write budget
   unless the mailbox limit is off (0) or set near the tenant's; it still queues parse and extract work for every
   accepted attachment.

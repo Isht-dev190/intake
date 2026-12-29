@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import Receive, Scope, Send
 
 from intake_api import (
     __version__,
@@ -14,6 +15,7 @@ from intake_api import (
     health,
     imap,
     logs,
+    observability,
     results,
     review,
     runs,
@@ -32,6 +34,15 @@ from intake_api.sheets import router as sheets_router
 from intake_api.tenancy import session_factory
 
 
+class IntakeApp(FastAPI):
+    """The API's FastAPI app. Each request's trace headers pass `gate_trace_headers` before
+    anything else sees them, Sentry's ASGI wrapper included (it wraps `Starlette.__call__`,
+    which this calls last; follow-up 236)."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        await super().__call__(observability.gate_trace_headers(scope), receive, send)
+
+
 def create_app(settings: Settings | None = None, *, blobstore: BlobStore | None = None) -> FastAPI:
     settings = settings or get_settings()
 
@@ -43,7 +54,7 @@ def create_app(settings: Settings | None = None, *, blobstore: BlobStore | None 
             yield
             await app.state.engine.dispose()
 
-    app = FastAPI(title="Intake API", version=__version__, lifespan=lifespan)
+    app = IntakeApp(title="Intake API", version=__version__, lifespan=lifespan)
     # Refuse requests for any other Host name: a DNS-rebinding page can't reach the API.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     # Inside RequestContext: the request's IDs on its Sentry events and span (S7.1).

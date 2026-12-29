@@ -281,3 +281,15 @@ Built, as (b), and active only with the setting on:
 For the maintainer: confirm (b) as built, keep (a) and drop the shared count, or pick (c) or (d). Tests:
 `apps/api/tests/test_read_and_callback_limits.py`. Threat model: `docs/security/threat-model.md` §3.13 residual and
 §8 D.
+
+## Proposed 2026-12-30 (waiting for the maintainer): an opt-in store-refusal streak (follow-up 159)
+
+The review fixes of 2026-12-26 made one file the store or database refuses a skip (`store_refused`), at the cost that
+a misconfigured store refuses every file one by one while the connection stays `active`. Built, off by default:
+`INTAKE_DRIVE_MAX_STORE_REFUSALS_IN_A_ROW` (default 0, never). Set to n > 0, the n-th refusal in a row within one poll
+fails the connection as `StoreRefused` (the dead letter, reported once); that file is not recorded, so a retry after
+the fix imports it, and a stored file in between resets the count. Residual: the count is per poll, so a store that
+refuses only the one or two files each poll reaches (a folder that receives a file now and then) never trips it,
+and those files are still skipped one by one. For the maintainer: keep 0 (the decision as accepted), or accept the
+option with a default. Tests: `apps/api/tests/test_drive.py::test_store_refusals_in_a_row_fail_the_connection`,
+`::test_by_default_store_refusals_in_a_row_skip_each_file`, `::test_store_refusals_with_a_stored_file_between_them_skip_each`.

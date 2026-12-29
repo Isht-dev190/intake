@@ -131,6 +131,11 @@ S1, E3, I2, F2.
   acknowledged or applied, and nothing else edits column A. A person who deletes a row and then triggers a retry of
   that row gets it again; one who renames the tab stops the export (`SheetsRequestRefused`, dead letter).
 - The key check reads the whole key column on a retry: one read per retried batch, growing with the sheet.
+  Update (proposed, waiting for the maintainer; follow-up 169): the whole column is still read first. Only when
+  that answer is over its 8 MiB cap (`GoogleResponseTooLarge`, which used to fail every retry until the target
+  dead-lettered) is the column read again from `KEY_SCAN_MARGIN_ROWS` (1,000, a first value) above the end of the
+  last append recorded before the retried rows existed; with no such append the error stands. On that fallback
+  only, a person who deleted, cleared or sorted more rows than the margin above that append can get a second row.
 - Disconnect deletes the export log with the target, and does not revoke the grant at Google (as ADR 0024's first
   build; the runbook says where to remove it).
 - `intake_sheets_due` lets `deliver` learn which tenants have a due target (IDs only), the class of cross-tenant read

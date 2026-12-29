@@ -9,6 +9,9 @@ the hash is checked, so a reader that relays the chunks never relays all of a co
 `S3ObjectInventory` is the orphan sweep's view of a bucket (`maintenance.ObjectInventory`; ADR
 0013 amendment of 2026-12-27): list in key order, look at one key again, delete. It is opened
 with the maintenance service's keys only, which may list and delete but never read an object.
+
+Each `S3BlobStore` call is a child span while tracing is on (`observability.store_span`, follow-up
+234): named after the operation and bucket, never the key (it holds the tenant ID and the hash).
 """
 
 import hashlib
@@ -25,6 +28,7 @@ from aiobotocore.config import AioConfig
 from aiobotocore.session import get_session
 from botocore.exceptions import BotoCoreError, ClientError
 
+from intake_api import observability
 from intake_api.settings import Settings
 
 if TYPE_CHECKING:
@@ -128,17 +132,19 @@ class S3BlobStore:
 
     async def put(self, bucket: str, key: str, data: bytes, content_type: str) -> None:
         try:
-            await self._client.put_object(
-                Bucket=bucket, Key=key, Body=data, ContentType=content_type
-            )
+            with observability.store_span("put", bucket):
+                await self._client.put_object(
+                    Bucket=bucket, Key=key, Body=data, ContentType=content_type
+                )
         except (BotoCoreError, ClientError, OSError) as exc:
             raise _translate(exc, bucket, "put") from exc
 
     async def get(self, bucket: str, key: str) -> bytes:
         try:
-            response = await self._client.get_object(Bucket=bucket, Key=key)
-            async with response["Body"] as body:
-                data = await body.read()
+            with observability.store_span("get", bucket):
+                response = await self._client.get_object(Bucket=bucket, Key=key)
+                async with response["Body"] as body:
+                    data = await body.read()
         except (BotoCoreError, ClientError, OSError) as exc:
             raise _translate(exc, bucket, "get") from exc
         expected = key.rsplit("/", 1)[-1]
@@ -161,7 +167,10 @@ class S3BlobStore:
         total = 0
         held: bytes | None = None
         try:
-            response = await self._client.get_object(Bucket=bucket, Key=key)
+            # The span covers opening the read only (the time to the first byte): a span held
+            # across this generator's yields would leak into its consumer's context.
+            with observability.store_span("stream", bucket):
+                response = await self._client.get_object(Bucket=bucket, Key=key)
             async with response["Body"] as body:
                 while chunk := await body.read(chunk_bytes):
                     total += len(chunk)
@@ -182,7 +191,8 @@ class S3BlobStore:
 
     async def exists(self, bucket: str, key: str) -> bool:
         try:
-            await self._client.head_object(Bucket=bucket, Key=key)
+            with observability.store_span("head", bucket):
+                await self._client.head_object(Bucket=bucket, Key=key)
         except (BotoCoreError, ClientError, OSError) as exc:
             error = _translate(exc, bucket, "head")
             if isinstance(error, BlobNotFoundError):
@@ -193,7 +203,8 @@ class S3BlobStore:
     async def ping(self, bucket: str) -> None:
         """The store answers, the bucket exists and these keys may read it."""
         try:
-            await self._client.head_bucket(Bucket=bucket)
+            with observability.store_span("head bucket", bucket):
+                await self._client.head_bucket(Bucket=bucket)
         except (BotoCoreError, ClientError, OSError) as exc:
             raise _translate(exc, bucket, "head bucket") from exc
 

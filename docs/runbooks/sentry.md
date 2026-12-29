@@ -48,9 +48,18 @@ Settings (all optional):
 | `INTAKE_SENTRY_TRACES_SAMPLE_RATE` | `0` | share of API requests, stage jobs and web page loads and server requests traced, from 0 to 1; `0` is tracing off (below) |
 | `INTAKE_SENTRY_MAX_EVENTS_PER_HOUR` | `50` | error events one API or worker process sends per clock hour (the web's cap is a constant of 50 per page load or server process); first value, not measured |
 | `INTAKE_SENTRY_MAX_TRACES_PER_HOUR` | `100` | traces one API or worker process sends per clock hour (the web's cap is a constant of 100, `lib/sentry-trace.ts`); first value, not measured |
+| `INTAKE_SENTRY_TRACE_PEERS` | `["127.0.0.1","::1"]` | JSON list of the IP addresses (the web server's) whose trace headers the API follows; every other caller's `sentry-trace`, `baggage`, `traceparent` and `tracestate` are dropped before Sentry reads them (follow-up 236). An IPv4-mapped entry (`::ffff:a.b.c.d`) counts as its IPv4 address. The address checked is the request's client as uvicorn reports it (below the table) |
 
 The web build reads `INTAKE_SENTRY_TRACES_SAMPLE_RATE` from the real environment, else from the same file; the other
 rows are API and worker settings.
+
+`INTAKE_SENTRY_TRACE_PEERS` and proxies: uvicorn, as `intake-api` runs it, takes a request's client address from
+`X-Forwarded-For` when the TCP peer is in its `forwarded_allow_ips` (environment `FORWARDED_ALLOW_IPS`, default
+`127.0.0.1,::1`), else uses the TCP peer. So any process on the API's own machine can claim any address in that header,
+a listed one included (the list guards against remote callers, not local ones). Behind a reverse proxy on loopback,
+each request carries the address that proxy forwards, so the list still means "these clients". Behind a proxy
+elsewhere (not in `forwarded_allow_ips`), every request has the proxy's address: listing it trusts every caller.
+Set the list to the web server's address as the API sees it, or `[]` to follow no caller's trace headers.
 
 ## Send one test event by hand
 
@@ -124,15 +133,19 @@ What a trace carries:
   collected: `database_query_data` off and `hide_parameters` on), each outgoing HTTP call (named method and host:
   the parser, a webhook, a model provider) and each model call (op `gen_ai.chat`, named `chat <model>`, with the
   configured provider's name and kind and the pinned model; its duration is the call's latency; never the prompt,
-  images, schema or reply). The object store (aiobotocore) has no integration, so its calls are not spans; their time
-  shows inside the stage job's span.
+  images, schema or reply) and each object-store call (op `http.client`, named after the operation and bucket,
+  `get uploads`, with `store.operation` and `store.bucket`; never the key, which holds the tenant ID and the file's
+  hash; follow-up 234; a streamed read's span covers opening it, up to the first byte).
 - Web: page loads, navigations and server requests as the SDK names them (by route where it knows the route; not
   yet checked against a real Sentry, follow-up 233), IDs in any span name replaced by `[id]`, query strings cut.
   The web server's fetches to the API carry `sentry-trace` and `baggage` to the API's origin only
   (`lib/sentry-trace.ts` `apiPropagationTargets`, from `INTAKE_API_URL`), so the API's spans join the web server
   request's trace. The browser sends trace headers to nobody. The API continues an incoming trace only when its
   baggage names the same Sentry organisation as the API's DSN (a sentry.io DSN names one;
-  `strict_trace_continuation`); any other request starts a new trace, and no incoming `sampled` flag is followed.
+  `strict_trace_continuation`) and the request comes from `INTAKE_SENTRY_TRACE_PEERS` (the web server's address):
+  another caller's trace headers are dropped before Sentry reads them (`observability.gate_trace_headers`, run by
+  `app.IntakeApp` outside Sentry's wrapper), so it can't pick its own sample draw (`sentry-sample_rand`) and have every
+  request traced (follow-up 236). Any other request starts a new trace, and no incoming `sampled` flag is followed.
 
 Every span goes through the same allowlist scrubber as events (`observability.scrub_span`, `lib/sentry-scrub.ts`
 `scrubSpan`): attributes not on the list are dropped, every string kept goes through the secret patterns. sentry-sdk 3

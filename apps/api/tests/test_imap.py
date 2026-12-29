@@ -118,6 +118,12 @@ class FakeSession:
         top = high if high is not None else self.server.next_uid
         return [u for u in sorted(self.server.messages) if low <= u <= top]
 
+    def status_uidnext(self, folder: str) -> int | None:
+        return self.server.next_uid
+
+    def highest_uid(self) -> int | None:
+        return max(self.server.messages, default=None)
+
     def fetch_meta(self, uid: int) -> MessageMeta | None:
         self.server.meta_fetches.append(uid)
         raw = self.server.messages.get(uid)
@@ -339,6 +345,38 @@ async def test_an_oversize_message_is_refused_without_fetching_it_and_recorded_o
     assert [m[2] for m in _messages(admin_sql, tenant)] == ["refused", "taken"]
 
 
+async def test_an_oversized_message_without_message_id_is_recorded_once_across_a_reset(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Follow-up 195: a message over the size cap with no Message-ID has no key (its body is
+    never read), so after a cursor reset it is known by its size and its Date and From hash
+    and not recorded again. One with no Date can't be told apart that way: recorded again."""
+    tenant = new_tenant()
+    server = FakeServer()
+    dated = server.add(_message(message_id=None, headers="Date: Mon, 28 Dec 2026 10:00:00 +0000\n"))
+    undated = server.add(_message(message_id=None, b="c"))
+    server.sizes[dated] = server.sizes[undated] = 10_000_000
+    poller = make_poller(server, max_message_bytes=1_000_000)
+
+    first = await poller.poll(_mailbox(tenant))
+    assert dict(first.refused) == {"too_large": 2}
+    assert server.body_fetches == []
+
+    server.renumber(1002)
+    server.sizes[1] = server.sizes[2] = 10_000_000
+    _make_due(admin_sql, tenant)
+    again = await poller.poll(_mailbox(tenant))
+    assert (again.duplicates, dict(again.refused)) == (1, {"too_large": 1})
+    assert server.body_fetches == []
+    assert [(m[0], m[1], m[3]) for m in _messages(admin_sql, tenant)] == [
+        (1001, dated, "too_large"),
+        (1001, undated, "too_large"),
+        (1002, 2, "too_large"),  # the undated one: no Date, so no stand-in for a key
+    ]
+    row = _row(admin_sql, tenant)
+    assert (row["messages_refused"], row["last_uid"]) == (3, 2)
+
+
 async def test_a_server_sending_more_than_the_cap_is_refused_and_the_pass_stops(
     make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
 ) -> None:
@@ -451,6 +489,133 @@ async def test_an_empty_sparse_uid_range_moves_the_cursor_to_uidnext(
     assert (second.outcome, second.taken) == ("ok", 1)
     assert _row(admin_sql, tenant)["last_uid"] == uid
     assert server.searches[:3] == [(1, 10_000), (10_001, 20_000), (20_001, 30_000)]
+
+
+@dataclass
+class NoUidnextSession(FakeSession):
+    """A server whose SELECT answer has no UIDNEXT (RFC 3501 requires it). Its STATUS answer
+    may carry one (`NoUidnextServer.status_uidnext`); `UID FETCH * (UID)` names the last
+    message's UID, or nothing on a server that misbehaves (`fetch_star_empty`)."""
+
+    server: "NoUidnextServer"
+
+    def select(self, folder: str, readonly: bool) -> FolderState:
+        self.server.selected_readonly.append(readonly)
+        return FolderState(self.server.uidvalidity, None, len(self.server.messages))
+
+    def status_uidnext(self, folder: str) -> int | None:
+        self.server.asked.append("status")
+        return self.server.next_uid if self.server.status_uidnext else None
+
+    def highest_uid(self) -> int | None:
+        self.server.asked.append("fetch *")
+        if self.server.fetch_star_empty or not self.server.messages:
+            return None
+        return max(self.server.messages)
+
+
+@dataclass
+class NoUidnextServer(FakeServer):
+    status_uidnext: bool = False
+    fetch_star_empty: bool = False
+    asked: list[str] = field(default_factory=list)
+
+    def connect(
+        self, mailbox: MailboxConfig, password: str, settings: ImapSettings, deadline: float
+    ) -> FakeSession:
+        self.logins.append(password)
+        return NoUidnextSession(self)
+
+
+async def test_without_uidnext_the_search_is_windowed_up_to_the_last_messages_uid(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Follow-up 194: no UIDNEXT in SELECT or STATUS: the last message's UID is asked for
+    (`UID FETCH * (UID)`), then the same windows as with UIDNEXT; no search asks for `n:*`."""
+    tenant = new_tenant()
+    server = NoUidnextServer(next_uid=25_000)  # UIDs below 25,000 were expunged long ago
+    uid = server.add(_receipt(1))
+    poller = make_poller(server, search_window=10_000, max_search_windows=2)
+
+    first = await poller.poll(_mailbox(tenant))
+    assert first.outcome == "partial"  # two windows, one more to go
+    assert server.asked == ["status", "fetch *"]
+    assert server.searches == [(1, 10_000), (10_001, 20_000)]
+    assert _row(admin_sql, tenant)["last_uid"] == 20_000
+    _make_due(admin_sql, tenant)
+    second = await poller.poll(_mailbox(tenant))
+    assert (second.outcome, second.taken) == ("ok", 1)
+    assert server.searches[2:] == [(20_001, uid)]
+    assert _row(admin_sql, tenant)["last_uid"] == uid
+    assert all(high is not None for _, high in server.searches)
+
+
+async def test_without_uidnext_in_select_status_supplies_it(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = NoUidnextServer(status_uidnext=True)
+    server.add(_receipt(1))
+    report = await make_poller(server).poll(_mailbox(tenant))
+    assert (report.outcome, report.taken) == ("ok", 1)
+    assert server.asked == ["status"]  # no FETCH * needed
+    assert server.searches == [(1, 1)]
+
+
+async def test_without_uidnext_start_new_begins_after_the_highest_uid(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Follow-up 211: `start: new` on a server without UIDNEXT no longer reads from UID 1: it
+    starts after the last message's UID, and mail that arrives later is taken."""
+    tenant = new_tenant()
+    server = NoUidnextServer()
+    server.add(_receipt(1))
+    server.add(_receipt(2))
+    poller = make_poller(server)
+    mailbox = _mailbox(tenant, start="new")
+
+    report = await poller.poll(mailbox)
+    assert (report.outcome, report.taken) == ("ok", 0)
+    assert server.meta_fetches == [] and server.body_fetches == []
+    assert _row(admin_sql, tenant)["last_uid"] == 2
+
+    late = server.add(_receipt(3))
+    _make_due(admin_sql, tenant)
+    again = await poller.poll(mailbox)
+    assert (again.taken, again.created) == (1, 1)
+    assert server.body_fetches == [late]
+
+
+async def test_without_uidnext_an_empty_folder_reads_nothing(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = NoUidnextServer()
+    report = await make_poller(server).poll(_mailbox(tenant))
+    assert (report.outcome, report.taken) == ("ok", 0)
+    assert server.asked == ["status"]  # EXISTS 0: no FETCH * on an empty folder
+    assert server.searches == []
+    assert _row(admin_sql, tenant)["last_uid"] == 0
+
+
+async def test_without_uidnext_a_full_folder_with_no_last_uid_dead_letters(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Review of wave 23A: SELECT counts messages but neither STATUS nor `FETCH *` gives a
+    UID. Reading nothing would look like an empty folder for good; the mailbox goes `failed`
+    (`NoHighestUid`, not retried) where the status shows it."""
+    tenant = new_tenant()
+    server = NoUidnextServer(fetch_star_empty=True)
+    server.add(_receipt(1))
+    report = await make_poller(server).poll(_mailbox(tenant))
+    assert (report.outcome, report.error_class) == ("failed", "NoHighestUid")
+    row = _row(admin_sql, tenant)
+    assert (row["status"], row["last_error_class"], row["last_uid"]) == (
+        "failed",
+        "NoHighestUid",
+        0,
+    )
+    assert server.searches == [] and server.body_fetches == []
 
 
 async def test_move_after_success_and_none_selects_read_only(
@@ -749,6 +914,92 @@ def test_sender_domains_must_be_listed_as_lowercase_domain_names() -> None:
     assert sender_allowed(raw, ("example.com",))
     assert not sender_allowed(raw, ("example.org",))
     assert not sender_allowed(b"\xff\xfe not a message", ("example.com",))
+
+
+MX = "mx.provider.test"
+
+
+def _authenticated(n: int, *results: str, sender: bytes = b"sender@example.com") -> bytes:
+    """A receipt from `sender`, as the receiving provider stored it: its own
+    `Authentication-Results` headers on top, in the order given."""
+    head = "".join(f"Authentication-Results: {r}\n" for r in results)
+    head += "Return-Path: <bounce@example.com>\n"
+    raw = _message(_attachment(PNG + f"auth {n}".encode()), message_id=f"<a{n}@x>", headers=head)
+    return _from(raw, sender)
+
+
+def test_with_a_trusted_authserv_id_only_a_dmarc_pass_for_the_from_domain_is_allowed() -> None:
+    """Follow-up 209: the From header can be forged; the provider's DMARC verdict can't, as
+    long as only its own topmost header is read."""
+    domains = ("example.com",)
+    passed = f"{MX}; spf=pass smtp.mailfrom=example.com; dmarc=pass header.from=example.com"
+    assert sender_allowed(_authenticated(1, passed), domains, MX)
+    # Without the id the header is not looked at, as before.
+    assert sender_allowed(_authenticated(2), domains)
+    for raw in (
+        _authenticated(3),  # no verdict at all
+        _authenticated(4, f"{MX}; dmarc=fail header.from=example.com"),
+        _authenticated(5, "other.test; dmarc=pass header.from=example.com"),
+        # The sender's own header, claiming the provider's id, below the provider's fail.
+        _authenticated(6, f"{MX}; dmarc=fail header.from=example.com", passed),
+        # A pass for another domain than the From names.
+        _authenticated(7, f"{MX}; dmarc=pass header.from=example.org"),
+        # A listed domain that passed DMARC, but the From is not in the list.
+        _authenticated(8, f"{MX}; dmarc=pass header.from=evil.test", sender=b"x@evil.test"),
+    ):
+        assert not sender_allowed(raw, domains, MX)
+    assert not sender_allowed(_authenticated(9, passed), ("example.org",), MX)
+
+
+# Review of wave 23A (High): encoded words that a decoding parser turns into a pass. The first
+# adds `; dmarc=pass header.from=example.com` inside a property value; the second wraps the
+# provider's own `dmarc=fail` in a comment and adds a pass after it.
+ENCODED_PASS = (
+    f"{MX}; dkim=pass header.s==?utf-8?q?x;_dmarc=3Dpass_header.from=3Dexample.com?=",
+    f"{MX}; dkim=pass header.s==?utf-8?q?=28?= dmarc=fail header.from=example.com"
+    " header.b==?utf-8?q?=29;_dmarc=3Dpass_header.from=3Dexample.com?=",
+)
+
+
+@pytest.mark.parametrize("header", ENCODED_PASS)
+def test_an_encoded_word_never_makes_a_dmarc_pass(header: str) -> None:
+    raw = _authenticated(10, header)
+    assert not sender_allowed(raw, ("example.com",), MX)
+    # Folded across lines, as a provider may store it.
+    folded = _authenticated(11, header.replace(" header.b=", "\n\theader.b=", 1))
+    assert not sender_allowed(folded, ("example.com",), MX)
+
+
+def test_a_folded_genuine_header_is_unfolded_before_it_is_read() -> None:
+    folded = f"{MX}; spf=pass smtp.mailfrom=example.com;\n\tdmarc=pass header.from=example.com"
+    assert sender_allowed(_authenticated(12, folded), ("example.com",), MX)
+
+
+async def test_the_poller_refuses_a_forged_listed_sender_with_a_trusted_authserv_id(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    tenant = new_tenant()
+    server = FakeServer()
+    server.add(_authenticated(1, f"{MX}; dmarc=pass header.from=example.com"))
+    forged = server.add(_authenticated(2, f"{MX}; dmarc=fail header.from=example.com"))
+    mailbox = _mailbox(tenant, allowed_sender_domains=("example.com",), trusted_authserv_id=MX)
+    report = await make_poller(server).poll(mailbox)
+    assert (report.taken, dict(report.refused)) == (1, {"sender_not_allowed": 1})
+    assert [m[1:4] for m in _messages(admin_sql, tenant)] == [
+        (1, "taken", None),
+        (forged, "refused", "sender_not_allowed"),
+    ]
+
+
+def test_a_trusted_authserv_id_needs_the_allow_list_and_a_host_name() -> None:
+    tenant = UUID(int=7)
+    with pytest.raises(ValueError, match="needs allowed_sender_domains"):
+        _mailbox(tenant, trusted_authserv_id=MX)
+    for bad in ("", "mx provider", "mx;dmarc=pass", "-mx.test", "mx.test\n"):
+        with pytest.raises(ValueError):
+            _mailbox(tenant, allowed_sender_domains=("example.com",), trusted_authserv_id=bad)
+    ok = _mailbox(tenant, allowed_sender_domains=("example.com",), trusted_authserv_id=MX)
+    assert ok.trusted_authserv_id == MX
 
 
 # -- follow-ups 200 and 212 (migration 0025) ---------------------------------------------------

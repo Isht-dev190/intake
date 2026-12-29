@@ -136,6 +136,15 @@ _SHEET_ID: Final = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _ERROR_CLASS: Final = re.compile(r"[A-Za-z]{1,64}")
 _MAX_RESPONSE: Final = 64 * 1024
 _MAX_KEYS_RESPONSE: Final = 8 * 1024 * 1024
+# The row a recorded append ended on, from the range Google answered (`Receipts!A12:Q14`).
+_RANGE_END_ROW: Final = re.compile(
+    r"!\$?[A-Z]{1,3}\$?(?P<first>[0-9]{1,7})(?::\$?[A-Z]{1,3}\$?(?P<last>[0-9]{1,7}))?$"
+)
+# Rows above the last recorded append that a retried batch's fallback key read covers too
+# (follow-up 169; only when the whole column is over its cap): a person who deleted, cleared or
+# sorted up to this many rows above it doesn't hide an applied append. A first value; each row
+# is one key of about 50 bytes.
+KEY_SCAN_MARGIN_ROWS: Final = 1000
 _TRUNCATED: Final = "…[truncated]"
 
 HEADER: Final = (
@@ -460,6 +469,26 @@ def _range(a1: str) -> str:
     return quote(a1, safe="!:")
 
 
+def range_end_row(a1: str | None) -> int | None:
+    """The last row of an A1 range Google answered for an append (`Receipts!A12:Q14` is 14);
+    None for no range or one of another shape."""
+    if a1 is None:
+        return None
+    match = _RANGE_END_ROW.search(a1)
+    if match is None:
+        return None
+    return int(match.group("last") or match.group("first"))
+
+
+def key_range(after_row: int | None) -> str:
+    """The key column a retried batch reads: the whole column (`after_row` None), or for the
+    fallback of follow-up 169 from `KEY_SCAN_MARGIN_ROWS` above the end of the last append
+    recorded before the batch, never above row 2 (row 1 is the header)."""
+    if after_row is None:
+        return f"{TAB}!A:A"
+    return f"{TAB}!A{max(2, after_row + 1 - KEY_SCAN_MARGIN_ROWS)}:A"
+
+
 @dataclass
 class SheetsClient:
     """The Drive and Sheets calls the exporter makes with one access token; each is bounded by
@@ -571,11 +600,11 @@ class SheetsClient:
             "POST", f"{url}:batchUpdate", missing="SheetNotFound", body={"requests": requests}
         )
 
-    async def keys_in_sheet(self, spreadsheet_id: str) -> set[str]:
-        """The row keys in the tab's first column."""
+    async def keys_in_sheet(self, spreadsheet_id: str, after_row: int | None = None) -> set[str]:
+        """The row keys in the tab's first column, from `key_range(after_row)` down."""
         found = await self._call(
             "GET",
-            f"{SHEETS_API}/{spreadsheet_id}/values/{_range(f'{TAB}!A:A')}",
+            f"{SHEETS_API}/{spreadsheet_id}/values/{_range(key_range(after_row))}",
             missing="SheetNotFound",
             params={"majorDimension": "COLUMNS", "valueRenderOption": "UNFORMATTED_VALUE"},
             cap=_MAX_KEYS_RESPONSE,
@@ -1175,6 +1204,7 @@ class _Row:
     row_key: str
     cells: list[Cell]
     attempts: int
+    created_at: datetime
 
 
 @dataclass
@@ -1392,7 +1422,11 @@ class Exporter:
                 retried = {r.row_key for r in rows if r.attempts > 0}
                 if retried:
                     # An earlier attempt may have reached the sheet: look before appending.
-                    present = await sheets.keys_in_sheet(spreadsheet_id) & retried
+                    oldest = min(r.created_at for r in rows if r.attempts > 0)
+                    present = await self._keys_present(
+                        sheets, tenant_id, target_id, spreadsheet_id, oldest
+                    )
+                    present &= retried
                     if present:
                         found = [r.id for r in rows if r.row_key in present]
                         await self._exported(tenant_id, found, None)
@@ -1421,12 +1455,65 @@ class Exporter:
                     sheet_exports.c.row_key,
                     sheet_exports.c.cells,
                     sheet_exports.c.attempts,
+                    sheet_exports.c.created_at,
                 )
                 .where(sheet_exports.c.target_id == target_id, sheet_exports.c.status == "pending")
                 .order_by(sheet_exports.c.created_at, sheet_exports.c.id)
                 .limit(self.settings.batch_rows)
             )
-            return [_Row(r.id, r.row_key, list(r.cells), r.attempts) for r in rows]
+            return [_Row(r.id, r.row_key, list(r.cells), r.attempts, r.created_at) for r in rows]
+
+    async def _keys_present(
+        self,
+        sheets: SheetsClient,
+        tenant_id: UUID,
+        target_id: UUID,
+        spreadsheet_id: str,
+        oldest: datetime,
+    ) -> set[str]:
+        """The row keys in the sheet, for a retried batch whose oldest row was made at
+        `oldest`. The whole key column first, as ADR 0025 records (no row is missed however
+        the sheet was edited). Only when that answer is over its cap (`GoogleResponseTooLarge`,
+        follow-up 169: a sheet past about 8 MiB of keys would otherwise fail every retry) is
+        the column read again from `KEY_SCAN_MARGIN_ROWS` above the last append recorded
+        before `oldest`; with no such append, the error stands, as before."""
+        try:
+            return await sheets.keys_in_sheet(spreadsheet_id)
+        except SheetsError as exc:
+            if exc.error_class != "GoogleResponseTooLarge":
+                raise
+            after_row = await self._last_row_before(tenant_id, target_id, oldest)
+            if after_row is None:
+                raise
+            log.warning(
+                "google sheets run: key column over its cap; reading from row %d",
+                max(2, after_row + 1 - KEY_SCAN_MARGIN_ROWS),
+            )
+            return await sheets.keys_in_sheet(spreadsheet_id, after_row)
+
+    async def _last_row_before(
+        self, tenant_id: UUID, target_id: UUID, before: datetime
+    ) -> int | None:
+        """The sheet row the last append recorded before `before` ended on (follow-up 169). A
+        row created after that append was made can only have been appended below it (appends
+        insert after the table) unless a person edited the rows above it, so the fallback read
+        looks from there down. None when no such append was recorded or its range has another
+        shape."""
+        e = sheet_exports.c
+        async with tenant_session(self.sessions, tenant_id) as session:
+            written = (
+                await session.execute(
+                    select(e.exported_range)
+                    .where(
+                        e.target_id == target_id,
+                        e.exported_range.is_not(None),
+                        e.exported_at < before,
+                    )
+                    .order_by(e.exported_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        return range_end_row(written)
 
     async def _attempting(
         self, tenant_id: UUID, target_id: UUID, lease: UUID, ids: list[UUID]

@@ -90,6 +90,18 @@ class _Handler(socketserver.StreamRequestHandler):
                 )
             elif command == b"UID" and parts[2].upper() == b"SEARCH":
                 write(b"* SEARCH 1 2\r\n" + tag + b" OK done\r\n")
+            elif command == b"STATUS":
+                if server.mode == "no_uidnext":
+                    write(b'* STATUS "INBOX" (MESSAGES 2)\r\n' + tag + b" OK done\r\n")
+                else:
+                    write(b'* STATUS "INBOX" (UIDNEXT 3)\r\n' + tag + b" OK done\r\n")
+            elif command == b"UID" and parts[2].upper() == b"FETCH" and parts[3] == b"*":
+                if server.mode == "flood":  # an answer far over its budget
+                    write(b"* 1 FETCH (UID 1 X " + b"y" * 200_000 + b")\r\n")
+                elif server.mode != "no_uidnext":
+                    # An unsolicited flag update with a lower UID first, then the last message.
+                    write(b"* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n* 2 FETCH (UID 2)\r\n")
+                write(tag + b" OK done\r\n")
             elif command == b"UID" and parts[2].upper() == b"FETCH":
                 uid = int(parts[3])
                 raw = RAW[uid]
@@ -179,6 +191,44 @@ def test_the_capped_client_logs_in_quoted_selects_searches_and_fetches(
     assert fetches and all(b"BODY.PEEK[" in line for line in fetches)  # never marks as read
     assert fake_imap.stored == [fake_imap.stored[0]]
     assert b"+FLAGS.SILENT (\\Seen)" in fake_imap.stored[0]
+
+
+def test_status_and_the_last_uid_are_read_for_a_server_without_uidnext(
+    fake_imap: FakeImap,
+) -> None:
+    """Follow-up 194 (and the review of wave 23A): `STATUS "INBOX" (UIDNEXT)`, then `UID FETCH
+    * (UID)`, each one small answer; SELECT's EXISTS count is kept."""
+    session = _session(fake_imap)
+    try:
+        assert session.select("INBOX", False).exists == 2
+        assert session.status_uidnext("INBOX") == 3
+        assert session.highest_uid() == 2  # the unsolicited lower UID is not taken
+    finally:
+        session.close()
+    sent = b"".join(fake_imap.lines)
+    assert b'STATUS "INBOX" (UIDNEXT)' in sent and b"UID FETCH * (UID)" in sent
+
+
+@pytest.mark.parametrize("fake_imap", ["no_uidnext"], indirect=True)
+def test_answers_without_a_uidnext_or_uid_are_none(fake_imap: FakeImap) -> None:
+    session = _session(fake_imap)
+    try:
+        session.select("INBOX", False)
+        assert session.status_uidnext("INBOX") is None
+        assert session.highest_uid() is None
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("fake_imap", ["flood"], indirect=True)
+def test_a_flood_for_the_last_uid_is_refused(fake_imap: FakeImap) -> None:
+    session = _session(fake_imap)
+    try:
+        session.select("INBOX", False)
+        with pytest.raises(ResponseTooLarge):
+            session.highest_uid()
+    finally:
+        session.close()
 
 
 def test_a_wrong_password_is_login_refused_not_retried(fake_imap: FakeImap) -> None:

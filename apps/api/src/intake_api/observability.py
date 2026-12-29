@@ -29,9 +29,12 @@
   a share of API requests (one segment span per request, named after its route template:
   `/documents/{document_id}`, never the path) and of stage jobs (one segment span per job,
   named after the stage, with `stage`, `attempt` and `outcome`) is traced, with their database
-  queries, outgoing HTTP calls and model calls (`model_span`) as child spans. The sampler
+  queries, outgoing HTTP calls, model calls (`model_span`) and object-store calls
+  (`store_span`, named after the operation and bucket, never the key) as child spans. The sampler
   follows no incoming `sampled` flag, continues an incoming trace only from the same Sentry
-  organisation (`strict_trace_continuation`; the web app sends one to the API), and stops
+  organisation (`strict_trace_continuation`; the web app sends one to the API) and only from
+  `sentry_trace_peers` (the web server's address; other callers' trace headers are dropped
+  before Sentry reads them, `gate_trace_headers`), and stops
   after `sentry_max_traces_per_hour` traces in a clock hour. A query's span keeps its SQL text
   with every literal replaced (`clean_sql`); bound values are never collected.
 """
@@ -50,7 +53,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 from uuid import UUID
 
 import sentry_sdk
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, IPvAnyAddress, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sentry_sdk.integrations import Integration
 from sentry_sdk.integrations.atexit import AtexitIntegration
@@ -144,6 +147,8 @@ _ATTRIBUTES: Final = frozenset(
         # A stage job's segment (`stage_span`) and a model call (`model_span`).
         *("attempt", "outcome", "provider", "gen_ai.operation.name", "gen_ai.provider.name"),
         "gen_ai.request.model",
+        # An object-store call (`store_span`): the operation and the bucket, never the key.
+        *("store.operation", "store.bucket"),
     }
 )
 _ATTRIBUTE_PREFIXES: Final = ("sentry.", "network.", "code.", "thread.", "process.runtime.")
@@ -205,6 +210,26 @@ class SentrySettings(BaseSettings):
     # First value, not measured: traces (segment spans) one process sends in a clock hour, at
     # most; the traces already running when the cap is reached still finish.
     sentry_max_traces_per_hour: int = Field(default=100, ge=0, le=100_000)
+    # The TCP peers whose incoming trace headers the API follows (follow-up 236): the web
+    # server's address. Any other caller's `sentry-trace`, `baggage`, `traceparent` and
+    # `tracestate` are dropped before Sentry reads them (`TRACE_HEADERS`), so a client can't
+    # pick its own sample draw. Default: loopback, where the web server runs locally (it binds
+    # to 127.0.0.1). The address checked is the request's `client` as uvicorn sets it, which by
+    # default comes from `X-Forwarded-For` when the TCP peer is loopback (uvicorn's
+    # `forwarded_allow_ips`): runbook `sentry.md` says what that means behind a proxy.
+    sentry_trace_peers: list[IPvAnyAddress] = Field(
+        default_factory=lambda: [ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1")],
+        max_length=16,
+    )
+
+    @field_validator("sentry_trace_peers")
+    @classmethod
+    def _plain_peers(
+        cls, value: list[ipaddress.IPv4Address | ipaddress.IPv6Address]
+    ) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        """An IPv4-mapped IPv6 peer (`::ffff:a.b.c.d`) as its IPv4 address, as requests are
+        compared (`_trusted_peer`)."""
+        return [_plain(address) for address in value]
 
     @field_validator("sentry_dsn_api", "sentry_dsn_worker", mode="before")
     @classmethod
@@ -291,6 +316,8 @@ def init(
         return False
     _budget.reset(settings.sentry_max_events_per_hour)
     _trace_budget.reset(settings.sentry_max_traces_per_hour)
+    _trace_peers.clear()
+    _trace_peers.update(settings.sentry_trace_peers)
     sentry_sdk.init(
         dsn=dsn,
         environment=settings.environment,
@@ -652,6 +679,48 @@ class SentryContext:
             tag_ids(logs.current())
 
 
+# Incoming trace context, as sentry-sdk reads it (its own `sentry-trace` and `baggage`, and the
+# W3C `traceparent` and `tracestate`): followed only from `sentry_trace_peers` (follow-up 236).
+TRACE_HEADERS: Final = frozenset({b"sentry-trace", b"baggage", b"traceparent", b"tracestate"})
+_trace_peers: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
+
+
+def _plain(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
+def _trusted_peer(scope: Scope) -> bool:
+    client = scope.get("client")
+    if not client:
+        return False
+    try:
+        address = ipaddress.ip_address(str(client[0]))
+    except ValueError:  # a Unix socket's path, or no address at all
+        return False
+    return _plain(address) in _trace_peers
+
+
+def gate_trace_headers(scope: Scope) -> Scope:
+    """The request's scope without its trace headers unless it comes from a trusted peer
+    (`sentry_trace_peers`; follow-up 236). Without them Sentry starts the request a new trace
+    and draws its own sample: the sampler already ignores an incoming `sampled` flag, and this
+    takes away the `sentry-sample_rand` in incoming baggage too, so a client can't have its
+    requests always sampled and spend the hourly trace cap. Applied outside Sentry's own ASGI
+    wrapper (`app.IntakeApp`). A no-op while Sentry is off, for other scope types and for a
+    request with no trace header."""
+    if scope["type"] != "http" or not enabled() or _trusted_peer(scope):
+        return scope
+    headers = scope.get("headers") or []
+    kept = [(name, value) for name, value in headers if name.lower() not in TRACE_HEADERS]
+    if len(kept) == len(headers):
+        return scope
+    return {**scope, "headers": kept}
+
+
 # -- workers ----------------------------------------------------------------------------------
 
 
@@ -734,6 +803,35 @@ def model_span(provider: str, kind: str, model: str) -> Iterator[None]:
             "gen_ai.provider.name": kind,
             "gen_ai.request.model": model,
             "provider": provider,
+        },
+    ):
+        yield
+
+
+# The object-store operations a span may name (`store_span`): a fixed set, so no caller's text
+# becomes a span name.
+STORE_OPERATIONS: Final = frozenset({"put", "get", "stream", "head", "head bucket"})
+
+
+@contextmanager
+def store_span(operation: str, bucket: str) -> Iterator[None]:
+    """One object-store call (follow-up 234), as a child span of the request or stage job that
+    makes it: op `http.client`, named `{operation} {bucket}` (`get uploads`), with the
+    operation and bucket as attributes. Never the object key: it holds the tenant ID and the
+    file's hash. aiobotocore's own HTTP calls are not traced (no integration for them), so
+    this span is all a trace shows of the store. Outside a sampled trace it is a no-op span.
+    An operation outside `STORE_OPERATIONS` is refused whether Sentry is on or off."""
+    if operation not in STORE_OPERATIONS:
+        raise ValueError(f"unknown object-store operation: {operation!r}")
+    if not enabled():
+        yield
+        return
+    with sentry_sdk.start_span(
+        name=f"{operation} {bucket}",
+        attributes={
+            "sentry.op": "http.client",
+            "store.operation": operation,
+            "store.bucket": bucket,
         },
     ):
         yield

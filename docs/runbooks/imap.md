@@ -65,7 +65,18 @@ message is taken only if its `From` header and its `Return-Path` (the envelope s
 each name exactly one address in a listed domain (exact match: `mail.example.org` is not `example.org`). Others are
 refused as `sender_not_allowed` before any write is charged and left unread. Without it, anyone who knows the address
 can create documents in the tenant. Neither header is authenticated by the poller (no SPF, DKIM or DMARC check), so a
-sender forging a listed domain still gets through. The tenant must exist (an API key's tenant:
+sender forging a listed domain still gets through, unless `trusted_authserv_id` is set too.
+
+`trusted_authserv_id` (optional, with `allowed_sender_domains` only; follow-up 209): the receiving provider's
+authserv-id, the first word of the `Authentication-Results:` header it adds (look at a received message's raw source).
+With it, a message is also taken only if the topmost `Authentication-Results` header names that id and says
+`dmarc=pass` with `header.from=` the From domain; a forged From then fails. Only the topmost header is read: one lower
+down may be the sender's own, claiming the provider's id. Set it only for a provider that adds that header to every
+message it receives (RFC 8601 §5). The header is read raw, never RFC 2047-decoded: a value with an encoded word
+(`=?`) in it is no verdict. Microsoft 365 writes its header with no authserv-id (`Authentication-Results:
+spf=pass ...`), so with M365 this check never passes and every message is refused as `sender_not_allowed` (it fails
+closed): leave `trusted_authserv_id` unset there. Not yet checked against a real provider (follow-up 193): with section 5's test
+mailbox, record whether a listed sender's receipt is taken and the header's first word. The tenant must exist (an API key's tenant:
 `uv run intake-keys`), and can't be `public-samples`.
 
 Check it without connecting (from `apps/api`):

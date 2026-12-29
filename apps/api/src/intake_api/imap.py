@@ -92,6 +92,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import logs, observability
+from intake_api.authresults import dmarc_pass_domain
 from intake_api.blobstore import BlobStore, sha256_hex
 from intake_api.documents import IntakeError, Tenant, _db_error, held_keys
 from intake_api.email_intake import (
@@ -196,10 +197,23 @@ class MailboxConfig(BaseModel):
     # Return-Path (the envelope sender the receiving server records) each name exactly one
     # address, and both domains are listed (exact match, no subdomains). Anything else is
     # refused as `sender_not_allowed` before any write is charged. Neither header is
-    # authenticated here (no SPF, DKIM or DMARC check), so this cuts drive-by mail, not a
-    # sender who forges a listed domain.
+    # authenticated here (no SPF, DKIM or DMARC check), so on its own this cuts drive-by mail,
+    # not a sender who forges a listed domain.
     allowed_sender_domains: tuple[str, ...] | None = Field(
         default=None, min_length=1, max_length=100
+    )
+    # Optional, with the allow-list only (follow-up 209): the receiving provider's
+    # authserv-id (as in its `Authentication-Results: mx.example.net; ...`). When set, a
+    # message is also taken only if the topmost `Authentication-Results` header names this id
+    # and says `dmarc=pass` for the From domain (`authresults.dmarc_pass_domain`): a forged
+    # From of a listed domain then fails DMARC. Set it only for a provider that adds that
+    # header to every message and drops copies claiming its id (RFC 8601 §5); unchecked
+    # against a real provider (follow-up 193).
+    trusted_authserv_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=253,
+        pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$",
     )
     start: Start = "new"
 
@@ -243,6 +257,8 @@ class MailboxConfig(BaseModel):
             raise ValueError("after = move needs a move_to folder other than the folder read")
         if self.tls != "implicit" and not is_loopback_literal(self.host):
             raise ValueError("plain IMAP is allowed only to a loopback IP address (tests)")
+        if self.trusted_authserv_id is not None and self.allowed_sender_domains is None:
+            raise ValueError("trusted_authserv_id needs allowed_sender_domains")
         return self
 
     def source_hash(self) -> bytes:
@@ -398,6 +414,7 @@ class ResponseTooLarge(ImapError):
 class FolderState:
     uidvalidity: int
     uidnext: int | None  # RFC 3501 requires it in SELECT's answer; None if a server omits it
+    exists: int | None = None  # SELECT's EXISTS count; None if the server omitted it
 
 
 @dataclass(frozen=True)
@@ -412,6 +429,8 @@ class MailboxSession(Protocol):
 
     def select(self, folder: str, readonly: bool) -> FolderState: ...
     def search(self, low: int, high: int | None) -> list[int]: ...
+    def status_uidnext(self, folder: str) -> int | None: ...
+    def highest_uid(self) -> int | None: ...
     def fetch_meta(self, uid: int) -> MessageMeta | None: ...
     def fetch_message(self, uid: int, max_bytes: int) -> bytes | None: ...
     def mark_seen(self, uid: int) -> None: ...
@@ -574,6 +593,7 @@ def _quote(value: str) -> str:
 _UID: Final = re.compile(rb"(?:^|[ (])UID (\d{1,10})(?=[ )]|$)")
 _SIZE: Final = re.compile(rb"(?:^|[ (])RFC822\.SIZE (\d{1,12})(?=[ )]|$)")
 _NUMBER: Final = re.compile(rb"\d{1,10}")
+_UIDNEXT: Final = re.compile(rb"(?:^|[ (])UIDNEXT (\d{1,10})(?=[ )]|$)")
 
 
 def _fetch_records(data: Sequence[Any]) -> list[tuple[bytes, bytes | None]]:
@@ -644,13 +664,36 @@ class ImaplibSession:
             raise
 
     def select(self, folder: str, readonly: bool) -> FolderState:
-        typ, _ = self._call(SMALL_BUDGET, self._conn.select, _quote(folder), readonly)
+        typ, data = self._call(SMALL_BUDGET, self._conn.select, _quote(folder), readonly)
         if typ != "OK":
             raise ImapError("FolderMissing", transient=False)
         uidvalidity = _uint32(self._conn.response("UIDVALIDITY")[1])
         if uidvalidity is None:
             raise ImapError("NoUidValidity", transient=False)
-        return FolderState(uidvalidity, _uint32(self._conn.response("UIDNEXT")[1]))
+        counts = [d.strip() for d in data if isinstance(d, bytes)]
+        exists = int(counts[-1]) if counts and _NUMBER.fullmatch(counts[-1]) else None
+        return FolderState(uidvalidity, _uint32(self._conn.response("UIDNEXT")[1]), exists)
+
+    def status_uidnext(self, folder: str) -> int | None:
+        """`STATUS <folder> (UIDNEXT)`, for a server whose SELECT answer had none; None if this
+        answer has none either (or the server says NO)."""
+        typ, data = self._call(SMALL_BUDGET, self._conn.status, _quote(folder), "(UIDNEXT)")
+        if typ != "OK":
+            return None
+        found = [m.group(1) for d in data if isinstance(d, bytes) for m in _UIDNEXT.finditer(d)]
+        value = int(found[-1]) if found else 0
+        return value if 1 <= value <= UINT32 else None
+
+    def highest_uid(self) -> int | None:
+        """`UID FETCH * (UID)`: the UID of the folder's last message; None if the answer names
+        none (or the server says NO). Unsolicited FETCH answers name lower UIDs, so the
+        highest named is the last message's."""
+        typ, data = self._call(SMALL_BUDGET, self._conn.uid, "FETCH", "*", "(UID)")
+        if typ != "OK":
+            return None
+        uids = [u for text, _ in _fetch_records(data) if (u := _uid_of(text)) is not None]
+        top = max(uids, default=0)
+        return top if 1 <= top <= UINT32 else None
 
     def search(self, low: int, high: int | None) -> list[int]:
         criteria = f"{low}:{'*' if high is None else high}"
@@ -801,6 +844,27 @@ def header_hash(header: bytes) -> bytes | None:
     reusing a Message-ID at the same size but sent at another time or by another sender is not
     a copy. Unfolded and stripped, each header's values in the order sent; the headers
     themselves are never stored. None for an empty answer or one over its budget."""
+    fields = _hashed_fields(header)
+    if fields is None:
+        return None
+    digest = hashlib.sha256()
+    for name in _HASHED_HEADERS:
+        for value in fields[name]:
+            digest.update(b"%s:%d:%s\n" % (name, len(value), value))
+        digest.update(b"\x00")
+    return digest.digest()
+
+
+def identifies_without_key(header: bytes) -> bool:
+    """Whether `header_hash` can stand in for a message's key (follow-up 195): exactly one
+    non-empty Date and one non-empty From, so the hash is not that of a message with neither."""
+    fields = _hashed_fields(header)
+    return fields is not None and all(
+        len(fields[name]) == 1 and fields[name][0] for name in _HASHED_HEADERS
+    )
+
+
+def _hashed_fields(header: bytes) -> dict[bytes, list[bytes]] | None:
     if not header or len(header) > META_BUDGET:
         return None
     fields: dict[bytes, list[bytes]] = {name: [] for name in _HASHED_HEADERS}
@@ -814,12 +878,7 @@ def header_hash(header: bytes) -> bytes | None:
         current = fields.get(name.strip().lower()) if colon else None
         if current is not None:
             current.append(value.strip())
-    digest = hashlib.sha256()
-    for name in _HASHED_HEADERS:
-        for value in fields[name]:
-            digest.update(b"%s:%d:%s\n" % (name, len(value), value))
-        digest.update(b"\x00")
-    return digest.digest()
+    return fields
 
 
 def _one_domain(values: Sequence[Any] | None) -> str | None:
@@ -836,15 +895,37 @@ def _one_domain(values: Sequence[Any] | None) -> str | None:
     return domain.lower().rstrip(".")
 
 
-def sender_allowed(raw: bytes, domains: Sequence[str]) -> bool:
-    """From and Return-Path each name one address and both domains are in `domains`. Any
-    header the parser can't read counts as not allowed."""
+def sender_allowed(raw: bytes, domains: Sequence[str], authserv_id: str | None = None) -> bool:
+    """From and Return-Path each name one address and both domains are in `domains`; with
+    `authserv_id`, the topmost `Authentication-Results` header also names that id and says
+    `dmarc=pass` for the From domain (follow-up 209). Any header the parser can't read counts
+    as not allowed."""
     try:
         head = BytesParser(policy=policy.default).parsebytes(raw, headersonly=True)
         found = [_one_domain(head.get_all(name)) for name in ("from", "return-path")]
+        topmost = _raw_topmost(head, "authentication-results") if authserv_id else None
     except (MessageError, ValueError, TypeError, LookupError, AttributeError):
         return False
-    return all(domain is not None and domain in domains for domain in found)
+    if not all(domain is not None and domain in domains for domain in found):
+        return False
+    if authserv_id is None:
+        return True
+    # The provider prepends its header, so it is the first; one lower down may be the
+    # sender's own, claiming the provider's id.
+    return topmost is not None and dmarc_pass_domain(topmost, authserv_id) == found[0]
+
+
+def _raw_topmost(head: Any, name: str) -> str | None:
+    """The first `name` header's value as the message holds it, unfolded by hand (RFC 5322
+    §2.2.3), never decoded: `policy.default` decodes RFC 2047 encoded words on access, which
+    would let a sender write `=?utf-8?q?;_dmarc=3Dpass?=` into a property value and have it
+    read as a verdict (review of wave 23A). A value with an encoded word in it is never
+    a verdict (`authresults.dmarc_pass_domain`)."""
+    for key, value in head.raw_items():
+        if str(key).strip().lower() == name:
+            text = value if isinstance(value, str) else str(value)
+            return re.sub(r"\r?\n(?=[ \t])", "", text).strip()
+    return None
 
 
 def message_key(plan: EmailPlan) -> str:
@@ -1143,6 +1224,7 @@ class MailboxPoller:
     ) -> bool:
         """Read the folder from the cursor on; True when every new message was decided on."""
         state = await asyncio.to_thread(session.select, mailbox.folder, mailbox.after == "none")
+        end = await asyncio.to_thread(self._folder_end, session, state, mailbox.folder)
         source = mailbox.source_hash()
         last_uid = claim.last_uid
         if claim.uidvalidity != state.uidvalidity or claim.source_hash != source:
@@ -1151,12 +1233,13 @@ class MailboxPoller:
             # messages already decided on are known by their key and size.
             reset = claim.uidvalidity is not None
             last_uid = 0
-            if claim.source_hash != source and mailbox.start == "new" and state.uidnext is not None:
+            if claim.source_hash != source and mailbox.start == "new":
                 # A new source with `start: new`: mail already in the folder is never read, so
                 # pointing the poller at a folder with years of mail can't flood the tenant. A
                 # renumbered folder of the same source starts again from 1 (known messages are
-                # skipped by key and size). Without UIDNEXT (RFC 3501 requires it) from 1.
-                last_uid = min(max(state.uidnext - 1, 0), UINT32)
+                # skipped by key and size). Without UIDNEXT, after the last message's UID
+                # (`_folder_end`, follow-ups 194 and 211).
+                last_uid = end
             values: dict[str, Any] = {
                 "uidvalidity": state.uidvalidity,
                 "source_hash": source,
@@ -1170,7 +1253,7 @@ class MailboxPoller:
                 )
             if not await self._fenced(mailbox.tenant_id, mailbox_id, claim.lease, **values):
                 raise _LeaseLost
-        uids, scanned_to, at_end = await asyncio.to_thread(self._new_uids, session, state, last_uid)
+        uids, scanned_to, at_end = await asyncio.to_thread(self._new_uids, session, end, last_uid)
         limit = self.imap.max_messages_per_pass
         ctx = _Ctx(mailbox, mailbox_id, claim, state.uidvalidity, session, report, deadline)
         for uid in uids[:limit]:
@@ -1185,19 +1268,34 @@ class MailboxPoller:
             await self._advance(ctx, scanned_to)
         return at_end
 
+    @staticmethod
+    def _folder_end(session: MailboxSession, state: FolderState, folder: str) -> int:
+        """The highest UID this pass searches to (follow-up 194): UIDNEXT - 1, from SELECT's
+        answer or, on a server whose SELECT answer has none (RFC 3501 requires it), from
+        `STATUS <folder> (UIDNEXT)`; failing both, the last message's UID (`UID FETCH *
+        (UID)`). Each answer is a number, never the backlog, so the windows below bound every
+        search. A folder SELECT counted empty is 0. One SELECT did not count as empty but whose
+        last message names no UID is `NoHighestUid`, not retried: the mailbox dead-letters
+        where it can be seen, instead of reading nothing for good (review of wave 23A)."""
+        uidnext = state.uidnext if state.uidnext is not None else session.status_uidnext(folder)
+        if uidnext is not None:
+            return min(max(uidnext - 1, 0), UINT32)
+        if state.exists == 0:
+            return 0
+        top = session.highest_uid()
+        if top is None:
+            raise ImapError("NoHighestUid", transient=False)
+        return top
+
     def _new_uids(
-        self, session: MailboxSession, state: FolderState, last_uid: int
+        self, session: MailboxSession, end: int, last_uid: int
     ) -> tuple[list[int], int, bool]:
-        """New UIDs in ascending order (at most one more than a pass takes), the highest UID
-        searched, and whether the search reached UIDNEXT. Searched in windows, so neither a
-        large mailbox nor a sparse UID range makes one huge answer."""
+        """New UIDs up to `end` (`_folder_end`) in ascending order (at most one more than a
+        pass takes), the highest UID searched, and whether the search reached `end`. Searched
+        in windows, so neither a large mailbox nor a sparse UID range makes one huge answer."""
         low = last_uid + 1
         limit = self.imap.max_messages_per_pass + 1
-        if state.uidnext is None:
-            found = [u for u in session.search(low, None) if u >= low]
-            return found, max(found, default=last_uid), True
-        end = min(state.uidnext - 1, UINT32)
-        found = []
+        found: list[int] = []
         scanned_to = last_uid
         windows = 0
         while low <= end and len(found) < limit and windows < self.imap.max_search_windows:
@@ -1224,6 +1322,33 @@ class MailboxPoller:
             )
             if ctx.header_hash is not None:
                 query = query.where(or_(m.header_hash.is_(None), m.header_hash == ctx.header_hash))
+            outcome: str | None = (await session.execute(query)).scalar_one_or_none()
+            return outcome
+
+    async def _known_unkeyed(self, ctx: _Ctx, size: int) -> str | None:
+        """The outcome recorded for a message without a key (refused `too_large` before its
+        body was read, as it had no Message-ID) of this size and Date and From hash in this
+        mailbox, if any (follow-up 195): so it is not recorded again after a cursor reset. A
+        message is matched this way only when its header has one Date and one From
+        (`identifies_without_key`); another message with no Message-ID and the same From, Date
+        and size is taken for the same one. A `header_too_large` refusal has neither key nor
+        hash (its header was never read), so it is still recorded again after a reset."""
+        if ctx.header_hash is None:
+            return None
+        m = imap_messages.c
+        async with tenant_session(self.sessions, ctx.mailbox.tenant_id) as session:
+            query = (
+                select(m.outcome)
+                .where(
+                    m.mailbox_id == ctx.mailbox_id,
+                    m.message_key.is_(None),
+                    m.reason == "too_large",
+                    m.size_bytes == size,
+                    m.header_hash == ctx.header_hash,
+                )
+                .order_by(m.created_at)
+                .limit(1)
+            )
             outcome: str | None = (await session.execute(query)).scalar_one_or_none()
             return outcome
 
@@ -1329,6 +1454,9 @@ class MailboxPoller:
         ctx.header_hash = header_hash(meta.header)
         pre_key = header_key(meta.header)
         known = None if pre_key is None else await self._known(ctx, pre_key, meta.size)
+        if known is None and pre_key is None and identifies_without_key(meta.header):
+            # No Message-ID: one refused before its body was read has no key (follow-up 195).
+            known = await self._known_unkeyed(ctx, meta.size)
         if known is not None:
             await self._skip_known(ctx, uid, known)
             return True
@@ -1355,7 +1483,9 @@ class MailboxPoller:
                 await self._refuse(ctx, uid, key, meta.size, refusal_reason(exc))
             return True
         domains = ctx.mailbox.allowed_sender_domains
-        allowed = domains is None or await asyncio.to_thread(sender_allowed, raw, domains)
+        allowed = domains is None or await asyncio.to_thread(
+            sender_allowed, raw, domains, ctx.mailbox.trusted_authserv_id
+        )
         del raw
         key = message_key(plan)
         known = None if key == pre_key else await self._known(ctx, key, meta.size)

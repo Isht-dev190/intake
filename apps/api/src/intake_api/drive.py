@@ -225,6 +225,14 @@ class DriveSettings(BaseSettings):
     backoff_base_s: float = Field(default=30.0, gt=0, le=3600)
     backoff_cap_s: float = Field(default=3600.0, gt=0, le=86_400)
     due_batch: int = Field(default=50, ge=1, le=1000)
+    # Files the store or database refuses one after another in one poll before the poll fails
+    # the connection (`StoreRefused`, a dead letter) instead of skipping each (follow-up 159):
+    # a misconfigured store refuses every file, which says more about the store than about the
+    # files. 0, the default, never fails the connection: ADR 0024 as accepted ("one bad file
+    # no longer stops a folder"); a value above 0 is the ADR 0024 proposal of 2026-12-30,
+    # waiting for the maintainer. The files refused before the last are recorded as
+    # `store_refused`; a retry forgets them.
+    max_store_refusals_in_a_row: int = Field(default=0, ge=0, le=1000)
     # Callback requests per client address per window, in this API process (follow-up 154);
     # 0 is off. First values, not measured: a person needs one callback per connect.
     callback_limit: int = Field(default=20, ge=0, le=10_000)
@@ -1787,6 +1795,8 @@ class PollReport:
     error_class: str | None = None
     calls: int = 0
     incomplete: bool = False  # Drive flagged a listing `incompleteSearch`
+    # Files the store refused one after another in this poll (follow-up 159).
+    store_refusal_streak: int = 0
 
 
 @dataclass(frozen=True)
@@ -2291,8 +2301,16 @@ class Poller:
                 if exc.transient:  # the store or the database is down: the whole poll backs off
                     raise
                 log.error("google drive poll: the %s refused a file", exc.what)
+                report.store_refusal_streak += 1
+                limit = self.settings.max_store_refusals_in_a_row
+                if limit and report.store_refusal_streak >= limit:
+                    # Several in a row: the store, not the files. This one is not recorded, so
+                    # once the store is fixed a retry imports it (`StoreRefused`, dead letter).
+                    raise
                 await self._refuse(tenant_id, key, "store_refused")
                 report.skipped["store_refused"] += 1
+            else:
+                report.store_refusal_streak = 0
         return True
 
     async def _import(

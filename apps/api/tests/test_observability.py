@@ -810,3 +810,146 @@ async def test_a_gemini_call_span_carries_neither_its_key_nor_its_prompt() -> No
     everything = transport.everything()
     for value in (key, doc_text, "generateContent", "x-goog-api-key"):
         assert value not in everything
+
+
+async def test_object_store_calls_are_spans_named_after_bucket_never_key(
+    store_for: Callable[[str], Any],
+) -> None:
+    """Follow-up 234: each store call is a child span of its job, named after the operation and
+    bucket; the key (tenant ID and hash) is on no span."""
+    from intake_api.blobstore import ARTEFACTS, BlobNotFoundError, blob_key, sha256_hex
+
+    transport = start("worker")
+    store, reader = store_for("parse_driver"), store_for("extract")
+    tenant = uuid4()
+    data = b"span " + uuid4().bytes
+    digest = sha256_hex(data)
+    key = blob_key(tenant, digest)
+    missing = blob_key(tenant, sha256_hex(b"never stored " + uuid4().bytes))
+    with observability.stage_span("parse", uuid4(), 1):
+        await store.put(ARTEFACTS, key, data, "application/octet-stream")
+        assert await reader.get(ARTEFACTS, key) == data
+        assert await reader.exists(ARTEFACTS, key)
+        assert b"".join([c async for c in reader.stream(ARTEFACTS, key, max_bytes=1024)]) == data
+        with pytest.raises(BlobNotFoundError):
+            await reader.get(ARTEFACTS, missing)
+
+    spans = transport.spans()
+    job = next(s for s in spans if s["is_segment"])
+    children = [s for s in spans if not s["is_segment"]]
+    assert sorted(s["name"] for s in children) == [
+        "get artefacts",
+        "get artefacts",
+        "head artefacts",
+        "put artefacts",
+        "stream artefacts",
+    ]
+    for span in children:
+        attrs = attributes(span)
+        assert attrs["sentry.op"] == "http.client"
+        assert attrs["store.bucket"] == ARTEFACTS
+        assert span["trace_id"] == job["trace_id"]
+    everything = transport.everything()
+    for value in (str(tenant), digest, key, missing.rsplit("/", 1)[-1]):
+        assert value not in everything
+
+
+def test_a_store_span_refuses_an_operation_outside_its_list() -> None:
+    """Refused with Sentry off too, so a wrong name fails in every test run, not only in a
+    process with a DSN."""
+    for on in (False, True):
+        if on:
+            start("worker")
+        with (
+            pytest.raises(ValueError, match="unknown object-store operation"),
+            observability.store_span("delete everything", "uploads"),
+        ):
+            pass
+    observability.reset_for_tests()
+    with observability.store_span("get", "uploads"):  # off: a listed operation is a no-op
+        pass
+
+
+def traced_app() -> FastAPI:
+    """`http_app`'s routes on the API's own app class, whose trace-header gate runs outside
+    Sentry's ASGI wrapper (follow-up 236)."""
+    from intake_api.app import IntakeApp
+
+    app = IntakeApp()
+    app.add_middleware(observability.SentryContext)
+    app.add_middleware(logs.RequestContext)
+
+    @app.get("/documents/{document_id}")
+    async def read(document_id: UUID) -> dict[str, str]:
+        return {"ok": "yes"}
+
+    return app
+
+
+def forged_headers(trace_id: str) -> dict[str, str]:
+    """A trace that asks to be sampled whatever the rate: a sample draw below any rate."""
+    return {
+        "sentry-trace": f"{trace_id}-{secrets.token_hex(8)}-1",
+        "baggage": f"sentry-trace_id={trace_id},sentry-sampled=true,sentry-sample_rand=0.000001",
+        "traceparent": f"00-{trace_id}-{secrets.token_hex(8)}-01",
+    }
+
+
+async def test_only_a_trusted_peer_continues_a_trace_or_picks_its_sample_draw() -> None:
+    """Follow-up 236: at a rate where nothing should be sampled, a client's forged baggage
+    draw no longer gets its requests traced; the web server's address (loopback by default)
+    still continues its own trace."""
+    transport = start("api", sentry_traces_sample_rate=0.00001)
+    web, foreign = secrets.token_hex(16), secrets.token_hex(16)
+    trusted = httpx.ASGITransport(app=traced_app(), client=("127.0.0.1", 50000))
+    outside = httpx.ASGITransport(app=traced_app(), client=("203.0.113.7", 50000))
+    async with httpx.AsyncClient(transport=outside, base_url="http://127.0.0.1") as client:
+        for _ in range(5):
+            response = await client.get(f"/documents/{uuid4()}", headers=forged_headers(foreign))
+            assert response.status_code == 200
+    assert segments(transport) == []
+    async with httpx.AsyncClient(transport=trusted, base_url="http://127.0.0.1") as client:
+        await client.get(f"/documents/{uuid4()}", headers=forged_headers(web))
+    [continued] = segments(transport)
+    assert continued["trace_id"] == web
+
+
+async def test_with_no_trusted_peers_no_caller_continues_a_trace() -> None:
+    transport = start("api", sentry_trace_peers=[])
+    incoming = secrets.token_hex(16)
+    asgi = httpx.ASGITransport(app=traced_app(), client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=asgi, base_url="http://127.0.0.1") as client:
+        await client.get(f"/documents/{uuid4()}", headers=forged_headers(incoming))
+    [segment] = segments(transport)  # rate 1: traced, but as a trace of its own
+    assert segment["trace_id"] != incoming
+
+
+def test_the_trace_gate_keeps_other_headers_and_is_off_without_sentry() -> None:
+    scope: dict[str, Any] = {
+        "type": "http",
+        "client": ("198.51.100.2", 1),
+        "headers": [(b"sentry-trace", b"x"), (b"BAGGAGE", b"y"), (b"accept", b"*/*")],
+    }
+    assert observability.gate_trace_headers(scope) is scope  # Sentry is off
+    start("api")
+    assert observability.gate_trace_headers(scope)["headers"] == [(b"accept", b"*/*")]
+    mapped = {**scope, "client": ("::ffff:127.0.0.1", 1)}  # loopback over a dual-stack socket
+    assert observability.gate_trace_headers(mapped) is mapped
+    for odd in (None, ("/run/intake.sock", None)):
+        assert observability.gate_trace_headers({**scope, "client": odd})["headers"] == [
+            (b"accept", b"*/*")
+        ]
+    with pytest.raises(ValidationError):
+        SentrySettings(sentry_trace_peers=["web.example"])
+    # A configured IPv4-mapped peer is its IPv4 address, as requests are compared.
+    mapped_peer = SentrySettings(sentry_trace_peers=["::ffff:192.0.2.5"])
+    assert [str(p) for p in mapped_peer.sentry_trace_peers] == ["192.0.2.5"]
+    start("api", sentry_trace_peers=["::ffff:192.0.2.5"])
+    from_web = {**scope, "client": ("192.0.2.5", 1)}
+    assert observability.gate_trace_headers(from_web) is from_web
+
+
+def test_the_api_app_gates_trace_headers() -> None:
+    from intake_api.app import IntakeApp
+
+    assert isinstance(create_app(api_settings()), IntakeApp)
