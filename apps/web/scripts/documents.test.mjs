@@ -126,6 +126,7 @@ const documents = await import(`${SRC}lib/documents.ts`);
 const route = await import(`${SRC}app/documents/upload/route.ts`);
 const actions = await import(`${SRC}app/documents/actions.ts`);
 const pollRoute = await import(`${SRC}app/documents/poll/route.ts`);
+const review = await import(`${SRC}lib/review.ts`);
 
 beforeEach(() => {
   fake.cookieValue = undefined;
@@ -249,6 +250,26 @@ describe("lib/documents.ts", () => {
       assert.equal(outcome.failure.retryable, false);
       assert.match(outcome.failure.message, /Sign in again/);
     }
+  });
+});
+
+describe("review calls (follow-up 850)", () => {
+  test("a 401 or 403 on a review action is signed_out, so the screen offers Sign in", async () => {
+    fake.cookieValue = TOKEN;
+    for (const status of [401, 403]) {
+      fake.answer = answerWith(status, { detail: "session expired" });
+      const outcome = await review.claimNext(undefined);
+      assert.equal(outcome.ok, false);
+      assert.equal(outcome.failure.kind, "signed_out", String(status));
+      assert.match(outcome.failure.message, /refused this browser’s session/);
+    }
+  });
+
+  test("a 500 stays an ordinary failure, not a sign-in prompt", async () => {
+    fake.cookieValue = TOKEN;
+    fake.answer = answerWith(500, {});
+    const outcome = await review.claimNext(undefined);
+    assert.equal(outcome.failure.kind, "failed");
   });
 });
 

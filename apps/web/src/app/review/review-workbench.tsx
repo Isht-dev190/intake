@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState, useTransition, type Ref } from "react";
 
 import { buttonClass, panelInputClass, primaryButtonClass } from "@/components/controls";
+import { SignInAgain } from "@/components/sign-in-again";
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
 import { HEADER_FIELDS, ITEM_FIELDS, editPath, toReceipt, type Receipt } from "@/lib/receipt";
@@ -524,6 +525,10 @@ function NoticeView({
           ? "Start it with uv run intake-api in apps/api, then press Next task again."
           : "Nothing was changed. Your edits on this screen are kept; try again once the API is back.";
       break;
+    case "signed_out":
+      title = "Your session ended";
+      hint = "Nothing was changed. Sign in again, then take the next task.";
+      break;
     case "timeout":
       title = "The Intake API didn’t answer in time";
       hint =
@@ -551,7 +556,8 @@ function NoticeView({
   }
   const showReload =
     hasTask && (failure.kind === "timeout" || failure.kind === "conflict") && during !== "next";
-  const showNext = canNext && failure.kind !== "invalid";
+  const showNext = canNext && failure.kind !== "invalid" && failure.kind !== "signed_out";
+  const showSignIn = failure.kind === "signed_out";
   return (
     <section
       role="alert"
@@ -575,6 +581,11 @@ function NoticeView({
         </ul>
       ) : null}
       {hint ? <p className="text-muted">{hint}</p> : null}
+      {showSignIn ? (
+        <div className="flex flex-wrap gap-3">
+          <SignInAgain className={buttonClass} />
+        </div>
+      ) : null}
       {showReload || showNext ? (
         <div className="flex flex-wrap gap-3">
           {showNext ? (

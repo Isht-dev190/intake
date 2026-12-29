@@ -58,6 +58,7 @@ export type FieldProblem = { path: string | null; message: string };
 
 export type ReviewFailure =
   | { kind: "unreachable"; message: string }
+  | { kind: "signed_out"; message: string }
   | { kind: "timeout"; message: string }
   | { kind: "unavailable"; message: string }
   | { kind: "not_found"; message: string }
@@ -149,6 +150,17 @@ async function call<T>(
   if (res.ok) return { ok: true, data: json as T };
   const text = detailText(json);
   switch (res.status) {
+    case 401:
+    case 403:
+      // The API refused this browser's session (it expired or was revoked): the screen offers
+      // Sign in instead of a retry that can't work (follow-up 850).
+      return {
+        ok: false,
+        failure: {
+          kind: "signed_out",
+          message: "The API refused this browser’s session (it may have expired).",
+        },
+      };
     case 404:
       return {
         ok: false,
