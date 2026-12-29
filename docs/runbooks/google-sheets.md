@@ -106,6 +106,8 @@ on its next tick. While the tenant has a live Drive connection the revoke is ski
 OAuth client), and connecting Sheets again first supersedes it (a reconnect while the exporter is sending
 the revoke is refused with a 409: connect again a few minutes later). `GET /integrations/google-sheets` shows the latest
 revoke under `revoke`; a `failed` or `skipped_shared` one means the access must still be removed by hand as above.
+Finished revokes are deleted by the maintenance worker 30 days after they finished, except each tenant's newest
+(migration 0034; `docs/runbooks/workers.md`).
 
 ## Notes
 - Rows are written with `valueInputOption=RAW`, and values that look like formulas get a leading apostrophe (rule

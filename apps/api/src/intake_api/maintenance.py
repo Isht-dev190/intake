@@ -21,8 +21,13 @@
 - `prune_rate_limits` (follow-up 540): deletes rate-limit counters whose window ended, every
   tenant's, in bounded batches (`RATE_LIMIT_CRON`).
 - `expire_drive_revokes` (follow-up 174): every tenant's queued Drive revokes past their
-  deadline, through the definer `intake_expire_drive_revokes` (migration 0033), so a workspace
-  that never opens the Drive screen again doesn't keep its token for good.
+  deadline, through the definer `intake_expire_drive_revokes` (migration 0034), so a workspace
+  that never opens the Drive screen again doesn't keep its token for good
+  (`DRIVE_REVOKE_EXPIRY_CRON`). The deadline is the one each disconnect stored on its row
+  (migration 0034), so this service needs no Drive setting.
+- `prune_sheets_revokes` (follow-up 168): every tenant's finished Sheets revokes older than
+  `SHEETS_REVOKE_KEEP_S`, through the definer `intake_prune_sheets_revokes` (migration 0034),
+  which keeps pending ones and each tenant's newest (`SHEETS_REVOKE_PRUNE_CRON`).
 - `queue_age`: the queue-age alert (`containment.alert_queue_age`, each stage's oldest due job)
   plus two backlogs outside the job queue (follow-ups 197 and 173): the oldest active IMAP
   mailbox due and not polled (`intake_imap_due_age`), and the oldest pending `sheet_exports`
@@ -96,6 +101,15 @@ log = logging.getLogger(__name__)
 # Retention (ADR 0011, set in 1.3): first values, not measured.
 SUCCEEDED_RETENTION_H = 24 * 7
 FAILED_RETENTION_H = 24 * 30
+
+
+# drive.REVOKE_DEADLINE_CLASS: the class an expired Drive revoke is recorded with.
+DRIVE_REVOKE_DEADLINE_CLASS: Final = "RevokeDeadline"
+
+
+class DriveRevokesExpired(Exception):
+    """The maintenance pass ended queued Drive revokes past their deadline (follow-up 174): one
+    Sentry event per pass, the count in its tags."""
 
 
 class SweptDead(Exception):
@@ -970,32 +984,76 @@ async def prune_swept_objects(sessions: async_sessionmaker[AsyncSession]) -> int
     return int(pruned or 0)
 
 
-_EXPIRE_DRIVE_REVOKES = text(
-    "SELECT tenant_id, connection_id FROM intake_expire_drive_revokes(:deadline_s)"
-)
+_EXPIRE_DRIVE_REVOKES = text("SELECT tenant_id, connection_id FROM intake_expire_drive_revokes()")
 
 
 async def expire_drive_revokes(
-    sessions: async_sessionmaker[AsyncSession], deadline_s: int | None = None
+    sessions: async_sessionmaker[AsyncSession],
 ) -> list[tuple[UUID, UUID]]:
     """End every tenant's queued Drive revokes past their deadline (follow-up 174), as the API
     does for one tenant when its Drive routes are used (`drive._expire_revokes`): the token is
     deleted without a revoke at Google and the connection recorded `expired`, class
     `RevokeDeadline`; a revoke a poller holds is left to it. Through
-    `intake_expire_drive_revokes` (migration 0033), since only `api` may touch `drive_tokens`;
-    it returns IDs only. `deadline_s` defaults to the Drive setting
-    (`INTAKE_DRIVE_REVOKE_DEADLINE_S`, `DriveSettings.revoke_deadline_s`), which this service
-    must share with the API. Each expiry is logged and reported once, after the commit.
-    Returns the (tenant, connection) pairs ended."""
-    from intake_api import drive  # the API's module: loaded only when this runs
-
-    if deadline_s is None:
-        deadline_s = drive.DriveSettings().revoke_deadline_s
+    `intake_expire_drive_revokes` (migration 0034), since only `api` may touch `drive_tokens`;
+    it returns IDs only. The deadline is the one the disconnect stored on the row
+    (`revoke_deadline_at`, from the API's `INTAKE_DRIVE_REVOKE_DEADLINE_S`), so this service
+    reads no Drive setting. After the commit, one warning line per ended revoke and one Sentry
+    event for the pass, carrying the count (`expired_count`), not one per connection. Returns
+    the (tenant, connection) pairs ended."""
     async with sessions() as session, session.begin():
-        rows = (await session.execute(_EXPIRE_DRIVE_REVOKES, {"deadline_s": deadline_s})).all()
+        rows = (await session.execute(_EXPIRE_DRIVE_REVOKES)).all()
     ended = [(UUID(str(r.tenant_id)), UUID(str(r.connection_id))) for r in rows]
-    drive._report_expired([connection for _, connection in ended])
+    for _, connection_id in ended:
+        log.warning(
+            "google drive revoke: deadline passed with no poller (connection %s); token"
+            " deleted unrevoked, the access must be removed by hand",
+            connection_id,
+        )
+    if ended:
+        observability.capture_dead(
+            DriveRevokesExpired(DRIVE_REVOKE_DEADLINE_CLASS),
+            tags={"task": "drive_revokes", "expired_count": str(len(ended))},
+        )
     return ended
+
+
+# Every 5 minutes: a revoke past its deadline is ended at most that late. A first value.
+DRIVE_REVOKE_EXPIRY_CRON: Final = "*/5 * * * *"
+
+
+# -- finished Sheets revokes (follow-up 168) ----------------------------------------------------
+
+# A finished revoke (`revoked`, `failed`, `superseded`, `skipped_shared`) holds no token; it is
+# kept a while as the record of what happened at Google, then pruned. First values, not
+# measured: 30 days, hourly at :53. The floor is migration 0034's, enforced in the function.
+SHEETS_REVOKE_KEEP_S: Final = 30 * 86_400
+SHEETS_REVOKE_KEEP_FLOOR_S: Final = 86_400
+SHEETS_REVOKE_PRUNE_CRON: Final = "53 * * * *"
+# Rows one call deletes at most, oldest first; the rest on the next pass. The function's own
+# upper bound (migration 0034's MAX_ROWS) is the same number.
+SHEETS_REVOKE_PRUNE_MAX_ROWS: Final = 10_000
+
+_PRUNE_SHEETS_REVOKES = text("SELECT intake_prune_sheets_revokes(:keep_s, :max_rows)")
+
+
+async def prune_sheets_revokes(
+    sessions: async_sessionmaker[AsyncSession],
+    keep_s: int = SHEETS_REVOKE_KEEP_S,
+    max_rows: int = SHEETS_REVOKE_PRUNE_MAX_ROWS,
+) -> int:
+    """Delete every tenant's finished Sheets revokes that finished more than `keep_s` ago,
+    through `intake_prune_sheets_revokes` (migration 0034), since no service role may delete
+    them: one statement across tenants, at most `max_rows` rows a call, oldest first. A pending
+    revoke (it holds a token) and each tenant's newest revoke (the Sheets status shows it) are
+    kept; the function refuses a window under `SHEETS_REVOKE_KEEP_FLOOR_S` and a `max_rows`
+    outside 1 to `SHEETS_REVOKE_PRUNE_MAX_ROWS`. Returns the number deleted."""
+    async with sessions() as session, session.begin():
+        pruned = await session.scalar(
+            _PRUNE_SHEETS_REVOKES, {"keep_s": keep_s, "max_rows": max_rows}
+        )
+    if pruned:
+        log.info("sheets revokes: %d finished revoke(s) pruned", pruned)
+    return int(pruned or 0)
 
 
 async def _claim_for_delete(

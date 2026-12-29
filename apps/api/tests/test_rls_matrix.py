@@ -1218,6 +1218,411 @@ def _check_tenant_name(world: World, function: str) -> list[str]:
     return problems
 
 
+# -- migration 0033 (follow-ups 174, 319, 168) -----------------------------------------------
+
+
+@contextmanager
+def _drive_revokes_queued(world: World, live: UUID | None = None) -> Iterator[list[UUID]]:
+    """A's and B's Drive connections disconnected two days ago with a revoke pending and due
+    (its stored deadline a day after the disconnect, no poller holding it), except `live`'s,
+    left active; restored afterwards. Yields the connection IDs, A's then B's."""
+    rows = [world.rows.row("drive_connections", t) for t in (world.a, world.b)]
+    ids = [r["id"] for r in rows]
+    before = world.admin.execute(
+        "SELECT id, status, disconnected_at, revoke_status, revoke_deadline_at, next_poll_at,"
+        " poll_lease, last_error_class FROM drive_connections WHERE id = ANY(%s)",
+        (ids,),
+    ).fetchall()
+    for row in rows:
+        if row["tenant_id"] == live:
+            world.admin.execute(
+                "UPDATE drive_connections SET status = 'active', disconnected_at = NULL,"
+                " revoke_status = NULL, revoke_deadline_at = NULL WHERE id = %s",
+                (row["id"],),
+            )
+        else:
+            world.admin.execute(
+                "UPDATE drive_connections SET status = 'disconnected',"
+                " disconnected_at = now() - interval '2 days', revoke_status = 'pending',"
+                " revoke_deadline_at = now() - interval '1 day',"
+                " next_poll_at = now() - interval '1 minute', poll_lease = NULL WHERE id = %s",
+                (row["id"],),
+            )
+    try:
+        yield ids
+    finally:
+        for row in before:
+            world.admin.execute(
+                "UPDATE drive_connections SET status = %s, disconnected_at = %s,"
+                " revoke_status = %s, revoke_deadline_at = %s, next_poll_at = %s,"
+                " poll_lease = %s, last_error_class = %s WHERE id = %s",
+                (
+                    row["status"],
+                    row["disconnected_at"],
+                    row["revoke_status"],
+                    row["revoke_deadline_at"],
+                    row["next_poll_at"],
+                    row["poll_lease"],
+                    row["last_error_class"],
+                    row["id"],
+                ),
+            )
+
+
+def _check_expire_drive_revokes(world: World, function: str) -> list[str]:
+    """Follow-up 174: every tenant's queued Drive revokes past the deadline stored on each row
+    (migration 0034), across tenants by design. Only `maintenance` may call it; it takes no
+    deadline, returns tenant and connection IDs only (no token), and ends A's and B's alike
+    whichever tenant is set (each call rolled back). The 600 s floor is a CHECK on the column,
+    tested in test_drive_revoke_deadline."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["maintenance"]:
+        problems.append(f"callers: {callers}")
+    with _drive_revokes_queued(world) as ids:
+        expected = {(world.a, ids[0]), (world.b, ids[1])}
+        seen = set()
+        for tenant in (world.a, world.b, NO_TENANT):
+            with as_tenant(world.conns["maintenance"], tenant) as conn:
+                cursor = conn.execute("SELECT * FROM intake_expire_drive_revokes()")
+                names = [c.name for c in cursor.description or []]
+                if names != ["tenant_id", "connection_id"]:
+                    problems.append(f"returns columns {names}")
+                seen.add(frozenset((r[0], r[1]) for r in cursor.fetchall() if r[1] in ids))
+        if seen != {frozenset(expected)}:
+            problems.append(f"expired set depends on the tenant set or misses rows: {seen}")
+        left = world.admin.execute(
+            "SELECT count(*) AS n FROM drive_connections"
+            " WHERE id = ANY(%s) AND revoke_status = 'pending'",
+            (ids,),
+        ).fetchone()
+        if left is None or left["n"] != 2:
+            problems.append("a rolled-back expiry was kept")
+    return problems
+
+
+def _check_drive_shares_grant(world: World, function: str) -> list[str]:
+    """Follow-up 168: whether the caller's own tenant has a live Drive connection, a boolean
+    only. Only `deliver` may call it; another tenant's live connection never answers for the
+    caller's, and with no tenant it refuses rather than say "no"."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["deliver"]:
+        problems.append(f"callers: {callers}")
+    with _drive_revokes_queued(world, live=world.b):  # A disconnected, B live
+        for tenant, expected in ((world.a, False), (world.b, True)):
+            with as_tenant(world.conns["deliver"], tenant) as conn:
+                rows = conn.execute("SELECT intake_drive_shares_grant()").fetchall()
+            if rows != [(expected,)]:
+                problems.append(f"under {tenant}: {rows}, expected {expected}")
+        with as_tenant(world.conns["deliver"], NO_TENANT) as conn:
+            try:
+                conn.execute("SELECT intake_drive_shares_grant()")
+                problems.append("answered with no tenant set")
+            except errors.InsufficientPrivilege:
+                pass
+    return problems
+
+
+def _check_prune_swept_objects(world: World, function: str) -> list[str]:
+    """Follow-up 319: every tenant's `swept_objects` records past the keep, across tenants by
+    design. Only `maintenance` may call it; it returns a count only, deletes A's and B's old
+    records whichever tenant is set (each call committed, then checked), keeps a record inside
+    the guard window, and refuses a keep under it."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["maintenance"]:
+        problems.append(f"callers: {callers}")
+    young = [world.rows.row("swept_objects", t) for t in (world.a, world.b)]
+    young_keys = [(r["tenant_id"], r["bucket"], r["blob_key"]) for r in young]
+    swept_at = {
+        (r["tenant_id"], r["bucket"], r["blob_key"]): r["swept_at"]
+        for r in world.admin.execute(
+            "SELECT tenant_id, bucket, blob_key, swept_at FROM swept_objects"
+            " WHERE (tenant_id, bucket, blob_key) IN ((%s, %s, %s), (%s, %s, %s))",
+            [v for key in young_keys for v in key],
+        ).fetchall()
+    }
+    made: list[str] = []
+    conn = world.conns["maintenance"]
+    try:
+        for tenant in (world.a, world.b, NO_TENANT):
+            keys = []
+            for owner in (world.a, world.b):
+                key = f"{owner}/matrix-{uuid4().hex}"
+                world.admin.execute(
+                    "INSERT INTO swept_objects (tenant_id, bucket, blob_key, swept_at)"
+                    " VALUES (%s, 'uploads', %s, now() - interval '1 hour')",
+                    (owner, key),
+                )
+                keys.append(key)
+            made += keys
+            world.admin.execute(
+                "UPDATE swept_objects SET swept_at = now() WHERE (tenant_id, bucket, blob_key)"
+                " IN ((%s, %s, %s), (%s, %s, %s))",
+                [v for r in young for v in (r["tenant_id"], r["bucket"], r["blob_key"])],
+            )
+            if tenant is not NO_TENANT:
+                conn.execute(SET_TENANT, (str(tenant),))
+            cursor = conn.execute("SELECT * FROM intake_prune_swept_objects(600)")
+            names = [c.name for c in cursor.description or []]
+            if names != ["intake_prune_swept_objects"]:
+                problems.append(f"returns columns {names}")
+            conn.commit()
+            left = world.admin.execute(
+                "SELECT count(*) AS n FROM swept_objects WHERE blob_key = ANY(%s)", (keys,)
+            ).fetchone()
+            if left is None or left["n"] != 0:
+                problems.append(f"under {tenant}: old records kept")
+            kept = world.admin.execute(
+                "SELECT count(*) AS n FROM swept_objects WHERE blob_key = ANY(%s)",
+                ([r["blob_key"] for r in young],),
+            ).fetchone()
+            if kept is None or kept["n"] != 2:
+                problems.append(f"under {tenant}: a record inside the window was deleted")
+        try:
+            conn.execute("SELECT intake_prune_swept_objects(299)")
+            problems.append("a keep under the guard window ran")
+        except errors.InvalidParameterValue:
+            pass
+    finally:
+        conn.rollback()
+        world.admin.execute("DELETE FROM swept_objects WHERE blob_key = ANY(%s)", (made,))
+        for (owner, bucket, blob_key), at in swept_at.items():
+            world.admin.execute(
+                "UPDATE swept_objects SET swept_at = %s"
+                " WHERE tenant_id = %s AND bucket = %s AND blob_key = %s",
+                (at, owner, bucket, blob_key),
+            )
+    return problems
+
+
+def _check_sheets_queue_revoke(world: World, function: str) -> list[str]:
+    """Follow-up 168: moves the caller's own tenant's Sheets token into a pending revoke and
+    deletes its own target. Only `api` may call it; it refuses no tenant and public-samples,
+    and under A it names A's target and queues A's revoke, never B's (each call rolled back)."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["api"]:
+        problems.append(f"callers: {callers}")
+    call = "SELECT * FROM intake_sheets_queue_revoke()"
+    targets = {t: world.rows.row("sheets_targets", t)["id"] for t in (world.a, world.b)}
+    world.rows.row("sheets_tokens", world.a)
+    world.rows.row("sheets_tokens", world.b)
+    for role in callers:
+        problems += _refused_without_a_real_tenant(world, role, call, ())
+        for tenant in (world.a, world.b):
+            with as_tenant(world.conns[role], tenant) as conn:
+                cursor = conn.execute(call)
+                names = [c.name for c in cursor.description or []]
+                if names != ["target_id", "revoke_id"]:
+                    problems.append(f"returns columns {names}")
+                rows = cursor.fetchall()
+                if len(rows) != 1 or rows[0][0] != targets[tenant] or rows[0][1] is None:
+                    problems.append(f"{role} under {tenant}: {rows}")
+                    continue
+                owner = conn.execute(
+                    "SELECT tenant_id FROM sheets_revokes WHERE id = %s", (rows[0][1],)
+                ).fetchall()
+                if owner != [(tenant,)]:
+                    problems.append(f"{role} under {tenant}: the revoke is {owner}")
+                gone = conn.execute(
+                    "SELECT count(*) FROM sheets_targets WHERE id = %s", (targets[tenant],)
+                ).fetchone()
+                if gone != (0,):
+                    problems.append(f"{role} under {tenant}: its target was kept")
+    left = world.admin.execute(
+        "SELECT count(*) AS n FROM sheets_targets WHERE id = ANY(%s)", (list(targets.values()),)
+    ).fetchone()
+    if left is None or left["n"] != 2:
+        problems.append("a rolled-back disconnect deleted a target")
+    return problems
+
+
+def _check_sheets_revokes_due(world: World, function: str) -> list[str]:
+    """Follow-up 168: the exporter's list of due revokes, across tenants by design (as
+    `intake_sheets_due`). Only `deliver` may call it; it returns tenant and revoke IDs only (no
+    token), and the tenant set changes nothing."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["deliver"]:
+        problems.append(f"callers: {callers}")
+    rows = [world.rows.row("sheets_revokes", t) for t in (world.a, world.b)]
+    ids = [r["id"] for r in rows]
+    before = world.admin.execute(
+        "SELECT id, next_run_at FROM sheets_revokes WHERE id = ANY(%s)", (ids,)
+    ).fetchall()
+    world.admin.execute(
+        "UPDATE sheets_revokes SET next_run_at = now() - interval '1 minute' WHERE id = ANY(%s)",
+        (ids,),
+    )
+    try:
+        seen = set()
+        for tenant in (world.a, world.b, NO_TENANT):
+            with as_tenant(world.conns["deliver"], tenant) as conn:
+                cursor = conn.execute("SELECT * FROM intake_sheets_revokes_due(1000)")
+                names = [c.name for c in cursor.description or []]
+                if names != ["tenant_id", "revoke_id"]:
+                    problems.append(f"returns columns {names}")
+                seen.add(frozenset((r[0], r[1]) for r in cursor.fetchall() if r[1] in ids))
+        if seen != {frozenset({(world.a, ids[0]), (world.b, ids[1])})}:
+            problems.append(f"due list depends on the tenant set or misses rows: {seen}")
+    finally:
+        for row in before:
+            world.admin.execute(
+                "UPDATE sheets_revokes SET next_run_at = %s WHERE id = %s",
+                (row["next_run_at"], row["id"]),
+            )
+    return problems
+
+
+def _check_sheets_claim_revoke(world: World, function: str) -> list[str]:
+    """Follow-up 168: leases one due revoke of the caller's own tenant and hands over its token.
+    Only `deliver` may call it; under A, B's revoke gives nothing (no token), with no tenant it
+    refuses, and B's own claim is the positive control (each call rolled back)."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["deliver"]:
+        problems.append(f"callers: {callers}")
+    revoke = world.rows.row("sheets_revokes", world.b)
+    call = "SELECT * FROM intake_sheets_claim_revoke(%s, 60)"
+    before = world.admin.execute(
+        "SELECT next_run_at FROM sheets_revokes WHERE id = %s", (revoke["id"],)
+    ).fetchone()
+    world.admin.execute(
+        "UPDATE sheets_revokes SET next_run_at = now() - interval '1 minute' WHERE id = %s",
+        (revoke["id"],),
+    )
+    try:
+        for role in callers:
+            with as_tenant(world.conns[role], world.a) as conn:
+                rows = conn.execute(call, (revoke["id"],)).fetchall()
+                if rows:
+                    problems.append(f"{role}: claimed B's revoke under A")
+            with as_tenant(world.conns[role], NO_TENANT) as conn:
+                try:
+                    conn.execute(call, (revoke["id"],))
+                    problems.append(f"{role}: claimed with no tenant set")
+                except errors.InsufficientPrivilege:
+                    pass
+            with as_tenant(world.conns[role], world.b) as conn:  # the positive control
+                rows = conn.execute(call, (revoke["id"],)).fetchall()
+                if len(rows) != 1 or rows[0][1] != revoke["refresh_token"]:
+                    problems.append(f"{role}: B's own claim gave {len(rows)} row(s)")
+    finally:
+        assert before is not None
+        world.admin.execute(
+            "UPDATE sheets_revokes SET next_run_at = %s WHERE id = %s",
+            (before["next_run_at"], revoke["id"]),
+        )
+    return problems
+
+
+def _check_sheets_supersede_revokes(world: World, function: str) -> list[str]:
+    """Follow-up 168: a reconnect ends the caller's own tenant's pending revokes. Only `api` may
+    call it; it refuses no tenant and public-samples, and the counts say it ends A's one revoke
+    under A and B's two under B, never the other tenant's (each call rolled back)."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["api"]:
+        problems.append(f"callers: {callers}")
+    world.rows.row("sheets_revokes", world.a)
+    world.rows.row("sheets_revokes", world.b)
+    extra = world.admin.execute(
+        "INSERT INTO sheets_revokes (tenant_id, refresh_token)"
+        " VALUES (%s, 'synthetic-matrix-token') RETURNING id",
+        (world.b,),
+    ).fetchone()
+    assert extra is not None
+    call = "SELECT * FROM intake_sheets_supersede_revokes()"
+    try:
+        expected = {
+            t: world.admin.execute(
+                "SELECT count(*) AS n FROM sheets_revokes WHERE tenant_id = %s"
+                " AND status = 'pending'",
+                (t,),
+            ).fetchone()["n"]
+            for t in (world.a, world.b)
+        }
+        if expected[world.a] == expected[world.b]:
+            problems.append(f"the arrangement can't tell the tenants apart: {expected}")
+        for role in callers:
+            problems += _refused_without_a_real_tenant(world, role, call, ())
+            for tenant in (world.a, world.b):
+                with as_tenant(world.conns[role], tenant) as conn:
+                    cursor = conn.execute(call)
+                    names = [c.name for c in cursor.description or []]
+                    if names != ["superseded", "in_flight"]:
+                        problems.append(f"returns columns {names}")
+                    rows = cursor.fetchall()
+                if rows != [(expected[tenant], 0)]:
+                    problems.append(f"{role} under {tenant}: {rows}, expected {expected[tenant]}")
+    finally:
+        world.admin.execute("DELETE FROM sheets_revokes WHERE id = %s", (extra["id"],))
+    return problems
+
+
+def _check_prune_sheets_revokes(world: World, function: str) -> list[str]:
+    """Migration 0034 (follow-up 168): finished Sheets revokes past the keep window, across
+    tenants by design. Only `maintenance` may call it; it returns a count only, the tenant set
+    changes nothing (two other tenants' old revokes go whether A, B or no tenant is set), and
+    each tenant's newest revoke stays. Review M1: under each tenant set, a pending revoke and
+    one inside the window survive though neither is its tenant's newest. Fresh tenants: A's and
+    B's synthesised revokes are newer than any arranged here."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["maintenance"]:
+        problems.append(f"callers: {callers}")
+    insert = (
+        "INSERT INTO sheets_revokes (tenant_id, status, created_at, finished_at)"
+        " VALUES (%s, 'revoked', now() - make_interval(days => %s),"
+        " now() - make_interval(days => %s)) RETURNING id"
+    )
+    insert_pending = (
+        "INSERT INTO sheets_revokes (tenant_id, refresh_token, created_at)"
+        " VALUES (%s, 'synthetic-matrix-token', now() - interval '70 days') RETURNING id"
+    )
+    made: list[UUID] = []
+    owners = (world.new_tenant(), world.new_tenant())
+    try:
+        for tenant in (world.a, world.b, NO_TENANT):
+            old, newest, survivors = [], [], []
+            for owner in owners:
+                for created, finished, into in (
+                    (60, 60, old),
+                    (50, 10, survivors),
+                    (40, 40, newest),
+                ):
+                    row = world.admin.execute(insert, (owner, created, finished)).fetchone()
+                    assert row is not None
+                    into.append(row["id"])
+                row = world.admin.execute(insert_pending, (owner,)).fetchone()
+                assert row is not None
+                survivors.append(row["id"])
+            made += old + newest + survivors
+            conn = world.conns["maintenance"]
+            if tenant is not NO_TENANT:
+                conn.execute(SET_TENANT, (str(tenant),))
+            cursor = conn.execute("SELECT * FROM intake_prune_sheets_revokes(2592000, 10000)")
+            names = [c.name for c in cursor.description or []]
+            if names != ["intake_prune_sheets_revokes"]:
+                problems.append(f"returns columns {names}")
+            conn.commit()
+            arranged = old + newest + survivors
+            left = {
+                r["id"]
+                for r in world.admin.execute(
+                    "SELECT id FROM sheets_revokes WHERE id = ANY(%s)", (arranged,)
+                ).fetchall()
+            }
+            if left != set(newest + survivors):
+                problems.append(f"under {tenant}: kept {len(left)} of {len(arranged)}")
+    finally:
+        world.conns["maintenance"].rollback()
+        world.admin.execute("DELETE FROM sheets_revokes WHERE id = ANY(%s)", (made,))
+    return problems
+
+
 DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_current_tenant_name": _check_tenant_name,  # migration 0026
     "intake_enqueue_stage": _check_enqueue,
@@ -1232,6 +1637,14 @@ DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_settle_model_spend": _check_spend_holds,  # migration 0022
     "intake_imap_due_age": _check_backlog_age,  # migration 0025
     "intake_sheets_pending_age": _check_backlog_age,  # migration 0025
+    "intake_expire_drive_revokes": _check_expire_drive_revokes,  # migration 0033
+    "intake_drive_shares_grant": _check_drive_shares_grant,  # migration 0033
+    "intake_prune_swept_objects": _check_prune_swept_objects,  # migration 0033
+    "intake_sheets_queue_revoke": _check_sheets_queue_revoke,  # migration 0033
+    "intake_sheets_revokes_due": _check_sheets_revokes_due,  # migration 0033
+    "intake_sheets_claim_revoke": _check_sheets_claim_revoke,  # migration 0033
+    "intake_sheets_supersede_revokes": _check_sheets_supersede_revokes,  # migration 0033
+    "intake_prune_sheets_revokes": _check_prune_sheets_revokes,  # migration 0034
 }
 
 

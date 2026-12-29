@@ -499,3 +499,83 @@ def test_the_0033_downgrade_is_refused_while_a_sheets_revoke_is_pending(
         command.downgrade(cfg, "0032")
         assert conn.execute("SELECT to_regclass('public.sheets_revokes')").fetchone() == (None,)
         command.upgrade(cfg, "head")
+
+
+def test_0034_backfills_pending_drive_deadlines_and_round_trips_in_place(
+    scratch: tuple[Config, str],
+) -> None:
+    """Review M2 and follow-up 168: a database at 0033 with a pending Drive revoke, an ended
+    one, and finished and pending Sheets revokes upgrades in place. The pending revoke's
+    deadline is backfilled as its disconnect plus 86 400 s (the setting's default), the ended
+    one gets none; the new definers and the owner's policies exist. The downgrade restores
+    0033's `intake_expire_drive_revokes(integer)` and drops the column, with no row deleted
+    either way; the migration itself prunes nothing."""
+    cfg, admin = scratch
+    command.upgrade(cfg, "0033")
+    tenant = uuid4()
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, %s)",
+            (tenant, f"m0034-{tenant.hex[:12]}", f"m0034 {tenant.hex[:12]}"),
+        )
+        ids = []
+        for hours, status in ((3, "pending"), (30, "revoked")):
+            row = conn.execute(
+                "INSERT INTO drive_connections (tenant_id, status, scope, connected_by,"
+                " disconnected_at, revoke_status)"
+                " VALUES (%s, 'disconnected', 'https://www.googleapis.com/auth/drive.readonly',"
+                " 'dev', now() - make_interval(hours => %s), %s) RETURNING id",
+                (tenant, hours, status),
+            ).fetchone()
+            assert row is not None
+            ids.append(row[0])
+        pending, ended = ids
+        conn.execute(
+            "INSERT INTO sheets_revokes (tenant_id, status, created_at, finished_at)"
+            " VALUES (%s, 'revoked', now() - interval '90 days', now() - interval '89 days'),"
+            " (%s, 'failed', now() - interval '60 days', now() - interval '59 days')",
+            (tenant, tenant),
+        )
+        conn.execute(
+            "INSERT INTO sheets_revokes (tenant_id, refresh_token)"
+            " VALUES (%s, 'synthetic-refresh-token')",
+            (tenant,),
+        )
+
+        def state() -> tuple[object, ...]:
+            row = conn.execute(
+                "SELECT (SELECT count(*) FROM sheets_revokes),"
+                " (SELECT count(*) FROM drive_connections),"
+                " to_regprocedure('intake_prune_sheets_revokes(integer, integer)') IS NOT NULL,"
+                " to_regprocedure('intake_expire_drive_revokes()') IS NOT NULL,"
+                " to_regprocedure('intake_expire_drive_revokes(integer)') IS NOT NULL,"
+                " (SELECT count(*) FROM pg_policies WHERE tablename = 'sheets_revokes'"
+                "   AND policyname IN ('owner_reads_finished', 'owner_prunes_finished')),"
+                " (SELECT count(*) FROM information_schema.columns"
+                "   WHERE table_name = 'drive_connections' AND column_name = 'revoke_deadline_at')"
+            ).fetchone()
+            assert row is not None
+            return tuple(row)
+
+        def deadlines() -> dict[object, object]:
+            rows = conn.execute(
+                "SELECT id, extract(epoch FROM revoke_deadline_at - disconnected_at)"
+                " FROM drive_connections WHERE id = ANY(%s)",
+                ([pending, ended],),
+            ).fetchall()
+            return {r[0]: None if r[1] is None else float(r[1]) for r in rows}
+
+        at_0033 = (3, 2, False, False, True, 0, 0)
+        at_0034 = (3, 2, True, True, False, 2, 1)
+        assert state() == at_0033
+        command.upgrade(cfg, "0034")
+        assert state() == at_0034
+        assert deadlines() == {pending: 86_400.0, ended: None}
+        command.downgrade(cfg, "0033")
+        assert state() == at_0033
+        # 0033's function is back as 0033 made it: it takes a deadline and refuses a short one.
+        with pytest.raises(psycopg.errors.InvalidParameterValue):
+            conn.execute("SELECT * FROM intake_expire_drive_revokes(599)")
+        command.upgrade(cfg, "head")
+        assert state() == at_0034
+        assert deadlines() == {pending: 86_400.0, ended: None}

@@ -80,7 +80,8 @@ INTAKE_EXTRACT_MODE=rules uv run intake-worker extract   # rules baseline: no pr
 uv run intake-worker validate                            # rules check; needs_review creates a review task
 uv run intake-worker deliver                             # signed webhooks to the tenant's endpoints (ADR 0018)
 uv run intake-worker maintenance                         # sweeper, stalled jobs, cleanup, queue-age alert,
-                                                         # rate-limit pruning, orphan sweep (deletes objects)
+                                                         # rate-limit pruning, orphan sweep (deletes objects),
+                                                         # Drive revoke deadline, Sheets revoke retention
 ```
 
 The maintenance worker's orphan sweep deletes object-store objects the database has no row for (once past a grace

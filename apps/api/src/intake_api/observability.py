@@ -841,15 +841,18 @@ def store_span(operation: str, bucket: str) -> Iterator[None]:
         yield
 
 
-def capture_dead(exc: BaseException) -> None:
+def capture_dead(exc: BaseException, tags: Mapping[str, str] | None = None) -> None:
     """Report a stage that has just gone dead: once per dead transition (the caller's rule).
-    The IDs come from the stage job's log context."""
+    The IDs come from the stage job's log context. `tags` adds the caller's own (counts and
+    names only, never document data), as the maintenance pass's expired-revoke count."""
     if not enabled():
         return
     note_stage_outcome(DEAD)
     with sentry_sdk.new_scope() as scope:
         scope.set_tag("outcome", DEAD)
         scope.set_tags(_id_fields(logs.current()))
+        if tags:
+            scope.set_tags(dict(tags))
         sentry_sdk.capture_exception(exc)
 
 

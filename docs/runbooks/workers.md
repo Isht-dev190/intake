@@ -18,7 +18,7 @@ Each pipeline stage has its own queue and its own worker process, connected as t
 | extract | `uv run intake-worker extract` | `extract` | `INTAKE_EXTRACT_MODE` is `text` (default), `image`, `hybrid` or `rules` (`settings.py`); `rules` needs no provider. The model modes need `INTAKE_OLLAMA_URL`/`INTAKE_OLLAMA_MODEL` or the Gemini key (`providers.ProviderSettings`); the worker refuses to start on an `INTAKE_OLLAMA_URL` that is not a Tailscale IPv4 (100.64.0.0/10) or loopback address (ADR 0004, follow-up 218; a LAN or public address, a MagicDNS name and Tailscale IPv6 are refused, the error naming the setting, never its value; `ollama.md` step 11). The provider pause reads `INTAKE_EXTRACT_PAUSE_ON_QUOTA` (default `true`) and `INTAKE_EXTRACT_FREE_PROBES` (default 0, ADR 0015 as accepted; above 0, the proposed amendment of 2026-12-29, a failed probe defers its document as `ProviderProbeFailed` instead of using an attempt) at start (`provider-pause.md`) |
 | validate | `uv run intake-worker validate` | `validate` | |
 | deliver | `uv run intake-worker deliver`, or in Compose `docker compose --profile deliver up -d deliver` (repo root; one or the other, not both) | `deliver` | Webhooks must be `https`; local plain-http receivers need `INTAKE_WEBHOOK_ALLOW_LOOPBACK=true` and `INTAKE_WEBHOOK_LOOPBACK_PORTS` (`deliver.WebhookSettings`) and the native worker: in the container, loopback is the container itself. The Compose service's networks are below |
-| maintenance | `uv run intake-worker maintenance` | `maintenance` | Every minute: `sweep`, `stalled`, `queue_age`; hourly at :17 `cleanup` and at :41 the ended rate-limit counters (below); every 10 min the orphan sweep, in delete mode, only as below (`worker.register_maintenance`) |
+| maintenance | `uv run intake-worker maintenance` | `maintenance` | Every minute: `sweep`, `stalled`, `queue_age`; hourly at :17 `cleanup`, at :41 the ended rate-limit counters and at :53 finished Sheets revokes (below); every 5 min `drive_revokes`, Drive revokes past their deadline; every 10 min the orphan sweep, in delete mode, only as below (`worker.register_maintenance`) |
 
 ### The orphan sweep and the shared object store
 
@@ -51,6 +51,23 @@ is tried again on the next pass. Registered in `worker.register_maintenance` as 
 (`tests/test_sweeper_attempts.py`); not yet seen running in a maintenance worker against the dev database. To check
 by hand (admin connection): `SELECT count(*) FROM rate_limits WHERE window_start < now() - interval '130 minutes'`
 (the 70-minute bound plus one hourly pass) should be 0 while the maintenance worker runs and no pass hits its limit.
+
+### Drive and Sheets revokes
+
+`drive_revokes` (`maintenance.expire_drive_revokes`, follow-up 174) ends every tenant's queued Drive revoke past its
+deadline that no poller holds, through `intake_expire_drive_revokes()` (migration 0034): the token is deleted
+unrevoked, `revoke_status: expired`, and the pass sends one Sentry event carrying the count (`expired_count`) plus one
+warning line per connection (`docs/runbooks/google-drive.md` section 5). The deadline is the one the disconnect stored
+on the connection (`revoke_deadline_at`, from the API's `INTAKE_DRIVE_REVOKE_DEADLINE_S`), so the maintenance worker
+needs no Drive setting.
+
+`sheets_revokes` (`maintenance.prune_sheets_revokes`, follow-up 168) deletes finished Sheets revokes (`revoked`,
+`failed`, `superseded`, `skipped_shared`; they hold no token) whose `finished_at` is more than
+`maintenance.SHEETS_REVOKE_KEEP_S` (30 days, a first value) ago, through `intake_prune_sheets_revokes` (migration
+0034): at most `maintenance.SHEETS_REVOKE_PRUNE_MAX_ROWS` (10 000) a pass, oldest first, never a `pending` one, and never a tenant's newest, which the Sheets status shows. The
+function refuses a keep under 1 day. Neither pass has yet been seen running in a maintenance worker against the dev
+database (`tests/test_sweeper_attempts.py` checks the schedule, `tests/test_sheets_revoke_retention.py` and
+`tests/test_drive_revoke_deadline.py` the functions).
 
 `--concurrency N` (default 1) sets how many jobs one process runs at once (`worker.main`). The extract worker also
 caps calls in flight per provider (`INTAKE_OLLAMA_MAX_CONCURRENCY`, default 1; `INTAKE_GEMINI_MAX_CONCURRENCY`,

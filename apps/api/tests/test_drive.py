@@ -1203,6 +1203,7 @@ async def test_a_poll_in_flight_when_the_connection_is_disconnected_writes_nothi
                 admin_sql.execute(
                     "UPDATE drive_connections SET status = 'disconnected',"
                     " disconnected_at = now(), revoke_status = 'pending', poll_lease = NULL,"
+                    " revoke_deadline_at = now() + interval '1 day',"
                     " next_poll_at = now() WHERE id = %s",
                     (connection_id,),
                 )

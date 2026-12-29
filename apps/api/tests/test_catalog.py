@@ -194,6 +194,8 @@ EXPECTED_UPDATE_COLUMNS[("api", "drive_connections")] = {
 EXPECTED_UPDATE_COLUMNS[("api", "drive_tokens")] = {"refresh_token", "updated_at"}
 # The disconnect's queued revoke (follow-up 148).
 EXPECTED_UPDATE_COLUMNS[("api", "drive_connections")].add("revoke_status")
+# The revoke's deadline, fixed at the disconnect (follow-up 174, migration 0034).
+EXPECTED_UPDATE_COLUMNS[("api", "drive_connections")].add("revoke_deadline_at")
 EXPECTED_UPDATE_COLUMNS[("api", "drive_oauth_states")] = {"used_at"}
 FORCED_RLS_TABLES |= {"drive_connections", "drive_tokens", "drive_oauth_states"}
 FORCED_RLS_TABLES |= {"drive_skipped_files"}
@@ -510,8 +512,9 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
         assert [r for r in SERVICE_ROLES if can_execute(r, signature)] == ["maintenance"]
     # Migration 0033: cross-tenant upkeep (follow-ups 174, 319) and the Sheets revoke (168).
     for signature in (
-        "intake_expire_drive_revokes(integer)",
+        "intake_expire_drive_revokes()",  # migration 0034 (follow-up 174)
         "intake_prune_swept_objects(integer)",
+        "intake_prune_sheets_revokes(integer, integer)",  # migration 0034 (follow-up 168)
     ):
         assert [r for r in ROLES if can_execute(r, signature)] == ["maintenance"], signature
     for signature in ("intake_sheets_queue_revoke()", "intake_sheets_supersede_revokes()"):
@@ -567,9 +570,10 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "intake_drive_due(integer)",  # migration 0019 (Drive poller)
         "intake_drive_shares_grant()",  # migration 0033 (follow-up 168)
         "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
-        "intake_expire_drive_revokes(integer)",  # migration 0033 (follow-up 174)
+        "intake_expire_drive_revokes()",  # migration 0034 (follow-up 174; 0033's took a deadline)
         "intake_imap_due_age()",  # migration 0025 (follow-up 197)
         "intake_model_spend_today()",
+        "intake_prune_sheets_revokes(integer,integer)",  # migration 0034 (follow-up 168)
         "intake_prune_swept_objects(integer)",  # migration 0033 (follow-up 319)
         "intake_release_idempotency_key(text)",  # migration 0017 (follow-up 90)
         "intake_reparse_public_sample(uuid,integer,boolean)",  # migration 0028 (follow-up 327)

@@ -276,6 +276,19 @@ def register_maintenance(
         maintenance.RATE_LIMIT_CRON,
         lambda: maintenance.prune_rate_limits(sessions),
     )
+    # Follow-up 174: every tenant's queued Drive revokes past the deadline each disconnect
+    # stored on its row (migration 0034); no Drive setting is read here.
+    periodic(
+        "drive_revokes",
+        maintenance.DRIVE_REVOKE_EXPIRY_CRON,
+        lambda: maintenance.expire_drive_revokes(sessions),
+    )
+    # Follow-up 168: finished Sheets revokes past their keep window, migration 0034.
+    periodic(
+        "sheets_revokes",
+        maintenance.SHEETS_REVOKE_PRUNE_CRON,
+        lambda: maintenance.prune_sheets_revokes(sessions),
+    )
     if inventory is not None:
         cursors = maintenance.OrphanCursors()
         periodic(

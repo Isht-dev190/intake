@@ -471,7 +471,10 @@ async def test_the_maintenance_worker_schedules_the_backlog_ages_and_per_stage_c
     """Follow-up 257: the `queue_age` periodic task runs `maintenance.queue_age` (the stage alert
     and the IMAP and Sheets backlogs), and `sweep` and `stalled` run with no override, so each
     stage is capped by its own policy. Follow-up 540: `rate_limits` prunes ended rate-limit
-    counters on `maintenance.RATE_LIMIT_CRON` (the runbook's "hourly at :41")."""
+    counters on `maintenance.RATE_LIMIT_CRON` (the runbook's "hourly at :41"). Follow-up 174:
+    `drive_revokes` ends every tenant's queued Drive revokes past their deadline every 5
+    minutes (the deadline is on each row, migration 0034). Follow-up 168: `sheets_revokes`
+    prunes finished Sheets revokes hourly at :53 with the 30-day keep and the 10 000-row cap."""
     tasks: dict[str, Callable[[], Awaitable[object]]] = {}
     crons: dict[str, str] = {}
     calls: list[tuple[str, object]] = []
@@ -496,19 +499,45 @@ async def test_the_maintenance_worker_schedules_the_backlog_ages_and_per_stage_c
         calls.append(("rate_limits", sessions))
         return 0
 
+    async def fake_expire(sessions: object) -> list[object]:
+        calls.append(("drive_revokes", sessions))
+        return []
+
+    async def fake_prune_revokes(
+        sessions: object,
+        keep_s: int = worker.maintenance.SHEETS_REVOKE_KEEP_S,
+        max_rows: int = worker.maintenance.SHEETS_REVOKE_PRUNE_MAX_ROWS,
+    ) -> int:
+        calls.append(("sheets_revokes", (sessions, keep_s, max_rows)))
+        return 0
+
     monkeypatch.setattr(worker.maintenance, "queue_age", fake_queue_age)
     monkeypatch.setattr(worker.maintenance, "prune_rate_limits", fake_prune)
     monkeypatch.setattr(worker.maintenance, "sweep", fake_sweep)
     monkeypatch.setattr(worker.maintenance, "handle_stalled", fake_stalled)
+    monkeypatch.setattr(worker.maintenance, "expire_drive_revokes", fake_expire)
+    monkeypatch.setattr(worker.maintenance, "prune_sheets_revokes", fake_prune_revokes)
     sessions = object()
     worker.register_maintenance(object(), sessions)  # type: ignore[arg-type]
-    assert set(tasks) == {"sweep", "stalled", "cleanup", "queue_age", "rate_limits"}
+    assert set(tasks) == {
+        "sweep",
+        "stalled",
+        "cleanup",
+        "queue_age",
+        "rate_limits",
+        "drive_revokes",
+        "sheets_revokes",
+    }
     assert crons["rate_limits"] == worker.maintenance.RATE_LIMIT_CRON == "41 * * * *"
-    for name in ("queue_age", "sweep", "stalled", "rate_limits"):
+    assert crons["drive_revokes"] == worker.maintenance.DRIVE_REVOKE_EXPIRY_CRON == "*/5 * * * *"
+    assert crons["sheets_revokes"] == worker.maintenance.SHEETS_REVOKE_PRUNE_CRON == "53 * * * *"
+    for name in ("queue_age", "sweep", "stalled", "rate_limits", "drive_revokes", "sheets_revokes"):
         await tasks[name]()
     assert calls == [
         ("queue_age", sessions),
         ("sweep", None),
         ("stalled", None),
         ("rate_limits", sessions),
+        ("drive_revokes", sessions),
+        ("sheets_revokes", (sessions, 30 * 86_400, 10_000)),
     ]

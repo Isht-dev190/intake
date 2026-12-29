@@ -129,7 +129,7 @@ Record the outcome of this first real connect, or what failed, in follow-up 147.
 | poller exits with code 2 | no or unusable client file in the poller's credentials folder; outside a repo checkout there is no default folder, so set `INTAKE_CREDENTIALS_DIR` or `INTAKE_DRIVE_CLIENT_FILE` | section 2; for Compose, the file must be in `infra/local/credentials/api` before `up` |
 | revoke `pending` for long, `consecutive_failures` > 0 | Google's revoke endpoint failed transiently; retried with backoff | nothing; the poller must be running for a revoke to happen |
 | revoke `pending`, "the revoke at Google is still pending ... if it has not happened by <time> UTC" | no poller has run the revoke within `INTAKE_DRIVE_REVOKE_WARN_S` (900 s, a first value) of the disconnect | start the poller (section 3) before the deadline shown |
-| revoke `failed` (`RevokeDeadline`) | no poller revoked it within `INTAKE_DRIVE_REVOKE_DEADLINE_S` (86 400 s, a first value): the API deleted the token without a revoke | remove the app at [myaccount.google.com/connections](https://myaccount.google.com/connections) by hand |
+| revoke `expired` (`RevokeDeadline`) | no poller revoked it before the deadline the disconnect fixed (`INTAKE_DRIVE_REVOKE_DEADLINE_S` at that time, 86 400 s by default, a first value): the API or the maintenance worker deleted the token without a revoke | remove the app at [myaccount.google.com/connections](https://myaccount.google.com/connections) by hand |
 | revoke `failed` (`RevokeRefused`, `GoogleUnavailable` after 8 tries, `TokenMissing`, `UnexpectedError`) | Google refused the revoke, or it kept failing; the token is deleted anyway | remove the app at [myaccount.google.com/connections](https://myaccount.google.com/connections) by hand |
 | revoke `skipped_shared` | the workspace had a Google Sheets export when the poller ran the revoke: both use one OAuth client, and Google's revoke may end the Sheets grant too, so the Drive token was deleted unrevoked | nothing, to keep the export; to remove the access, disconnect Sheets, then remove the app at [myaccount.google.com/connections](https://myaccount.google.com/connections) |
 | `failed` with `UnexpectedError` | a poll raised an exception of a class no check expects (a bug, or a Google answer of an unknown shape); the API log names the class | report it; `POST .../retry` re-arms the connection |
@@ -150,15 +150,20 @@ cancels it (`superseded`): the old token is deleted unrevoked, because the new c
 the revoke could end it too; if you switched to another Google account, remove the old one's access by hand.
 That a revoke of one refresh token ends the whole grant is assumed from Google's docs, not yet seen (follow-up 147).
 
-The poller is opt-in (Compose profile `drive`), so a revoke has a deadline (follow-up 174):
-`INTAKE_DRIVE_REVOKE_DEADLINE_S`, 86 400 s after the disconnect (a first value, 600 s to 30 days). The status shows it
-(`revoke_deadline_at`; the screen's **Revoke deadline**), and from `INTAKE_DRIVE_REVOKE_WARN_S` (900 s) on it warns
-that the revoke is still pending. Past the deadline, with no poller holding the revoke, the API deletes the stored
-token without a revoke at Google the next time the workspace's Drive status is read or a connection is started (a
-revoke a poller has claimed, or put back with a retry time still ahead, is left to it until that time passes)
-(`revoke_status: failed`, `last_error_class: RevokeDeadline`, one warning log line and one Sentry dead-letter event);
-the screen then says to remove the access by hand. Until then the token stays: a workspace that never opens the
-Drive screen again keeps it until a poller runs (follow-up 174).
+The poller is opt-in (Compose profile `drive`), so a revoke has a deadline (follow-up 174), fixed at the disconnect:
+the API stores it on the connection (`revoke_deadline_at`, migration 0034) as the disconnect's time plus its
+`INTAKE_DRIVE_REVOKE_DEADLINE_S` (86 400 s by default, a first value, 600 s to 30 days). Changing the setting later
+moves only new disconnects: a revoke already queued keeps the deadline it got. Revokes queued before migration 0034 got
+the default, 86 400 s after their disconnect. The status shows the deadline (`revoke_deadline_at`; the screen's
+**Revoke deadline**), and from `INTAKE_DRIVE_REVOKE_WARN_S` (900 s) after the disconnect it warns that the revoke is
+still pending. Past the deadline, with no poller holding the revoke (a revoke a poller has claimed, or put back with a
+retry time still ahead, is left to it until that time passes), the stored token is deleted without a revoke at Google
+(`revoke_status: expired`, `last_error_class: RevokeDeadline`): by the API the next time the workspace's Drive status
+is read or a connection is started (one warning log line and one Sentry dead-letter event), and for every workspace by
+the maintenance worker's `drive_revokes` pass, every 5 minutes (`maintenance.DRIVE_REVOKE_EXPIRY_CRON`, a first value;
+one warning line per connection and one Sentry event per pass carrying the count). The maintenance worker reads the
+stored deadline, not a setting of its own. The screen then says to remove the access by hand. Without the maintenance
+worker, a workspace that never opens the Drive screen again keeps the token until a poller runs.
 While a Google Sheets export is connected, the revoke is skipped (`skipped_shared`) for that reason: the export uses
 the same OAuth client (follow-up 172). A reconnect that lands after the poller already sent the revoke can't stop
 it: if Google ends the new grant too, its first poll shows `reconnect_needed`; connect once more.
