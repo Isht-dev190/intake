@@ -119,7 +119,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import logs, observability
 from intake_api.blobstore import BlobStore, sha256_hex
-from intake_api.devsetup import credentials_dir
 from intake_api.documents import IntakeError, RunTenant, Tenant, store_document
 from intake_api.queue import RetryPolicy
 from intake_api.ratelimit import caller_scope, check_callback, client_address, client_key
@@ -131,7 +130,7 @@ from intake_api.schema import (
     drive_tokens,
     sheets_targets,
 )
-from intake_api.settings import Settings
+from intake_api.settings import Settings, local_credentials_dir
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, tenant_session
 from intake_api.uploads import ACCEPTED_TYPES, clean_filename, sniff_content_type
 
@@ -360,10 +359,26 @@ class DriveConfigError(Exception):
     """The client file is unusable. The message names the problem, never a value from it."""
 
 
+class NoCredentialsFolder(DriveConfigError):
+    """No folder to look for the client file in (an installed copy with neither
+    `INTAKE_CREDENTIALS_DIR` nor `INTAKE_DRIVE_CLIENT_FILE`). For the routes this is the
+    ordinary "not configured" state; the poller and the exporter still exit 2 on it."""
+
+
 def client_file_path(settings: DriveSettings, service: str = "api") -> Path:
+    """`INTAKE_DRIVE_CLIENT_FILE`, else the client file in `INTAKE_CREDENTIALS_DIR`, else in
+    the service's folder under the repo's `infra/local` (follow-up 19: only when this package
+    runs from a checkout, never from a folder under an installed copy). With none of them the
+    client is a `DriveConfigError`: there is nowhere to look."""
     if settings.client_file is not None:
         return settings.client_file
-    directory = Path(os.environ.get("INTAKE_CREDENTIALS_DIR") or credentials_dir(service))
+    named = os.environ.get("INTAKE_CREDENTIALS_DIR")
+    directory = Path(named) if named else local_credentials_dir(service)
+    if directory is None:
+        raise NoCredentialsFolder(
+            f"no credentials folder for {CLIENT_FILE}: set INTAKE_CREDENTIALS_DIR or"
+            " INTAKE_DRIVE_CLIENT_FILE"
+        )
     return directory / CLIENT_FILE
 
 
@@ -475,6 +490,10 @@ def runtime(request: Request) -> DriveRuntime:
         )
     try:
         oauth = load_oauth_client(settings)
+    except NoCredentialsFolder as exc:
+        # Not configured, a normal state for a deployment without Drive: no ERROR line.
+        log.info("google drive: not configured (%s)", exc)
+        oauth = None
     except DriveConfigError as exc:
         log.error("google drive: %s", exc)
         oauth = None

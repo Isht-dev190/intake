@@ -75,7 +75,8 @@ INTAKE_IMAP_CONFIG_DIR=../../infra/local/credentials/imap uv run python -m intak
 ```
 
 It prints each mailbox's name, tenant, host, folder and whether its password file is usable; never the username or
-the password.
+the password. In a repo checkout the folder defaults to `infra/local/credentials/imap`; an installed copy has no
+default, so without `INTAKE_IMAP_CONFIG_DIR` the check and the poller exit 2.
 
 ## 3. Run it
 

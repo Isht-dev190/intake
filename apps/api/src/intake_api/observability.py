@@ -1,9 +1,10 @@
 """Error reporting and tracing with Sentry (S7.1, D24; runbook docs/runbooks/sentry.md).
 
 - On only with a DSN. `init(service)` reads `INTAKE_SENTRY_DSN_API` or `_WORKER` from the real
-  environment, else from the gitignored `infra/local/sentry.env` (`devsetup.sentry_env_file`).
-  No DSN (tests, CI, a fresh clone), or an empty one, and nothing is set up: `sentry_sdk.init`
-  is not called, so no event can leave the process.
+  environment, else from the gitignored `infra/local/sentry.env` (only in a repo checkout,
+  `settings.local_sentry_env_file`; follow-up 19). No DSN (tests, CI, a fresh clone), or an
+  empty one, and nothing is set up: `sentry_sdk.init` is not called, so no event can leave the
+  process.
 - What is sent: an exception's type, its stack (code only: no local variables), the route or
   stage, and the correlation IDs (`document_id`, `stage`, `request_id`, `run_id`, `job_id`;
   IDs, not PII). What is never sent: exception messages (they can quote document text or
@@ -61,7 +62,8 @@ from sentry_sdk.integrations.sqlalchemy import SqlalchemyIntegration
 from sentry_sdk.integrations.starlette import StarletteIntegration
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from intake_api import devsetup, logs
+from intake_api import logs
+from intake_api.settings import local_sentry_env_file
 
 if TYPE_CHECKING:
     from sentry_sdk._types import DataCollectionUserOptions, Event, Hint, SpanJSON
@@ -215,10 +217,11 @@ class SentrySettings(BaseSettings):
 
 
 def load_settings(env_file: Path | None = None) -> SentrySettings:
-    """The settings, with `env_file` (by default `infra/local/sentry.env`) under the real
+    """The settings, with `env_file` (by default `infra/local/sentry.env` of the repo checkout
+    this package runs from; none from an installed copy, follow-up 19) under the real
     environment, if the file exists."""
-    path = env_file if env_file is not None else devsetup.sentry_env_file()
-    if path.is_file():
+    path = env_file if env_file is not None else local_sentry_env_file()
+    if path is not None and path.is_file():
         return SentrySettings(_env_file=path, _env_file_encoding="utf-8")
     return SentrySettings()
 

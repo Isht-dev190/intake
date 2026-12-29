@@ -16,7 +16,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
-from intake_api.devsetup import REPO_ROOT, credentials_dir
+from intake_api.devsetup import REPO_ROOT, credentials_dir, sentry_env_file
 from intake_api.tenancy import LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID
 
 # Local default: the `api` role on the Compose Postgres (compose.yaml, ADR 0017).
@@ -169,18 +169,33 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+def local_dir(*, module_dir: Path | None = None, repo_root: Path = REPO_ROOT) -> Path | None:
+    """`infra/local` of the repo checkout this package runs from, or None when it runs from
+    anywhere else (follow-up 19): in an installed copy `devsetup.REPO_ROOT` (`parents[4]` of the
+    module) is a folder under the interpreter, never the repo, and nothing is looked for there.
+    A deployed service sets `INTAKE_CREDENTIALS_DIR` or its variables instead."""
+    here = (module_dir or Path(__file__).resolve().parent).resolve()
+    if here != (repo_root / "apps" / "api" / "src" / "intake_api").resolve():
+        return None
+    return repo_root / "infra" / "local"
+
+
 def local_credentials_dir(
     service: str, *, module_dir: Path | None = None, repo_root: Path = REPO_ROOT
 ) -> Path | None:
     """`infra/local/credentials/<service>` of the repo checkout this package runs from, or None
-    when it runs from anywhere else (follow-up 19): in an installed copy `devsetup.REPO_ROOT`
-    (`parents[4]` of the module) is a folder under the interpreter, never the repo, and no
-    credentials are looked for there. A deployed service sets `INTAKE_CREDENTIALS_DIR` or its
-    variables instead."""
-    here = (module_dir or Path(__file__).resolve().parent).resolve()
-    if here != (repo_root / "apps" / "api" / "src" / "intake_api").resolve():
-        return None
-    return credentials_dir(service, repo_root / "infra" / "local")
+    outside a checkout (`local_dir`)."""
+    root = local_dir(module_dir=module_dir, repo_root=repo_root)
+    return credentials_dir(service, root) if root is not None else None
+
+
+def local_sentry_env_file(
+    *, module_dir: Path | None = None, repo_root: Path = REPO_ROOT
+) -> Path | None:
+    """`infra/local/sentry.env` of the repo checkout this package runs from, or None outside a
+    checkout (`local_dir`); whether the file exists is the caller's check."""
+    root = local_dir(module_dir=module_dir, repo_root=repo_root)
+    return sentry_env_file(root) if root is not None else None
 
 
 def secrets_dir_for(service: str) -> Path | None:

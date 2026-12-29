@@ -654,8 +654,9 @@ only), and the receipts. Never run against Google (follow-up 166).
   database error writing the outbox row fails the deliver run, which the queue retries. An exception of an
   unexpected class dead-letters that target, not the exporter process
   (`::test_an_unexpected_answer_dead_letters_the_target_and_the_exporter_goes_on`). **Residual:** a Drive disconnect
-  could end this grant; see §8 (the revoke is skipped while a Sheets target exists). Nothing alerts on the age of
-  the oldest pending export row (follow-up 173).
+  could end this grant; see §8 (the revoke is skipped while a Sheets target exists). The maintenance worker's minute check
+  (`maintenance.queue_age`) logs an alert when the oldest pending export row is older than
+  `SHEETS_PENDING_ALERT` (the stage queue's threshold, a first value).
 - **T (two exporters)**: retry and new sheet are a 409 while a run holds an unexpired lease, and a reconnect keeps
   that lease, so a second exporter can't claim the target mid-append and send the same rows again
   (`::test_retry_or_reconnect_during_a_run_never_lets_a_second_exporter_duplicate_rows`). The Compose exporter

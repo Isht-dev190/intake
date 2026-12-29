@@ -115,8 +115,8 @@ Consequences).
 10. **Tailscale.** Installed, signed in to the same account, tagged `tag:dev` (step 8).
 11. **Where the URL goes.** The extract worker reads its model-provider settings from `INTAKE_*` environment
     variables or, one file per setting, from its credentials folder `infra/local/credentials/extract/`
-    (`providers.load_provider_settings` with `devsetup.credentials_dir("extract")`, or `INTAKE_CREDENTIALS_DIR`
-    when set; a variable wins over a file). The folder is gitignored. Create two files there by hand, each holding
+    (`providers.load_provider_settings` through `settings.secrets_dir_for("extract")`: `INTAKE_CREDENTIALS_DIR` when
+    set, else this folder in a repo checkout; a variable wins over a file). The folder is gitignored. Create two files there by hand, each holding
     one line:
     - `intake_ollama_url`: `http://<the GPU machine's Tailscale IPv4>:11434` (no path, no trailing slash);
     - `intake_ollama_model`: `qwen3.5:9b`.

@@ -93,7 +93,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import logs, observability
 from intake_api.blobstore import BlobStore, sha256_hex
-from intake_api.devsetup import credentials_dir
 from intake_api.documents import IntakeError, Tenant, _db_error, held_keys
 from intake_api.email_intake import (
     MAX_ATTACHMENTS,
@@ -109,7 +108,7 @@ from intake_api.email_intake import (
 from intake_api.queue import RetryPolicy
 from intake_api.ratelimit import check_write, mailbox_scope
 from intake_api.schema import imap_mailboxes, imap_messages
-from intake_api.settings import Settings
+from intake_api.settings import Settings, local_credentials_dir
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, tenant_session
 
 log = logging.getLogger(__name__)
@@ -313,7 +312,15 @@ class ImapSettings(BaseSettings):
         return self.lease_s - 60.0
 
     def directory(self) -> Path:
-        return self.config_dir or credentials_dir("imap")
+        """`config_dir`, else `infra/local/credentials/imap` of the repo checkout this package
+        runs from (follow-up 19: never a folder under an installed copy); with neither, an
+        `ImapConfigError`."""
+        if self.config_dir is not None:
+            return self.config_dir
+        found = local_credentials_dir("imap")
+        if found is None:
+            raise ImapConfigError("no IMAP config folder: set INTAKE_IMAP_CONFIG_DIR")
+        return found
 
     def message_cap(self, settings: Settings) -> int:
         return self.max_message_bytes or settings.email_max_bytes

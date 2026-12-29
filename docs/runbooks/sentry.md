@@ -22,7 +22,7 @@ A DSN is in each project's Settings > Client Keys (DSN). The real environment wi
 variable; an empty variable turns that service's Sentry off whatever the file says (`INTAKE_SENTRY_DSN_WORKER=`).
 A deployed service sets the variables from its host's secret store.
 
-- API and workers read the file at start (`observability.load_settings`, path `devsetup.sentry_env_file`). The API
+- API and workers read the file at start (`observability.load_settings`, path `settings.local_sentry_env_file`, which finds the file only in a repo checkout; an installed copy reads the environment only). The API
   reads only `_API`, a worker only `_WORKER`.
 - The web app reads it in `next.config.ts` when `next dev` or `next build` starts, and passes the browser and the
   server only `INTAKE_SENTRY_DSN_WEB` (a DSN is public by design: it only lets a client send events). The value is

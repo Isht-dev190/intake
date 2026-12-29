@@ -1916,7 +1916,10 @@ class ModelExtractor:
             return completion
         if completion.model_digest is None and isinstance(provider, OllamaProvider):
             again = asyncio.run(_tags_digest(provider, DIGEST_REREAD_TIMEOUT_S))
-            completion = replace(completion, model_digest=again)
+            if again is not None:
+                # Read after all: the provider's reason for a missing digest no longer holds
+                # (`Completion.model_digest_missing` is None once a digest is read; row 760).
+                completion = replace(completion, model_digest=again, model_digest_missing=None)
             if again == self._digest:
                 return completion
         served = "could not be read" if completion.model_digest is None else "differs"
