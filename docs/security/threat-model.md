@@ -254,8 +254,8 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
 - CI takes its Postgres and object-store images from `compose.yaml` only, so its digests can't drift from Compose's
   (`scripts/ci/tests/test_ci_scripts.py::test_ci_takes_its_service_images_from_compose_only`).
 - **Residual**: audit thresholds differ (follow-up 13); both images carry their git revision as a label when built with
-  `INTAKE_GIT_REVISION` set, and the drill and e2e records note a mismatch; no record yet shows a matching label
-  (follow-up 331).
+  `INTAKE_GIT_REVISION` set, and the drill and e2e records note a mismatch; the first record with a matching label is
+  `fault-drill-20261229-131242` (clean 7a016e5); a mismatch is noted, never failed (follow-up 810).
 
 ### 3.11 Email intake (client → API, S6.3, ADR 0022)
 Boundary: client → API, `POST /emails` with a raw `.eml` (`apps/api/src/intake_api/email_intake.py`). The message is

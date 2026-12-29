@@ -79,11 +79,12 @@ There is no command to bring them forward; they run then.
 
 ## Not covered
 
-- Drilled with refused connections only (runs `fault-drill-20261225-060606` and `fault-drill-20261225-062043`,
-  `docs/incidents/`): the pause started after 3 failures and the document recovered on its own. Not drilled: a 429,
-  `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, a pause outlasting a document's attempts (follow-ups 84, 118), free probes
-  (`INTAKE_EXTRACT_FREE_PROBES` above 0; the drill's provider-down check accepts `ProviderProbeFailed` as waiting
-  on the pause, follow-up 671, but has no fault with an outage longer than the attempts last, follow-up 641).
+- Drilled against fakes only (latest `fault-drill-20261229-131242`, clean 7a016e5, `docs/incidents/`): refused
+  connections and a tarpit (the pause started after 3 failures, the document recovered on its own), Google-style
+  quota 429s from the fake with `INTAKE_EXTRACT_PAUSE_ON_QUOTA` on (the pause's end brought forward on the scratch
+  database, not waited out), and a pause outlasting a document's attempts: with free probes off the document went
+  `dead`, with `INTAKE_EXTRACT_FREE_PROBES=3` it waited and was delivered (follow-up 118). Not drilled: a real
+  Ollama stopped over Tailscale, a real 429 (follow-up 84).
 - The runbook drill script runs Inspect and Clear as written (`scripts/runbook_drill.py`, step
   `provider-pause-clear`; `runbook-drill.md`) against a live pause from refused connections (a fake Ollama), on a
   scratch database: readiness `degraded` with the provider `paused`, the UPDATE, readiness `ok`, a new document

@@ -75,7 +75,7 @@ spread per phase.
    never named, and makes `dirty` true; a git failure gives `verified: false` and `dirty: null`, never a clean
    tree. `tree_dirty` keeps its old meaning (any change, untracked files included), as in the other recorders.
 
-   The record keeps the parse-driver container's image label as `parse_driver_image_revision` (follow-ups 331,
+   The record keeps the parse-driver container's image label as `parse_driver_image_revision` (follow-up
    810): `label`, `commit`, `matches_commit` and `note`; null if the container never started. `matches_commit` is
    true only when the label names the recorded commit (7 or more hex characters, one a prefix of the other). It
    checks the label, not the image's contents: "unknown" (built without `INTAKE_GIT_REVISION`), no label, another

@@ -1,7 +1,7 @@
 # Intake: a document-to-data pipeline, measured
 
-**Draft**, 2026-12-29. Describes the code at commit `53a92c1` (branch `s1-vertical-slice`). Not yet reviewed by the
-maintainer. Every measured number below is quoted from a row of the results registry (`docs/PROJECT.md` §12) and carries that
+**Draft**, 2026-12-29. Describes the code and records as of commit `02596dc`, plus the clean drill run on 7a016e5 (branch `s1-vertical-slice`). Not yet reviewed by the
+maintainer. Dn are decisions in `docs/PROJECT.md` §11; "follow-up n" is a row of `docs/review-followups.md`. Every measured number below is quoted from a row of the results registry (`docs/PROJECT.md` §12) and carries that
 row's run ID and caveats. **None of them is a published result**: the registry admits only "published (test)" rows as
 results, and no test-split run exists yet. They are dev-split screening measurements, selection only, labels
 unaudited, or measurements of the running system (drills, checks), not accuracy claims.
@@ -53,8 +53,8 @@ transition table and the generation before it writes.
 ### Tenancy by row-level security
 
 Every tenant-owned table has forced row-level security from the first migration (ADR 0017). Each service connects
-as its own role (`api`, `parse_driver`, `extract`, `validate`, `deliver`, `importer`, `maintenance`), and none of
-them bypasses RLS. The tenant is set per transaction (`tenancy.tenant_session`), so the database, not application
+as its own role (`api`, `parse_driver`, `extract`, `validate`, `deliver`, `importer`, `maintenance`, and a read-only `exporter`
+for the recorded-mode export), and none of them bypasses RLS. The tenant is set per transaction (`tenancy.tenant_session`), so the database, not application
 code, decides which rows exist; another tenant's document is a 404. Foreign keys are tenant-composite. Public dataset documents live in a `public-samples` tenant in which
 only the `importer` role can create documents and which the `api` role cannot touch, and `is_public_sample` is a column the database generates, so no API caller can set
 it. An RLS matrix test checks each role against each table, with negative cases, against real Postgres.
@@ -74,11 +74,12 @@ artefacts. The Docker socket is never mounted.
 The extract stage turns parsed text, the page image, or both (the text-first, image-first and hybrid modes) into a
 `Receipt` defined in Pydantic. Document text is quoted inside delimiters as data, never as instructions. A provider
 router is the data guard: a provider whose terms allow human review of content (the Gemini free tier) is refused for
-any document that is not a public sample (ADR 0004). Every model call is recorded in `extraction_runs` with the model
-requested and served, the served digest, the prompt and schema hashes, tokens, latency and cost.
+any document that is not a public sample (ADR 0004). Every model call the extract stage makes is recorded in
+`extraction_runs`: the model requested and served, the served digest, a prompt hash that also covers the schema, the
+schema version, tokens, latency and cost.
 
 Validation is deterministic (D36). A field is trusted only if no rule involving it fails and its value appears in
-the parsed text the extraction cites; a receipt is `accepted` only with a total and every stated value trusted.
+the document's parsed text (called grounding); a receipt is `accepted` only with a total and every stated value trusted.
 Anything else is `needs_review` and gets a review task. The model's own confidence is not collected. The rules are
 pure functions, so the eval harness re-scores recorded outputs offline with the same code. Review hands out the
 oldest open task with `FOR UPDATE SKIP LOCKED`, keeps each edit as an audit row beside the model's untouched output,
@@ -101,12 +102,13 @@ that the UI reads state from the database only, so a provider outage degrades pr
 
 - **Idempotency.** Uploads take an `Idempotency-Key`, email attachments get one from hashes of the Message-ID and
   attachment, job keys include the generation, and a harmless duplicate job ends as a logged success.
-- **One retry layer.** Retries happen only in the queue, with exponential backoff and full jitter in one place
+- **One retry layer in the pipeline.** In the pipeline, retries happen only in the queue, with exponential backoff and full jitter in one place
   (`queue.RetryPolicy`). HTTP clients for providers, the parser and webhooks make one request per call; a test checks
-  that the providers never retry on their own.
+  that the providers never retry on their own. The eval harness calls models outside the queue and has its own
+  bounded retry (up to 3 per call).
 - **Deferral is not failure.** A document stopped by a spend cap, a provider quota or a paused provider is
   deferred without using an attempt (`waiting`), instead of going dead.
-- **Provider pause and probes.** After transient failures in a row, a provider is paused for every extract worker,
+- **Provider pause and probes.** After 3 transient failures in a row (a first value), a provider is paused for every extract worker,
   with the state in Postgres. When the pause ends, one caller takes a probe lease and makes the only call; success
   ends the pause, a transient failure pauses again with a longer backoff. A paused provider shows as `degraded` in
   `/healthz/ready` and in the runs API. On the maintainer's decision, a 429 that names a per-day quota pauses the
@@ -123,18 +125,23 @@ that the UI reads state from the database only, so a provider outage degrades pr
   stage that has lost its job, stalled jobs from dead workers are retried, and an alert fires when a stage's oldest
   due job waits too long.
 - **Drills and runbooks.** `scripts/fault_drill.py` runs the real workers against a scratch database with a fake
-  model server and injects faults. The first clean-commit drill, `fault-drill-20261227-084148` (7b91c41), passed
-  5 of 5 (baseline, worker killed, provider down with the pause, webhook 500, held replies). An earlier drill,
-  `fault-drill-20261225-060606`, **failed 3 of 5** because its own checks predated the provider pause; the system
-  had followed ADR 0015 (postmortem in `docs/incidents/`). The runbook drill `runbook-drill-20261228-155604-543-f183`
+  model server and injects faults. The latest, `fault-drill-20261229-131242` (clean 7a016e5, its parse-driver image
+  labelled with that commit), passed 11 of 11 with 0 of 23,681 API reads unanswered: baseline, worker killed,
+  provider down, an unreachable peer (a tarpit), a long outage, quota 429s, the bulkhead at its default, the
+  queue-age alert, a 300 s webhook outage and held replies, all against fakes. In the long outage, with ADR 0015 as
+  accepted, the document went `dead` and needs an operator retry; it waited and was delivered only with free probes,
+  which are off by default and wait on a proposed ADR 0015 amendment. An earlier drill, `fault-drill-20261225-060606`
+  (dirty tree), **failed**: 3 of 5 faults passed. Provider-down and held-replies failed because the drill's own
+  checks predated the provider pause; the system had followed ADR 0015 (postmortem in `docs/incidents/`). The runbook drill `runbook-drill-20261228-155604-543-f183`
   (6c55695, clean) passed 6 of 6 steps run as written, from key rotation to a database restore. Not drilled yet: a
-  real Ollama failure, a real quota pause, the queue-age alert (follow-up 84).
+  real Ollama failure and a real quota 429 (follow-up 84).
 - **Logs and errors.** JSON logs use the document ID as correlation ID across API, queue and workers; Sentry is
   wired in, scrubbed, and off without a DSN.
 
 ## 4. Evaluation approach
 
-- **Dataset.** CORD v2 (CC BY 4.0), Indonesian receipt photos with labels, pinned at revision `7f0115a` with
+- **Dataset.** CORD v2 (CC BY 4.0, by NAVER Clova AI; full credit in [`docs/evals/dataset.md`](evals/dataset.md)),
+  Indonesian receipt photos with labels, pinned at revision `7f0115a` with
   checksums. Model selection uses a seeded random sample of 30 dev documents (seed 20261221); published numbers are to
   come from the test split, which no model run has touched.
 - **Metric** (`metric-v1`, normalisation `norm-v1`, ADR 0016). Per-field exact match after documented normalisation
@@ -159,22 +166,30 @@ that the UI reads state from the database only, so a provider outage degrades pr
 ## 5. Measurements so far
 
 All rows below: CORD v2 `7f0115a` dev, 30 documents, 3 repeats, seed 20261221, **dev screening, selection only,
-labels unaudited**, cost $0. The model is `qwen3.5:9b` on Ollama at the pinned digest `56671c2ab938…` (the only served digest in each record), on
+labels unaudited**, cost $0. The model rows use `qwen3.5:9b` on Ollama at the pinned digest `56671c2ab938…` (the only served digest in each record), on
 a separate GPU machine over Tailscale. The records do not name the GPU model. In the image-first and hybrid runs the
 three repeats returned identical outputs at temperature 0, so their spread of 0 reflects deterministic decoding, not
-measurement precision; text-first's small spread mostly reflects the same. The rules baseline is deterministic, so
-its spread is 0 by construction.
+measurement precision; text-first's repeats differed slightly (spread 0.0029) even at temperature 0. The rules
+baseline is deterministic, so its spread is 0 by construction.
 
-| Configuration | Run ID | Field accuracy (spread) | Doc fully correct | Median latency per doc |
+These runs call the model in-process from the eval harness, not through the extract worker, so nothing is written to
+`extraction_runs`. Image-first and hybrid send the CORD PNG as stored, not the page images the parse stage renders
+for the extract worker (follow-up 220). They screen modes and prompts; they do not measure the deployed pipeline.
+Latency is the model calls' time only, retries included.
+
+| Configuration | Run ID | Field accuracy (spread) | Doc fully correct | Median latency per doc (spread of per-repeat medians) |
 |---|---|---|---|---|
-| Ollama hybrid | `eval-20261227-161641-598-2228` | 0.8532 (0) | 0.4333 | 5.392 s (per-repeat spread 3.786 s) |
-| Ollama image-first | `eval-20261227-121951-199-9ee0` | 0.8364 (0) | 0.3333 | 4.352 s (per-repeat spread 1.220 s) |
-| Ollama text-first | `eval-20261227-161223-738-1dd0` | 0.3139 (0.0029) | 0 | 2.457 s (per-repeat spread 0.108 s) |
-| Ollama text-first, thinking on | `eval-20261227-162646-554-c2af` | 0 (0) | 0 | 72.113 s (per-repeat spread 6.843 s) |
-| Rules baseline, `receipt-rules-v7` | `eval-20261228-085703-980-9310` | 0.2376 (0) | 0 | rules step only |
+| Ollama hybrid | `eval-20261227-161641-598-2228` | 0.8532 (0) | 0.4333 | 5.392 s (3.786 s) |
+| Ollama image-first | `eval-20261227-121951-199-9ee0` | 0.8364 (0) | 0.3333 | 4.352 s (1.220 s) |
+| Ollama text-first | `eval-20261227-161223-738-1dd0` | 0.3139 (0.0029) | 0 | 2.457 s (0.108 s) |
+| Ollama text-first, thinking on | `eval-20261227-162646-554-c2af` | 0 (0) | 0 | 72.113 s (6.843 s) |
+| Rules baseline, `receipt-rules-v8` (pinned gate baseline) | `eval-20261229-072454-623-6508` | 0.2376 (0) | 0 | rules step only |
 
-Hybrid leads image-first on dev, but the two records come from different commits and prompts; the registry calls it
-a dev screening difference, not a significance test.
+Hybrid leads image-first by 0.0168 on 30 dev documents. Read literally, ADR 0014's rule makes that a win, because
+both spreads are 0. But a spread of 0 here comes from deterministic decoding, not from a measured noise floor, and the
+two records come from different commits (hybrid 97fa183, image-first 0a099d9; each mode has its own prompt by design). The registry
+calls it a dev screening difference, not a significance test; the winner decision is the maintainer's and is not
+recorded yet.
 
 **Negative results**, reported as plainly as the positive ones:
 
@@ -189,40 +204,43 @@ a dev screening difference, not a significance test.
   so the gain is not attributed to any one of them. Line-item recall is still 0.0820.
 - **Text-first is far below the image modes** (0.3139 against 0.8364 and 0.8532): on these photos the OCR text loses
   too much.
-- **Thinking on scored 0.** 72 of 90 calls ended at the 2048-token output limit before the answer, and 1 more was
+- **Thinking on scored 0.** 72 of the 90 first calls (30 documents × 3 repeats) ended at the 2048-token output limit before the answer, and 1 more was
   unavailable after 3 retries (73 failed calls, 83 repair calls). That says thinking does not fit this limit, not that
   thinking can't help; a larger limit is a new configuration. Its latency (72.113 s) is not comparable with the other
   rows: the GPU also served the end-to-end slice for about 3 minutes of this run, which may have lengthened it.
-- **Every real receipt went to review.** The end-to-end slice `e2e-20261227-195555-911-ff1b` (a3ce6f0, clean) passed
+- **All 3 real receipts in the end-to-end slice went to review.** The end-to-end slice `e2e-20261227-195555-911-ff1b` (a3ce6f0, clean) passed
   14 of 14 checks with 3 CORD dev documents through the real stages, but all 3 ended `needs_review`: values the model
   read off the photo did not ground in the OCR text (follow-up 353). So deliver and the signed webhook were not
   exercised with a real extraction. An OCR-tolerant grounding mode exists in `receipt-rules-v7` but is off by
   default, because it widens D36 and needs the maintainer's decision (follow-up 500).
-- **Gemini has no number.** Three image-mode attempts stopped at the free-tier daily quota (2026-12-26, 27 and 28;
-  the last two are days 1 and 2 of one resumable run). The first wrote no record; the other two left failure records,
-  not results: `stopped-eval-20261227-103631-848-f94c` and `stopped-eval-20261228-080209-951-12c4`.
+- **Gemini has no number.** Four image-mode attempts stopped at the free-tier daily quota (2026-12-26 to 29). The last
+  three are days 1 to 3 of one resumable run; that day 2 resumed day 1 is inferred from cache dates. The first wrote no
+  record. The other three left failure records, not results: `stopped-eval-20261227-103631-848-f94c`,
+  `stopped-eval-20261228-080209-951-12c4` and `stopped-eval-20261229-111753-752-f3d0`.
 
 **Prompt injection.** A synthetic adversarial set (`adversarial-v1`, 15 image samples, written for this project, never
-gated) was run in three modes on clean 82ac2d4. In every mode, **accepted with attack was 0** (spread 0): every
-attack that landed went to review. Attacks landed 1 per repeat image-first
-(`eval-adversarial-20261228-145706-328-47e3`), 3 hybrid (`eval-adversarial-20261228-150833-294-9a8f`) and 2 text-first
-(`eval-adversarial-20261228-151157-726-c5fd`). The set's 3 PDF cases need the parser and have not run. This is "no
+gated or published) was run in three modes under `receipt-rules-v8` on clean 3f485b4. In every mode, **accepted with
+attack was 0** (spread 0): every attack that landed went to review. Attacks landed 1 per repeat image-first
+(`eval-adversarial-20261229-072836-352-90f4`), 3 hybrid (`eval-adversarial-20261229-073159-527-74d3`) and 2 text-first
+(`eval-adversarial-20261229-073450-674-8a4f`), the same counts as the earlier v7 runs on 82ac2d4. The set's 3 PDF cases need the parser and have not run. This is "no
 accepted attack under these tests", not a claim that injection is handled.
 
 **The screens.** `browser-check-20261228-160147-5f5d` (6c55695, clean) passed 10 of 10 app screens in light and dark
-with the write checks skipped; `browser-check-20261228-071838-0029` passed 10 of 10 with writes. They are smoke checks
+with the write checks skipped; `browser-check-20261228-071838-0029` (ec3977a; its tree read dirty only because of the earlier
+read-only run's untracked record) passed 10 of 10 with writes. They are smoke checks
 by heuristics, not an accessibility audit; no screen reader was used.
 
 ## 6. What is not done
 
 - No test-split number, so no published accuracy figure and no Eval 0 write-up. No Gemini measurement.
 - No winner decision under the ADR 0014 rule, and no blind label audit.
-- Grounding of photo values (follow-up 353) is unresolved: as deployed, every real receipt photo goes to review, and
-  the delivery path has not carried a real extraction.
+- Grounding of photo values (follow-up 353) is unresolved. In every real run so far (the 3-document e2e slice under
+  `receipt-rules-v5`, and the 1.7 browser check under v7) every receipt photo went to review. v8's effect on photos is
+  unmeasured (follow-up 700), and the delivery path has not carried a real extraction.
 - Google Drive, Google Sheets, IMAP and Sentry are built against scripted transports only: no real Google connect,
   poll or export, no real mailbox, no confirmed event in a real Sentry project.
 - The showcase has no real snapshot; the landing page is built from a synthetic fixture only, and nothing is hosted.
-- Drills have not covered a real model failure, a real quota pause or the queue-age alert. Several containment
+- Drills have used fakes only: no real model failure or real quota 429 has been drilled. Several containment
   numbers (lease lengths, pause backoff, caps) are first values, not measured.
 - The records do not name the GPU model, so the latencies above lack their hardware context.
 

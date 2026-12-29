@@ -35,6 +35,18 @@ Real incidents so far: none recorded. `docs/incidents/` holds drill records only
 - Follow-ups: 550 (not drilled: the rotations that restart shared services, replacing the live database, reprocess,
   a real provider or a quota pause, the web UI's buttons; listed in the record's `not_covered`).
 
+### 2026-12-29: fault drill, 11 of 11 passed, clean commit (drill)
+- Record: `fault-drill-20261229-131242` (`docs/incidents/fault-drill-20261229-131242.md`)
+- Impact: none: scratch database dropped, synthetic receipts, the run's store objects removed (uploads 21,
+  artefacts 63, 0 left). Code under test: `7a016e5`, clean tree, run from a separate worktree; the parse-driver
+  image's revision label matches the commit.
+- Detection: drill checks; all 11 passed. API reads: 0 of 23,681 not answered. In `long-outage` with free probes off
+  (ADR 0015 as accepted) the probing document went `dead` 304.8 s after upload, the expected behaviour; with free
+  probes at 3 (proposed, off by default) the same outage ended delivered with no operator retry.
+- Fix: none needed.
+- Follow-ups: 84 (a real Ollama stopped over Tailscale and a real 429 still not drilled), 93 (the provider half
+  waits on 118's decision), 118 (the decision).
+
 ### 2026-12-29: fault drill, 11 of 11 passed, tree dirty by untracked files only (drill)
 - Record: `fault-drill-20261229-111835` (`docs/incidents/fault-drill-20261229-111835.md`)
 - Impact: none: scratch database, synthetic receipts. Code under test: `28b96cd` with no tracked change; the record

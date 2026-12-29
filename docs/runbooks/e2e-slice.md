@@ -105,14 +105,14 @@ schema, metric and normalisation versions, `dataset` (revision, overlay, `labels
 `attribution`, `config` (with the run's `tenant_id` and `database_dropped`), `checks`, `passed`,
 `delivery_exercised`, `setup_error`, `interrupted`, `store_cleanup`, `teardown_error`, `not_covered`, `events`.
 
-`stack.parse_driver_image_revision` (follow-ups 331, 810): `label` (the image's
+`stack.parse_driver_image_revision` (follow-up 810): `label` (the image's
 `org.opencontainers.image.revision`), `commit`, `matches_commit` and `note`; null if the container never started.
 `matches_commit` is true only when the label names the recorded commit (7 or more hex characters, one a prefix of
 the other). It checks the label, not the image's contents: a label of "unknown" (built without
 `INTAKE_GIT_REVISION`), none, another commit, or `<sha>-dirty` (built with uncommitted tracked changes; untracked
 files are not seen) is not a match, and `note` says which; an `events` line marks it too. A mismatch never fails a
 check: the run still counts, but its parse step may have run other code than the commit's, so rebuild and run
-again before quoting the record for row 331.
+again before quoting the record.
 
 Per document: `final_state`, `timed_out`, `final_after_s` (from the end of the uploads), `last` (position and
 stage status last read), the API's document, `stage_runs` (attempt, outcome, error class, seconds),
