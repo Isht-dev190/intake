@@ -103,13 +103,16 @@ export default function ShowcaseHome() {
           runs are listed too.
         </p>
         <p className="font-medium">
-          No published accuracy figure exists yet. The eval runs recorded so far are dev-split
-          screening runs, listed in the registry with their failures and negative results; only a
-          published test-split run may be quoted as a result, so this site shows no accuracy
-          number.
+          First published result, labels unaudited: on all 100 CORD v2 test receipts, a local{" "}
+          <code>qwen3.5:9b</code> reading the photo and its OCR text got 0.8552 of fields right, and
+          32 receipts entirely right (run <code>eval-20261229-185722-031-075b</code>). The rules
+          baseline scored 0.1831 on the same receipts (run{" "}
+          <code>eval-20261229-172103-830-4cbd</code>). The dev screening that chose the model, its
+          negative results and its caveats are in the{" "}
+          <a href={repoDoc("docs/evals/0.md")}>Eval 0 write-up</a>.
         </p>
         <p className="text-muted">
-          How accuracy will be measured: <a href={repoDoc("docs/evals/dataset.md")}>dataset</a>,{" "}
+          How accuracy is measured: <a href={repoDoc("docs/evals/dataset.md")}>dataset</a>,{" "}
           <a href={repoDoc("docs/evals/metric.md")}>metric</a>,{" "}
           <a href={repoDoc("docs/evals/running.md")}>running an eval</a> and the{" "}
           <a href={repoDoc("docs/evals/gate.md")}>CI gate</a>.

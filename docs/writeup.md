@@ -1,11 +1,11 @@
 # Intake: a document-to-data pipeline, measured
 
-**Draft**, 2026-12-29. Describes the code and records as of commit `02596dc`, plus the clean drill run on 7a016e5 (branch `s1-vertical-slice`). Not yet reviewed by the
+**Draft**, 2026-12-30. Describes the code and records as of commit `02596dc`, plus the clean drill run on 7a016e5 and the Eval 0 test-split runs (branch `s1-vertical-slice`). Not yet reviewed by the
 maintainer. Dn are decisions in `docs/PROJECT.md` §11; "follow-up n" is a row of `docs/review-followups.md`. Every measured number below is quoted from a row of the results registry (`docs/PROJECT.md` §12) and carries that
-row's run ID and caveats. **None of them is a published result**: the registry admits only "published (test)" rows as
-results, and no test-split run exists yet; §12's amendment of 2026-12-29 lets labelled screening and measurement
-figures be quoted with their run IDs, as here. They are dev-split screening measurements, selection only, labels
-unaudited, or measurements of the running system (drills, checks), not accuracy claims.
+row's run ID and caveats. Only the two test-split rows of Eval 0 (`docs/evals/0.md`) are published results; the registry admits only
+"published (test)" rows as results, and §12's amendment of 2026-12-29 lets labelled screening and measurement
+figures be quoted with their run IDs, as here. The other figures are dev-split screening measurements, selection only,
+labels unaudited, or measurements of the running system (drills, checks), not accuracy claims.
 
 ## 1. The problem
 
@@ -143,8 +143,8 @@ that the UI reads state from the database only, so a provider outage degrades pr
 
 - **Dataset.** CORD v2 (CC BY 4.0, by NAVER Clova AI; full credit in [`docs/evals/dataset.md`](evals/dataset.md)),
   Indonesian receipt photos with labels, pinned at revision `7f0115a` with
-  checksums. Model selection uses a seeded random sample of 30 dev documents (seed 20261221); published numbers are to
-  come from the test split, which no model run has touched.
+  checksums. Model selection uses a seeded random sample of 30 dev documents (seed 20261221); published numbers come
+  from the test split (100 documents), run once for each model's recorded winner and the rules baseline.
 - **Metric** (`metric-v1`, normalisation `norm-v1`, ADR 0016). Per-field exact match after documented normalisation
   of amounts and text, micro-averaged over the scalar receipt fields (subtotal, tax, service charge, discount, total,
   cash, change); the document-fully-correct rate; line items by item-level precision and recall. Deterministic checks
@@ -166,9 +166,14 @@ that the UI reads state from the database only, so a provider outage degrades pr
 
 ## 5. Measurements so far
 
-All rows below: CORD v2 `7f0115a` dev, 30 documents, 3 repeats, seed 20261221, **dev screening, selection only,
+**Published (test split, all 100 CORD v2 test documents, 3 repeats, labels unaudited; `docs/evals/0.md`):** Ollama
+`qwen3.5:9b` hybrid on an RTX 5080 16 GB, field accuracy 0.8552 (spread 0), 32 of 100 documents fully correct, line
+items precision 0.7411 and recall 0.8327, median 6.342 s per document (`eval-20261229-185722-031-075b`, b477879); the
+rules baseline `receipt-rules-v8`, field accuracy 0.1831 (`eval-20261229-172103-830-4cbd`, 59284f4).
+
+The dev screening that chose the winner, all rows below: CORD v2 `7f0115a` dev, 30 documents, 3 repeats, seed 20261221, **dev screening, selection only,
 labels unaudited**, cost $0. The model rows use `qwen3.5:9b` on Ollama at the pinned digest `56671c2ab938…` (the only served digest in each record), on
-a separate GPU machine over Tailscale. The records do not name the GPU model. In the image-first and hybrid runs the
+a separate GPU machine over Tailscale. The dev records do not name the GPU model; the test-split record does. In the image-first and hybrid runs the
 three repeats returned identical outputs at temperature 0, so their spread of 0 reflects deterministic decoding, not
 measurement precision; text-first's repeats differed slightly (spread 0.0029) even at temperature 0. The rules
 baseline is deterministic, so its spread is 0 by construction.
@@ -189,8 +194,8 @@ Latency is the model calls' time only, retries included.
 Hybrid leads image-first by 0.0168 on 30 dev documents. Read literally, ADR 0014's rule makes that a win, because
 both spreads are 0. But a spread of 0 here comes from deterministic decoding, not from a measured noise floor, and the
 two records come from different commits (hybrid 97fa183, image-first 0a099d9; each mode has its own prompt by design). The registry
-calls it a dev screening difference, not a significance test; the winner decision is the maintainer's and is not
-recorded yet.
+calls it a dev screening difference, not a significance test; the maintainer took the rule as written and chose
+hybrid (ADR 0014 note, 2026-12-29).
 
 **Negative results**, reported as plainly as the positive ones:
 
@@ -233,8 +238,9 @@ by heuristics, not an accessibility audit; no screen reader was used.
 
 ## 6. What is not done
 
-- No test-split number, so no published accuracy figure and no Eval 0 write-up. No Gemini measurement.
-- No winner decision under the ADR 0014 rule, and no blind label audit.
+- Eval 0's test split has run for the Ollama winner and the rules baseline only (`docs/evals/0.md`); no Gemini
+  measurement.
+- No blind label audit.
 - Grounding of photo values (follow-up 353) is unresolved. In every real run so far (the 3-document e2e slice under
   `receipt-rules-v5`, and the 1.7 browser check under v7) every receipt photo went to review. v8's effect on photos is
   unmeasured (follow-up 700), and the delivery path has not carried a real extraction.

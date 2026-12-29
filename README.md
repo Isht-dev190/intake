@@ -11,9 +11,11 @@ data, the job queue and the outbox, with tenant isolation by row-level security.
 accuracy on a public dataset and gates changes in CI. Prior art exists (Unstract, Paperless-ngx, Docling-based
 pipelines); the work here is in the reliability engineering and in measuring what it does.
 
-Status: early development; see [`docs/STATUS.md`](docs/STATUS.md). **No published (test-split) eval number
-yet**: dev screening only, selection only and labels unaudited, each run in the results registry (`docs/PROJECT.md`
-§12; see [Evals](#evals-and-the-ci-gate)).
+Status: early development; see [`docs/STATUS.md`](docs/STATUS.md). **First published (test-split) results, labels
+unaudited:** on all 100 CORD v2 test receipts, a local `qwen3.5:9b` in hybrid mode scored field accuracy 0.8552 with
+32 of 100 receipts fully correct (`eval-20261229-185722-031-075b`), against 0.1831 for the rules baseline
+(`eval-20261229-172103-830-4cbd`); write-up in [`docs/evals/0.md`](docs/evals/0.md), every run in the results registry
+(`docs/PROJECT.md` §12; see [Evals](#evals-and-the-ci-gate)).
 
 ## Pipeline
 
@@ -266,7 +268,8 @@ uv run --no-sync python -m intake_evals gate-ci
 ```
 
 **Eval runs are recorded; each number traces to a run ID in the results registry (`docs/PROJECT.md` §12), with its
-spread.** So far: Eval 0 dev screening on CORD v2 (selection only, labels unaudited; no test-split number yet), and the
+spread.** So far: Eval 0 on CORD v2 (dev screening, then the winner and the rules baseline on the test split, labels unaudited;
+[`docs/evals/0.md`](docs/evals/0.md)), and the
 synthetic prompt-injection set on a local model. CI's real gate re-scores every recorded run and gates new runs
 against the baselines pinned in `evals/configs/gate.json`; it also checks the gate's mechanics on synthetic fixture
 records and the rules baseline on hand-written receipt texts. `gate-ci` currently warns on every pinned baseline: each

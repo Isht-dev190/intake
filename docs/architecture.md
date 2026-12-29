@@ -223,6 +223,5 @@ mistake, not a guarantee ([`runbooks/logs.md`](runbooks/logs.md)).
 extraction configurations over CORD v2 samples and writes self-contained run records to `docs/runs/`; `gate.py`
 re-scores recorded runs in CI with no model call ([`docs/evals/gate.md`](evals/gate.md)); `gate-ci` currently warns on
 every pinned baseline, since each predates the call-provenance marker and so does not say whether its model outputs
-were its own run's. No published (test-split)
-number yet: dev screening only (selection only, labels unaudited), each run in the results registry
-(`docs/PROJECT.md` §12).
+were its own run's. Eval 0's published test-split runs and its dev screening are written up in
+[`docs/evals/0.md`](evals/0.md) (labels unaudited), each run in the results registry (`docs/PROJECT.md` §12).
