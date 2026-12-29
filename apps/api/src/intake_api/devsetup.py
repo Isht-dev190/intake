@@ -29,9 +29,12 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 LOCAL_DIR = REPO_ROOT / "infra" / "local"
 
 # ADR 0013. The API writes uploads without reading them back: keys are content hashes, so a
-# repeated put stores the same bytes and no existence check is needed.
+# repeated put stores the same bytes and no existence check is needed. Its rights are a policy
+# (`S3_POLICY_NAMES`, follow-up 14): put on uploads (not the `Write` action, which includes
+# delete) and read on artefacts. No actions: SeaweedFS 4.59 ignores an identity's actions once
+# it names a policy.
 S3_ACTIONS: dict[str, list[str]] = {
-    "api": ["Write:uploads", "Read:artefacts"],
+    "api": [],
     "parse_driver": ["Read:uploads", "Write:artefacts"],
     "extract": ["Read:artefacts"],
     # Maintainer decision 2026-12-24 (amends ADR 0013): validate reads the parsed text the
@@ -46,6 +49,31 @@ S3_ACTIONS: dict[str, list[str]] = {
     # sweep never reads an object's bytes; it looks at an object again by listing its key.
     "maintenance": ["List:uploads", "List:artefacts", "Write:uploads", "Write:artefacts"],
 }
+# Follow-up 14 (ADR 0013 outcome note of 2026-12-30): SeaweedFS 4.59 identities also take IAM
+# policies by name (`policyNames`, defined in the identity file's `policies`). SeaweedFS's
+# `Write` action is put, overwrite and delete; a policy allowing `s3:PutObject` alone lets the
+# key put and overwrite but not delete, read or list (checked on a scratch 4.59 store and by
+# `tests/test_blobstore.py::test_api_cannot_delete_uploads`). Overwrite stays possible: S3 has
+# no create-only right short of object lock, and the content-hash key catches a replaced
+# object on read.
+S3_POLICIES: dict[str, dict[str, object]] = {
+    "intake-put-uploads": {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Action": ["s3:PutObject"],
+                "Resource": ["arn:aws:s3:::uploads/*"],
+            },
+            {
+                "Effect": "Allow",
+                "Action": ["s3:GetObject"],
+                "Resource": ["arn:aws:s3:::artefacts/*"],
+            },
+        ],
+    },
+}
+S3_POLICY_NAMES: dict[str, list[str]] = {"api": ["intake-put-uploads"]}
 KEY_FILES = ("intake_s3_access_key_id", "intake_s3_secret_access_key")
 
 
@@ -94,14 +122,19 @@ def generate(root: Path = LOCAL_DIR, *, rotate: bool = False) -> bool:
             for name, value in zip(KEY_FILES, keys, strict=True):
                 _write_private(service_dir / name, value)
             added = True
-        identities.append(
-            {
-                "name": service,
-                "credentials": [{"accessKey": keys[0], "secretKey": keys[1]}],
-                "actions": actions,
-            }
-        )
-    content = json.dumps({"identities": identities}, indent=2)
+        identity: dict[str, object] = {
+            "name": service,
+            "credentials": [{"accessKey": keys[0], "secretKey": keys[1]}],
+            "actions": actions,
+        }
+        if service in S3_POLICY_NAMES:
+            identity["policyNames"] = S3_POLICY_NAMES[service]
+        identities.append(identity)
+    policies = [
+        {"name": name, "content": json.dumps(document, separators=(",", ":"))}
+        for name, document in S3_POLICIES.items()
+    ]
+    content = json.dumps({"identities": identities, "policies": policies}, indent=2)
     if not added and identity_file.is_file() and identity_file.read_text("utf-8") == content:
         return False
     # Read by the SeaweedFS container, which runs as its own user: readable, but only ever

@@ -131,3 +131,38 @@ async def test_a_waiting_document_says_why_and_when_it_resumes(
         listed = {item["id"]: item["waiting_reason"] for item in page["items"]}
         assert listed[str(capped)] == "SpendCapReached"
         assert listed[str(fine)] is None
+
+
+async def test_a_per_run_cap_is_told_apart_from_the_per_day_cap(
+    new_doc: NewDoc,  # noqa: F811
+    sessions_for: SessionsFor,
+    client_for: ClientFor,
+    admin_sql: psycopg.Connection,
+) -> None:
+    """Follow-up 58: the per-run cap defers under its own class (`RunSpendCapReached`). The
+    result read, which the document page uses, names it and still shows its next try (the same
+    midnight as the per-day cap, which the page says doesn't reset it); the inbox's
+    `resumes_after` leaves it out. Negative: the per-day cap keeps its class and its time."""
+    run_capped, day_capped = await new_doc(), await new_doc()
+    sessions = sessions_for("parse_driver")
+    await _run_as_worker(
+        StageRunner("parse", _deferring(_later(), "RunSpendCapReached"), sessions, NO_WAIT),
+        admin_sql,
+        run_capped,
+    )
+    await _run_as_worker(
+        StageRunner("parse", _deferring(_later()), sessions, NO_WAIT), admin_sql, day_capped
+    )
+    async with client_for(api_settings()) as client:
+        run_result = (await client.get(f"/documents/{run_capped}/result")).json()
+        day_result = (await client.get(f"/documents/{day_capped}/result")).json()
+        run_shown = (await client.get(f"/documents/{run_capped}")).json()
+        day_shown = (await client.get(f"/documents/{day_capped}")).json()
+    assert run_result["waiting_reason"] == "RunSpendCapReached"
+    assert day_result["waiting_reason"] == "SpendCapReached"
+    assert run_result["resumes_after"] is not None
+    assert run_result["resumes_after"] == day_result["resumes_after"] == day_shown["resumes_after"]
+    assert (run_shown["waiting_reason"], run_shown["resumes_after"]) == (
+        "RunSpendCapReached",
+        None,
+    )

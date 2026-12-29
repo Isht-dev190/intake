@@ -2,13 +2,18 @@
 documents go through the real parse, extract and validate stages to `needs_review`."""
 
 import json
+from collections.abc import Callable
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from sqlalchemy import text
+from sqlalchemy.dialects import postgresql
 
-from tests.conftest import TENANT_B, ClientFor, Db, api_settings
+from intake_api.review import list_tasks_query
+from intake_api.tenancy import tenant_session
+from tests.conftest import TENANT_B, ClientFor, Db, SessionsFor, api_settings
 from tests.test_export_recorded import (
     DATASET_NAME,
     PUBLIC,
@@ -151,3 +156,25 @@ async def test_the_export_carries_review_tasks_and_edits_but_no_reviewer(
     snapshot["review"]["tasks"][0]["decided_by"] = reviewer
     with pytest.raises(export.SnapshotError):
         export.validate_snapshot(snapshot)
+
+
+@pytest.mark.parametrize("task_status", [None, "accepted", "rejected"])
+async def test_the_list_is_read_in_order_from_its_index_for_any_status(
+    sessions_for: SessionsFor, new_tenant: Callable[[], UUID], task_status: str | None
+) -> None:
+    """Follow-up 165: as `api` under RLS, with sequential scans and sorts priced out, a page of
+    the tenant-wide list, or of a status other than `open`, is read in order from migration
+    0033's `review_tasks_list` with no Sort (`review_tasks_open` holds open tasks only). That
+    the planner prefers it at realistic volume is not measured."""
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    query = str(
+        list_tasks_query(51, task_status=task_status).compile(
+            dialect=dialect, compile_kwargs={"literal_binds": True}
+        )
+    )
+    async with tenant_session(sessions_for("api"), new_tenant()) as session, session.begin():
+        for setting in ("enable_seqscan", "enable_sort", "enable_incremental_sort"):
+            await session.execute(text(f"SET LOCAL {setting} = off"))
+        plan = "\n".join((await session.execute(text("EXPLAIN " + query))).scalars())
+    assert "Sort" not in plan, plan
+    assert " using review_tasks_list on review_tasks" in plan, plan

@@ -24,6 +24,12 @@ from intake_api.tenancy import tenant_session
 
 router = APIRouter(prefix="/documents", tags=["results"])
 
+# The deferral reasons of the two spend caps, the class names of `providers.SpendCapReached`
+# and its per-run subclass `RunSpendCapReached` (a test checks they match): both wait for the
+# next UTC midnight.
+DAY_SPEND_CAP = "SpendCapReached"
+RUN_SPEND_CAP = "RunSpendCapReached"
+
 
 class ExtractionOut(BaseModel):
     id: UUID
@@ -64,6 +70,12 @@ class ResultOut(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def resumes_after(self) -> datetime | None:
+        """When the stage tries again, when known. A per-run cap (`RunSpendCapReached`,
+        follow-up 58) is deferred to the same midnight as the per-day cap, so its next try is
+        shown too; the page says that midnight doesn't reset it (`waiting_reason` tells them
+        apart). The inbox's `DocumentOut.resumes_after` leaves it out (null)."""
+        if self.waiting_reason == RUN_SPEND_CAP:
+            return resumes_after(DAY_SPEND_CAP, self.waiting_from)
         return resumes_after(self.waiting_reason, self.waiting_from)
 
     @computed_field  # type: ignore[prop-decorator]

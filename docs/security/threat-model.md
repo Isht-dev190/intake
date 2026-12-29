@@ -145,8 +145,10 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   `::test_listing_creating_buckets_and_anonymous_calls_are_refused`, `::test_internal_ports_are_closed_to_other_containers`).
 - **T**: a replaced object. Keys are tenant-prefixed content hashes and reads check the hash
   (`::test_read_detects_content_that_does_not_match_its_key`, `::test_replaced_upload_is_caught_on_read`).
-- **Residual**: the API's `Write:uploads` includes overwrite and delete (follow-up 14; strict xfail
-  `::test_api_cannot_delete_uploads`); presigned URL expiry is still a proposal (ADR 0013, S4).
+- **Residual**: since wave 24A the API's identity holds a put-only policy on `uploads/*`
+  and get on `artefacts/*`, so it can still overwrite an upload but neither delete nor read nor list one
+  (`::test_api_cannot_delete_uploads`, passing on the dev store 2026-12-30); the importer's and maintenance's
+  `Write` rights still include delete; presigned URL expiry is still a proposal (ADR 0013, S4).
 
 ### 3.5 Queue (API and workers → Procrastinate tables)
 - **T/I**: jobs pointing a worker at another tenant's document. Jobs carry IDs and a generation only; enqueueing goes
@@ -658,15 +660,20 @@ Boundary: the connect and callback routes (`apps/api/src/intake_api/sheets.py`, 
 deliver stage and the exporter (`intake-worker sheets`, role `deliver`), Google's OAuth, Drive and Sheets endpoints,
 and the spreadsheet itself, which the person (and anyone they share it with) opens, sorts and exports. Assets: the
 OAuth client secret (the API's and the deliver service's credentials folders), each target's refresh token
-(`sheets_tokens`: the API may only insert, `deliver` alone reads; migration 0021), short-lived access tokens (memory
-only), and the receipts. Never run against Google (follow-up 166).
+(`sheets_tokens`: the API may only insert, `deliver` alone reads; migration 0021), a disconnected target's newest
+refresh token while its queued revoke is pending (`sheets_revokes`, migration 0033, only with
+`INTAKE_SHEETS_REVOKE_ON_DISCONNECT` on: the API moves it there through a definer and never reads it, `deliver`
+reaches it only through its claim, `intake_sheets_claim_revoke`, and it is cleared when the revoke ends; follow-up
+168), short-lived access tokens (memory only), and the receipts. Never run against Google (follow-up 166).
 - **E (scope)**: the grant is `drive.file` only, so a stolen token reaches only the sheet the app made, not the
   account's other files. A grant carrying anything broader (all of Drive, all spreadsheets) is refused and nothing is
   stored (`api/test_sheets.py::test_a_grant_broader_than_drive_file_stores_nothing`,
   `::test_only_a_drive_file_grant_is_accepted`).
 - **I (tokens)**: the API process sees a refresh token once, in memory, in the callback, and the `api` role can't
   SELECT it afterwards (`::test_connect_stores_a_target_and_a_token_the_api_can_never_read`); no token, cell value or
-  Google body is logged or returned. Tokens are plaintext at rest, as `webhook_secrets` and `drive_tokens` (D34).
+  Google body is logged or returned. Tokens are plaintext at rest, as `webhook_secrets` and `drive_tokens` (D34),
+  in `sheets_revokes` too (`api/test_sheets_revoke.py::test_deliver_reaches_a_token_only_through_its_claim`,
+  `::test_the_api_never_reads_a_queued_token_and_tenants_see_their_own_revokes`).
 - **S (login CSRF, replay, a state spent on the other integration)**: the ADR 0024 controls (hashed one-use state,
   10 minutes, PKCE S256, HttpOnly SameSite=Lax binding cookie on the callback path), with a state table of its own,
   so a Sheets state can't complete a Drive connection or the reverse. The callback's refusals have their own tests:

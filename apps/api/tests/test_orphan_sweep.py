@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from intake_api import maintenance
@@ -639,6 +640,44 @@ async def test_the_scheduled_pass_prunes_old_records_of_tenants_it_never_visits(
         "SELECT blob_key FROM swept_objects WHERE blob_key IN (%s, %s)", (old_key, young_key)
     ).fetchall()
     assert [r[0] for r in left] == [young_key]
+
+
+async def test_the_prune_is_one_statement_across_tenants_and_keeps_the_guard_window(
+    sessions_for: SessionsFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Follow-up 319: `prune_swept_objects` deletes every tenant's old records through
+    `intake_prune_swept_objects`, with no tenant set, and counts them. Negative: the function
+    refuses to keep less than the guard's window, a record inside the window survives even
+    an asked-for short keep, and no other role may call it."""
+    tenants = [new_tenant() for _ in range(3)]
+    old = [_key(t, 80 + i) for i, t in enumerate(tenants)]
+    for tenant, key in zip(tenants, old, strict=True):
+        _tombstone(admin_sql, tenant, key, 2 * maintenance.SWEPT_WINDOW_S + 60)
+    young = _key(tenants[0], 90)
+    _tombstone(admin_sql, tenants[0], young, maintenance.SWEPT_WINDOW_S - 30)
+    assert await maintenance.prune_swept_objects(sessions_for("maintenance")) >= len(old)
+    left = admin_sql.execute(
+        "SELECT blob_key FROM swept_objects WHERE blob_key = ANY(%s)", ([*old, young],)
+    ).fetchall()
+    assert [r[0] for r in left] == [young]
+
+    with pytest.raises(DBAPIError, match="at least the guard window"):
+        async with sessions_for("maintenance")() as session:
+            await session.execute(
+                text("SELECT intake_prune_swept_objects(:k)"),
+                {"k": maintenance.SWEPT_WINDOW_S - 1},
+            )
+    async with sessions_for("maintenance")() as session, session.begin():
+        await session.execute(
+            text("SELECT intake_prune_swept_objects(:k)"), {"k": maintenance.SWEPT_WINDOW_S}
+        )
+    assert admin_sql.execute(
+        "SELECT count(*) FROM swept_objects WHERE blob_key = %s", (young,)
+    ).fetchone() == (1,)
+    for role in ("api", "importer", "parse_driver"):
+        async with sessions_for(role)() as session:
+            with pytest.raises(DBAPIError, match="permission denied"):
+                await session.execute(text("SELECT intake_prune_swept_objects(600)"))
 
 
 # -- the sweep permit and other databases' keys (review of the e2e slice, H1 and M1) ------------

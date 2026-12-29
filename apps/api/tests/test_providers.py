@@ -18,6 +18,7 @@ import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from intake_api import results
 from intake_api.providers import (
     MAX_REPAIR_ERROR_CHARS,
     MAX_REPAIR_QUOTE_CHARS,
@@ -35,6 +36,7 @@ from intake_api.providers import (
     ProviderRouter,
     ProviderSettings,
     ProviderUnavailableError,
+    RunSpendCapReached,
     SpendCapReached,
     SpendEstimateOverCap,
     SpendGuard,
@@ -807,7 +809,7 @@ async def test_per_run_cap() -> None:
     await guard.check(Decimal("0.60"))
     await guard.record(Decimal("0.60"))
     await guard.check(Decimal("0.40"))
-    with pytest.raises(SpendCapReached, match="per-run"):
+    with pytest.raises(RunSpendCapReached, match="per-run"):
         await guard.check(Decimal("0.41"))
     assert guard.run_spent_usd == Decimal("0.60")
 
@@ -815,8 +817,22 @@ async def test_per_run_cap() -> None:
 async def test_per_day_cap() -> None:
     guard = _guard("100", "5.00", today="4.90")
     await guard.check(Decimal("0.10"))
-    with pytest.raises(SpendCapReached, match="per-day"):
+    with pytest.raises(SpendCapReached, match="per-day") as caught:
         await guard.check(Decimal("0.11"))
+    # Negative (follow-up 58): the per-day cap is not the per-run class.
+    assert not isinstance(caught.value, RunSpendCapReached)
+
+
+async def test_the_per_run_cap_has_its_own_class_through_reserve_too() -> None:
+    """Follow-up 58: `reserve` (the extract stage's path) raises the per-run class; the result
+    read names the two classes by these names (`results.RUN_SPEND_CAP`, `DAY_SPEND_CAP`)."""
+    guard = _guard("1.00", "100")
+    guard.run_spent_usd = Decimal("1.00")
+    with pytest.raises(RunSpendCapReached):
+        await guard.reserve(Decimal("0.01"))
+    assert guard.run_held_usd == Decimal(0)
+    assert RunSpendCapReached.__name__ == results.RUN_SPEND_CAP
+    assert SpendCapReached.__name__ == results.DAY_SPEND_CAP
 
 
 async def test_an_estimate_above_a_cap_on_its_own_is_its_own_permanent_error() -> None:

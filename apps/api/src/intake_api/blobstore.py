@@ -40,6 +40,8 @@ log = logging.getLogger(__name__)
 UPLOADS: Final = "uploads"
 ARTEFACTS: Final = "artefacts"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# The key `ping` reads: not `{tenant}/{sha256}`, so no object is ever stored under it.
+PING_KEY: Final = "intake-readiness-probe"
 # The chunk `stream` reads at a time (a first value): a streamed read holds at most two chunks
 # (the one read and the one held back).
 STREAM_CHUNK_BYTES: Final = 64 * 1024
@@ -201,12 +203,32 @@ class S3BlobStore:
         return True
 
     async def ping(self, bucket: str) -> None:
-        """The store answers, the bucket exists and these keys may read it."""
+        """The store answers, the bucket exists and these keys may read it: a GET of a key no
+        object has (`PING_KEY`), answered `NoSuchKey`. A missing bucket answers `NoSuchBucket`
+        and keys that may not read it `AccessDenied` (both errors that retrying can't fix).
+        Not HeadBucket (follow-up 14): under the IAM policy the API's keys now have, SeaweedFS
+        4.59 allows HeadBucket only with `s3:ListBucket`, which the API is not given, and a
+        HEAD's bare 404 can't tell a missing bucket from a missing key.
+
+        SeaweedFS-specific (ADR 0013 outcome note of 2026-12-30): AWS S3 answers a GET of a
+        missing key with 403, not `NoSuchKey`, to keys without `s3:ListBucket`, so on AWS this
+        probe would report refused keys. If an object exists under the probe key, it asks for
+        one byte and closes the body unread (nothing of it is read into memory), and says so
+        at WARNING: someone stored it, and the probe no longer proves the bucket's existence
+        the same way."""
         try:
-            with observability.store_span("head bucket", bucket):
-                await self._client.head_bucket(Bucket=bucket)
-        except (BotoCoreError, ClientError, OSError) as exc:
-            raise _translate(exc, bucket, "head bucket") from exc
+            with observability.store_span("get", bucket):
+                response = await self._client.get_object(
+                    Bucket=bucket, Key=PING_KEY, Range="bytes=0-0"
+                )
+                response["Body"].close()
+        except ClientError as exc:
+            if str(exc.response.get("Error", {}).get("Code", "")) == "NoSuchKey":
+                return
+            raise _translate(exc, bucket, "ping") from exc
+        except (BotoCoreError, OSError) as exc:
+            raise _translate(exc, bucket, "ping") from exc
+        log.warning("object store ping: an object exists under the probe key in %s", bucket)
 
     async def presign(self, bucket: str, key: str, expires_s: int) -> str:
         # Signing is local (no request is made), so it succeeds even if the store is down.

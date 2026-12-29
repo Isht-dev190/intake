@@ -39,22 +39,22 @@ const REVOKE_MARK: Record<RevokeStatus, Mark> = {
     label: "Access not revoked: Google Sheets export shares it",
     tone: "warn",
   },
-};
-
-// A revoke that passed its deadline with no poller (follow-up 174): `failed`, by its class.
-const REVOKE_DEADLINE_MARK: Mark = {
-  symbol: "!",
-  label: "Access not revoked: no poller finished the revoke in time; remove it by hand",
-  tone: "danger",
+  // A revoke that passed its deadline with no poller (follow-ups 174, 490).
+  expired: {
+    symbol: "!",
+    label: "Access not revoked: no poller finished the revoke in time; remove it by hand",
+    tone: "danger",
+  },
 };
 
 function revokeMark(connection: DriveConnection): Mark | null {
   if (connection.revoke_status === null) return null;
+  // An API before migration 0033 recorded an expired revoke as `failed` with this class.
   if (
     connection.revoke_status === "failed" &&
     connection.last_error_class === REVOKE_DEADLINE_CLASS
   ) {
-    return REVOKE_DEADLINE_MARK;
+    return REVOKE_MARK.expired;
   }
   return REVOKE_MARK[connection.revoke_status];
 }
@@ -252,7 +252,8 @@ export default async function DrivePage({
     connection !== null &&
     (connection.status === "failed" ||
       connection.status === "reconnect_needed" ||
-      connection.revoke_status === "failed");
+      connection.revoke_status === "failed" ||
+      connection.revoke_status === "expired");
 
   return (
     <main className="mx-auto flex w-full max-w-prose flex-col gap-6 px-6 py-8">

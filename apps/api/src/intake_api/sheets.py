@@ -34,6 +34,18 @@ Pieces:
   can't succeed (a 404, another 403, a 400), the target is `failed` (the dead letter) and the
   rows of the batch in flight are `dead`; `POST .../retry` re-arms both. `invalid_grant` sets
   `reconnect_needed`: no attempt is used up and pending rows wait for a new consent.
+- **Disconnect** deletes the target, its tokens and its export log. With
+  `INTAKE_SHEETS_REVOKE_ON_DISCONNECT` (follow-up 168; the ADR 0025 amendment of 2026-12-30,
+  proposed, off by default: ADR 0025 as accepted does not revoke) it first moves the newest
+  refresh token into a queued revoke (`sheets_revokes`, `intake_sheets_queue_revoke`, migration
+  0033; the API never reads the token), which the exporter sends to Google's revoke endpoint
+  with Drive's rules (follow-up 148): transient failures back off, a refusal or `max_failures`
+  in a row ends it `failed` (the status says to remove the access by hand), and the token is
+  deleted when it ends. The mirror of Drive's `skipped_shared`: while the tenant has a live
+  Drive connection, which uses the same OAuth client, the revoke is skipped (Google's revoke
+  may end that grant too). Connecting Sheets again first supersedes it
+  (`intake_sheets_supersede_revokes`), or is a 409 while an exporter is sending it. The
+  exporter reaches the token only through its claim (`intake_sheets_claim_revoke`).
 - **Cells** are untrusted document text (CLAUDE.md §8): RAW input is never parsed as a formula
   by Sheets, and `guard_cell` (rule `sheet-cell-guard-v1`) also prefixes an apostrophe to any
   value starting with `=`, `+`, `-`, `@`, a tab, CR or LF (or their full-width forms), so a
@@ -96,7 +108,13 @@ from intake_api.drive import (
 )
 from intake_api.queue import RetryPolicy
 from intake_api.ratelimit import caller_scope, client_address
-from intake_api.schema import sheet_exports, sheets_oauth_states, sheets_targets, sheets_tokens
+from intake_api.schema import (
+    sheet_exports,
+    sheets_oauth_states,
+    sheets_revokes,
+    sheets_targets,
+    sheets_tokens,
+)
 from intake_api.settings import Settings
 from intake_api.stages import Document, StageJob, StageResult
 from intake_api.tenancy import tenant_session
@@ -207,6 +225,12 @@ class SheetsSettings(BaseSettings):
     # until the maintainer accepts it: the accepted ADR counts per process, by the TCP peer,
     # before any database work.
     callback_shared: bool = False
+    # Follow-up 168, the ADR 0025 amendment of 2026-12-30 (proposed, waiting for the maintainer):
+    # disconnect queues a revoke of the grant at Google, which the exporter runs (skipped while
+    # the tenant has a live Drive connection). Off by default: ADR 0025 as accepted deletes the
+    # token at disconnect and does not revoke (the runbook says where to remove the access).
+    # The exporter runs whatever revokes are queued, whatever its own value.
+    revoke_on_disconnect: bool = False
 
     @property
     def run_deadline_s(self) -> float:
@@ -655,6 +679,22 @@ class TargetOut(BaseModel):
     created_at: datetime
 
 
+SheetsRevokeStatus = Literal["pending", "revoked", "failed", "superseded", "skipped_shared"]
+
+
+class RevokeOut(BaseModel):
+    """A disconnect's queued revoke at Google (follow-up 168); never its token."""
+
+    id: UUID
+    status: SheetsRevokeStatus
+    last_error_class: str | None
+    created_at: datetime
+    finished_at: datetime | None
+
+
+_REVOKE_COLUMNS = [sheets_revokes.c[name] for name in RevokeOut.model_fields]
+
+
 class ExportCounts(BaseModel):
     pending: int = 0
     exported: int = 0
@@ -669,6 +709,8 @@ class SheetsStatus(BaseModel):
     exports: ExportCounts | None
     # What the person should do next, in words; null when nothing is needed.
     action: str | None
+    # The tenant's latest queued revoke at Google, if a disconnect queued one (follow-up 168).
+    revoke: RevokeOut | None = None
 
 
 class ConnectOut(BaseModel):
@@ -691,9 +733,25 @@ def _clean_title(title: str | None, settings: SheetsSettings) -> str:
     return cleaned or settings.default_title
 
 
-def _action(configured: bool, target: TargetOut | None, counts: ExportCounts | None) -> str | None:
+def _action(
+    configured: bool,
+    target: TargetOut | None,
+    counts: ExportCounts | None,
+    revoke: RevokeOut | None = None,
+) -> str | None:
     if not configured:
         return "configure the OAuth client (docs/runbooks/google-sheets.md)"
+    if target is None and revoke is not None and revoke.status == "failed":
+        return (
+            f"Google access was not revoked ({revoke.last_error_class}): remove this app at"
+            " https://myaccount.google.com/connections, or connect a Google account again"
+        )
+    if target is None and revoke is not None and revoke.status == "skipped_shared":
+        return (
+            "Google access was not revoked: Google Drive intake uses the same app access. The"
+            " Sheets token was deleted; to remove the access, disconnect Drive too, then remove"
+            " this app at https://myaccount.google.com/connections"
+        )
     if target is None:
         return "connect a Google account"
     if target.status == "reconnect_needed":
@@ -715,6 +773,17 @@ async def _target(session: AsyncSession, *, lock: bool = False) -> TargetOut | N
     return None if row is None else TargetOut.model_validate(row._asdict())
 
 
+async def _latest_revoke(session: AsyncSession) -> RevokeOut | None:
+    row = (
+        await session.execute(
+            select(*_REVOKE_COLUMNS)
+            .order_by(sheets_revokes.c.created_at.desc(), sheets_revokes.c.id.desc())
+            .limit(1)
+        )
+    ).one_or_none()
+    return None if row is None else RevokeOut.model_validate(row._asdict())
+
+
 async def _counts(session: AsyncSession) -> ExportCounts:
     rows = await session.execute(
         select(sheet_exports.c.status, func.count()).group_by(sheet_exports.c.status)
@@ -723,7 +792,10 @@ async def _counts(session: AsyncSession) -> ExportCounts:
 
 
 def _status_out(
-    sheets: SheetsRuntime, target: TargetOut | None, counts: ExportCounts | None
+    sheets: SheetsRuntime,
+    target: TargetOut | None,
+    counts: ExportCounts | None,
+    revoke: RevokeOut | None = None,
 ) -> SheetsStatus:
     configured = sheets.oauth is not None
     url = None
@@ -735,7 +807,8 @@ def _status_out(
         target=target,
         spreadsheet_url=url,
         exports=counts,
-        action=_action(configured, target, counts),
+        action=_action(configured, target, counts, revoke),
+        revoke=revoke,
     )
 
 
@@ -756,7 +829,8 @@ async def _status_now(request: Request, tenant_id: UUID, sheets: SheetsRuntime) 
     async with tenant_session(request.app.state.sessions, tenant_id) as session:
         target = await _target(session)
         counts = await _counts(session)
-    return _status_out(sheets, target, counts)
+        revoke = await _latest_revoke(session)
+    return _status_out(sheets, target, counts, revoke)
 
 
 @router.get("")
@@ -1019,6 +1093,7 @@ async def _save_target(
     try:
         async with tenant_session(sessions, tenant_id) as session, session.begin():
             existing = await _target(session, lock=True)
+            await _supersede_revokes(session)
             values: dict[str, Any] = {
                 "connected_by": caller,
                 "consecutive_failures": 0,
@@ -1065,6 +1140,28 @@ async def _save_target(
     if saved is None:  # the transaction above committed one
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "target not saved")
     return saved
+
+
+_SUPERSEDE_REVOKES = text("SELECT superseded, in_flight FROM intake_sheets_supersede_revokes()")
+
+
+async def _supersede_revokes(session: AsyncSession) -> None:
+    """A revoke an earlier disconnect queued (follow-up 168) would end this new grant too (the
+    same OAuth client, likely the same account), as Drive's reconnect supersedes its own: it is
+    `superseded` and its token cleared, through `intake_sheets_supersede_revokes` (the API has
+    no write on `sheets_revokes`). One an exporter holds a live lease on may be at Google right
+    now, so it is left alone and the reconnect is a 409 (the transaction rolls back, nothing of
+    the new grant is kept): connecting again once the revoke has ended works. A revoke already
+    sent can't be called back; the new grant's first run then sets `reconnect_needed`."""
+    row = (await session.execute(_SUPERSEDE_REVOKES)).one()
+    if row.superseded:
+        log.info("google sheets: %d queued revoke(s) superseded by a reconnect", row.superseded)
+    if row.in_flight:
+        log.warning("google sheets: reconnect refused, a queued revoke is being sent")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "a revoke of the earlier grant is in progress; connect again shortly",
+        )
 
 
 def _run_in_flight() -> Any:
@@ -1148,24 +1245,40 @@ async def retry(request: Request, tenant_id: RunTenant, sheets: Runtime) -> Shee
     return await _rearm(request, tenant_id, sheets, new_sheet=None)
 
 
+_QUEUE_REVOKE = text("SELECT target_id, revoke_id FROM intake_sheets_queue_revoke()")
+_CLAIM_REVOKE = text("SELECT lease, token, failures FROM intake_sheets_claim_revoke(:id, :lease_s)")
+
+
 @router.delete("", status_code=status.HTTP_204_NO_CONTENT)
-async def disconnect(request: Request, tenant_id: RunTenant) -> Response:
+async def disconnect(request: Request, tenant_id: RunTenant, sheets: Runtime) -> Response:
     """Stop exporting: the target, its refresh tokens and its export log are deleted. The sheet
-    stays in the Google account, and the grant at Google is not revoked by this call
-    (docs/runbooks/google-sheets.md says where to remove it)."""
+    stays in the Google account. The grant at Google is not revoked by this call; with
+    `revoke_on_disconnect` (follow-up 168, proposed, off by default) a revoke is queued for the
+    exporter, with no Google call in the request. Otherwise docs/runbooks/google-sheets.md says
+    where to remove it."""
+    queued = False
     try:
         async with (
             tenant_session(request.app.state.sessions, tenant_id) as session,
             session.begin(),
         ):
-            deleted = (
-                await session.execute(sheets_targets.delete().returning(sheets_targets.c.id))
-            ).scalar_one_or_none()
+            if sheets.settings.revoke_on_disconnect:
+                row = (await session.execute(_QUEUE_REVOKE)).one_or_none()
+                deleted = None if row is None else row.target_id
+                queued = row is not None and row.revoke_id is not None
+            else:
+                deleted = (
+                    await session.execute(sheets_targets.delete().returning(sheets_targets.c.id))
+                ).scalar_one_or_none()
     except DBAPIError as exc:
         raise _db_unavailable(exc, "disconnect") from exc
     if deleted is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no Google Sheets target")
-    log.info("google sheets: disconnected (target %s)", deleted)
+    log.info(
+        "google sheets: disconnected (target %s)%s",
+        deleted,
+        "; revoke at Google queued" if queued else "",
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -1183,6 +1296,16 @@ class RunReport:
     error_class: str | None = None
     calls: int = 0
     in_flight: list[UUID] = field(default_factory=list)
+
+
+RevokeOutcome = Literal["not_due", "revoked", "revoke_retrying", "revoke_failed", "revoke_skipped"]
+
+
+@dataclass
+class RevokeReport:
+    outcome: RevokeOutcome = "revoked"
+    error_class: str | None = None
+    calls: int = 0
 
 
 @dataclass(frozen=True)
@@ -1231,6 +1354,147 @@ class Exporter:
 
     async def run_due(self) -> list[RunReport]:
         return [await self.run(t, target) for t, target in await self.due()]
+
+    # -- queued revokes (follow-up 168) ----------------------------------------------------
+
+    async def revokes_due(self) -> list[tuple[UUID, UUID]]:
+        async with self.sessions() as session:
+            rows = await session.execute(
+                text("SELECT tenant_id, revoke_id FROM intake_sheets_revokes_due(:limit)"),
+                {"limit": self.settings.due_batch},
+            )
+            return [(r.tenant_id, r.revoke_id) for r in rows]
+
+    async def revoke_due(self) -> list[RevokeReport]:
+        return [await self.revoke(t, revoke_id) for t, revoke_id in await self.revokes_due()]
+
+    async def revoke(self, tenant_id: UUID, revoke_id: UUID) -> RevokeReport:
+        """Revoke a disconnected target's grant at Google, then delete its token, with Drive's
+        rules (`drive.Poller._revoke`): transient failures back off with full jitter; a refusal,
+        or `max_failures` in a row, ends it `failed` (the token is deleted anyway, and the status
+        tells the person to remove the access by hand). While the tenant has a live Drive
+        connection, which uses the same OAuth client, it is `skipped_shared` with no Google
+        call: Google's revoke may end that grant too (the mirror of Drive's rule)."""
+        with logs.bound(tenant_id=tenant_id):
+            r = sheets_revokes.c
+            async with tenant_session(self.sessions, tenant_id) as session, session.begin():
+                # The only way to the token: `deliver` has no SELECT on it (review M2).
+                row = (
+                    await session.execute(
+                        _CLAIM_REVOKE, {"id": revoke_id, "lease_s": self.settings.lease_s}
+                    )
+                ).one_or_none()
+                if row is None:
+                    return RevokeReport(outcome="not_due")
+                lease = row.lease
+                shared = bool(
+                    (await session.execute(text("SELECT intake_drive_shares_grant()"))).scalar_one()
+                )
+            if shared:
+                if await self._end_revoke(tenant_id, revoke_id, lease, "skipped_shared", None):
+                    log.info("google sheets revoke: skipped, a Drive connection shares the grant")
+                return RevokeReport(outcome="revoke_skipped")
+            report = RevokeReport()
+            try:
+                google = GoogleClient(self._oauth(), self.settings.token_settings(), self.http)
+                async with asyncio.timeout(self.settings.timeout_s * 2):
+                    revoked = await google.revoke(row.token)
+            except DriveError as exc:
+                error_class, transient = exc.error_class, exc.transient
+            except httpx.TimeoutException:
+                error_class, transient = "GoogleTimeout", True
+            except httpx.HTTPError:
+                error_class, transient = "NetworkError", True
+            except TimeoutError:
+                error_class, transient = "GoogleTimeout", True
+            except DBAPIError:
+                raise
+            except Exception as exc:  # as in `run`: the class only, and a dead letter
+                log.error("google sheets revoke: unexpected %s", type(exc).__name__)
+                error_class, transient = "UnexpectedError", False
+            else:
+                report.calls = 1
+                if await self._end_revoke(tenant_id, revoke_id, lease, "revoked", None):
+                    log.info(
+                        "google sheets revoke: %s; token deleted",
+                        "revoked" if revoked else "Google says the token was already invalid",
+                    )
+                return report
+            report.calls = 0 if error_class == "NotConfigured" else 1
+            if not _ERROR_CLASS.fullmatch(error_class):
+                error_class = "GoogleError"
+            report.error_class = error_class
+            failures = row.failures + 1
+            if transient and failures < self.settings.max_failures:
+                wait = RetryPolicy(
+                    base_s=self.settings.backoff_base_s,
+                    cap_s=self.settings.backoff_cap_s,
+                    rng=self.rng,
+                ).wait_s(failures)
+                report.outcome = "revoke_retrying"
+                async with tenant_session(self.sessions, tenant_id) as session, session.begin():
+                    held = await session.execute(
+                        update(sheets_revokes)
+                        .where(r.id == revoke_id, r.run_lease == lease, r.status == "pending")
+                        .values(
+                            run_lease=None,
+                            consecutive_failures=failures,
+                            last_error_class=error_class,
+                            next_run_at=func.now() + timedelta(seconds=wait),
+                            updated_at=func.now(),
+                        )
+                    )
+                if held.rowcount != 1:  # type: ignore[attr-defined]
+                    log.warning("google sheets revoke: lease lost (revoke %s)", revoke_id)
+                else:
+                    log.warning(
+                        "google sheets revoke failed (%s), attempt %d; next in %.0f s",
+                        error_class,
+                        failures,
+                        wait,
+                    )
+                return report
+            report.outcome = "revoke_failed"
+            if await self._end_revoke(tenant_id, revoke_id, lease, "failed", error_class):
+                log.error(
+                    "google sheets revoke failed (%s); token deleted, the access must be removed"
+                    " by hand",
+                    error_class,
+                )
+                observability.capture_dead(SheetsDeadLetter(error_class))
+            return report
+
+    async def _end_revoke(
+        self,
+        tenant_id: UUID,
+        revoke_id: UUID,
+        lease: UUID,
+        outcome: Literal["revoked", "failed", "skipped_shared"],
+        error_class: str | None,
+    ) -> bool:
+        """Record the revoke's end and clear its token, if this exporter still holds the lease
+        (a reconnect may have superseded it meanwhile)."""
+        r = sheets_revokes.c
+        async with tenant_session(self.sessions, tenant_id) as session, session.begin():
+            ended = (
+                await session.execute(
+                    update(sheets_revokes)
+                    .where(r.id == revoke_id, r.run_lease == lease, r.status == "pending")
+                    .values(
+                        status=outcome,
+                        refresh_token=None,
+                        run_lease=None,
+                        last_error_class=error_class,
+                        finished_at=func.now(),
+                        updated_at=func.now(),
+                    )
+                    .returning(r.id)
+                )
+            ).one_or_none()
+        if ended is None:
+            log.warning("google sheets revoke: lease lost (revoke %s)", revoke_id)
+            return False
+        return True
 
     async def _claim(self, tenant_id: UUID, target_id: UUID) -> _Claim | None:
         lease = uuid4()
@@ -1682,6 +1946,7 @@ async def run_exporter(*, once: bool = False) -> int:
         while True:
             try:
                 await exporter.run_due()
+                await exporter.revoke_due()
             except DBAPIError as exc:
                 log.warning("google sheets exporter: database error: %s", type(exc.orig).__name__)
             if once:

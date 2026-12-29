@@ -1,8 +1,8 @@
 """The public-sample hold in SQL (follow-up 432) and held documents left waiting (431), against
 the real Postgres: `intake_enqueue_stage` refuses extract for a held document, the importer's
-retry no longer revives a held document dead at extract, a held document's deferred extract is
-settled at `parsed` instead of waiting with no job, and migration 0029 settles the documents
-0028 left waiting with no job."""
+retry no longer revives a held document dead at extract, a held document's extract job is
+refused at its start with no model call (follow-up 471; it used to defer and settle at
+`parsed`), and migration 0029 settles the documents 0028 left waiting with no job."""
 
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -128,17 +128,26 @@ def _extract_runs(admin: psycopg.Connection, document_id: UUID) -> list[tuple[st
     return [(r[0], r[1]) for r in rows]
 
 
+def _never(calls: list[UUID]) -> StageWork:
+    async def work(job: StageJob) -> StageResult:
+        calls.append(job.document.id)  # the work function is where the model call would be
+        raise Deferred(datetime.now(UTC) + timedelta(hours=1), "SpendCapReached")
+
+    return work
+
+
 @pytest.mark.parametrize("status", ["ok", "waiting", "retrying"])
-async def test_a_held_documents_deferred_extract_settles_at_parsed(
+async def test_a_held_documents_extract_is_refused_at_its_start(
     sessions_for: SessionsFor,
     store_for: StoreFor,
     admin_sql: psycopg.Connection,
     caplog: pytest.LogCaptureFixture,
     status: str,
 ) -> None:
-    """An extract job queued before the hold defers: the document is not left `waiting` with
-    no job (the sweeper skips held documents at `parsed`); it is back at `parsed`, `ok`, and the
-    run is recorded `deferred`."""
+    """Follow-up 471: an extract job queued before the hold (or left by a deferral) ends
+    skipped at its start: the work is never called (no input read, no model call), no stage run
+    is recorded, and a document left `waiting` or `retrying` is back at `parsed`, `ok`, with no
+    job queued (the sweeper skips held documents at `parsed`)."""
     held = await _import(sessions_for, store_for, extract=False)
     await _parse(sessions_for, held)
     _drop_jobs(admin_sql, held)
@@ -147,14 +156,71 @@ async def test_a_held_documents_deferred_extract_settles_at_parsed(
             "UPDATE documents SET stage_status = %s, failed_stage = 'extract' WHERE id = %s",
             (status, held),
         )
-    runner = StageRunner("extract", _deferring(), sessions_for("extract"), NO_WAIT)
+    calls: list[UUID] = []
+    runner = StageRunner("extract", _never(calls), sessions_for("extract"), NO_WAIT)
     with caplog.at_level("WARNING", logger="intake_api.stages"):
         outcome = await runner.run(JobInfo(None, 1), PUBLIC, held, 1)
-    assert outcome is Outcome.DEFERRED
+    assert outcome is Outcome.SKIPPED
+    assert calls == []
     assert _state(admin_sql, held) == ("parsed", "ok", None)
     assert _tasks(admin_sql, held) == []
-    assert _extract_runs(admin_sql, held) == [("deferred", "SpendCapReached")]
-    assert "not re-queued: the document is held at parsed" in caplog.text
+    assert _extract_runs(admin_sql, held) == []
+    assert "extract refused: the document is held at parsed" in caplog.text
+
+
+async def test_a_held_document_dead_at_extract_stays_dead(
+    sessions_for: SessionsFor, store_for: StoreFor, admin_sql: psycopg.Connection
+) -> None:
+    """Negative: the refusal does not revive or settle a dead stage; it stays where the
+    operator sees it (as the importer's retry leaves it, follow-up 432)."""
+    held = await _import(sessions_for, store_for, extract=False)
+    await _parse(sessions_for, held)
+    _drop_jobs(admin_sql, held)
+    _kill(admin_sql, held, "extract")
+    calls: list[UUID] = []
+    runner = StageRunner("extract", _never(calls), sessions_for("extract"), NO_WAIT)
+    assert await runner.run(JobInfo(None, 1), PUBLIC, held, 1) is Outcome.SKIPPED
+    assert calls == []
+    assert _state(admin_sql, held) == ("parsed", "dead", "extract")
+
+
+async def test_an_opted_in_public_sample_still_runs_its_extract(
+    sessions_for: SessionsFor, store_for: StoreFor, admin_sql: psycopg.Connection
+) -> None:
+    """Negative: a public sample imported with `--extract` is not held, so its extract work
+    runs (here it defers, which proves the work was called)."""
+    opted = await _import(sessions_for, store_for, extract=True)
+    await _parse(sessions_for, opted)
+    _drop_jobs(admin_sql, opted)
+    calls: list[UUID] = []
+    runner = StageRunner("extract", _never(calls), sessions_for("extract"), NO_WAIT)
+    assert await runner.run(JobInfo(None, 1), PUBLIC, opted, 1) is Outcome.DEFERRED
+    assert calls == [opted]
+    assert _extract_runs(admin_sql, opted) == [("deferred", "SpendCapReached")]
+    _drop_jobs(admin_sql, opted)
+
+
+async def test_a_hold_set_while_the_extract_runs_settles_at_parsed_without_a_job(
+    sessions_for: SessionsFor, store_for: StoreFor, admin_sql: psycopg.Connection
+) -> None:
+    """`_defer`'s second line (follow-up 471, review L6): a hold set after the start check
+    passed (here by the work itself, standing in for a concurrent writer) and a deferral then
+    raised. The run closes `deferred`, the document settles at `parsed`, `ok`, and no job is
+    queued: `waiting` with no job would be a wait nothing ends."""
+    opted = await _import(sessions_for, store_for, extract=True)
+    await _parse(sessions_for, opted)
+    _drop_jobs(admin_sql, opted)
+
+    async def work(job: StageJob) -> StageResult:
+        admin_sql.execute("UPDATE documents SET hold_at_parsed = true WHERE id = %s", (opted,))
+        raise Deferred(datetime.now(UTC) + timedelta(hours=1), "SpendCapReached")
+
+    runner = StageRunner("extract", work, sessions_for("extract"), NO_WAIT)
+    assert await runner.run(JobInfo(None, 1), PUBLIC, opted, 1) is Outcome.DEFERRED
+    assert _state(admin_sql, opted) == ("parsed", "ok", None)
+    assert _extract_runs(admin_sql, opted) == [("deferred", "SpendCapReached")]
+    assert ("intake.extract", "todo") not in _tasks(admin_sql, opted)
+    _drop_jobs(admin_sql, opted)
 
 
 async def test_a_document_not_held_still_waits_with_a_scheduled_job(

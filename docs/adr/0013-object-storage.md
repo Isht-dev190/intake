@@ -137,3 +137,26 @@ value), one bucket at a time with a cursor per bucket that resumes on the next r
 restart starts each bucket from the beginning), and only when the maintenance service has its object-store keys
 (otherwise it logs that the sweep is off). Objects younger than the grace period (`ORPHAN_GRACE_S`: 1 h for uploads,
 24 h for artefacts, first values) are never touched.
+
+## Outcome note 2026-12-30: the API's keys are put-only on `uploads` (follow-up 14)
+
+The known gap above, narrowed. SeaweedFS 4.59 identities also take IAM policies by name (`policyNames`, defined in
+the identity file's `policies`), checked on a scratch 4.59 container with no network, not the dev store. Seen there:
+once an identity names a policy, its `actions` are ignored, and `s3:HeadBucket` needs `s3:ListBucket`.
+- `intake-dev credentials` now gives `api` no actions and one policy, `intake-put-uploads` (`devsetup.S3_POLICIES`):
+  `s3:PutObject` on `uploads/*` and `s3:GetObject` on `artefacts/*`. The API can put and overwrite an upload but
+  can't delete, read or list it; it still reads artefacts and signs page-image URLs for them. The other identities
+  keep their actions, unchanged.
+- The readiness probe (`BlobStore.ping`) is a one-byte ranged GET of a key no object has (`PING_KEY`), answered
+  `NoSuchKey`, instead of HeadBucket, which the policy would refuse; a missing bucket or refused keys are still errors
+  retrying can't fix. If an object exists there, its body is closed unread and a WARNING logged. This is
+  SeaweedFS-specific: AWS S3 answers a missing key with 403 to keys without `s3:ListBucket`, so the probe would need
+  changing for another store.
+- Overwrite stays possible (S3 has no create-only right short of object lock), and is still caught on read by the
+  hash check. The importer's and maintenance's `Write` still includes delete (the amendments of 2026-12-24 and
+  2026-12-27 above).
+- Tests: `test_blobstore.py::test_api_cannot_delete_uploads` (no longer an expected failure),
+  `test_devsetup.py::test_the_api_puts_uploads_through_a_put_only_policy`; the whole of `test_blobstore.py` but the
+  container-network test passed against the scratch store with this identity file, through mini's gateway and through a
+  separate `weed s3 -config` gateway as `compose.yaml` runs it. An existing dev store keeps its old
+  identity file until `uv run intake-dev credentials` is run again (keys are kept) and `objects` and `s3` restart.

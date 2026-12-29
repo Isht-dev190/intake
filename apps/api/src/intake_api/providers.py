@@ -131,6 +131,13 @@ class SpendCapReached(PermanentError):
     for the case that can't."""
 
 
+class RunSpendCapReached(SpendCapReached):
+    """The per-run cap, apart from the per-day one (follow-up 58): its own error class, so the
+    deferred run records it and the document page words it separately. It waits for the next
+    UTC midnight like the per-day cap, but midnight doesn't reset it: in the extract worker the
+    per-run total spans the worker's life (ADR 0015; follow-up 177)."""
+
+
 class SpendEstimateOverCap(SpendCapReached):
     """The call's estimate alone is above the per-run or per-day cap: no total ever lets it
     through, so waiting can't help. The document goes dead, never deferred (review M2)."""
@@ -844,7 +851,8 @@ class SpendGuard:
       actual)`, which adds the call's recorded cost (None: unknown, nothing added) to this run's
       total and drops the hold. A cap of 0 allows only free calls: the $0 budget. An estimate
       above a cap on its own raises `SpendEstimateOverCap` (permanent); otherwise
-      `SpendCapReached` (it may pass once the total drops: a new day, or a new run).
+      `SpendCapReached` (it may pass once the total drops: a new day), or for the per-run cap
+      its subclass `RunSpendCapReached` (a new run).
     - Atomic (follow-up 38): the per-run hold is taken before anything awaits, so concurrent
       calls in one process can't pass the per-run cap together. When `spent_today` is a
       `SpendLedger` (the extract worker's `extract.spent_today`), the per-day check and its hold
@@ -892,7 +900,7 @@ class SpendGuard:
             )
         if self.run_spent_usd + self.run_held_usd + estimated_usd > self.per_run_cap_usd:
             log.warning("spend cap: per-run cap reached")
-            raise SpendCapReached(f"per-run model-spend cap of ${self.per_run_cap_usd} reached")
+            raise RunSpendCapReached(f"per-run model-spend cap of ${self.per_run_cap_usd} reached")
 
     def _day_reached(self) -> SpendCapReached:
         log.warning("spend cap: per-day cap reached")

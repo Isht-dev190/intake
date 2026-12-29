@@ -544,3 +544,23 @@ swept_objects = Table(
 documents.append_column(
     Column("hold_at_parsed", Boolean, nullable=False, server_default=FetchedValue())
 )
+
+# -- migration 0033 (a queued Sheets revoke, follow-up 168; off unless
+# INTAKE_SHEETS_REVOKE_ON_DISCONNECT) ----------------------------------------------------------
+# A disconnected target's refresh token, kept only while its revoke at Google is `pending`. The
+# API reads the status columns only; `deliver` (the exporter) runs it.
+sheets_revokes = Table(
+    "sheets_revokes",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, ForeignKey("tenants.id"), nullable=False),
+    Column("status", Text, nullable=False, server_default=FetchedValue()),
+    Column("refresh_token", Text),
+    Column("next_run_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("run_lease", Uuid),
+    Column("consecutive_failures", Integer, nullable=False, server_default=FetchedValue()),
+    Column("last_error_class", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("finished_at", DateTime(timezone=True)),
+)

@@ -9,7 +9,12 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { describeResume, describeWaitStreak, durationWords } from "../src/lib/wait-text.ts";
+import {
+  RUN_SPEND_CAP,
+  describeResume,
+  describeWaitStreak,
+  durationWords,
+} from "../src/lib/wait-text.ts";
 
 /** A sentence as the page reads it, with each timestamp as `<iso>`. */
 function read(pieces) {
@@ -83,6 +88,55 @@ describe("describeResume", () => {
           "Resumes on its own after the provider's retry time.",
         );
       }
+    }
+  });
+});
+
+describe("describeResume for the per-run cap (follow-up 58)", () => {
+  const MIDNIGHT = "2026-12-30T00:00:00Z";
+
+  test("the class matches the API's", () => {
+    assert.equal(RUN_SPEND_CAP, "RunSpendCapReached");
+  });
+
+  test("names the next try but says midnight doesn't reset the cap", () => {
+    const text = read(
+      describeResume({ resumes_after: MIDNIGHT, waiting_reason: RUN_SPEND_CAP }, BEFORE_RESUME),
+    );
+    assert.equal(
+      text,
+      `Tries again no earlier than <${MIDNIGHT}>, but midnight doesn't reset the extract` +
+        " worker's per-run model-spend cap: that try runs only if the worker has restarted since.",
+    );
+    assert.doesNotMatch(text, /^Resumes/);
+  });
+
+  test("a try already due says it waits again unless the worker restarted", () => {
+    assert.match(
+      read(
+        describeResume(
+          { resumes_after: MIDNIGHT, waiting_reason: RUN_SPEND_CAP },
+          clockAt("2026-12-30T06:00:00Z"),
+        ),
+      ),
+      /^Due since <2026-12-30T00:00:00Z>; midnight doesn't reset .* waits again unless/,
+    );
+  });
+
+  test("with no time (the inbox, or an older API) it waits for a restart, not the provider", () => {
+    for (const resumes_after of [null, undefined]) {
+      const text = read(describeResume({ resumes_after, waiting_reason: RUN_SPEND_CAP }, null));
+      assert.match(text, /^Waits until the extract worker restarts/);
+      assert.doesNotMatch(text, /provider/);
+    }
+  });
+
+  test("negative: the per-day cap and other reasons keep their words", () => {
+    for (const waiting_reason of ["SpendCapReached", null, undefined, "ProviderUnavailableError"]) {
+      assert.equal(
+        read(describeResume({ resumes_after: MIDNIGHT, waiting_reason }, BEFORE_RESUME)),
+        `Resumes no earlier than <${MIDNIGHT}>.`,
+      );
     }
   });
 });

@@ -463,3 +463,39 @@ def test_the_0030_downgrade_drops_only_read_and_callback_counters(
                 (tenants[0],),
             )
         command.upgrade(cfg, "head")
+
+
+def test_the_0033_downgrade_is_refused_while_a_sheets_revoke_is_pending(
+    scratch: tuple[Config, str],
+) -> None:
+    """Review L7: dropping `sheets_revokes` while a revoke is pending would lose a token whose
+    grant Google still honours, so the downgrade is refused (as 0025's is for withdrawals) and
+    changes nothing; once every revoke has ended it runs."""
+    cfg, admin = scratch
+    command.upgrade(cfg, "0033")
+    tenant = uuid4()
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, %s)",
+            (tenant, f"m0033-{tenant.hex[:12]}", f"m0033 {tenant.hex[:12]}"),
+        )
+        conn.execute(
+            "INSERT INTO sheets_revokes (tenant_id, refresh_token)"
+            " VALUES (%s, 'synthetic-refresh-token')",
+            (tenant,),
+        )
+        with pytest.raises(Exception, match="pending revokes"):
+            command.downgrade(cfg, "0032")
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0033",)
+        assert conn.execute("SELECT status FROM sheets_revokes").fetchall() == [("pending",)]
+        assert conn.execute(
+            "SELECT count(*) FROM pg_proc WHERE proname = 'intake_sheets_claim_revoke'"
+        ).fetchone() == (1,)
+
+        conn.execute(
+            "UPDATE sheets_revokes SET status = 'revoked', refresh_token = NULL,"
+            " finished_at = now()"
+        )
+        command.downgrade(cfg, "0032")
+        assert conn.execute("SELECT to_regclass('public.sheets_revokes')").fetchone() == (None,)
+        command.upgrade(cfg, "head")

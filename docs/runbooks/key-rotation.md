@@ -58,7 +58,7 @@ Secrets are plaintext in the database until D34 (ADR 0018), so a leaked database
 
 - Database passwords of the local services: `docs/runbooks/local-db-auth.md` ("Rotating the passwords").
 - Object-store keys: `uv run intake-dev credentials --rotate` rewrites every service's key pair and the SeaweedFS
-  identity file (`devsetup.generate`); then `docker compose restart s3` (the command's own hint), `docker compose up
+  identity file (`devsetup.generate`); then `docker compose restart s3` (the command's own hint; restart `s3` only after `objects` is healthy: restarted together on 2026-12-30, the gateway waited on a filer that was not ready and never opened its port until restarted alone), `docker compose up
   -d --force-recreate parse-driver`, and restart the API and every host worker. Not exercised in this runbook's
   writing.
 - People's passwords and sign-in sessions: `docs/runbooks/sign-in-accounts.md`.

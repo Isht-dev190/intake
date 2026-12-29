@@ -509,9 +509,10 @@ async def test_the_per_run_cap_is_not_reset_by_a_new_day(
     assert fake.requests == []
     assert guard.run_spent_usd == Decimal("0.05")
     assert not hasattr(stage, "_open_run_window")
+    # Its own class, apart from the per-day cap (follow-up 58).
     assert [r[1:] for r in _extract_runs(admin_sql, doc_id)] == [
-        ("deferred", "SpendCapReached"),
-        ("deferred", "SpendCapReached"),
+        ("deferred", "RunSpendCapReached"),
+        ("deferred", "RunSpendCapReached"),
     ]
 
 

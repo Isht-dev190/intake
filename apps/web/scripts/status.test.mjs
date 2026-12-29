@@ -15,6 +15,14 @@ describe("describeWaitingReason", () => {
     assert.equal(describeWaitingReason("ParserNotReadyError"), "The parser is busy or restarting");
   });
 
+  test("the per-run and per-day spend caps have words of their own (follow-up 58)", () => {
+    assert.equal(
+      describeWaitingReason("RunSpendCapReached"),
+      "The extract worker's per-run model-spend cap is reached",
+    );
+    assert.equal(describeWaitingReason("SpendCapReached"), "The per-day model-spend cap is reached");
+  });
+
   test("a reason this build doesn't know shows its class, and no reason says so", () => {
     assert.equal(describeWaitingReason("SomethingNew"), "Deferred (SomethingNew)");
     assert.equal(describeWaitingReason(null), "Deferred; the reason is not recorded");

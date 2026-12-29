@@ -18,7 +18,14 @@ import { config } from "@/lib/config";
 import { parseFolderList, type FolderList } from "./folders";
 
 export type ConnectionStatus = "active" | "reconnect_needed" | "failed" | "disconnected";
-export type RevokeStatus = "pending" | "revoked" | "failed" | "superseded" | "skipped_shared";
+export type RevokeStatus =
+  | "pending"
+  | "revoked"
+  | "failed"
+  | "superseded"
+  | "skipped_shared"
+  // Past its deadline with no poller: the token was deleted unrevoked (migration 0033).
+  | "expired";
 
 /** Mirrors drive.py `ConnectionOut`. */
 export type DriveConnection = {

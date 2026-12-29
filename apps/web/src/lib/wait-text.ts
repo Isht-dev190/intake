@@ -5,7 +5,9 @@
  * (`scripts/wait-text.test.mjs`); the page renders each `{ at }` piece as a `<Timestamp>`.
  *
  * The API sends no bound on the jitter after a spend cap's midnight, so the page names only the
- * earliest time and does not repeat a copy of the server's constant.
+ * earliest time and does not repeat a copy of the server's constant. A per-run cap
+ * (`RunSpendCapReached`, follow-up 58) is tried again at the same midnight, but midnight doesn't
+ * reset it, so its words say so instead of promising a resume.
  */
 
 import type { DocumentResult } from "@/lib/api";
@@ -17,6 +19,11 @@ type WaitFields = Pick<
   DocumentResult,
   "resumes_after" | "waiting_streak_since" | "waiting_limit" | "stops_waiting_after"
 >;
+
+/** extract.py's per-run cap class (providers.RunSpendCapReached), the deferral's reason. */
+export const RUN_SPEND_CAP = "RunSpendCapReached";
+
+const RUN_CAP_RESET = "midnight doesn't reset the extract worker's per-run model-spend cap";
 
 const UNITS: ReadonlyArray<[string, string]> = [
   ["W", "week"],
@@ -60,10 +67,11 @@ function time(iso: string | null | undefined): number | null {
  * read at some later date) never compares; the page passes `Date.now` itself, uncalled.
  */
 export function describeResume(
-  result: Pick<WaitFields, "resumes_after">,
+  result: Pick<WaitFields, "resumes_after"> & { waiting_reason?: string | null },
   clock: (() => number) | null,
 ): WaitPiece[] {
   const resume = time(result.resumes_after);
+  if (result.waiting_reason === RUN_SPEND_CAP) return describeRunCap(result, resume, clock);
   if (resume === null) {
     return ["Resumes on its own after the provider's retry time."];
   }
@@ -72,6 +80,30 @@ export function describeResume(
     return ["Due since ", at, "; runs when a worker picks it up."];
   }
   return ["Resumes no earlier than ", at, "."];
+}
+
+/** The per-run cap: the next try's time when known, and that it passes only after a restart. */
+function describeRunCap(
+  result: Pick<WaitFields, "resumes_after">,
+  resume: number | null,
+  clock: (() => number) | null,
+): WaitPiece[] {
+  if (resume === null) {
+    return [`Waits until the extract worker restarts: ${RUN_CAP_RESET}.`];
+  }
+  const at = { at: result.resumes_after as string };
+  if (clock !== null && resume <= clock()) {
+    return [
+      "Due since ",
+      at,
+      `; ${RUN_CAP_RESET}, so that try waits again unless the worker has restarted since.`,
+    ];
+  }
+  return [
+    "Tries again no earlier than ",
+    at,
+    `, but ${RUN_CAP_RESET}: that try runs only if the worker has restarted since.`,
+  ];
 }
 
 /**

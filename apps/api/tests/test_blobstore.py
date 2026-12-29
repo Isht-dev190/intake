@@ -12,6 +12,7 @@ from botocore.exceptions import ClientError
 
 from intake_api.blobstore import (
     ARTEFACTS,
+    PING_KEY,
     UPLOADS,
     BlobAccessDeniedError,
     BlobCorruptError,
@@ -93,19 +94,25 @@ async def test_listing_creating_buckets_and_anonymous_calls_are_refused(
 async def test_replaced_upload_is_caught_on_read(store_for: StoreFor) -> None:
     data, key = _blob()
     await store_for("api").put(UPLOADS, key, data, "image/png")
-    # SeaweedFS's per-bucket Write action includes overwrite (and delete), so the API key can
-    # replace an upload (ADR 0013, follow-up 14). The content-hash key makes that detectable.
+    # The API key's put-only policy (`s3:PutObject`, follow-up 14) still allows an overwrite:
+    # S3 has no create-only right short of object lock. The content-hash key makes it
+    # detectable.
     await store_for("api").put(UPLOADS, key, b"different bytes", "image/png")
     with pytest.raises(BlobCorruptError):
         await store_for("parse_driver").get(UPLOADS, key)
 
 
-@pytest.mark.xfail(strict=True, reason="SeaweedFS Write includes DeleteObject (follow-up 14)")
 async def test_api_cannot_delete_uploads(store_for: StoreFor) -> None:
+    """Follow-up 14: the API's `uploads` right is an IAM policy allowing `s3:PutObject` only
+    (`devsetup.S3_POLICIES`), not SeaweedFS's `Write` action, which includes delete. Needs the
+    identity file `intake-dev credentials` writes since then (restart `objects` and `s3`)."""
     data, key = _blob()
     await store_for("api").put(UPLOADS, key, data, "image/png")
     with pytest.raises(ClientError, match="AccessDenied"):
         await store_for("api")._client.delete_object(Bucket=UPLOADS, Key=key)
+    # The object is still there for the parser, and the API still reads artefacts.
+    assert await store_for("parse_driver").get(UPLOADS, key) == data
+    await store_for("api").ping(ARTEFACTS)
 
 
 def test_internal_ports_are_closed_to_other_containers() -> None:
@@ -200,3 +207,22 @@ def test_keys_are_tenant_prefixed_content_hashes() -> None:
     for bad in ("../" + digest[3:], digest.upper(), digest[:-1]):
         with pytest.raises(ValueError):
             blob_key(tenant, bad)
+
+
+async def test_the_ping_reads_no_body_and_warns_if_the_probe_key_exists(
+    store_for: StoreFor, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review L4: the readiness probe's key is never a document's (`{tenant}/{sha256}`). If an
+    object sits there anyway, the ping still answers (it asks for one byte and closes the body
+    unread) and says so at WARNING; with none there, it is silent."""
+    with caplog.at_level("WARNING", logger="intake_api.blobstore"):
+        await store_for("api").ping(ARTEFACTS)
+    assert "probe key" not in caplog.text
+    await store_for("parse_driver").put(ARTEFACTS, PING_KEY, b"x" * 4096, "image/png")
+    try:
+        with caplog.at_level("WARNING", logger="intake_api.blobstore"):
+            await store_for("api").ping(ARTEFACTS)
+        assert "an object exists under the probe key in artefacts" in caplog.text
+    finally:
+        async with open_s3(service_settings("maintenance")) as sweeper:  # list and delete
+            await sweeper._client.delete_object(Bucket=ARTEFACTS, Key=PING_KEY)

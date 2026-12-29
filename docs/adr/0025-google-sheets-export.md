@@ -198,3 +198,52 @@ Built, as ADR 0024's option (b), and active only with the setting on:
 
 For the maintainer: decide together with ADR 0024's amendment; the two settings are separate, so either can be
 turned on alone. Threat model: `docs/security/threat-model.md` §8 D and §9 S.
+
+## Amendment 2026-12-30 (proposed, waiting for the maintainer): disconnect queues a revoke at Google
+
+Status: proposed (follow-up 168). The decision above says disconnect "does not revoke the grant at Google"; this
+builds the revoke the "Revisit when" line asks for, behind `INTAKE_SHEETS_REVOKE_ON_DISCONNECT`
+(`SheetsSettings.revoke_on_disconnect`), **off by default**, so the accepted behaviour stands until the maintainer
+confirms (`apps/api/tests/test_sheets_revoke.py::test_off_by_default_a_disconnect_queues_no_revoke`).
+
+Options: (a) keep no revoke (the runbook says where to remove the access); (b) call Google's revoke endpoint inside
+the disconnect request (a Google call from a request, and the API would need to read the token, which only
+`deliver` may); (c) a queued revoke run by the exporter, as Drive's (ADR 0024, follow-up 148). Built: (c).
+- Migration 0033: `sheets_revokes` (tenant-owned, RLS forced) holds the newest refresh token of the disconnected
+  target while the revoke is `pending` (a CHECK); it ends `revoked`, `failed`, `superseded` or `skipped_shared`
+  and its token is cleared. `intake_sheets_queue_revoke()` (`api` only) moves the token and deletes the target in
+  the request's transaction, so the API never reads it; `api` reads the revoke's status columns only and writes
+  nothing. `deliver` reads every column but the token: `intake_sheets_claim_revoke(id, lease_s)` leases one due
+  revoke of the caller's tenant and is the only way to its token (review M2).
+- The exporter (`intake-worker sheets`) runs due revokes after its targets (`intake_sheets_revokes_due`,
+  `deliver` only, IDs only) with Drive's rules: transient failures back off with full jitter; a refusal, or
+  `max_failures` in a row, ends it `failed` with one dead-letter report, and the status tells the person to remove
+  the access by hand. Google's `invalid_token` counts as revoked.
+- The mirror of Drive's rule (the "one OAuth client" cost above): while the tenant has a live Drive connection
+  (`intake_drive_shares_grant()`, `deliver` only, a boolean; it raises with no tenant set), the revoke is
+  `skipped_shared` with no Google call. Connecting Sheets again before the revoke ran supersedes it
+  (`intake_sheets_supersede_revokes()`, `api` only); while an exporter holds a live lease on it, the revoke may be
+  at Google, so the reconnect is a 409 that keeps nothing of the new grant ("connect again shortly").
+- Migration 0033's downgrade is refused while a revoke is pending: it would drop a token whose grant was never
+  revoked.
+- Tests: `apps/api/tests/test_sheets_revoke.py` (transient, refused, already invalid, shared with Drive,
+  superseded, a reconnect during a leased revoke, the claim, token never readable by `api` or directly by
+  `deliver`, the definers' refusals, the exporter loop);
+  `test_migrations.py::test_the_0033_downgrade_is_refused_while_a_sheets_revoke_is_pending`.
+
+Consequences:
+- The setting governs only what a disconnect queues. The exporter's revoke pass runs whatever the setting, so revokes
+  queued while it was on are still sent after it is turned off; to stop them, leave the exporter down or end the
+  rows by hand. With it off and nothing queued the pass sends nothing.
+- A disconnected grant's newest refresh token now stays in the database (in `sheets_revokes`) until the revoke ends,
+  instead of being deleted at once: one more place a token is kept at rest (threat model §9).
+- Revoking ends the whole grant at Google; with a Drive connection on the same OAuth client and account it would end
+  that too, hence `skipped_shared` and the manual removal it leaves.
+- A reconnect can briefly be refused (at most one lease, `INTAKE_SHEETS_LEASE_S`) while a revoke is being sent.
+
+Revisit when: the maintainer decides the amendment (on, or dropped with the table); Sheets and Drive move to separate
+OAuth clients (then `skipped_shared` is no longer needed); or a first real connect and disconnect against Google
+(follow-up 166) shows the revoke endpoint behaving other than the scripted transport does.
+
+For the maintainer: turning it on changes what disconnect does at Google; leave it off to keep ADR 0025 as
+accepted. Threat model §9 is unchanged by the default.

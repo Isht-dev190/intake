@@ -283,7 +283,8 @@ class _Inputs:
 @dataclass(frozen=True)
 class ExtractStage:
     """The extract stage's work function for `StageRunner("extract", ...)`. `sessions` connect
-    as `extract`."""
+    as `extract`. The runner never calls it for a document held at `parsed` (a public sample
+    imported without `--extract`): it refuses such a job at its start (follow-up 471)."""
 
     store: BlobStore
     router: ProviderRouter
@@ -760,7 +761,8 @@ def deferral_for(exc: Exception, now: datetime, rng: random.Random) -> Deferred 
       0 to `MIDNIGHT_JITTER_MAX_S`. The per-run cap waits the same way, but midnight doesn't
       reset it: in the extract worker it spans the worker's life (ADR 0015; follow-up 177), so
       such a document can only pass at a resume after the worker has restarted, and goes dead
-      once the stage runner's `MAX_DEFERRED_WAIT` is used up.
+      once the stage runner's `MAX_DEFERRED_WAIT` is used up. Its deferral's reason is its own
+      class, `RunSpendCapReached` (follow-up 58), so the document page tells the two apart.
     - Not `SpendEstimateOverCap`: an estimate above a cap on its own never passes, so it is
       permanent (dead), not deferred.
     - HTTP 429 (a rate limit or a quota, Gemini's daily one included): the provider's

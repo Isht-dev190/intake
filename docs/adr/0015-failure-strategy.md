@@ -309,3 +309,12 @@ met it, and every number is a first value, not measured.
   attempts start counting. N = 6 would ride out the first pause and six failed probes, 7380 s of pauses (60 + 120 +
   240 + 480 + 960 + 1920 + 3600 s, a computation from the backoff rule, not a measurement); no value is chosen.
 - **Revisit when:** a drill on a clean commit runs a provider outage longer than the attempts last (follow-up 118).
+
+## Note 2026-12-30: the per-run cap's own error class (follow-up 58)
+
+A note, not a change to the decision: the per-run spend cap now raises `RunSpendCapReached`, a subclass of
+`SpendCapReached`, so a run's error class (and the document page's words) tell it apart from the per-day cap. It
+defers exactly as `SpendCapReached` does (the amendment of 2026-12-24 above); code that catches `SpendCapReached`
+catches both. The page says that midnight doesn't reset the per-run cap: only a restart of the extract worker does.
+Tests: `apps/api/tests/test_deferral_limits.py::test_a_per_run_cap_is_told_apart_from_the_per_day_cap`,
+`apps/api/tests/test_providers.py::test_the_per_run_cap_has_its_own_class_through_reserve_too`.

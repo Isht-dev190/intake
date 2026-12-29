@@ -100,6 +100,13 @@ your Drive. The grant at Google is not revoked by Intake: remove it at
 [myaccount.google.com/connections](https://myaccount.google.com/connections) (Third-party apps & services → the app →
 Delete all connections).
 
+With `INTAKE_SHEETS_REVOKE_ON_DISCONNECT=true` on the API (follow-up 168; the ADR 0025 amendment of 2026-12-30,
+proposed, off by default), the disconnect also queues a revoke at Google, which the exporter (profile `sheets`) sends
+on its next tick. While the tenant has a live Drive connection the revoke is skipped (`skipped_shared`: the same
+OAuth client), and connecting Sheets again first supersedes it (a reconnect while the exporter is sending
+the revoke is refused with a 409: connect again a few minutes later). `GET /integrations/google-sheets` shows the latest
+revoke under `revoke`; a `failed` or `skipped_shared` one means the access must still be removed by hand as above.
+
 ## Notes
 - Rows are written with `valueInputOption=RAW`, and values that look like formulas get a leading apostrophe (rule
   `sheet-cell-guard-v1`): a receipt can't put a working formula into the sheet or its CSV export.

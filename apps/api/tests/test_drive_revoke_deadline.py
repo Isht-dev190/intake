@@ -1,6 +1,8 @@
 """A disconnect's revoke has a deadline (follow-up 174): the Drive poller is opt-in, so with none
 running the refresh token would stay in `drive_tokens` for good. Past `revoke_deadline_s` the
-API deletes it unrevoked the next time the tenant's status is read or a connection started.
+API deletes it unrevoked the next time the tenant's status is read or a connection started, and
+the maintenance worker's pass ends every tenant's (`maintenance.expire_drive_revokes`); since
+migration 0033 such a revoke is `expired` (follow-up 490), not `failed`.
 Real Postgres; Google is the scripted transport of `test_drive` and is never reached here."""
 
 from collections.abc import Callable
@@ -10,9 +12,11 @@ from uuid import UUID
 import psycopg
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 import intake_api.drive as drive_module
-from intake_api import observability
+from intake_api import maintenance, observability
 from intake_api.blobstore import S3BlobStore
 from intake_api.drive import REVOKE_DEADLINE_CLASS, DriveSettings
 from tests.conftest import SessionsFor
@@ -61,7 +65,7 @@ async def test_a_revoke_past_its_deadline_deletes_the_token_unrevoked_and_says_s
     deadline = datetime.fromisoformat(fresh["revoke_deadline_at"])
     assert deadline - disconnected_at == timedelta(seconds=86_400)
     # Past it: the token is gone, nothing was sent to Google, and the status says what to do.
-    assert expired["connection"]["revoke_status"] == "failed"
+    assert expired["connection"]["revoke_status"] == "expired"
     assert expired["connection"]["last_error_class"] == REVOKE_DEADLINE_CLASS
     assert expired["revoke_deadline_at"] is None
     assert "myaccount.google.com/connections" in expired["action"]
@@ -113,7 +117,7 @@ async def test_a_revoke_a_poller_holds_is_left_to_it_until_its_lease_lapses(
         lapsed = (await client.get(STATUS)).json()
     assert held["connection"]["revoke_status"] == "pending"
     assert tokens_held == 1
-    assert lapsed["connection"]["revoke_status"] == "failed"
+    assert lapsed["connection"]["revoke_status"] == "expired"
     assert _tokens(admin_sql, connection_id) == 0
 
 
@@ -133,7 +137,7 @@ async def test_an_expired_revoke_is_not_sent_by_a_poller_that_starts_later(
         assert (tenant, connection_id) not in await poller.due()
         assert (await poller.poll(tenant, connection_id)).outcome == "not_due"
     assert google.revokes() == []
-    assert _revoke_status(admin_sql, connection_id) == "failed"
+    assert _revoke_status(admin_sql, connection_id) == "expired"
 
 
 async def test_starting_a_connection_also_ends_an_overdue_revoke(
@@ -145,7 +149,7 @@ async def test_starting_a_connection_also_ends_an_overdue_revoke(
         assert (await client.delete(STATUS)).status_code == 204
         _disconnected_ago(admin_sql, connection_id, 86_400 + 1)
         assert (await client.post(f"{STATUS}/connect")).status_code == 200
-    assert _revoke_status(admin_sql, connection_id) == "failed"
+    assert _revoke_status(admin_sql, connection_id) == "expired"
     assert _error_class(admin_sql, connection_id) == REVOKE_DEADLINE_CLASS
     assert _tokens(admin_sql, connection_id) == 0
 
@@ -179,7 +183,7 @@ async def test_a_custom_deadline_applies(
         _disconnected_ago(admin_sql, connection_id, 3601)
         ended = (await client.get(STATUS)).json()
     assert "still pending" in warned["action"]
-    assert ended["connection"]["revoke_status"] == "failed"
+    assert ended["connection"]["revoke_status"] == "expired"
 
 
 @pytest.mark.parametrize("values", [{"revoke_deadline_s": 0}, {"revoke_warn_s": 10}])
@@ -215,7 +219,7 @@ async def test_a_revoke_a_poller_put_back_in_backoff_is_left_to_it(
         lapsed = (await client.get(STATUS)).json()
     assert backoff["connection"]["revoke_status"] == "pending"
     assert tokens_in_backoff == 1
-    assert lapsed["connection"]["revoke_status"] == "failed"
+    assert lapsed["connection"]["revoke_status"] == "expired"
     assert lapsed["connection"]["last_error_class"] == REVOKE_DEADLINE_CLASS
     assert "no Drive poller finished the revoke" in lapsed["action"]
     assert _tokens(admin_sql, connection_id) == 0
@@ -240,7 +244,91 @@ async def test_an_expiry_is_reported_once_even_when_the_connect_that_ran_it_is_r
         assert (await client.post(f"{STATUS}/connect")).status_code == 429
         assert (await client.post(f"{STATUS}/connect")).status_code == 429
         status = (await client.get(STATUS)).json()
-    assert _revoke_status(admin_sql, connection_id) == "failed"
+    assert _revoke_status(admin_sql, connection_id) == "expired"
     assert _tokens(admin_sql, connection_id) == 0
     assert status["connection"]["last_error_class"] == REVOKE_DEADLINE_CLASS
     assert [str(e) for e in reported] == [REVOKE_DEADLINE_CLASS]
+
+
+# -- follow-up 174: the maintenance worker's pass over every tenant ---------------------------
+
+
+async def test_the_maintenance_pass_ends_every_tenants_overdue_revoke_and_no_other(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two tenants that never open the Drive screen again have their overdue revokes ended by
+    `maintenance.expire_drive_revokes` (no Google call, tokens deleted, `expired`), reported
+    once each. Negative: a revoke still inside its deadline, and one a poller holds (a live
+    lease), keep their tokens; a second pass ends nothing."""
+    reported: list[BaseException] = []
+    monkeypatch.setattr(observability, "capture_dead", reported.append)
+    overdue: list[UUID] = []
+    kept: list[UUID] = []
+    google = FakeGoogle()
+    for age, held in ((86_400 + 60, False), (2 * 86_400, False), (600, False), (2 * 86_400, True)):
+        tenant = new_tenant()
+        async with _api(tenant, google) as client:
+            connection_id = await _connect(client, google)
+            assert (await client.delete(STATUS)).status_code == 204
+        _disconnected_ago(admin_sql, connection_id, age)
+        if held:
+            admin_sql.execute(
+                "UPDATE drive_connections SET poll_lease = gen_random_uuid(),"
+                " next_poll_at = now() + interval '10 minutes' WHERE id = %s",
+                (connection_id,),
+            )
+        (overdue if age > 86_400 and not held else kept).append(connection_id)
+
+    ended = await maintenance.expire_drive_revokes(sessions_for("maintenance"), 86_400)
+    assert sorted(c for _, c in ended if c in overdue + kept) == sorted(overdue)
+    for connection_id in overdue:
+        assert _revoke_status(admin_sql, connection_id) == "expired"
+        assert _error_class(admin_sql, connection_id) == REVOKE_DEADLINE_CLASS
+        assert _tokens(admin_sql, connection_id) == 0
+    for connection_id in kept:
+        assert _revoke_status(admin_sql, connection_id) == "pending"
+        assert _tokens(admin_sql, connection_id) == 1
+    assert google.revokes() == []
+    assert [str(e) for e in reported].count(REVOKE_DEADLINE_CLASS) == len(ended)
+    again = await maintenance.expire_drive_revokes(sessions_for("maintenance"), 86_400)
+    assert not {c for _, c in again} & set(overdue + kept)
+
+
+async def test_the_maintenance_pass_takes_its_deadline_from_the_drive_setting(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant, google = new_tenant(), FakeGoogle()
+    async with _api(tenant, google) as client:
+        connection_id = await _connect(client, google)
+        assert (await client.delete(STATUS)).status_code == 204
+    _disconnected_ago(admin_sql, connection_id, 3601)
+    monkeypatch.setenv("INTAKE_DRIVE_REVOKE_DEADLINE_S", "7200")
+    await maintenance.expire_drive_revokes(sessions_for("maintenance"))
+    assert _revoke_status(admin_sql, connection_id) == "pending"
+    monkeypatch.setenv("INTAKE_DRIVE_REVOKE_DEADLINE_S", "3600")
+    ended = await maintenance.expire_drive_revokes(sessions_for("maintenance"))
+    assert (tenant, connection_id) in ended
+    assert _revoke_status(admin_sql, connection_id) == "expired"
+
+
+async def test_the_cross_tenant_expiry_refuses_a_short_deadline_and_maintenance_reads_no_token(
+    sessions_for: SessionsFor,
+) -> None:
+    """Negative: the definer keeps DriveSettings' floor of 600 s, and `maintenance` itself still
+    has no right on `drive_tokens` or `drive_connections` (only the function's owner does)."""
+    with pytest.raises(DBAPIError, match="at least 600 seconds"):
+        await maintenance.expire_drive_revokes(sessions_for("maintenance"), 599)
+    for table in ("drive_tokens", "drive_connections"):
+        async with sessions_for("maintenance")() as session:
+            with pytest.raises(DBAPIError, match="permission denied"):
+                await session.execute(text(f"SELECT count(*) FROM {table}"))  # noqa: S608
+    for role in ("api", "deliver", "extract"):
+        async with sessions_for(role)() as session:
+            with pytest.raises(DBAPIError, match="permission denied"):
+                await session.execute(text("SELECT * FROM intake_expire_drive_revokes(86400)"))

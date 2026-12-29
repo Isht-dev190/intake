@@ -20,6 +20,9 @@
 - `cleanup`: deletes finished jobs after a retention period.
 - `prune_rate_limits` (follow-up 540): deletes rate-limit counters whose window ended, every
   tenant's, in bounded batches (`RATE_LIMIT_CRON`).
+- `expire_drive_revokes` (follow-up 174): every tenant's queued Drive revokes past their
+  deadline, through the definer `intake_expire_drive_revokes` (migration 0033), so a workspace
+  that never opens the Drive screen again doesn't keep its token for good.
 - `queue_age`: the queue-age alert (`containment.alert_queue_age`, each stage's oldest due job)
   plus two backlogs outside the job queue (follow-ups 197 and 173): the oldest active IMAP
   mailbox due and not polled (`intake_imap_due_age`), and the oldest pending `sheet_exports`
@@ -952,19 +955,47 @@ async def swept_wait_s(
     return min(max(int(left), 1), SWEPT_WINDOW_S)
 
 
+_PRUNE_SWEPT_ALL = text("SELECT intake_prune_swept_objects(:keep_s)")
+
+
 async def prune_swept_objects(sessions: async_sessionmaker[AsyncSession]) -> int:
     """Delete every tenant's `swept_objects` records older than twice the window. A claim
     prunes only its own tenant's (RLS), so a tenant the sweep never visits again would keep its
-    records for good (review of wave 11): this pass goes over every tenant, one short
-    transaction each. Returns the number deleted."""
-    async with sessions() as session:
-        tenant_ids = list((await session.execute(_TENANT_IDS)).scalars())
-    pruned = 0
-    for tenant_id in tenant_ids:
-        async with tenant_session(sessions, tenant_id) as session, session.begin():
-            result = await session.execute(_prune_swept(2 * SWEPT_WINDOW_S))
-            pruned += max(getattr(result, "rowcount", 0) or 0, 0)
-    return pruned
+    records for good (review of wave 11). One statement across tenants, through
+    `intake_prune_swept_objects` (migration 0033, follow-up 319), instead of one transaction per
+    tenant: the function refuses to keep less than the guard's window. Returns the number
+    deleted."""
+    async with sessions() as session, session.begin():
+        pruned = await session.scalar(_PRUNE_SWEPT_ALL, {"keep_s": 2 * SWEPT_WINDOW_S})
+    return int(pruned or 0)
+
+
+_EXPIRE_DRIVE_REVOKES = text(
+    "SELECT tenant_id, connection_id FROM intake_expire_drive_revokes(:deadline_s)"
+)
+
+
+async def expire_drive_revokes(
+    sessions: async_sessionmaker[AsyncSession], deadline_s: int | None = None
+) -> list[tuple[UUID, UUID]]:
+    """End every tenant's queued Drive revokes past their deadline (follow-up 174), as the API
+    does for one tenant when its Drive routes are used (`drive._expire_revokes`): the token is
+    deleted without a revoke at Google and the connection recorded `expired`, class
+    `RevokeDeadline`; a revoke a poller holds is left to it. Through
+    `intake_expire_drive_revokes` (migration 0033), since only `api` may touch `drive_tokens`;
+    it returns IDs only. `deadline_s` defaults to the Drive setting
+    (`INTAKE_DRIVE_REVOKE_DEADLINE_S`, `DriveSettings.revoke_deadline_s`), which this service
+    must share with the API. Each expiry is logged and reported once, after the commit.
+    Returns the (tenant, connection) pairs ended."""
+    from intake_api import drive  # the API's module: loaded only when this runs
+
+    if deadline_s is None:
+        deadline_s = drive.DriveSettings().revoke_deadline_s
+    async with sessions() as session, session.begin():
+        rows = (await session.execute(_EXPIRE_DRIVE_REVOKES, {"deadline_s": deadline_s})).all()
+    ended = [(UUID(str(r.tenant_id)), UUID(str(r.connection_id))) for r in rows]
+    drive._report_expired([connection for _, connection in ended])
+    return ended
 
 
 async def _claim_for_delete(

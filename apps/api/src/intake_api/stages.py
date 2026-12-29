@@ -86,7 +86,9 @@ class Outcome(StrEnum):
     SUCCEEDED = "succeeded"
     SUPERSEDED = "superseded"
     DUPLICATE = "duplicate"
-    SKIPPED = "skipped"  # the stage is dead: only a manual retry moves it
+    # The stage is dead (only a manual retry moves it), or the job is an extract of a document
+    # held at `parsed` (follow-up 471): no run is recorded and no work is done.
+    SKIPPED = "skipped"
     # A newer run of the same job took over (this one stalled and was run again): this run
     # writes nothing. Delivery is at least once (`intake_api.queue`).
     FENCED = "fenced"
@@ -304,6 +306,8 @@ class StageRunner:
                 return early
             if doc.stage_status == "dead":
                 return Outcome.SKIPPED
+            if self.stage == "extract" and await held_at_parsed(session, doc.id):
+                return await self._refuse_held(session, doc)
             if doc.stage_status == "waiting":
                 # A deferred job's time has come (or the sweeper requeued it): the stage runs
                 # again, so the document is no longer waiting.
@@ -339,6 +343,27 @@ class StageRunner:
                 )
             ).scalar_one()
         return StageJob(self.stage, doc, job, counted, run_id), run_id
+
+    async def _refuse_held(self, session: AsyncSession, doc: Document) -> Outcome:
+        """An extract job for a document held at `parsed` (follow-ups 64, 471): refused at run
+        time, before any stage run, input read or model call. Only a job queued before the hold
+        gets here (0028 and 0029 cancel those still `todo`, and `intake_enqueue_stage` refuses
+        new ones); one already `doing` while a migration ran, or a deferral's job scheduled
+        before it, is the reachable case. A document left `waiting` or `retrying` by such a job
+        goes back to `ok` at `parsed`, the state a held document is in after its parse (as
+        `_defer` does for a held document): no job is coming for it, and the sweeper skips held
+        documents at `parsed`. `intake-import --reparse --extract` is the way on."""
+        if doc.stage_status != "ok":
+            await session.execute(
+                update(documents)
+                .where(*self._guard(doc), documents.c.stage_status.in_(("waiting", "retrying")))
+                .values(stage_status="ok", failed_stage=None, updated_at=func.now())
+            )
+        log.warning(
+            "extract refused: the document is held at parsed; no model call",
+            extra={"document_id": str(doc.id), "stage": self.stage},
+        )
+        return Outcome.SKIPPED
 
     def _classify(self, doc: Document, generation: int) -> Outcome | None:
         """None if the job applies to the document as it is; otherwise why it doesn't."""
@@ -468,8 +493,10 @@ class StageRunner:
         `enqueue` would queue nothing for it, and `waiting` with no job is a wait the sweeper
         never ends (it skips held documents at `parsed`). The document goes back to `ok` at
         `parsed`, the state a held document is in after its parse, and the run closes
-        `deferred`; `intake-import --reparse --extract` is the way on. Only a job queued before
-        the hold, or through the gap migration 0029 closed (follow-up 432), gets here."""
+        `deferred`; `intake-import --reparse --extract` is the way on. Since follow-up 471 the
+        runner refuses a held document's extract at its start (`_refuse_held`), so this is a
+        second line only: a hold is set only with a new generation (`intake-import --reparse`),
+        which the guard then refuses as superseded."""
         doc = job.document
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
             if not await self._hold_run(session, run_id):

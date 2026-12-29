@@ -369,6 +369,41 @@ EXPECTED_UPDATE_COLUMNS[("api", "drive_connections")].add("folder_name")
 # columns that name a row and its window only, never a count.
 EXPECTED_TABLE |= {("maintenance", "rate_limits", "DELETE")}
 EXPECTED_SELECT_COLUMNS[("maintenance", "rate_limits")] = {"tenant_id", "scope", "window_start"}
+# Migration 0033 (follow-up 168, behind INTAKE_SHEETS_REVOKE_ON_DISCONNECT): a queued Sheets
+# revoke. The API reads its status, never its token, and writes nothing (a reconnect
+# supersedes through a definer); `deliver` reads every column but the token, which it gets only
+# from its claim (`intake_sheets_claim_revoke`), and runs the revoke.
+EXPECTED_SELECT_COLUMNS[("deliver", "sheets_revokes")] = {
+    "id",
+    "tenant_id",
+    "status",
+    "next_run_at",
+    "run_lease",
+    "consecutive_failures",
+    "last_error_class",
+    "created_at",
+    "updated_at",
+    "finished_at",
+}
+EXPECTED_SELECT_COLUMNS[("api", "sheets_revokes")] = {
+    "id",
+    "tenant_id",
+    "status",
+    "last_error_class",
+    "created_at",
+    "finished_at",
+}
+EXPECTED_UPDATE_COLUMNS[("deliver", "sheets_revokes")] = {
+    "status",
+    "refresh_token",
+    "next_run_at",
+    "run_lease",
+    "consecutive_failures",
+    "last_error_class",
+    "updated_at",
+    "finished_at",
+}
+FORCED_RLS_TABLES |= {"sheets_revokes"}
 
 
 @pytest.fixture
@@ -473,6 +508,20 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
     # Migration 0025: the backlog ages for the maintenance queue-age alert (197, 173).
     for signature in ("intake_imap_due_age()", "intake_sheets_pending_age()"):
         assert [r for r in SERVICE_ROLES if can_execute(r, signature)] == ["maintenance"]
+    # Migration 0033: cross-tenant upkeep (follow-ups 174, 319) and the Sheets revoke (168).
+    for signature in (
+        "intake_expire_drive_revokes(integer)",
+        "intake_prune_swept_objects(integer)",
+    ):
+        assert [r for r in ROLES if can_execute(r, signature)] == ["maintenance"], signature
+    for signature in ("intake_sheets_queue_revoke()", "intake_sheets_supersede_revokes()"):
+        assert [r for r in ROLES if can_execute(r, signature)] == ["api"], signature
+    for signature in (
+        "intake_sheets_revokes_due(integer)",
+        "intake_sheets_claim_revoke(uuid, integer)",
+        "intake_drive_shares_grant()",
+    ):
+        assert [r for r in ROLES if can_execute(r, signature)] == ["deliver"], signature
     procrastinate = [
         f[0]
         for f in admin.execute(
@@ -516,16 +565,23 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "intake_cancel_superseded_jobs(uuid,integer)",  # migration 0017 (follow-up 22)
         "intake_current_tenant_name()",  # migration 0026 (follow-up 273)
         "intake_drive_due(integer)",  # migration 0019 (Drive poller)
+        "intake_drive_shares_grant()",  # migration 0033 (follow-up 168)
         "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
+        "intake_expire_drive_revokes(integer)",  # migration 0033 (follow-up 174)
         "intake_imap_due_age()",  # migration 0025 (follow-up 197)
         "intake_model_spend_today()",
+        "intake_prune_swept_objects(integer)",  # migration 0033 (follow-up 319)
         "intake_release_idempotency_key(text)",  # migration 0017 (follow-up 90)
         "intake_reparse_public_sample(uuid,integer,boolean)",  # migration 0028 (follow-up 327)
         "intake_reserve_model_spend(numeric,numeric,integer)",  # migration 0022 (follow-up 38)
         "intake_retry_public_sample(uuid,integer)",  # migration 0016
         "intake_settle_model_spend(uuid)",  # migration 0022 (follow-up 38)
+        "intake_sheets_claim_revoke(uuid,integer)",  # migration 0033 (follow-up 168)
         "intake_sheets_due(integer)",  # migration 0021 (Sheets exporter)
         "intake_sheets_pending_age()",  # migration 0025 (follow-up 173)
+        "intake_sheets_queue_revoke()",  # migration 0033 (follow-up 168)
+        "intake_sheets_revokes_due(integer)",  # migration 0033 (follow-up 168)
+        "intake_sheets_supersede_revokes()",  # migration 0033 (follow-up 168)
     ]
     for signature, config in definers:
         assert config == ["search_path=pg_catalog, public, pg_temp"], signature

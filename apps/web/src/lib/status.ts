@@ -103,7 +103,9 @@ const NEXT_STAGE: Partial<Record<Position, Stage>> = {
 
 /** Why a stage waits, in words, from the deferred run's error class (ADR 0015). */
 const WAITING_REASON: Record<string, string> = {
-  SpendCapReached: "The model-spend cap is reached",
+  SpendCapReached: "The per-day model-spend cap is reached",
+  // The extract worker's per-run cap (follow-up 58): midnight doesn't reset it.
+  RunSpendCapReached: "The extract worker's per-run model-spend cap is reached",
   ProviderUnavailableError: "The model provider's quota or rate limit is reached",
   // The parse stage waits for a parser that is down, recycling or busy (follow-up 122).
   ParserNotReadyError: "The parser is busy or restarting",

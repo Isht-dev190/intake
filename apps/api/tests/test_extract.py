@@ -32,6 +32,7 @@ from intake_api.providers import (
     ProviderRefusedError,
     ProviderRouter,
     ProviderUnavailableError,
+    RunSpendCapReached,
     SpendCapReached,
     SpendEstimateOverCap,
     SpendGuard,
@@ -270,7 +271,8 @@ async def test_a_call_over_the_spend_cap_is_never_made_and_the_document_waits_a_
     assert _extractions(admin_sql, doc_id) == []
     assert _doc(admin_sql, doc_id) == ("parsed", "waiting", "extract", 1)
     runs = [r for r in _runs(admin_sql, doc_id) if r[1] == "extract"]
-    assert {(r[3], r[4]) for r in runs} == {("deferred", "SpendCapReached")}
+    # The per-run total is what is used up here: its own class (follow-up 58).
+    assert {(r[3], r[4]) for r in runs} == {("deferred", "RunSpendCapReached")}
     assert len(runs) == NO_WAIT.max_attempts + 1
     [(at, mode, attempts)] = _scheduled(admin_sql, doc_id, "extract")
     assert midnight <= at <= midnight + timedelta(seconds=MIDNIGHT_JITTER_MAX_S)
@@ -329,6 +331,11 @@ def test_which_errors_defer_and_for_how_long() -> None:
         assert cap.reason == "SpendCapReached"
         assert midnight <= cap.until <= midnight + timedelta(seconds=MIDNIGHT_JITTER_MAX_S)
         resumes.append(cap.until)
+        # The per-run cap waits for the same midnight, under its own reason (follow-up 58).
+        run_cap = deferral_for(RunSpendCapReached("per-run cap"), now, rng)
+        assert run_cap is not None
+        assert run_cap.reason == "RunSpendCapReached"
+        assert midnight <= run_cap.until <= midnight + timedelta(seconds=MIDNIGHT_JITTER_MAX_S)
     assert len(set(resumes)) > 1  # spread, not all at 00:00:00
     # Negative: an estimate above a cap on its own is permanent, never deferred.
     assert deferral_for(SpendEstimateOverCap("over"), now, rng) is None

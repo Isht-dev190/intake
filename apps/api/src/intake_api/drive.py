@@ -42,9 +42,11 @@ Pieces:
   (`skipped_shared`) and the token deleted unrevoked: Sheets uses the same OAuth client, and
   Google's revoke may end the whole grant of that client for the account, Sheets' included.
   The poller is opt-in, so a revoke has a deadline (`revoke_deadline_s`, follow-up 174): past
-  it, with no poller holding the revoke, the token is deleted unrevoked the next time the
-  tenant's status is read or a connection started (`failed`, `RevokeDeadline`), and the status
-  says to remove the access by hand; from `revoke_warn_s` on, the status warns of it.
+  it, with no poller holding the revoke, the token is deleted unrevoked (`expired`, class
+  `RevokeDeadline`; migration 0033, follow-up 490) the next time the tenant's status is read or
+  a connection started, or by the maintenance worker's cross-tenant pass
+  (`intake_expire_drive_revokes`, follow-up 174), and the status says to remove the access by
+  hand; from `revoke_warn_s` on, the status warns of it.
 - **Poller** (`intake-worker drive`, or `python -m intake_api.drive poll`): the API service's
   second process, with the API's database role, object-store keys and OAuth client (ADR 0024
   P4; Compose profile `drive`). Every `tick_s` it asks `intake_drive_due` for due
@@ -195,7 +197,8 @@ SkipReason = Literal[
 # configuration): `POST .../retry` forgets them, so the next poll tries those files again.
 RETRYABLE_SKIPS: Final[tuple[SkipReason, ...]] = ("download_refused", "store_refused")
 # The error class of a revoke that passed its deadline with no poller (follow-up 174): the token
-# was deleted without a revoke at Google (`revoke_status = 'failed'`).
+# was deleted without a revoke at Google (`revoke_status = 'expired'` since migration 0033,
+# follow-up 490; `failed` before it).
 REVOKE_DEADLINE_CLASS: Final = "RevokeDeadline"
 
 
@@ -249,9 +252,11 @@ class DriveSettings(BaseSettings):
     # any database work.
     callback_shared: bool = False
     # A disconnect's revoke waits for the opt-in poller (follow-up 174). Past this long after
-    # the disconnect, with no poller working on it, the API deletes the token without a revoke
-    # at Google (`revoke_status = 'failed'`, `RevokeDeadline`) the next time the tenant's Drive
-    # routes are used; the status then says to remove the access by hand. First values, not
+    # the disconnect, with no poller working on it, the token is deleted without a revoke at
+    # Google (`revoke_status = 'expired'`, `RevokeDeadline`) the next time the tenant's Drive
+    # routes are used, or by the maintenance worker's pass over every tenant
+    # (`maintenance.expire_drive_revokes`, which reads this setting too); the status then says
+    # to remove the access by hand. First values, not
     # measured: a day for the deadline, and a warning on the status after `revoke_warn_s`.
     revoke_deadline_s: int = Field(default=86_400, ge=600, le=30 * 86_400)
     revoke_warn_s: int = Field(default=900, ge=60, le=86_400)
@@ -860,7 +865,10 @@ class ConnectionOut(BaseModel):
     created_at: datetime
     disconnected_at: datetime | None
     # A disconnected connection's revoke at Google (follow-up 148); null while connected.
-    revoke_status: Literal["pending", "revoked", "failed", "superseded", "skipped_shared"] | None
+    # `expired`: past its deadline with no poller, deleted unrevoked (migration 0033).
+    revoke_status: (
+        Literal["pending", "revoked", "failed", "superseded", "skipped_shared", "expired"] | None
+    )
     # The chosen folder's name as the picker showed it (migration 0026); null when the folder
     # was given by ID only, or before 0026. Display only: `folder_id` decides.
     folder_name: str | None = None
@@ -934,13 +942,13 @@ def _action(
 ) -> str | None:
     if not configured:
         return "configure the OAuth client (docs/runbooks/google-drive.md)"
+    if connection is not None and connection.revoke_status == "expired":
+        return (
+            "Google access was not revoked: no Drive poller finished the revoke before its"
+            " deadline, so the token was deleted here without it. Remove this app at"
+            " https://myaccount.google.com/connections, or connect a Google account again"
+        )
     if connection is not None and connection.revoke_status == "failed":
-        if connection.last_error_class == REVOKE_DEADLINE_CLASS:
-            return (
-                "Google access was not revoked: no Drive poller finished the revoke before its"
-                " deadline, so the token was deleted here without it. Remove this app at"
-                " https://myaccount.google.com/connections, or connect a Google account again"
-            )
         return (
             f"Google access was not revoked ({connection.last_error_class}): remove this app at"
             " https://myaccount.google.com/connections, or connect a Google account again"
@@ -1477,15 +1485,17 @@ async def _expire_revokes(session: AsyncSession, settings: DriveSettings) -> lis
     """The tenant's queued revokes past their deadline (follow-up 174): the poller is opt-in,
     so with none running a disconnected workspace would keep a usable refresh token for good.
     Past `revoke_deadline_s` the token is deleted here without a revoke at Google, recorded as
-    `failed` with `REVOKE_DEADLINE_CLASS`; the status then says to remove the access by hand.
+    `expired` with `REVOKE_DEADLINE_CLASS`; the status then says to remove the access by hand.
     A revoke a poller holds is left to it: one with a live lease, or one a poller put back with
     a retry time still ahead (`next_poll_at` is set in the future only by a poller's claim or
     its backoff; a disconnect sets it to now), so a revoke in backoff is never taken from the
     poller that would retry it (wave 14 review); its end, or the time lapsing, decides. Run in
     the caller's transaction, for the caller's tenant only (RLS), whenever the tenant's Drive
     status is read or a connection started, so the deadline is enforced on the tenant's next
-    visit, not at the minute it passes. Returns the expired connections' IDs: the caller
-    reports them (`_report_expired`) once the transaction has committed."""
+    visit, not at the minute it passes; the maintenance worker's pass over every tenant
+    (`intake_expire_drive_revokes`, migration 0033, follow-up 174) ends the rest by the same
+    rules. Returns the expired connections' IDs: the caller reports them (`_report_expired`)
+    once the transaction has committed."""
     c = drive_connections.c
     held = c.next_poll_at > func.now()
     expired = (
@@ -1498,7 +1508,7 @@ async def _expire_revokes(session: AsyncSession, settings: DriveSettings) -> lis
                     ~held,
                 )
                 .values(
-                    revoke_status="failed",
+                    revoke_status="expired",
                     last_error_class=REVOKE_DEADLINE_CLASS,
                     poll_lease=None,
                     updated_at=func.now(),

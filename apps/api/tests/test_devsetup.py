@@ -11,6 +11,7 @@ import pytest
 from intake_api.devsetup import (
     DATABASE_ROLES,
     S3_ACTIONS,
+    S3_POLICIES,
     credentials_dir,
     database_password,
     generate,
@@ -116,3 +117,26 @@ def test_the_exporter_gets_a_database_password_and_no_object_store_keys(tmp_path
     assert not (credentials_dir("exporter", tmp_path) / "intake_s3_access_key_id").exists()
     passwords = {database_password(r, tmp_path) for r in DATABASE_ROLES}
     assert len(passwords) == len(DATABASE_ROLES)  # each its own
+
+
+def test_the_api_puts_uploads_through_a_put_only_policy(tmp_path: Path) -> None:
+    """Follow-up 14: SeaweedFS ignores an identity's actions once it names a policy (seen on a
+    scratch 4.59 store), so the API's whole right is the policy: `s3:PutObject` on uploads
+    (put and overwrite, never get, list or delete) and `s3:GetObject` on artefacts (its
+    presigned page images and its readiness probe). Negative: no `Write` (which includes
+    delete) or list right is left for it anywhere, and no other service names a policy."""
+    assert generate(tmp_path)
+    written = json.loads((tmp_path / "seaweedfs" / "s3.json").read_text())
+    api = next(i for i in written["identities"] if i["name"] == "api")
+    assert api["policyNames"] == ["intake-put-uploads"]
+    assert api["actions"] == []
+    assert [i["name"] for i in written["identities"] if "policyNames" in i] == ["api"]
+    [policy] = written["policies"]
+    assert policy["name"] == "intake-put-uploads"
+    statements = json.loads(policy["content"])["Statement"]
+    assert {(tuple(s["Action"]), tuple(s["Resource"])) for s in statements} == {
+        (("s3:PutObject",), ("arn:aws:s3:::uploads/*",)),
+        (("s3:GetObject",), ("arn:aws:s3:::artefacts/*",)),
+    }
+    assert all(s["Effect"] == "Allow" for s in statements)
+    assert S3_POLICIES["intake-put-uploads"] == json.loads(policy["content"])
