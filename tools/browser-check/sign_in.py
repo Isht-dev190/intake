@@ -17,7 +17,9 @@ block says which follow-up rows a fully passing run closes and which it only nar
 - a wrong password: the error, no session cookie, an empty password field (narrows 112);
 - signed in to the second tenant, the first tenant's document URLs are "Document not found" and
   none is in its inbox (108);
-- sign-out from /sign-in, and the token it ended refused afterwards (narrows 132);
+- sign-out from /sign-in, and the token it ended refused afterwards (narrows 132); the page a
+  failed sign-out lands on (`/sign-in?signed-out=failed`), opened by its URL with the session
+  live (it says so and keeps Sign out) and after sign-out (it claims nothing) (narrows 132);
 - with the second account's ended session, Next task on /review shows "Your session ended"
   with a Sign in button (850);
   with `--web-requires-sign-in`, a refused upload offers Sign in, which forgets the cookie and
@@ -73,6 +75,20 @@ UPLOAD_NAME = "browser-check-sign-in.png"
 # App copy the checks read (tests tie each to apps/web/src).
 WRONG_SIGN_IN_TEXT = "Wrong workspace, email or password."
 SIGNED_OUT_TEXT = "You\u2019re signed out."
+# app/sign-in/page.tsx: where signOutAction sends a sign-out the API couldn't be told of.
+SIGN_OUT_FAILED_PATH = "/sign-in?signed-out=failed"
+SIGN_OUT_FAILED_TEXT = (
+    "Sign-out failed: the Intake API couldn\u2019t be told, so you\u2019re still signed in."
+    " Try again."
+)
+FAILED_PAGE_CHECK = "sign-out failed page (opened by its URL)"
+FAILED_PAGE_JS = r"""(text) => ({
+  alert: [...document.querySelectorAll('[role=alert]')].some((a) => a.textContent.trim() === text),
+  signed_in: !!document.querySelector('section[aria-labelledby=signed-in]'),
+  button: [...document.querySelectorAll('section[aria-labelledby=signed-in] button')]
+    .some((b) => (b.textContent || '').trim().startsWith('Sign out')),
+  form: !!document.getElementById('password'),
+})"""
 SESSION_ENDED_NOTE = "refused your session"
 # review-workbench.tsx: a 401 or 403 on a review call is `signed_out` (lib/review.ts, 850).
 REVIEW_ENDED_TITLE = "Your session ended"
@@ -237,7 +253,8 @@ def rows_block(web_requires_sign_in: bool) -> dict[str, dict[str, str]]:
     narrow = {
         "112": "left: sign-in with the API down (not reachable by this tool)",
         "114": "left: approve, edit and reject on an ended session (not reached)",
-        "132": "left: the sign-out-failed state (needs the API stopped mid-run)",
+        "132": "left: the sign-out-failed state reached through a real failure (needs the API"
+        " stopped between page and click); its page is checked by its URL",
         "334": "left: code changes (a warning before sign-out drops unsent rows; the in-flight"
         " count kept across forget)",
     }
@@ -370,6 +387,24 @@ def ended_outcome(final_path: str, header: dict[str, Any], rows: int) -> tuple[b
         return True, "header says the session ended; no rows"
     what = "header says the session ended" if noted else "no session-ended note in the header"
     return False, f"{what}; {rows} inbox rows; at {final_path}"
+
+
+def failed_page_outcome(live: dict[str, bool], gone: dict[str, bool]) -> tuple[bool, str]:
+    """Follow-up 132's page, opened by the URL signOutAction redirects to when the API can't be
+    told: with the session still live it says so and keeps the session and Sign out; signed out,
+    the same URL claims nothing (no alert, the form)."""
+    ok = (
+        live["alert"]
+        and live["signed_in"]
+        and live["button"]
+        and not gone["alert"]
+        and gone["form"]
+    )
+    return ok, (
+        f"with the session: alert={live['alert']}, Signed in={live['signed_in']},"
+        f" Sign out={live['button']}; signed out: alert={gone['alert']}, form={gone['form']}"
+        " (the redirect target only; the API-down path that leads there is not exercised)"
+    )
 
 
 def document_outcome(final_path: str, h1: str, header: dict[str, Any]) -> tuple[bool, str]:
@@ -954,6 +989,7 @@ class SignInRun:
             details = page.locator("section[aria-labelledby=signed-in]")
             text = details.inner_text() if details.count() else ""
             screen.add("/sign-in shows the session", account.email in text, "Signed in section")
+            failed_live, why_live = self._failed_page(page, base)  # an error here skips nothing
             said, gone = self._sign_out_here(page, base)
             screen.add(
                 "sign out forgets the cookie",
@@ -975,16 +1011,31 @@ class SignInRun:
                 )
             finally:
                 check.close()
+            failed_gone, why_gone = self._failed_page(page, base)
+            if failed_live is None or failed_gone is None:
+                screen.add(FAILED_PAGE_CHECK, False, f"not read: {why_live or why_gone}")
+            else:
+                screen.add(FAILED_PAGE_CHECK, *failed_page_outcome(failed_live, failed_gone))
             screen.add(
                 "sign-out failed state",
                 None,
-                "needs the API stopped between page and click; not reachable by this tool",
+                "a real failure needs the API stopped between page and click; not reachable by"
+                f" this tool (its page is checked by its URL: {FAILED_PAGE_CHECK!r})",
             )
         except PlaywrightError as err:
             screen.add("checks completed", False, cs._error_text(err))
         finally:
             context.close()
         return screen
+
+    def _failed_page(self, page: Page, base: str) -> tuple[dict[str, bool] | None, str]:
+        """`/sign-in?signed-out=failed` opened directly (a GET: no sign-out is sent). An error
+        is returned, not raised, so it can't keep the sign-out checks around it from running."""
+        try:
+            self._goto(page, base, SIGN_OUT_FAILED_PATH)
+            return page.evaluate(FAILED_PAGE_JS, SIGN_OUT_FAILED_TEXT), ""
+        except (PlaywrightError, *cs.SHAPE_ERRORS) as err:
+            return None, cs._error_text(err)
 
     def _review_refuses(self, page: Page, screen: cs.Screen, why: str, need_redirect: bool) -> None:
         """Next task on a page loaded signed in, after the session ended or its cookie turned

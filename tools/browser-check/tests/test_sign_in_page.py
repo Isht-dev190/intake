@@ -233,8 +233,12 @@ def test_cross_tenant_with_no_documents_is_not_checked(browser: Browser) -> None
     assert screen.not_checked and screen.ok  # exit 3, never a pass
 
 
-def _sign_out_app(context: Any, revokes: bool, state: dict[str, bool]) -> None:
-    """A stand-in /sign-in; `state` is shared by every context, like the API's sessions."""
+def _sign_out_app(
+    context: Any, revokes: bool, state: dict[str, bool], failed_alert: str = "live"
+) -> None:
+    """A stand-in /sign-in; `state` is shared by every context, like the API's sessions.
+    `failed_alert` is when /sign-in?signed-out=failed says the sign-out failed: "live" (with a
+    live session only, as the app does), "never" or "always" (signed out too)."""
     signed_in = _page(
         "<header></header>",
         '<section aria-labelledby="signed-in"><h2 id="signed-in">Signed in</h2>'
@@ -256,16 +260,31 @@ def _sign_out_app(context: Any, revokes: bool, state: dict[str, bool]) -> None:
         gone = {"set-cookie": "intake_session=; Max-Age=0; Path=/"}
         return (200, _page("", "<p role=status>You\u2019re signed out.</p>" + form), gone)
 
-    _serve(context, {"/sign-in": sign_in, "/sign-in?signed-out=1": signed_out})
+    alert = f"<p role=alert>{si.SIGN_OUT_FAILED_TEXT}</p>"
+
+    def failed(request: Any) -> Any:
+        status, html, headers = sign_in(request)
+        live = "Signed in" in html
+        if failed_alert == "always" or (failed_alert == "live" and live):
+            html = html.replace("<main>", "<main>" + alert, 1)
+        return (status, html, headers)
+
+    _serve(
+        context,
+        {
+            "/sign-in": sign_in,
+            "/sign-in?signed-out=1": signed_out,
+            "/sign-in?signed-out=failed": failed,
+        },
+    )
 
 
-@pytest.mark.parametrize("revokes", [True, False])
-def test_sign_out_and_the_ended_token(browser: Browser, revokes: bool) -> None:
+def _sign_out_case(browser: Browser, revokes: bool, failed_alert: str = "live") -> dict[str, str]:
     holder = browser.new_context()
     cookie = {"name": "intake_session", "value": "ises_" + "a" * 26 + "_" + "b" * 52, "url": APP}
     holder.add_cookies([cookie])  # type: ignore[list-item]
     state = {"revoked": False}
-    _sign_out_app(holder, revokes, state)
+    _sign_out_app(holder, revokes, state, failed_alert)
     run = _run()
     run.accounts["second"] = _account()
     run.accounts["second"].email = "second@example.test"
@@ -273,7 +292,7 @@ def test_sign_out_and_the_ended_token(browser: Browser, revokes: bool) -> None:
 
     def context(browser_: Browser, cookies: Any = ()) -> Any:
         made = original(browser_, cookies)
-        _sign_out_app(made, revokes, state)
+        _sign_out_app(made, revokes, state, failed_alert)
         return made
 
     run._context = context  # type: ignore[method-assign]
@@ -281,11 +300,50 @@ def test_sign_out_and_the_ended_token(browser: Browser, revokes: bool) -> None:
         screen = run._sign_out(browser, APP, cookie, holder, None)
     finally:
         holder.close()
-    by_name = {c.name: c.status for c in screen.checks}
+    return {c.name: c.status for c in screen.checks}
+
+
+@pytest.mark.parametrize("revokes", [True, False])
+def test_sign_out_and_the_ended_token(browser: Browser, revokes: bool) -> None:
+    by_name = _sign_out_case(browser, revokes)
     assert by_name["sign out forgets the cookie"] == "pass"
     assert by_name["sign-out failed state"] == "skip"
+    assert by_name[si.FAILED_PAGE_CHECK] == "pass"
     # Negative: a sign-out that forgets the cookie but leaves the session live.
     assert by_name["the signed-out token is refused"] == ("pass" if revokes else "fail")
+
+
+@pytest.mark.parametrize("failed_alert", ["never", "always"])
+def test_a_sign_out_failed_page_that_says_nothing_or_says_it_signed_out_fails(
+    browser: Browser, failed_alert: str
+) -> None:
+    """Follow-up 132, negatives: no alert with the session live, or an alert with none."""
+    by_name = _sign_out_case(browser, True, failed_alert)
+    assert by_name[si.FAILED_PAGE_CHECK] == "fail"
+    assert by_name["sign out forgets the cookie"] == "pass"
+
+
+def test_a_sign_out_failed_page_that_cannot_be_read_skips_no_sign_out_check(
+    browser: Browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L5: the page's error is that check's failure; the sign-out checks around it still run."""
+    monkeypatch.setattr(si, "FAILED_PAGE_JS", "() => { throw new Error('odd page'); }")
+    by_name = _sign_out_case(browser, True)
+    assert by_name[si.FAILED_PAGE_CHECK] == "fail"
+    assert by_name["sign out forgets the cookie"] == "pass"
+    assert by_name["the signed-out token is refused"] == "pass"
+    assert by_name["sign-out failed state"] == "skip"
+    assert "checks completed" not in by_name
+
+
+def test_failed_page_outcome_needs_the_session_kept_and_sign_out_offered() -> None:
+    live = {"alert": True, "signed_in": True, "button": True, "form": False}
+    gone = {"alert": False, "signed_in": False, "button": False, "form": True}
+    assert si.failed_page_outcome(live, gone)[0]
+    for key in ("signed_in", "button"):
+        assert not si.failed_page_outcome(dict(live, **{key: False}), gone)[0], key
+    assert not si.failed_page_outcome(live, dict(gone, form=False))[0]
+    assert "not exercised" in si.failed_page_outcome(live, gone)[1]
 
 
 def test_ended_probe_fails_on_data_and_passes_on_refusal(browser: Browser) -> None:

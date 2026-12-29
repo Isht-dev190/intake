@@ -16,7 +16,7 @@ html[data-theme=dark] body{background:#111111;color:#eee}
 <body>
 <!-- A stand-in for apps/web's inbox: the same markup hooks the interactions look for. With
      ?broken the keyboard handlers are left out, so every interaction check must fail. -->
-<header><nav aria-label="Main"><a href="/documents">Documents</a> <a href="/runs">Runs</a> <button type="button" id="keys" aria-haspopup="dialog">Keys</button> <button type="button" id="theme"></button></nav></header>
+<header><nav aria-label="Main"><a href="/documents">Documents</a> <a href="/runs">Runs</a> <button type="button" id="commands">Commands <kbd>Ctrl K</kbd></button> <button type="button" id="keys" aria-haspopup="dialog">Keys</button> <button type="button" id="theme"></button></nav></header>
 <main>
   <h1>Documents</h1>
   <nav aria-labelledby="views-heading">
@@ -49,7 +49,7 @@ html[data-theme=dark] body{background:#111111;color:#eee}
   <p id="runs-view" hidden>Runs</p>
   <aside id="peek" hidden style="position:sticky;bottom:0;height:160px;background:#eee">Peek</aside>
 </main>
-<dialog aria-label="Command palette"><label for="cmd">Type a command</label><input id="cmd"></dialog>
+<dialog aria-label="Command palette"><label for="cmd">Type a command</label><input id="cmd" role="combobox"><div role="listbox" aria-label="Commands"></div></dialog>
 <dialog aria-labelledby="help-h"><h2 id="help-h">Keyboard shortcuts</h2><button type="button" id="help-close">Close</button> <a href="/runs">Runs</a></dialog>
 <script>
 // ?long: 60 rows and a sticky panel at the window's bottom, like the app's peek panel
@@ -157,11 +157,51 @@ if (!location.search.includes("broken")) {
   const palette = document.querySelector('dialog[aria-label="Command palette"]');
   const help = document.querySelector('dialog[aria-labelledby="help-h"]');
   let pendingG = 0;
+  // The palette (components/command-palette.tsx): typing filters the commands, the first shown is
+  // chosen, Enter runs it and closes the dialog; Escape (native) closes it and returns focus.
+  // ?palette-inert: Enter does nothing. ?palette-wrong: Enter runs another command than the one
+  // chosen. ?palette-loses-focus: focus is dropped to the page once the dialog has closed.
+  // ?palette-ambiguous: a second command matches "Go to runs", so Enter must not be pressed.
+  const COMMANDS = [["Go to documents", "/documents", "g d"], ["Go to the review queue", "/review", "g r"],
+    ["Go to runs", "/runs", "g u"], ["Theme: Dark", null, ""]];
+  if (location.search.includes("palette-ambiguous")) COMMANDS.push(["Go to runs history", "/review", ""]);
+  // ?palette-lookalike: the only match is "Go to runs now", not the label itself.
+  if (location.search.includes("palette-lookalike")) COMMANDS[2] = ["Go to runs now", "/review", ""];
+  const cmdInput = palette.querySelector("input"), cmdList = palette.querySelector("[role=listbox]");
+  let shown = [];
+  const renderCommands = () => {
+    const needle = cmdInput.value.trim().toLowerCase();
+    shown = COMMANDS.filter((c) => c[0].toLowerCase().includes(needle));
+    cmdList.innerHTML = "";
+    shown.forEach((c, i) => {
+      const option = document.createElement("div");
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", String(i === 0));
+      option.innerHTML = '<span aria-hidden="true">' + (i === 0 ? "\u203a" : "") + '</span><span></span> <kbd></kbd>';
+      option.children[1].textContent = c[0];
+      option.children[2].textContent = c[2];
+      cmdList.appendChild(option);
+    });
+  };
+  const openPalette = () => { cmdInput.value = ""; renderCommands(); palette.showModal(); cmdInput.focus(); };
+  cmdInput.addEventListener("input", renderCommands);
+  cmdInput.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (location.search.includes("palette-inert")) return;
+    const command = location.search.includes("palette-wrong") ? COMMANDS[1] : shown[0];
+    palette.close();
+    if (command && command[1]) location.href = command[1];
+  });
+  palette.addEventListener("close", () => {
+    if (location.search.includes("palette-loses-focus")) setTimeout(() => document.activeElement.blur(), 0);
+  });
+  document.getElementById("commands").addEventListener("click", openPalette);
   const typing = (t) => t instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName);
   window.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      if (palette.open) palette.close(); else { palette.showModal(); palette.querySelector("input").focus(); }
+      if (palette.open) palette.close(); else openPalette();
       return;
     }
     // ?help-leaks: keys pressed in the open help reach the inbox, so "keys go no further" fails.
@@ -198,6 +238,9 @@ if (!location.search.includes("broken")) {
     } else if (e.key === "u" && Date.now() - pendingG < 1000) {
       history.pushState(null, "", "/runs");
       show(true);
+    } else if (e.key === "r" && Date.now() - pendingG < 1000) {
+      // ?gr-inert: g r does nothing.
+      if (!location.search.includes("gr-inert")) location.href = "/review";
     } else if (e.key === "g") {
       pendingG = Date.now();
     }

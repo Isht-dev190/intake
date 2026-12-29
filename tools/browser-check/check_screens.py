@@ -4,14 +4,20 @@ Not an accessibility audit: the checks are cheap heuristics (README.md lists the
 miss). For each screen it records the HTTP status, console errors, page errors, failed requests
 and 4xx/5xx responses, takes a full-page screenshot in light and dark mode, and runs keyboard and
 markup checks; then it runs the interactions the follow-ups ask for (inbox j/k, Enter and /,
-Ctrl+K, g u, ?, the theme switch, the upload zone, the home page's review queue line, the provider
-pause line against the API's /healthz/ready, a hidden tab's polling (simulated), the review image
-and its outlines; on the showcase its keys). It writes one record, `docs/runs/browser-check-*.json`.
+Ctrl+K with its focus return and one navigation command, g u, g r, ?, the theme switch, the upload
+zone, the home page's review queue line, the provider pause line against the API's
+/healthz/ready, a hidden tab's polling (simulated), the review image and its outlines, and a
+superseded review task; on the showcase its keys). It writes one record,
+`docs/runs/browser-check-*.json`.
 
 It never starts the API or the web app, never downloads a browser (Playwright drives Chrome
 through `channel="chrome"`), and writes nothing to the app unless `--allow-writes` is given
-(then: one CORD v2 dev PNG upload whose bytes match the committed sha256 list, and one
-review-task claim as the reviewer name `browser-check`). It types no credential unless
+(then: one CORD v2 dev PNG upload whose bytes match the committed sha256 list, one
+review-task claim as the reviewer name `browser-check`, and, only if that upload reached review,
+one reprocess of the run's own upload, never any other document, which closes its task as
+superseded; the Approve pressed after it is refused by the API. With workers running the
+reprocess re-extracts the upload, one model call, and a clean result can be accepted and
+delivered to the tenant's webhooks or Sheets). It types no credential unless
 `--sign-in` is given: then it writes one tenant, two accounts and their sessions to the database
 the API uses (with the operator CLIs; passwords generated in-process, never printed or
 recorded; the accounts disabled at the end, the tenant left), reads the app's screens signed in
@@ -71,7 +77,11 @@ LABEL = "browser smoke, not an accessibility audit"
 # `sign-in`, which a version 3 reader would count as app screens; version 3's fields unchanged.
 # 5: a screen of build `showcase-interaction` (the showcase's keys, follow-up 561) and `api_url`
 # (the API whose /healthz/ready the provider check reads); version 4's fields unchanged.
-RECORD_VERSION = 5
+# 6: `web_build` (`next dev`, a production build, mixed or unknown, from the app screens' script
+# paths; follow-up 382), each screen's `facts.web_build`, and `tool_fault: true` on a check that
+# failed on an unexpected page shape or a fault in this tool (absent otherwise); version 5's
+# fields unchanged.
+RECORD_VERSION = 6
 VIEWPORT = {"width": 1280, "height": 800}
 NAV_TIMEOUT_MS = 30_000
 IDLE_TIMEOUT_MS = 6_000
@@ -347,9 +357,15 @@ class Check:
     name: str
     status: str  # "pass" | "fail" | "skip"
     detail: str = ""
+    # A failure from one of SHAPE_ERRORS: an unexpected page shape or a fault in this tool, not
+    # necessarily the app's (follow-up 382). In the record only when true (record version 6).
+    tool_fault: bool = False
 
-    def as_dict(self) -> dict[str, str]:
-        return {"name": self.name, "status": self.status, "detail": self.detail}
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"name": self.name, "status": self.status, "detail": self.detail}
+        if self.tool_fault:
+            out["tool_fault"] = True
+        return out
 
 
 @dataclass
@@ -446,13 +462,24 @@ def _error_text(err: BaseException) -> str:
     return _clip(f"{type(err).__name__}: {lines[0] if lines else ''}")
 
 
+# Errors a check's own reading can raise when a page answers in an unexpected shape (an
+# evaluate returning null or another type, a missing key: follow-up 382). Caught per check like
+# Playwright's own, and named as such, so one odd page fails one check instead of the run.
+SHAPE_ERRORS = (KeyError, TypeError, ValueError, IndexError, AttributeError)
+
+
 def guarded(screen: Screen, name: str, check: Any, *args: Any) -> None:
     """Runs one check; a Playwright error in it (a click that times out, a page closed under
-    it) becomes that check's failure, and the next check still runs (review M3)."""
+    it) becomes that check's failure, and the next check still runs (review M3). So does one
+    of SHAPE_ERRORS, marked as an unexpected page shape or a fault in this tool."""
     try:
         check(*args)
     except PlaywrightError as err:
         screen.add(name, False, _error_text(err))
+    except SHAPE_ERRORS as err:
+        screen.add(
+            name, False, _error_text(err) + " (an unexpected page shape, or a fault in this tool)"
+        ).tool_fault = True
 
 
 class SetupError(Exception):
@@ -742,6 +769,44 @@ def field_state_check(page: Page, screen: Screen) -> None:
     )
 
 
+# Which Next.js server answered (follow-up 382: a record didn't say whether the app ran under
+# `next start`). Both markers come from the author's own look at Next 16.5.3 with Turbopack on
+# 2026-12-30, an unrecorded observation (no run record), not from Next's documentation:
+# `next dev` named its HMR client, its devtools and React's development build in its chunk paths;
+# `next build` wrote chunks whose names are a hash of 13 characters (`0_2outj5pif5x.js`, one
+# `turbopack-<hash>.js`). So: any dev marker is "next dev"; every script's file name hashed is
+# "next build"; anything else is "unknown" (a webpack build's `framework-<hash>.js`, a future
+# naming). A page with no /_next/static script is "not Next.js". It reads the scripts, not the
+# process.
+WEB_BUILD_JS = r"""() => {
+  const paths = [...document.scripts].map((s) => s.src || '')
+    .filter((s) => s.includes('/_next/static/'))
+    .map((s) => { try { return new URL(s).pathname; } catch { return s; } });
+  if (paths.length === 0) return 'not Next.js';
+  const dev = /hmr-client|next-devtools|react-refresh|_development[._]|\/development\//;
+  if (paths.some((p) => dev.test(p))) return 'next dev';
+  const hashed = /^(?:turbopack-)?[0-9a-z_-]{8,20}\.js$/;
+  return paths.every((p) => hashed.test(p.split('/').pop())) ? 'next build' : 'unknown';
+}"""
+WEB_BUILDS = {"next dev": "next dev", "next build": "a production build (next start)"}
+
+
+def web_build(screens: list[Screen]) -> dict[str, Any]:
+    """The record's summary of the app screens' `web_build` facts."""
+    seen: dict[str, int] = {}
+    for s in screens:
+        if s.build == "app" and isinstance(s.facts.get("web_build"), str):
+            seen[s.facts["web_build"]] = seen.get(s.facts["web_build"], 0) + 1
+    if not seen:
+        verdict = "unknown: no app screen read"
+    elif len(seen) == 1:
+        only = next(iter(seen))
+        verdict = WEB_BUILDS.get(only, only)
+    else:
+        verdict = "mixed"
+    return {"verdict": verdict, "screens": seen}
+
+
 def check_screen(
     light: BrowserContext,
     dark: BrowserContext | None,
@@ -756,6 +821,8 @@ def check_screen(
     if not open_screen(page, screen):
         page.close()
         return None
+    with contextlib.suppress(PlaywrightError):
+        screen.facts["web_build"] = page.evaluate(WEB_BUILD_JS)
     try:
         if shots is not None:
             screenshot(page, screen, "light", shots)
@@ -959,15 +1026,180 @@ def check_help(page: Page, screen: Screen) -> None:
     )
 
 
-def check_go_runs(page: Page, screen: Screen) -> None:
+GO_WAIT_MS = 8_000  # how long a `g` sequence or a palette command may take to land
+
+
+def _go_keys(page: Page, screen: Screen, key: str, path: str, name: str) -> None:
+    """`g` then `key` (lib/shortcuts.ts GO_TO) lands on `path`: a read, never a write."""
     _blur(page)
     page.keyboard.press("g")
-    page.keyboard.press("u")
+    page.keyboard.press(key)
     try:
-        page.wait_for_url(re.compile(r"/runs/?(\?.*)?$"), timeout=8_000)
-        screen.add("g u goes to /runs", True, urlparse(page.url).path)
+        page.wait_for_url(re.compile(rf"{re.escape(path)}/?(\?.*)?$"), timeout=GO_WAIT_MS)
+        screen.add(name, True, urlparse(page.url).path)
     except PlaywrightTimeout:
-        screen.add("g u goes to /runs", False, f"still on {urlparse(page.url).path}")
+        screen.add(name, False, f"still on {urlparse(page.url).path}")
+
+
+def check_go_runs(page: Page, screen: Screen) -> None:
+    _go_keys(page, screen, "u", "/runs", "g u goes to /runs")
+
+
+GO_REVIEW_CHECK = "g r goes to /review"
+
+
+def check_go_review(page: Page, screen: Screen) -> None:
+    """Follow-up 92: `g` `r` opens the review queue. Opening /review claims nothing (only its
+    Next task does), so this is a read."""
+    _go_keys(page, screen, "r", "/review", GO_REVIEW_CHECK)
+
+
+# --- the command palette: focus return and one navigation command (follow-up 92) ---------------
+
+PALETTE = 'dialog[aria-label="Command palette"]'
+PALETTE_RETURN_CHECK = "Ctrl+K palette returns focus after Escape"
+PALETTE_RUN_CHECK = "Ctrl+K palette runs a navigation command"
+COMMANDS_BUTTON = re.compile(r"^Commands")  # components/command-palette.tsx's header button
+# The only command this tool runs from the palette: a navigation (a read). The palette holds no
+# command that writes, but the label is still checked against the one option shown before Enter.
+PALETTE_COMMAND = ("Go to runs", "/runs")
+
+MARK_FOCUS_JS = """() => {
+  const el = document.activeElement;
+  window.__browserCheckFocus = el;
+  return el && el !== document.body ? el.tagName.toLowerCase() : null;
+}"""
+FOCUS_BACK_JS = """() => {
+  const el = document.activeElement;
+  return {back: !!window.__browserCheckFocus && el === window.__browserCheckFocus,
+          now: el && el !== document.body ? el.tagName.toLowerCase() : 'the page body'};
+}"""
+# The options the palette shows, and whether the chosen one has a span whose text is exactly the
+# label (the option also holds its marker, group name and shortcut: labels only, no data).
+PALETTE_OPTIONS_JS = """([sel, label]) => {
+  const d = document.querySelector(sel);
+  const options = d ? [...d.querySelectorAll('[role=option]')] : [];
+  const chosen = options.find((o) => o.getAttribute('aria-selected') === 'true');
+  const exact = !!chosen && [...chosen.querySelectorAll('span')]
+    .some((s) => (s.textContent || '').trim() === label);
+  return {shown: options.length, chosen: !!chosen, exact};
+}"""
+
+
+def _palette_round(page: Page, open_with: Any) -> tuple[bool, str]:
+    """Opens the palette with `open_with()` from the element focused now, closes it with Escape,
+    and says whether focus came back to that element."""
+    page.evaluate(MARK_FOCUS_JS)
+    open_with()
+    page.wait_for_timeout(150)
+    opened = _dialog_state(page, PALETTE)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+    closed = _dialog_state(page, PALETTE)
+    back = page.evaluate(FOCUS_BACK_JS)
+    if not (opened.get("open") and opened.get("focusInside")):
+        return False, f"did not open with focus inside (open={opened.get('open')})"
+    if closed.get("open"):
+        return False, "still open after Escape"
+    if not back["back"]:
+        return False, f"focus went to {back['now']}, not back"
+    return True, "focus back"
+
+
+def check_palette_focus_return(page: Page, screen: Screen) -> None:
+    """Ctrl+K from an inbox row's link (chosen with `j`) and a click on the header's Commands
+    button: after Escape, focus is back on the element it left."""
+    name = PALETTE_RETURN_CHECK
+    if not _dialog_state(page, PALETTE)["present"]:
+        screen.add(name, False, "no command palette dialog on the page")
+        return
+    rounds: list[tuple[str, bool, str]] = []
+    _blur(page)
+    if _active_row(page)["rows"] > 0:
+        page.keyboard.press("j")
+        page.wait_for_timeout(100)
+        if _active_row(page)["focus"] == 0:
+            ok, why = _palette_round(page, lambda: page.keyboard.press("Control+k"))
+            rounds.append(("Ctrl+K from a row's link", ok, why))
+        else:
+            rounds.append(("Ctrl+K from a row's link", False, "j put no focus in row 1"))
+    button = page.get_by_role("button", name=COMMANDS_BUTTON)
+    if button.count() == 1 and button.is_visible():
+        button.focus()  # where a click puts focus, so the round starts from the button
+        ok, why = _palette_round(page, button.click)
+        rounds.append(("the Commands button clicked", ok, why))
+    _blur(page)
+    if not rounds:
+        screen.add(name, None, "no inbox row and no Commands button to start from")
+        return
+    screen.add(
+        name, all(ok for _, ok, _ in rounds), "; ".join(f"{how}: {why}" for how, _, why in rounds)
+    )
+
+
+def check_palette_command(page: Page, screen: Screen) -> None:
+    """Ctrl+K, the command's label typed, Enter: the page moves to its path and the palette is
+    closed. Enter is pressed only when the one option shown is that navigation command."""
+    name = PALETTE_RUN_CHECK
+    label, path = PALETTE_COMMAND
+    if not _dialog_state(page, PALETTE)["present"]:
+        screen.add(name, False, "no command palette dialog on the page")
+        return
+    _blur(page)
+    page.keyboard.press("Control+k")
+    page.wait_for_timeout(150)
+    opened = _dialog_state(page, PALETTE)
+    if not (opened.get("open") and opened.get("focusInside")):
+        screen.add(name, False, "the palette did not open with focus inside")
+        return
+    page.keyboard.type(label)
+    page.wait_for_timeout(150)
+    options = page.evaluate(PALETTE_OPTIONS_JS, [PALETTE, label])
+    if options["shown"] != 1 or not options["exact"]:
+        page.keyboard.press("Escape")
+        chosen = "none chosen" if not options["chosen"] else "the chosen one's label is not it"
+        screen.add(
+            name,
+            False,
+            f"typing {label!r} left {options['shown']} options, {chosen}; Enter not pressed",
+        )
+        return
+    page.keyboard.press("Enter")
+    try:
+        page.wait_for_url(re.compile(rf"{re.escape(path)}/?(\?.*)?$"), timeout=GO_WAIT_MS)
+    except PlaywrightTimeout:
+        screen.add(name, False, f"Enter on {label!r}: still on {urlparse(page.url).path}")
+        return
+    after = _dialog_state(page, PALETTE)
+    closed = not after.get("open")
+    screen.add(
+        name,
+        closed,
+        f"typed {label!r}, one option, Enter -> {urlparse(page.url).path}; palette"
+        f" {'closed' if closed else 'still open'}",
+    )
+
+
+def run_palette_checks(context: BrowserContext, screen: Screen) -> None:
+    """Follow-up 92's last three: the palette's focus return and one navigation command, then
+    `g r`, each on a fresh inbox. Reads only."""
+    names = (PALETTE_RETURN_CHECK, PALETTE_RUN_CHECK, GO_REVIEW_CHECK)
+    palette = (
+        (PALETTE_RETURN_CHECK, check_palette_focus_return),
+        (PALETTE_RUN_CHECK, check_palette_command),
+    )
+    for checks in (palette, ((GO_REVIEW_CHECK, check_go_review),)):
+        page = _fresh(context, screen)
+        if page is None:
+            break
+        try:
+            for name, check in checks:
+                guarded(screen, name, check, page, screen)
+        finally:
+            with contextlib.suppress(PlaywrightError):
+                page.close()
+    for name in names:
+        _ensure(screen, name, "the inbox did not open")
 
 
 def check_upload_zone(page: Page, screen: Screen) -> None:
@@ -1083,6 +1315,8 @@ def check_upload_write(
         return
     href = row.first.locator("a[href^='/documents/']").first.get_attribute("href") or ""
     screen.add("upload: one CORD dev PNG", True, f"{label}; {href}")
+    if href:
+        screen.facts["uploaded_document"] = href  # the only document the superseded flow touches
     # Watch the document's inbox row until its status word settles (workers may not be running:
     # then the last word seen is recorded, and the check still passes on the upload itself).
     seen: list[str] = []
@@ -2218,6 +2452,326 @@ def check_review_outlines(page: Page, screen: Screen, shots: Path | None = None)
         )
 
 
+# --- the superseded task (follow-up 95), with --allow-writes -----------------------------------
+
+REPROCESS_CHECK = "review: the claimed task's document reprocessed"
+REFUSED_CHECK = "review: Approve on a superseded task is refused"
+RELOAD_CHECK = "review: Reload shows the superseded outcome"
+SUPERSEDE_CHECKS = (REPROCESS_CHECK, REFUSED_CHECK, RELOAD_CHECK)
+# app/review/review-workbench.tsx (a test pins each to the source).
+CONFLICT_TITLE = "This task can\u2019t be changed"
+SUPERSEDED_BODY = "This task was already superseded."
+SUPERSEDED_OUTCOME = "Closed by a reprocess of the document, not decided by a person"
+SUPERSEDED_WORD = "Superseded"  # lib/status.ts TASK_STATUS_MARK.superseded.label
+RESULT_LINK = "Open the document\u2019s result page"
+# app/documents/[id]/result-actions.tsx.
+REPROCESS_BUTTON = "Reprocess\u2026"
+REPROCESS_CONFIRM = re.compile(r"^Reprocess: ")
+REPROCESS_STARTS = re.compile(r"This starts generation ([0-9]+)\.", re.ASCII)
+REPROCESS_QUEUED = re.compile(
+    r"Reprocess queued: generation ([0-9]+) starts with (parse|extraction)\.", re.ASCII
+)
+REPROCESS_REFUSED = "Not done"
+REPROCESS_WAIT_S = 20
+ACTION_TIMEOUT_MS = 5_000  # a click in the superseded flow (Approve, Reload task, Next task)
+
+# The task on /review as the workbench shows it: its status word (the heading's mark), its
+# generation, the result page link, Approve, the notice and the outcome. Words of the app's own
+# copy only; the filename and values are never read out.
+TASK_STATE_JS = """(linkText) => {
+  // Text without its aria-hidden parts (a mark's symbol, the notice's cross).
+  const words = (el) => {
+    if (!el) return null;
+    const copy = el.cloneNode(true);
+    copy.querySelectorAll('[aria-hidden=true]').forEach((n) => n.remove());
+    return (copy.textContent || '').replace(/\\s+/g, ' ').trim();
+  };
+  const h = document.getElementById('task-heading');
+  if (!h) return {task: false};
+  const art = h.closest('article') || document;
+  const dt = [...art.querySelectorAll('dt')].find((d) => d.textContent.trim() === 'Generation');
+  const gen = dt && dt.nextElementSibling ? dt.nextElementSibling.textContent.trim() : '';
+  const link = [...art.querySelectorAll('a')].find((a) => a.textContent.trim() === linkText);
+  const approve = [...art.querySelectorAll('button')]
+    .find((b) => /^Approve\\b/.test((b.textContent || '').trim()));
+  const alert = document.querySelector('section[role=alert][aria-labelledby=notice-heading]');
+  const heading = alert ? alert.querySelector('#notice-heading') : null;
+  const reload = alert ? [...alert.querySelectorAll('button')]
+    .find((b) => (b.textContent || '').trim() === 'Reload task') : null;
+  const outcome = document.querySelector('section[aria-labelledby=outcome-heading]');
+  return {
+    task: true,
+    mark: words(h.lastElementChild) || '',
+    generation: /^[0-9]+$/.test(gen) ? Number(gen) : null,
+    href: link ? link.getAttribute('href') : null,
+    approve: !!approve && !approve.disabled,
+    alert_title: words(heading),
+    alert_body: heading ? (words(heading.nextElementSibling) || '') : '',
+    reload: !!reload && !reload.disabled,
+    outcome_heading: outcome ? words(outcome.querySelector('h3')) : null,
+    outcome_text: outcome ? words(outcome.querySelector('p')) : null,
+    status_line: [...document.querySelectorAll('[role=status]')]
+      .map((s) => words(s)).filter((t) => t).join(' | '),
+  };
+}"""
+
+
+def _task_state(page: Page) -> dict[str, Any]:
+    return page.evaluate(TASK_STATE_JS, RESULT_LINK)
+
+
+def _wait_state(page: Page, ready: Any, seconds: float) -> dict[str, Any]:
+    deadline = time.monotonic() + seconds
+    state = _task_state(page)
+    while time.monotonic() < deadline and not ready(state):
+        page.wait_for_timeout(250)
+        state = _task_state(page)
+    return state
+
+
+def _reprocess(
+    context: BrowserContext, base: str, href: str, generation: int, screen: Screen
+) -> tuple[int | None, str]:
+    """On the document's result page: Reprocess…, then the confirm panel's button, only when the
+    panel says it starts generation `generation + 1`. Returns the generation the notice names
+    (None when it was refused or not sent) and what happened, in the app's words."""
+    scratch = Screen(href, urljoin(base, href), "interaction")
+    page = context.new_page()
+    Watch(page, scratch)
+    try:
+        if not open_screen(page, scratch):
+            return None, f"the result page did not open ({scratch.navigation_error or 'sign-in'})"
+        opener = page.get_by_role("button", name=REPROCESS_BUTTON, exact=True)
+        if opener.count() != 1:
+            return None, f"{opener.count()} buttons named {REPROCESS_BUTTON!r} on the result page"
+        opener.click()
+        confirm = page.get_by_role("button", name=REPROCESS_CONFIRM)
+        confirm.first.wait_for(state="visible", timeout=5_000)
+        panel = page.locator("[role=group]", has=confirm.first).first.inner_text()
+        starts = REPROCESS_STARTS.search(panel)
+        if starts is None or int(starts.group(1)) != generation + 1:
+            page.get_by_role("button", name="Cancel", exact=True).click()
+            return None, (
+                f"the confirm panel starts generation {starts.group(1) if starts else '?'}, not"
+                f" {generation + 1}: the document moved; cancelled, nothing sent"
+            )
+        choice = confirm.first.inner_text().strip()
+        flow = screen.facts.setdefault("superseded_flow", {})
+        flow.update(
+            document=href,
+            task_generation=generation,
+            reprocess_choice=choice,
+            reprocess_pressed=True,  # set before the click: from here a reprocess may land
+            new_generation=None,
+        )
+        confirm.first.click()
+        deadline = time.monotonic() + REPROCESS_WAIT_S
+        said = ""
+        while time.monotonic() < deadline:
+            said = " | ".join(
+                t.strip() for t in page.locator("[role=status]").all_inner_texts() if t.strip()
+            )
+            if REPROCESS_QUEUED.search(said) or REPROCESS_REFUSED in said:
+                break
+            page.wait_for_timeout(250)
+        queued = REPROCESS_QUEUED.search(said)
+        flow["new_generation"] = int(queued.group(1)) if queued else None
+        if queued is None:
+            return None, f"{choice!r} pressed; the page said {_clip(said) or 'nothing'}"
+        return int(queued.group(1)), f"{choice!r}: generation {queued.group(1)} queued"
+    finally:
+        _copy_errors(scratch, screen)
+        with contextlib.suppress(PlaywrightError):
+            page.close()
+
+
+def _same_document(href: str | None, own: str) -> bool:
+    """The task's result link names the run's own upload (`/documents/<id>`, by path)."""
+    if not href:
+        return False
+    return urlparse(href).path.rstrip("/") == urlparse(own).path.rstrip("/")
+
+
+def _step_failed(screen: Screen, name: str, err: BaseException, after: tuple[str, ...]) -> None:
+    screen.add(name, False, f"{_error_text(err)}, after a reprocess was sent")
+    _not_reached(screen, after, f"{name!r} broke")
+
+
+def check_superseded(
+    context: BrowserContext, page: Page, screen: Screen, base: str, own: str
+) -> None:
+    """Follow-up 95 on the run's own upload (`own`, its `/documents/<id>`) and only on it: the
+    review page's task must be that document's, else nothing is pressed. Its document is
+    reprocessed from the result page (one write: a new generation; the API closes the open task
+    as superseded in the same transaction), then Approve on the review page, still showing the
+    task, must be refused with the 409 "already superseded", and Reload task must show the
+    superseded outcome. Approve is pressed only after the result page said the next generation
+    was queued, so the API can't take it as a decision (the task is no longer open). Each check
+    is recorded once: an error in a step after the reprocess lands on that step's check."""
+    state = _task_state(page)
+    if not state["task"]:
+        _not_reached(screen, SUPERSEDE_CHECKS, "no task on the review page (an empty queue?)")
+        return
+    if not _same_document(state["href"], own):
+        _not_reached(
+            screen,
+            SUPERSEDE_CHECKS,
+            "the claimed task is for another document, not the run's own upload; nothing pressed",
+        )
+        return
+    if state["mark"] != "Open" or not state["approve"]:
+        _not_reached(
+            screen,
+            SUPERSEDE_CHECKS,
+            f"the claimed task is {state['mark'] or 'unmarked'}, Approve"
+            f" {'enabled' if state['approve'] else 'not enabled'}: nothing to supersede",
+        )
+        return
+    if state["generation"] is None:
+        screen.add(REPROCESS_CHECK, False, "the task shows no generation")
+        _not_reached(screen, SUPERSEDE_CHECKS[1:], "the task could not be read")
+        return
+    generation = state["generation"]
+    try:
+        new, said = _reprocess(context, base, state["href"], generation, screen)
+    except (PlaywrightError, *SHAPE_ERRORS) as err:
+        sent = (screen.facts.get("superseded_flow") or {}).get("reprocess_pressed")
+        screen.add(
+            REPROCESS_CHECK,
+            False,
+            _error_text(err) + (", after the confirm was pressed" if sent else ""),
+        )
+        _not_reached(screen, SUPERSEDE_CHECKS[1:], "the reprocess step broke; Approve not pressed")
+        return
+    if new != generation + 1:
+        screen.add(REPROCESS_CHECK, False, said)
+        _not_reached(screen, SUPERSEDE_CHECKS[1:], "no reprocess confirmed, so Approve not pressed")
+        return
+    screen.add(REPROCESS_CHECK, True, f"task at generation {generation}; {said}")
+    try:
+        page.get_by_role("button", name=re.compile(r"^Approve\b")).first.click(
+            timeout=ACTION_TIMEOUT_MS
+        )
+        refused = _wait_state(
+            page, lambda s: s["alert_title"] is not None or "Approved." in s["status_line"], 20
+        )
+    except (PlaywrightError, *SHAPE_ERRORS) as err:
+        _step_failed(screen, REFUSED_CHECK, err, (RELOAD_CHECK,))
+        return
+    if "Approved." in refused["status_line"]:
+        screen.add(REFUSED_CHECK, False, "Approve went through: the API decided the task")
+        _not_reached(screen, (RELOAD_CHECK,), "the task was approved")
+        return
+    title, body = refused["alert_title"], refused["alert_body"]
+    screen.add(
+        REFUSED_CHECK,
+        title == CONFLICT_TITLE and body == SUPERSEDED_BODY and refused["reload"],
+        f"notice {_clip(title or 'none')!r}: {_clip(body)!r};"
+        f" Reload task {'offered' if refused['reload'] else 'not offered'}",
+    )
+    if not refused["reload"]:
+        _not_reached(screen, (RELOAD_CHECK,), "the notice offers no Reload task")
+        return
+    try:
+        page.locator("section[role=alert]").get_by_role("button", name="Reload task").click(
+            timeout=ACTION_TIMEOUT_MS
+        )
+        shown = _wait_state(page, lambda s: s["outcome_heading"] is not None, 15)
+    except (PlaywrightError, *SHAPE_ERRORS) as err:
+        _step_failed(screen, RELOAD_CHECK, err, ())
+        return
+    problems = []
+    if SUPERSEDED_WORD not in (shown["outcome_heading"] or ""):
+        problems.append(f"outcome heading {shown['outcome_heading']!r}")
+    if not (shown["outcome_text"] or "").startswith(SUPERSEDED_OUTCOME):
+        problems.append("no 'closed by a reprocess' line")
+    if shown["mark"] != SUPERSEDED_WORD:
+        problems.append(f"task heading marked {shown['mark']!r}")
+    if shown["approve"]:
+        problems.append("Approve still offered")
+    if shown["alert_title"] is not None:
+        problems.append("the notice still shown")
+    screen.add(
+        RELOAD_CHECK,
+        not problems,
+        "; ".join(problems)
+        or f"marked {SUPERSEDED_WORD} in words, outcome '{SUPERSEDED_OUTCOME}', no Approve",
+    )
+
+
+NO_OWN_TASK = "the run's upload has no review task (needs the parse, extract and validate workers)"
+
+
+def _claim_shown_or_next(page: Page) -> None:
+    """The review page's task: the one shown, else Next task pressed as `browser-check` (a task
+    this reviewer already holds comes back first) and its answer awaited."""
+    if page.locator("#task-heading").count():
+        return
+    name = page.locator("#reviewer")
+    if name.count() == 1 and name.is_visible() and name.input_value() == "":
+        name.fill(REVIEWER_NAME)
+    page.get_by_role("button", name=re.compile(r"^Next task")).first.click(
+        timeout=ACTION_TIMEOUT_MS
+    )
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if (
+            page.locator("#task-heading").count()
+            or page.get_by_text("No documents need review").count()
+        ):
+            return
+        page.wait_for_timeout(250)
+
+
+def run_superseded(
+    context: BrowserContext, base: str, screen: Screen, review_path: str = "/review"
+) -> None:
+    """With --allow-writes, after check_upload_write: the superseded flow on the run's own
+    upload, if it reached Needs review (so it has a review task); else three skips."""
+    own = screen.facts.get("uploaded_document")
+    words = screen.facts.get("upload_status_words") or []
+    if not own:
+        _not_reached(screen, SUPERSEDE_CHECKS, "the run's upload did not happen")
+        return
+    if not words or words[-1] != "Needs review":
+        last = words[-1] if words else "none seen"
+        _not_reached(screen, SUPERSEDE_CHECKS, f"{NO_OWN_TASK}; its last status: {last}")
+        return
+    review = Screen(review_path, urljoin(base, review_path), "interaction")
+    page = _fresh(context, review)
+    try:
+        if page is None:
+            _not_reached(screen, SUPERSEDE_CHECKS, "the review page did not open")
+            return
+        _claim_shown_or_next(page)
+        check_superseded(context, page, screen, base, own)
+    finally:
+        _copy_errors(review, screen)
+        if page is not None:
+            with contextlib.suppress(PlaywrightError):
+                page.close()
+
+
+def run_write_checks(
+    context: BrowserContext, base: str, screen: Screen, allow_writes: bool, write_timeout: float
+) -> None:
+    """The writes, last: one CORD dev PNG upload, then the superseded flow on that upload."""
+    if not allow_writes:
+        screen.add("upload: one CORD dev PNG", None, "no upload without --allow-writes")
+        _not_reached(
+            screen,
+            SUPERSEDE_CHECKS,
+            "reprocessing the run's own upload is a write; run with --allow-writes",
+        )
+        return
+    guarded(
+        screen, "upload: one CORD dev PNG", check_upload_write, context, base, screen, write_timeout
+    )
+    guarded(screen, REPROCESS_CHECK, run_superseded, context, base, screen)
+    for name in SUPERSEDE_CHECKS:
+        _ensure(screen, name, "the flow broke before this step")
+
+
 def _copy_errors(scratch: Screen, screen: Screen) -> None:
     screen.console_errors += scratch.console_errors
     screen.page_errors += scratch.page_errors
@@ -2268,6 +2822,31 @@ def run_showcase_interactions(context: BrowserContext, base: str) -> Screen:
     return screen
 
 
+def run_review_checks(
+    context: BrowserContext,
+    base: str,
+    allow_writes: bool,
+    shots: Path | None = None,
+    path: str = "/review",
+) -> Screen:
+    """/review: the claimed task's image and its outlines; each a skip with its reason when it
+    can't run (no --allow-writes: both)."""
+    review = Screen(path, urljoin(base, path), "interaction")
+    rpage = _fresh(context, review)
+    if rpage is not None:
+        guarded(
+            review, "review image loads", check_review_image, rpage, review, allow_writes, shots
+        )
+        with contextlib.suppress(PlaywrightError):
+            rpage.close()
+    _ensure(
+        review,
+        OUTLINES_CHECK,
+        "no task image loaded" if allow_writes else "claiming a review task is a write",
+    )
+    return review
+
+
 def run_interactions(
     context: BrowserContext,
     base: str,
@@ -2291,40 +2870,18 @@ def run_interactions(
         with contextlib.suppress(PlaywrightError):
             page.close()
     run_keyboard_checks(context, screen)
+    run_palette_checks(context, screen)
     guarded(screen, REVIEW_QUEUE_CHECK, check_review_queue_line, context, base, screen)
     guarded(screen, PROVIDER_CHECK, check_provider_line, context, base, api, screen)
     guarded(screen, HIDDEN_CHECK, check_hidden_tab, context, base, screen)
-    review = Screen("/review", urljoin(base, "/review"), "interaction")
-    rpage = _fresh(context, review)
-    if rpage is not None:
-        guarded(
-            review, "review image loads", check_review_image, rpage, review, allow_writes, shots
-        )
-        with contextlib.suppress(PlaywrightError):
-            rpage.close()
-    _ensure(
-        review,
-        OUTLINES_CHECK,
-        "no task image loaded" if allow_writes else "claiming a review task is a write",
-    )
+    review = run_review_checks(context, base, allow_writes, shots)
     guarded(screen, "upload rows kept across a move", check_upload_rows_kept, context, base, screen)
     screen.checks += review.checks
     screen.console_errors += review.console_errors
     screen.page_errors += review.page_errors
     screen.error_responses += review.error_responses
     screen.failed_requests += review.failed_requests
-    if allow_writes:
-        guarded(
-            screen,
-            "upload: one CORD dev PNG",
-            check_upload_write,
-            context,
-            base,
-            screen,
-            write_timeout,
-        )
-    else:
-        screen.add("upload: one CORD dev PNG", None, "no upload without --allow-writes")
+    run_write_checks(context, base, screen, allow_writes, write_timeout)
     return screen
 
 
@@ -2469,7 +3026,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument(
         "--allow-writes",
         action="store_true",
-        help="upload one CORD dev PNG and claim one review task",
+        help="upload one CORD dev PNG and claim one review task; if that upload reached review,"
+        " reprocess the run's own upload, never any other document (with workers running: one"
+        " model call on the configured provider, and a clean result can be accepted and delivered"
+        " to the tenant's webhooks or Sheets; README.md says exactly what is written)",
     )
     p.add_argument(
         "--write-timeout", type=float, default=120.0, help="seconds to watch the uploaded row"
@@ -2852,6 +3412,8 @@ def build_record(
         "headless": not args.headed,
         "viewport": VIEWPORT,
         "web_url": args.web_url,
+        # Version 6: which Next.js server the app screens' scripts came from (follow-up 382).
+        "web_build": web_build(screens),
         "api_url": args.api_url,
         "showcase_url": args.showcase_url,
         "showcase_only": args.showcase_only,

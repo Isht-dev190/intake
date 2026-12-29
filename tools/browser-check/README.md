@@ -21,7 +21,7 @@ touches your own Chrome profile.
 
 ```sh
 uv run --no-sync python check_screens.py                          # every app screen, read only
-uv run --no-sync python check_screens.py --allow-writes           # also uploads one CORD dev PNG and claims one review task
+uv run --no-sync python check_screens.py --allow-writes           # also uploads one CORD dev PNG, claims one review task and may reprocess the run's own upload (below)
 uv run --no-sync python check_screens.py --showcase-url http://127.0.0.1:4000   # plus the static showcase build
 uv run --no-sync python check_screens.py --showcase-only --showcase-url http://127.0.0.1:4000   # only the showcase, no app needed
 ```
@@ -40,7 +40,7 @@ Exit codes:
 | Code | Meaning | Record |
 |---|---|---|
 | 0 | every screen was checked and passed | written, `ok` true |
-| 1 | a screen has a console error, a page error, a 5xx response or a failed check (a Playwright error inside a check, such as a click that timed out, is that check's failure) | written, `ok` false |
+| 1 | a screen has a console error, a page error, a 5xx response or a failed check (a Playwright error inside a check, such as a click that timed out, is that check's failure; so is a `KeyError`, `TypeError`, `ValueError`, `IndexError` or `AttributeError`, an unexpected page shape or a fault in this tool, named as such and recorded on that check as `tool_fault: true`) | written, `ok` false |
 | 2 | setup error: Chrome could not be started, bad arguments, or the web app is not reachable at the first navigation (connection refused, name not resolved) | none |
 | 2 | the run itself broke (an unexpected error outside the checks) | partial: the screens done so far, with `error` |
 | 3 | nothing failed, but a screen was not checked: it redirected to `/sign-in`, or every check on it was a skip | written, `ok` false |
@@ -70,7 +70,11 @@ that ended session Next task shows "Your session ended" with Sign in (any other 
 signed in again, signed out, and its token probed on every screen, its document pages and their page images
 (`/review/page-image/<id>/1`): no rows, no document, no task, no PNG. The web cookie expires with the session, so
 only an idle timeout or a revocation reaches the API's 401; a revocation stands in for the idle timeout. Skipped:
-sign-out failed and sign-in with the API down (need the API stopped mid-run). Screenshots are taken only with every
+a real sign-out failure and sign-in with the API down (need the API stopped mid-run). The page a failed sign-out
+lands on, `/sign-in?signed-out=failed` (follow-up 132), is opened by its URL (a GET; no sign-out sent): with the
+session live it must say "Sign-out failed: … Try again." and keep the Signed in section and Sign out; after the
+sign-out the same URL must show the form and no such alert ("sign-out failed page (opened by its URL)"). A page
+that can't be read fails that check only; the sign-out checks around it still run. Screenshots are taken only with every
 password field empty. Result text is scrubbed of secrets before it is clipped; any secret found fails the run.
 
 The web server's `INTAKE_WEB_REQUIRE_SIGN_IN` decides some cases, so run twice. Unset: the dev tenant under the
@@ -135,6 +139,15 @@ Interactions (the app only), from a fresh `/documents`:
 
 - `j`, `j`, `k` move the active row (`tr[data-active]`) and the focus with it (skipped with no rows).
 - `Ctrl+K` opens the command palette with focus inside; `Escape` closes it.
+- Palette focus return (follow-up 92), on a fresh `/documents`: `j` puts focus on row 1's link, `Ctrl+K`, `Escape`:
+  focus is back on that link; the header's Commands button focused and clicked, `Escape`: focus is back on the
+  button ("Ctrl+K palette returns focus after Escape"; no row and no button: a skip). Focus is compared by element
+  identity in the page; only tag names are recorded.
+- One palette command (follow-up 92), **a read**: `Ctrl+K`, `Go to runs` typed, and Enter pressed only if exactly
+  one option is shown and it is the chosen one with that label; the page must land on `/runs` with the palette
+  closed ("Ctrl+K palette runs a navigation command"). The tool runs no other palette command (the palette has none
+  that writes; the label is pinned by a test against `components/command-palette.tsx`).
+- `g` `r` goes to `/review` (on a fresh `/documents`; opening `/review` claims nothing, only Next task does).
 - `?` opens the keyboard help (skipped if the page has no help dialog); `Escape` closes it.
 - The upload drop zone: one focusable, enabled "Choose files" button, a file input, and the zone's "drop" text.
 - `j` held down (up to 60 presses, from the top): after each press the active row is inside the window and not
@@ -210,6 +223,33 @@ Interactions (the app only), from a fresh `/documents`:
   `evals/data/cord-v2/images-sha256.json`), waits for the upload row to say Uploaded or Already uploaded, then
   reloads the inbox every 5 s until the document's status word settles or `--write-timeout` runs out. The words
   seen are recorded; an unsettled status (workers not running) is noted, not failed.
+- Superseded task (follow-up 95), with `--allow-writes` only, last, after the upload above, and **only on the run's
+  own upload, never any other document**. It runs only if that upload's inbox row reached "Needs review" while it was
+  watched (so it has a review task): without the parse, extract and validate workers it doesn't, and the three
+  checks are skips saying "the run's upload has no review task (needs the parse, extract and validate workers)".
+  Otherwise it opens `/review`; the task shown, or the one Next task gives (as `browser-check`; a task this reviewer
+  already holds comes back first, such as the one the image check claimed), must link to the uploaded document
+  (same `/documents/<id>`), else nothing is pressed and the three checks are skips ("another document"). So live,
+  it passes only when the run's own upload is the task the queue hands out. **Then it writes**: on that document's
+  result page (same browser session, so the same tenant the run already writes to) it presses "Reprocess…" and the
+  confirm panel's "Reprocess: …" button (the panel's default: "Extract again" when the document has parse output,
+  else "Parse again"), but only if the panel says it starts the task's generation + 1 (otherwise Cancel, nothing
+  sent). That is one reprocess: the upload gets a new generation (the old generation's results stay recorded), jobs
+  still queued for the old one are cancelled, and the API closes its review task as `superseded`. With the workers
+  running, the new generation is extracted again: one model call on the configured provider; if it then validates
+  clean, it can be accepted and delivered to any webhooks or Sheets targets the tenant has configured; it may also
+  come back to review as a new task. A reprocess left at "Sending…" (no answer within 20 s) counts as not
+  confirmed and Approve is not pressed, but it may still land. Then, only once the result page said "Reprocess
+  queued: generation N" with N the next generation, it presses Approve on the review page still showing the old
+  task: the API must refuse it (409), the notice must say "This task can’t be changed" / "This task was already
+  superseded." and offer Reload task; Reload task must then show the task marked "Superseded" in words, the outcome
+  "Closed by a reprocess of the document, not decided by a person", and no Approve. An Approve that went through is
+  a failure (it cannot be, after a confirmed reprocess: the task is no longer open). Recorded as three checks, each
+  exactly once ("review: the claimed task's document reprocessed", "review: Approve on a superseded task is
+  refused", "review: Reload shows the superseded outcome"; an error in a step after the reprocess fails that step's
+  check, "after a reprocess was sent", and skips the rest), and `superseded_flow` (the document path, the task's and
+  the new generation, the button pressed, `reprocess_pressed: true` from just before the confirm click; no value or
+  filename). Without `--allow-writes`: three skips.
 
 Showcase keys (follow-up 561), with `--showcase-url` and no `--screens`, unless `--no-interactions`: on the
 showcase's `/documents/`, `j`/`k`, Enter (both ways, opening a document page of the build), `/` and the theme
@@ -224,9 +264,9 @@ screenshots looked at.
 
 ## Output
 
-- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 5; 4 added the `sign_in`
+- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 6; 4 added the `sign_in`
   block, null without `--sign-in`, and screens of build `sign-in`; 5 added `api_url` and a screen of build
-  `showcase-interaction`): commit and the working tree
+  `showcase-interaction`; 6 added `web_build`, below): commit and the working tree
   beside it (`git --no-optional-locks status`, by the recorders' shared rule `intake_evals.tree_state`, loaded by
   path; follow-ups 523, 612): `dirty_tracked` (a tracked file changed), `untracked_count` and
   `untracked_other_count` (counts only: no untracked path that is not a record is named, as records are
@@ -237,7 +277,15 @@ screenshots looked at.
   untracked path under `docs/runs/` as `untracked_run_records`, so a stray file there read clean; Chrome version, viewport, the label, and per screen the results above. It holds no
   page text beyond error messages (clipped to 300 characters) and element descriptions. `dev_data` counts how
   many inbox rows on the first page have CORD v2 file names (counts only, no file names), to show whether the
-  screenshots show only public samples.
+  screenshots show only public samples. `web_build` (follow-up 382) says which Next.js server the app screens'
+  scripts came from: `next dev` (its chunk paths name the HMR client, the devtools or React's development build),
+  `a production build (next start)` (every script's file name a bare hash of 8 to 20 characters, optionally
+  `turbopack-<hash>`), `mixed`, or `unknown` (anything else, such as a webpack build's `framework-<hash>.js`), with
+  the count per screen (each app screen's `facts.web_build`). Both markers come from the author's own look at Next
+  16.5.3 with Turbopack on 2026-12-30 (`next dev` and `next build` in a worktree), an unrecorded observation, not
+  Next's documentation; a new Next version may name its chunks otherwise and read `unknown`. An observation of the
+  scripts, not of the process: a production build served by another server would read the same. A check that
+  failed on an unexpected page shape or a fault in this tool carries `tool_fault: true` (absent otherwise).
 - Screenshots in `tools/browser-check/screenshots/<run id>/` (gitignored in the root `.gitignore`): they show
   whatever the local-dev tenant holds, so they are not committed by default. Look at them before sharing one.
   A full-page screenshot draws a sticky element where it sits in the 800 px window, so the inbox's peek panel
@@ -255,7 +303,16 @@ the real checks in the local Chrome. Negative tests: a console error, a page err
 indicator, a missing alt, a broken image, two `h1`s, no `main`, a colour-only status, a 5xx page and a 5xx
 sub-request, dark mode with no change, an inbox without its keyboard handlers, a table clipped by its box, a short word
 broken across lines in a cell, an unreadable key hint and a row `j` leaves under a sticky panel all
-fail; so do (`tests/test_wave25.py`) a theme switch that changes only its words or is missing, an Enter that opens
+fail; so do (`tests/test_wave26.py`) a palette that drops focus after Escape, is missing or doesn't open, a
+palette Enter that does nothing, runs another command or meets two matching options (Enter never pressed), a `g r`
+that goes nowhere, a palette option only like the label ("Go to runs now"), a superseded-task flow on a task for
+another document than the run's upload (skips, Reprocess never pressed), whose upload has no review task (skips),
+whose reprocess is refused, moved to another generation or has no button (Approve never pressed, nothing decided),
+an Approve that goes through, an Approve gone after the reprocess (that step fails once, "after a reprocess was
+sent"), a 409 with the stale-generation text, a notice without Reload task, an outcome marked by its symbol alone,
+a check raising a page-shape error (that check fails with `tool_fault`, the next runs; any other error still ends
+the run), production chunk names with one that isn't a bare hash (`unknown`), and each unreachable-app error code; and
+(`tests/test_wave25.py`) a theme switch that changes only its words or is missing, an Enter that opens
 nothing, a `/` that types the slash or does nothing, a review queue line that disagrees with the Needs review
 figure or has no link, a provider line that disagrees with the readiness probe (either way, in colour only, missing,
 another state, readiness not degraded), a tab that polls while hidden or has no polling line, outlines more than
@@ -272,5 +329,6 @@ stand-in served by Playwright routes): its arguments (each refused combination e
 the API's rules, passwords only on stdin, CLI errors cut to their last line without paths, the rows block, the
 record holding no secret, a scrubbed or leftover secret failing the run, setup failures (web app down, CLI failed,
 an interrupt, a break after the accounts) disabling what was tried, the outcome rules with their negatives (an
-"unreachable" review alert, a document shown, a sign-out that leaves the session live), and the app copy and markup
+"unreachable" review alert, a document shown, a sign-out that leaves the session live, a sign-out failed page
+without its alert or with it when signed out), and the app copy and markup
 the checks read, tied to `apps/web/src`. pytest is in the `dev` dependency group (installed from the local uv cache).

@@ -35,6 +35,7 @@ ROUTES = {
     "/documents/a1": "result.html",
     "/documents/a2": "result.html",
     "/documents/a3": "result.html",
+    "/documents/s1": "reprocess.html",  # the superseded-task stand-in's result page
 }
 
 _PAUSED = {
