@@ -113,6 +113,12 @@ def test_a_compose_change_runs_the_parser_job(repo: Path) -> None:
     [
         ("scripts/probe_ollama.py", True),
         ("scripts/probe_deliver_network.py", True),
+        ("scripts/probe_record.py", True),
+        ("scripts/probe_parse_pages.py", True),
+        ("scripts/probe_large_upload.py", True),
+        ("scripts/probe_cord_orientation.py", True),
+        # probe_record.py copies its revision_record; a parity test in scripts/ci checks it.
+        ("scripts/fault_drill.py", True),
         ("infra/tailscale/policy.hujson", False),
     ],
 )
@@ -126,6 +132,14 @@ def test_the_ollama_probe_and_tailscale_policy_run_the_ci_scripts_job(
     result = changes.decide("pull_request")
     assert result["ci"] is True
     assert result["backend"] is backend
+
+
+def test_a_script_with_no_tests_in_scripts_ci_does_not_run_the_ci_scripts_job(repo: Path) -> None:
+    # Negative: only the probes whose tests live in scripts/ci (and their shared helper).
+    (repo / "scripts").mkdir()
+    (repo / "scripts/upload_dataset.py").write_text("x = 1\n", encoding="utf-8")
+    _commit(repo, "another script")
+    assert changes.decide("pull_request")["ci"] is False
 
 
 def test_the_tree_state_helper_the_probe_loads_runs_the_ci_scripts_job(repo: Path) -> None:

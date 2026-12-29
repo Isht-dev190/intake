@@ -1,6 +1,7 @@
 """The working tree beside a recorded run's commit, with tracked changes and untracked paths kept
 apart (follow-up 523), for every recorder: the eval harness, the e2e slice, the recorded export,
-the parse soak, the Ollama probe and the scrypt timing.
+the parse soak, the Ollama probe, the scrypt timing, the deliver network probe and the dev-stack
+probes of `scripts/probe_record.py` (parse pages, large upload, CORD orientation).
 
 `git status --porcelain` counts untracked files, so a second run on a clean commit read dirty
 because an earlier run's record sat untracked under docs/runs/. `working_tree()` records instead:
@@ -43,6 +44,7 @@ RECORD_DIRS: Final = ("docs/runs/", "docs/incidents/")
 # record) or `.md` (a drill's postmortem); a stopped eval's failure record is `stopped-eval-...`.
 RECORD_PREFIXES: Final = (
     "browser-check",
+    "cord-orientation",
     "deliver-network",
     "e2e",
     "eval",
@@ -51,7 +53,9 @@ RECORD_PREFIXES: Final = (
     "grounding-report",
     "image-check",
     "label-audit",
+    "large-upload",
     "ollama-probe",
+    "parse-pages",
     "parse-soak",
     "runbook-drill",
     "scrypt-timing",

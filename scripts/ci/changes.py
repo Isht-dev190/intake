@@ -26,6 +26,11 @@ FILTERS: dict[str, list[str]] = {
         "docs/runbooks",
         "scripts/probe_ollama.py",
         "scripts/probe_deliver_network.py",
+        # The dev-stack probes (follow-ups 324, 362, 367) and the helper they load by path.
+        "scripts/probe_record.py",
+        "scripts/probe_parse_pages.py",
+        "scripts/probe_large_upload.py",
+        "scripts/probe_cord_orientation.py",
         # Tested by apps/api/tests/test_sessions_scrypt_timing.py (follow-up 111).
         "scripts/time_scrypt.py",
         # Tested by apps/api/tests/test_grounding_vectors.py (follow-up 462): it makes the
@@ -76,6 +81,13 @@ FILTERS: dict[str, list[str]] = {
         "scripts/probe_ollama.py",
         "evals/src/intake_evals/tree_state.py",
         "scripts/probe_deliver_network.py",
+        # The dev-stack probes' tests (follow-ups 324, 362, 367) and the helper they share, whose
+        # copy of the fault drill's `revision_record` is checked against the drill's own.
+        "scripts/probe_record.py",
+        "scripts/fault_drill.py",
+        "scripts/probe_parse_pages.py",
+        "scripts/probe_large_upload.py",
+        "scripts/probe_cord_orientation.py",
         "infra/tailscale",
     ],
 }
