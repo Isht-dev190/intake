@@ -23,7 +23,7 @@ Updated: 2026-12-30
 
 ## Where things are
 - Spec, decision list D1–D38, roadmap, free-tier limits, results registry: `docs/PROJECT.md` (read only the section a task needs).
-- Decisions in depth: `docs/adr/` (0001–0025; 0020–0025 proposed). Deferred review findings by section: `docs/review-followups.md`. Threat model: `docs/security/threat-model.md`. Drills and postmortems: `docs/incidents/`.
+- Decisions in depth: `docs/adr/` (0001–0025, all accepted; amendments proposed in 0015, 0019, 0024, 0025). Deferred review findings by section: `docs/review-followups.md`. Threat model: `docs/security/threat-model.md`. Drills and postmortems: `docs/incidents/`.
 - Running locally: `README.md` (run `uv run intake-dev credentials` once before `docker compose up`).
 
 ## Facts for coding

@@ -248,8 +248,9 @@ a Sign in link. Without a session cookie the header makes no API call (`lib/acco
 
 ## Open UX questions for the maintainer
 
-"Built" in the decisions below means built and tested in code only: none of U1–U13 has been checked in a browser
-(follow-ups 292, 302 and 92), and none counts as done until it is.
+"Built" in the decisions below means built and tested in code. Since 2026-12-28 the screens have been seen in
+browser smoke runs (latest `browser-check-20261229-225811-6116`; 92 and 302 closed), which are not an accessibility
+audit (115); what is still unseen is listed in follow-ups 292, 95 and 299.
 
 1. **Upload in the UI.** Should the inbox get an upload control (drag and drop, with an `Idempotency-Key` per file),
    or does upload stay API-only for the MVP?
