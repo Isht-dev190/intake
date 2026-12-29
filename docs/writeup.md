@@ -148,8 +148,9 @@ that the UI reads state from the database only, so a provider outage degrades pr
   leader with the lower median latency wins. Line items don't decide. No winner decision is recorded yet.
 - **CI gate** (ADR 0020, accepted). CI re-scores every recorded run with no model call and no secret, fails if a
   record's stored results differ from the re-scored ones, and fails a candidate whose accuracy drops by more than the
-  larger spread of the two runs compared. The first baselines, pinned 2026-12-28, are the rules record
-  `eval-20261228-085703-980-9310` and the Ollama hybrid and image-first dev records.
+  larger spread of the two runs compared. The first baselines were pinned 2026-12-28; the rules baseline was re-pinned 2026-12-29 to the
+  `receipt-rules-v8` record `eval-20261229-072454-623-6508` (the same scores as v7), next to the Ollama hybrid and
+  image-first dev records.
 - **Label audit.** A deterministic consistency pre-screen of the labels ran on a clean commit
   (`label-audit-20261227-084103-199-ffea`, e45fcd3) over 200 documents (100 dev, 100 test): documents with any
   finding, dev 17 and test 28; one test document with an `inconsistent` finding. This is not the blind, seeded audit
