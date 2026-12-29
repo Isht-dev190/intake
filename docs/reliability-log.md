@@ -35,6 +35,17 @@ Real incidents so far: none recorded. `docs/incidents/` holds drill records only
 - Follow-ups: 550 (not drilled: the rotations that restart shared services, replacing the live database, reprocess,
   a real provider or a quota pause, the web UI's buttons; listed in the record's `not_covered`).
 
+### 2026-12-29: fault drill, 11 of 11 passed, tree dirty by untracked files only (drill)
+- Record: `fault-drill-20261229-111835` (`docs/incidents/fault-drill-20261229-111835.md`)
+- Impact: none: scratch database, synthetic receipts. Code under test: `28b96cd` with no tracked change; the record
+  is marked dirty because an unrelated folder (66 untracked files) appeared in the checkout during the run, so it
+  does not count as a clean-commit drill.
+- Detection: drill checks; all passed, including the five new faults (peer unreachable, long outage, quota 429,
+  bulkhead at its default, queue-age alert) and `subtotal-receipt` reaching `delivered` under `receipt-rules-v8`.
+  API reads: 0 not answered in every phase.
+- Fix: none needed.
+- Follow-ups: 84 (real Ollama and a real 429 still not drilled); a clean re-run from a separate worktree.
+
 ### 2026-12-27: fault drill, 5 of 5 passed, clean commit (drill)
 - Record: `fault-drill-20261227-084148` (`docs/incidents/fault-drill-20261227-084148.md`)
 - Impact: none: scratch database `intake_drill`, synthetic receipts. Code under test: `7b91c41`, clean tree (the
