@@ -1,4 +1,4 @@
-"""CLI: `python -m intake_evals run|score|winner|gate|gate-ci|gate-changes` (from apps/api).
+"""CLI: `python -m intake_evals run|score|winner|gate|gate-ci|gate-changes|...` (from apps/api).
 
 - `run --config CONFIG.json --samples MOD:ATTR --extractor MOD:ATTR [--out-dir DIR] [--no-cache]`:
   CONFIG.json holds the `RunConfig` fields; `--samples` names a zero-argument callable that
@@ -52,6 +52,11 @@
   `--verify RECORD` re-runs a record's checks: exit 1 if the findings differ, 2 refused.
   A run config with `"label_exclusions": "<version>"` drops the listed samples before any call
   (`intake_evals.label_exclusions`; null, the default, drops none).
+- `grounding-report RECORD.json [--parse-cache DIR] [--parser-version V] [--out-dir DIR]`: the
+  validate rules on an image-first or hybrid record's predictions, exact and with OCR tolerance,
+  against the cached parsed text (`intake_evals.grounding`, follow-ups 353 and 500): writes
+  `docs/runs/grounding-report-<id>.json`; `--verify REPORT [RECORD]` re-runs one: exit 1 if it
+  differs, 2 refused.
 """
 
 from __future__ import annotations
@@ -75,6 +80,7 @@ from intake_evals.gate import (
     parse_tolerance,
     run_ci,
 )
+from intake_evals.grounding import add_command as add_grounding_command
 from intake_evals.harness import (
     RUNS_DIR,
     NotRescorable,
@@ -320,6 +326,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     add_publish_command(sub)  # `publish RECORD [--historical]` (intake_evals.publish)
     add_unpublish_command(sub)  # `unpublish RUN_ID --reason TEXT` (intake_evals.publish)
     add_audit_command(sub)  # `audit-labels` (intake_evals.audit)
+    add_grounding_command(sub)  # `grounding-report` (intake_evals.grounding)
     args = parser.parse_args(argv)
     result: int = args.func(args)
     return result

@@ -130,9 +130,12 @@ def _is_pdf(content_type: str) -> bool:
     return content_type.split(";", 1)[0].strip().casefold() == PDF
 
 
-def _verdict(
+def verdict_of(
     receipt: Receipt, text: str, layout_bytes: bytes | None, *, ocr_image: bool = False
 ) -> rules.Verdict:
+    """The stage's verdict on `text` (already cut by `grounding_text`) and the parse's layout
+    bytes (None but for a PDF). Public so the eval's grounding report runs this same function
+    (`intake_evals.grounding`, follow-ups 353 and 500)."""
     layout = None if layout_bytes is None else layout_of(layout_bytes)
     return rules.check(receipt, text, layout=layout, ocr_image=ocr_image)
 
@@ -181,7 +184,7 @@ class ValidateStage:
         text = grounding_text(await self._text(inputs.artefact), inputs.input_mode)
         layout = None if inputs.layout is None else await self._read(inputs.layout, "layout")
         ocr_image = self.ocr_tolerance and ocr_tolerant(doc.content_type, inputs.input_mode)
-        verdict = await asyncio.to_thread(_verdict, receipt, text, layout, ocr_image=ocr_image)
+        verdict = await asyncio.to_thread(verdict_of, receipt, text, layout, ocr_image=ocr_image)
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
             result_id = await session.scalar(
                 insert(validation_results)

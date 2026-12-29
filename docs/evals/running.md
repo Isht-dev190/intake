@@ -342,3 +342,33 @@ published. The exact commands, the scoring and what the record holds are in `doc
   `configuration` and the dropped ids in `notes`. No committed config opts in. Whether published runs may opt in is
   the maintainer's call; until then a test-split run that opts in stops, and `publish` refuses a record that used
   exclusions (follow-ups 188, 214).
+
+## Grounding report: exact vs OCR-tolerant grounding (follow-ups 353, 500, 480, 481)
+`uv run --no-sync python -m intake_evals grounding-report ../../docs/runs/eval-<id>.json --parse-cache DIR` (from
+`apps/api`; no stack, no model call) runs the validate stage's own verdict function (`validate.verdict_of`, no layout,
+the text cut by `grounding_text`) on an image-first or hybrid record's stored predictions twice: `exact` (as deployed,
+`INTAKE_VALIDATE_OCR_TOLERANCE` off) and `tolerant` (`ocr_image=True`, as the setting would run it for a PNG). The
+tolerant pass also reads the text through `rules.markdown_plain`, so a change between the two is OCR tolerance or that
+unescape, not tolerance alone. No eval record measures `ocr_image` otherwise (follow-up 481); this measures the
+tolerance's first values (480) on predictions already recorded. It writes `docs/runs/grounding-report-<id>.json`
+(`intake_evals.grounding`, classes `grounding-classes-v2`).
+- **Classes** per metric-v1 scalar field: `correct_` or `wrong_` plus `trusted`, `ungrounded` (failed `grounded`) or
+  `other_rule` (found, but in another failed rule: arithmetic, `near_label`, ...), or `absent`; each field lists the
+  failed rules that hit it, each document its failed rules under both passes. Per document: the decision under both,
+  accepted holding a wrong value, accepted not fully correct, and `review_fully_correct` (the false-review count).
+  Counts per repeat with min, max, mean and spread.
+- **Text**: the gitignored parse cache (`--parse-cache DIR`, default `evals/data/cord-v2/parsed/`), only entries of the
+  image's pinned sha256. A record that names its parsed_text sha256 per sample (hybrid) gets exactly those bytes. An
+  image-first record read no text: the report takes one parser version (`--parser-version`, else the one running this
+  tree's `child.py` and text export, else the only one cached; several otherwise is refused). The report says per text
+  whether its parser runs this tree's `child.py` and text export; whether the running parser image does is not checked.
+  A sample with no matching text makes the report partial: refused unless `--allow-missing`, and then `complete: false`
+  with `samples_left_out`.
+- **What it cannot know** is written in the report's `limits`: the eval sent the CORD PNG as stored, the pipeline sends
+  the parse stage's page images (follow-up 220); correct means metric-v1's match with unaudited labels.
+- **Refused** (exit 2): a failure record, another dataset or input mode, a record of another metric, normalisation or
+  schema version or stating another rules version, a malformed record or prediction, an unreadable cache entry (named,
+  never quoted). `--verify REPORT [RECORD]` re-runs a report (exit 1 if it differs) and refuses one made under another
+  rules version, rules source sha256 (`RULES_SOURCES`: the rules, validate, the receipt schema and the report module) or
+  classes version, a changed source record or texts, and `--parser-version` (the report names its own).
+- Run it on a clean commit for a committed record; the numbers go in the PROJECT.md registry only from that record.

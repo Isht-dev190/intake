@@ -47,6 +47,7 @@ RECORD_PREFIXES: Final = (
     "eval",
     "eval-adversarial",
     "fault-drill",
+    "grounding-report",
     "image-check",
     "label-audit",
     "ollama-probe",
