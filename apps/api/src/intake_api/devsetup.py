@@ -6,6 +6,8 @@ folder, and read from there by SeaweedFS (its identity file) and by each service
 setting, the Docker-secrets layout pydantic-settings reads). Each service gets only the
 buckets and actions ADR 0013 lists for it; the parser and the exporter get none. Each
 database role gets its own password, and the Compose Postgres superuser one in `postgres.env`.
+On a Linux host, the containers' uid is then given read access to the files they mount, by an
+ACL entry for that uid alone (`grant_container_reads`, follow-up 562).
 """
 
 import argparse
@@ -14,8 +16,11 @@ import logging
 import os
 import re
 import secrets
+import shlex
+import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from intake_api import logs
@@ -133,6 +138,101 @@ DATABASE_PASSWORD_FILE = "intake_database_password"  # noqa: S105 (a file name)
 IMAP_POLLER_FILES = (DATABASE_PASSWORD_FILE, *KEY_FILES)
 DRIVE_POLLER_FILES = (*IMAP_POLLER_FILES, "google_oauth_client.json")
 
+# Container reads of the credential files on a Linux host (follow-up 562). Docker enforces file
+# ownership on bind mounts there: the files above are 0600 and owned by the host user, and every
+# container built from apps/api/Dockerfile runs as its `USER 10002:10002`, so none could read
+# them. Docker Desktop on Windows and macOS doesn't enforce it. `intake-dev credentials` gives
+# that uid read access with a POSIX ACL entry for it alone (`setfacl`), which keeps the owner's
+# access (`intake-db setup` reads the passwords) and never adds group or other bits. A host
+# account that happens to have uid 10002 could read them too. What each container mounts from
+# `credentials/` (compose.yaml): a folder whole (a name without "/") or single files. The parser
+# mounts none, and the seaweedfs identity file is not a credentials-folder file.
+CONTAINER_UID = 10002
+CONTAINER_MOUNTS: dict[str, tuple[str, ...]] = {
+    "parse-driver": ("parse_driver",),
+    "drive-poller": tuple(f"api/{name}" for name in DRIVE_POLLER_FILES),
+    "sheets-exporter": ("deliver",),
+    "imap-poller": (*(f"api/{name}" for name in IMAP_POLLER_FILES), "imap"),
+}
+
+
+def container_read_commands(root: Path = LOCAL_DIR) -> tuple[list[list[str]], list[Path]]:
+    """The `setfacl` commands that let `CONTAINER_UID` read each mounted path that exists (a
+    folder recursively, with a default entry so its folders pass it on), and the mounted paths
+    not there yet (the hand-written OAuth client file and IMAP folder). Each path once."""
+    uid = CONTAINER_UID
+    commands: list[list[str]] = []
+    missing: list[Path] = []
+    seen: set[str] = set()
+    for mounts in CONTAINER_MOUNTS.values():
+        for mount in mounts:
+            if mount in seen:
+                continue
+            seen.add(mount)
+            path = root / "credentials" / mount
+            if path.is_symlink():
+                # Never follow a link out of the folder with an ACL change.
+                missing.append(path)
+            elif path.is_dir():
+                # `-P`: a physical walk, so a link inside the folder is not followed either
+                # (setfacl's own default for links met while walking, made explicit; not yet
+                # run on a Linux host, follow-up 562).
+                commands.append(
+                    ["setfacl", "-R", "-P", "-m", f"u:{uid}:rX", "-m", f"d:u:{uid}:rX", str(path)]
+                )
+            elif path.is_file():
+                commands.append(["setfacl", "-m", f"u:{uid}:r", str(path)])
+            else:
+                missing.append(path)
+    return commands, missing
+
+
+def grant_container_reads(
+    root: Path = LOCAL_DIR,
+    *,
+    platform: str | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> bool:
+    """On a Linux host, let the containers read the credential files they mount
+    (`container_read_commands`), with `setfacl` if it is installed, or print the commands to
+    run. Does nothing on Windows and macOS (Docker Desktop). Returns False if a path was left
+    unreadable to the containers. Run after every write: a file created later in a folder gets
+    its mode's group bits as its ACL mask (0600: none), so the default entry alone doesn't
+    reach it."""
+    platform = sys.platform if platform is None else platform
+    if not platform.startswith("linux"):
+        return True
+    commands, missing = container_read_commands(root)
+    for path in missing:
+        print(
+            f"not there yet, so not shared with uid {CONTAINER_UID}: {path}"
+            " (run `intake-dev credentials` again after writing it)"
+        )
+    setfacl = which("setfacl")
+    if setfacl is None:
+        if commands:
+            print(
+                f"setfacl not found (package `acl`): the containers (uid {CONTAINER_UID})"
+                " can't read their credential files until you run:"
+            )
+            for command in commands:
+                print(f"  {shlex.join(command)}")
+        return not commands
+    granted = True
+    for command in commands:
+        result = run([setfacl, *command[1:]], check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            granted = False
+            # Only the command (paths, no contents) and setfacl's own message.
+            print(f"setfacl failed ({result.returncode}): {shlex.join(command)}")
+            if result.stderr:
+                print(f"  {result.stderr.strip()[:500]}")
+    if granted and commands:
+        print(f"the containers (uid {CONTAINER_UID}) can read their credential files (setfacl)")
+    return granted
+
+
 # Run by psql over the db container's unix socket (the only trusted path), read from stdin. Like the
 # role passwords (`dbadmin.set_role_passwords`), only a client-side SCRAM verifier is sent, so the
 # password itself never reaches the server, an argument list, a log line or the screen.
@@ -239,3 +339,6 @@ def main() -> None:
         )
     else:
         print(f"database passwords already exist under {LOCAL_DIR}; --rotate-db replaces them")
+    # Linux hosts only (follow-up 562): the files are written, but a container can't read them.
+    if not grant_container_reads():
+        sys.exit(1)

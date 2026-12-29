@@ -18,6 +18,8 @@
   left `doing` by a dead maintenance worker are ended as failed (follow-up 21): they hold no
   document, and the next cron tick runs them again.
 - `cleanup`: deletes finished jobs after a retention period.
+- `prune_rate_limits` (follow-up 540): deletes rate-limit counters whose window ended, every
+  tenant's, in bounded batches (`RATE_LIMIT_CRON`).
 - `queue_age`: the queue-age alert (`containment.alert_queue_age`, each stage's oldest due job)
   plus two backlogs outside the job queue (follow-ups 197 and 173): the oldest active IMAP
   mailbox due and not polled (`intake_imap_due_age`), and the oldest pending `sheet_exports`
@@ -64,6 +66,7 @@ from sqlalchemy.sql.expression import Exists
 
 from intake_api import containment, logs, observability, queue
 from intake_api.blobstore import ARTEFACTS, UPLOADS, BlobStoreError, StoredObject
+from intake_api.ratelimit import MAX_WINDOW_S
 from intake_api.schema import artefacts, documents, stage_runs, tenants
 from intake_api.settings import Settings
 from intake_api.stages import ACTIVE_STAGES, STAGE_AT, TRANSITIONS, attempts_used
@@ -471,6 +474,70 @@ async def cleanup(app: procrastinate.App) -> None:
     await queue.delete_finished_jobs(
         app, succeeded_after_h=SUCCEEDED_RETENTION_H, failed_after_h=FAILED_RETENTION_H
     )
+
+
+# -- ended rate-limit windows (follow-up 540) ---------------------------------------------------
+
+# A counter whose window ended holds a count no limit reads again: the next hit for it starts a
+# new window either way (`ratelimit._HIT`). Without this, a row stays for every caller, client
+# key (`cb:`) and read counter that was ever counted. No window is longer than
+# `ratelimit.MAX_WINDOW_S` (every window setting's upper bound), so a row whose window started
+# more than that plus `RATE_LIMIT_MARGIN_S` ago has ended whatever the settings are; a live
+# window is never deleted. First values, not measured.
+RATE_LIMIT_MARGIN_S: Final = 600
+RATE_LIMIT_BATCH: Final = 500
+RATE_LIMIT_PASS_LIMIT: Final = 10_000
+RATE_LIMIT_CRON: Final = "41 * * * *"
+
+# One batch, under the tenant policy (RLS). The outer condition is checked again on a row a
+# concurrent hit moved to a newer window meanwhile, which is then kept.
+_DELETE_ENDED_WINDOWS = text("""
+    DELETE FROM rate_limits
+    WHERE (tenant_id, scope) IN (
+        SELECT tenant_id, scope FROM rate_limits
+        WHERE window_start < now() - make_interval(secs => :keep_s)
+        LIMIT :batch)
+      AND window_start < now() - make_interval(secs => :keep_s)
+""")
+
+
+async def prune_rate_limits(
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    batch: int = RATE_LIMIT_BATCH,
+    limit: int = RATE_LIMIT_PASS_LIMIT,
+) -> int:
+    """Delete every tenant's rate-limit counters whose window ended (`RATE_LIMIT_MARGIN_S`),
+    tenant by tenant as `maintenance` under RLS (migration 0031), in transactions of at most
+    `batch` rows and at most `limit` rows a pass; the rest go on the next pass. A tenant whose
+    batch fails is logged and left for the next pass. Returns the number deleted."""
+    keep_s = MAX_WINDOW_S + RATE_LIMIT_MARGIN_S
+    async with sessions() as session:
+        tenant_ids = list((await session.execute(_TENANT_IDS)).scalars())
+    deleted = 0
+    for tenant_id in tenant_ids:
+        while deleted < limit:
+            size = min(batch, limit - deleted)
+            try:
+                async with tenant_session(sessions, tenant_id) as session, session.begin():
+                    result = await session.execute(
+                        _DELETE_ENDED_WINDOWS, {"keep_s": keep_s, "batch": size}
+                    )
+            except DBAPIError as exc:
+                log.warning(
+                    "rate limits not pruned for a tenant: %s",
+                    type(exc.orig).__name__,
+                    extra={"tenant_id": str(tenant_id)},
+                )
+                break
+            count = max(getattr(result, "rowcount", 0) or 0, 0)
+            deleted += count
+            if count < size:
+                break
+        if deleted >= limit:
+            log.info("rate limits: pass limit reached, the rest on the next pass")
+            break
+    return deleted
 
 
 # -- backlog ages (follow-ups 197 and 173) ------------------------------------------------------

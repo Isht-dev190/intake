@@ -10,6 +10,7 @@ import {
   type FieldSelection,
   type Layout,
 } from "@/lib/field-boxes";
+import { LayoutCache, loadLayout } from "@/lib/layout-cache";
 import {
   ZOOM_STEPS,
   pageAlt,
@@ -20,6 +21,9 @@ import {
 } from "@/lib/pageImage";
 
 import { layoutAction, pagesAction } from "./actions";
+
+// This tab's layouts, kept across renders and documents (lib/layout-cache.ts, follow-up 542).
+const LAYOUTS = new LayoutCache();
 
 type Listing =
   | { state: "loading" }
@@ -218,7 +222,10 @@ export function PageViewer({
 
   useEffect(() => {
     let current = true;
-    layoutAction(documentId, generation).then(
+    // With the ETag held for this document and generation: a 304 costs no counted read (542).
+    loadLayout(LAYOUTS, documentId, generation, (etag) =>
+      layoutAction(documentId, generation, etag),
+    ).then(
       (out) => {
         if (!current) return;
         if (out.ok) setLayout({ state: "ready", layout: out.data });

@@ -11,6 +11,7 @@
 import { cookies } from "next/headers";
 
 import { sessionToken } from "@/lib/auth";
+import { layoutEtag } from "@/lib/layout-cache";
 import { ITEM_FIELDS, type LineItem } from "@/lib/receipt";
 import {
   approveTask,
@@ -168,8 +169,16 @@ export async function pagesAction(documentId: unknown, generation: unknown): Pro
   return listPages(documentId.toLowerCase(), generation as number);
 }
 
-/** The parse's layout for the generation under review, for the field boxes (follow-up 299). */
-export async function layoutAction(documentId: unknown, generation: unknown): Promise<LayoutOutcome> {
+/**
+ * The parse's layout for the generation under review, for the field boxes (follow-up 299).
+ * `etag` is the one the browser holds for it (lib/layout-cache.ts, follow-up 542); anything but
+ * an ETag the API could have sent is ignored, so the request goes without one.
+ */
+export async function layoutAction(
+  documentId: unknown,
+  generation: unknown,
+  etag: unknown = null,
+): Promise<LayoutOutcome> {
   if (
     typeof documentId !== "string" ||
     !UUID.test(documentId) ||
@@ -178,5 +187,5 @@ export async function layoutAction(documentId: unknown, generation: unknown): Pr
   ) {
     return { ok: false, absent: false, message: "Not a document ID and generation." };
   }
-  return fetchLayout(documentId.toLowerCase(), generation as number);
+  return fetchLayout(documentId.toLowerCase(), generation as number, layoutEtag(etag));
 }

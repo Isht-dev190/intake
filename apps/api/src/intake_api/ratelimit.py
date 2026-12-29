@@ -17,9 +17,13 @@ attachments) is all or nothing: a refused one is rolled back, so a client that r
 values, not measured.
 
 Work per request is constant: one transaction of at most two single-row UPSERTs on a primary
-key. Each counter is one row rolled over in place (a newer window resets it), so there is no
-table growth beyond one row per caller and no cleanup job. A fixed window lets a caller send up
-to twice its limit across a window boundary; accepted for a coarse abuse guard.
+key. Each counter is one row rolled over in place (a newer window resets it). A row whose
+window ended is deleted by the maintenance worker (`maintenance.prune_rate_limits`, migration
+0031; follow-up 540) once it is older than `MAX_WINDOW_S` and a margin, so the table holds the
+counters of recent windows only, not one row for every caller or client key ever counted. A
+deleted row and an ended one count the same: the next hit starts a new window either way. A
+fixed window lets a caller send up to twice its limit across a window boundary; accepted for a
+coarse abuse guard.
 
 **Fails open.** If the limiter's own database work fails (unreachable, timed out, refused), the
 request goes through and a log line says so: a warning for a transient error, an error for a
@@ -94,6 +98,10 @@ READ_SCOPE_PREFIX = "read:"
 CALLBACK_SCOPE_PREFIX = "cb:"
 # Hex characters of the digest a callback counter is named by (migration 0030's CHECK).
 CALLBACK_DIGEST_CHARS = 32
+# The longest window any limit may be set to: every window setting's upper bound
+# (`Settings.rate_limit_window_s`, the Drive and Sheets `callback_window_s`). The maintenance
+# pass deletes a row only once its window started longer ago than this and a margin.
+MAX_WINDOW_S = 3600
 # Postgres's foreign_key_violation: a counter row for a tenant that doesn't exist.
 _FOREIGN_KEY_VIOLATION = "23503"
 
