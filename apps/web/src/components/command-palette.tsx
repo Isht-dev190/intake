@@ -65,6 +65,12 @@ const NAVIGATION: Command[] = [
     action: { kind: "go", href: "/integrations/drive" },
   },
   {
+    id: "go-imap",
+    label: "Go to mail intake",
+    group: "Go to",
+    action: { kind: "go", href: "/integrations/imap" },
+  },
+  {
     id: "go-sign-in",
     label: "Go to sign in",
     group: "Go to",

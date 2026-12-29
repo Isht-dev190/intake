@@ -9,8 +9,11 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 import check_screens as cs
+import conftest
 import pytest
 from playwright.sync_api import Browser
+
+REPO = Path(__file__).resolve().parents[3]
 
 
 def run_screen(browser: Browser, base_url: str, path: str, dark: bool = True) -> cs.Screen:
@@ -455,3 +458,266 @@ def test_the_good_page_has_readable_key_hints(browser: Browser, base_url: str) -
     screen = run_screen(browser, base_url, "/good.html")
     assert status(screen, "key hints readable (light)") == "pass"
     assert status(screen, "key hints readable (dark)") == "pass"
+
+
+# --- wave 23: keyboard help focus, saved views, paging, upload rows (follow-ups 91, 302, 316,
+# 332, 334) ---------------------------------------------------------------------------------
+
+
+def test_help_focus_passes_on_a_working_dialog(browser: Browser, base_url: str) -> None:
+    context, page, screen = _inbox(browser, base_url)
+    try:
+        cs.check_help_focus(page, screen)
+    finally:
+        context.close()
+    assert status(screen, "keyboard help: focus kept and returned") == "pass", screen.checks
+    assert status(screen, "keyboard help: keys go no further") == "pass", screen.checks
+
+
+def test_help_keys_behind_are_checked_from_the_first_row(browser: Browser, base_url: str) -> None:
+    """M2 of the wave 23 review: after the j walk leaves the last row active, a j with the help
+    open can't move it anyway; the check first puts the active row on row 1."""
+    context, page, screen = _inbox(browser, base_url)
+    try:
+        for _ in range(3):
+            page.keyboard.press("j")
+        cs.check_help_focus(page, screen)
+    finally:
+        context.close()
+    detail = next(c.detail for c in screen.checks if c.name == "keyboard help: keys go no further")
+    assert detail == "j with the help open: active row 1 -> 1"
+
+
+def test_help_focus_fails_without_handlers(browser: Browser, base_url: str) -> None:
+    context, page, screen = _inbox(browser, base_url, "?broken")
+    try:
+        cs.check_help_focus(page, screen)
+    finally:
+        context.close()
+    assert status(screen, "keyboard help: focus kept and returned") == "fail", screen.checks
+    assert status(screen, "keyboard help: keys go no further") == "skip"  # not reached
+
+
+def _views(browser: Browser, base_url: str, query: str = ""):
+    context = cs.new_context(browser, "light")
+    screen = cs.Screen("/views.html", urljoin(base_url, "/views.html" + query), "interaction")
+    page = context.new_page()
+    cs.Watch(page, screen)
+    assert cs.open_screen(page, screen)
+    return context, page, screen
+
+
+def test_views_and_paging_pass_on_a_working_inbox(browser: Browser, base_url: str) -> None:
+    context, page, screen = _views(browser, base_url)
+    try:
+        cs.check_views(page, screen)
+        cs.check_paging(page, screen)
+    finally:
+        context.close()
+    assert status(screen, "inbox saved views") == "pass", screen.checks
+    assert status(screen, "inbox Older and Newer") == "pass", screen.checks
+    detail = next(c.detail for c in screen.checks if c.name == "inbox saved views")
+    assert detail == "All documents 3 rows, Needs review 1 rows, Rejected empty"
+
+
+def test_a_view_listing_another_status_fails(browser: Browser, base_url: str) -> None:
+    context, page, screen = _views(browser, base_url, "?wrong")
+    try:
+        cs.check_views(page, screen)
+    finally:
+        context.close()
+    assert status(screen, "inbox saved views") == "fail", screen.checks
+
+
+def test_a_page_without_views_fails(browser: Browser, base_url: str) -> None:
+    context = cs.new_context(browser, "light")
+    screen = cs.Screen("/good.html", urljoin(base_url, "/good.html"), "interaction")
+    page = context.new_page()
+    assert cs.open_screen(page, screen)
+    try:
+        cs.check_views(page, screen)
+    finally:
+        context.close()
+    assert status(screen, "inbox saved views") == "fail"  # no Views links
+
+
+def test_upload_rows_check_fails_without_handlers(
+    browser: Browser, base_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cs, "ROW_WAIT_MS", 500)
+    context = cs.new_context(browser, "light")
+    screen = cs.Screen("/documents", urljoin(base_url, "/documents?broken"), "interaction")
+    try:
+        cs.check_upload_rows_kept(context, base_url, screen)
+    finally:
+        context.close()
+    assert status(screen, "upload rows kept across a move") == "fail", screen.checks
+    for name in (cs.SIGN_OUT_CHECK, cs.ACCOUNT_CHECK):  # not reached, never left out
+        assert status(screen, name) == "skip", screen.checks
+
+
+def test_sign_out_warning_is_a_skip_when_not_signed_in(browser: Browser, base_url: str) -> None:
+    context, page, screen = _inbox(browser, base_url)
+    try:
+        cs.check_sign_out_warning(page, screen)
+    finally:
+        context.close()
+    assert status(screen, "sign-out warns about unsent rows") == "skip"
+
+
+def test_upload_rows_kept_and_views_pass_on_the_stand_in(browser: Browser, base_url: str) -> None:
+    """The stand-in inbox keeps its upload rows across `g u` and the Documents link (an in-app
+    move, as the app's store does); the aborted request never leaves the browser."""
+    context = cs.new_context(browser, "light")
+    screen = cs.Screen("/documents", urljoin(base_url, "/documents"), "interaction")
+    try:
+        cs.check_upload_rows_kept(context, base_url, screen)
+        page = context.new_page()
+        assert cs.open_screen(page, screen)
+        cs.check_views(page, screen)
+        cs.check_paging(page, screen)
+    finally:
+        context.close()
+    assert status(screen, "upload rows kept across a move") == "pass", screen.checks
+    assert status(screen, "sign-out warns about unsent rows") == "skip"  # not signed in
+    assert status(screen, cs.ACCOUNT_CHECK) == "skip"
+    assert status(screen, cs.NOTHING_SENT_CHECK) == "pass", screen.checks
+    assert status(screen, "inbox saved views") == "pass", screen.checks
+    assert status(screen, "inbox Older and Newer") == "skip"  # one page
+
+
+def test_only_the_aborted_upload_is_left_out_of_the_errors() -> None:
+    scratch = cs.Screen("/documents", "http://x/documents", "interaction")
+    scratch.failed_requests = [
+        {"url": "http://x/documents/upload", "failure": "net::ERR_FAILED"},
+        {"url": "http://x/other", "failure": "net::ERR_FAILED"},
+    ]
+    scratch.console_errors = [
+        "Failed to load resource: net::ERR_FAILED (http://x/documents/upload)",
+        "Failed to load resource: net::ERR_FAILED (http://x/other)",
+        "TypeError: boom",
+    ]
+    scratch.page_errors = ["Error: page"]
+    screen = cs.Screen("/documents", "http://x/documents", "interaction")
+    cs._keep_errors(scratch, screen)
+    assert screen.failed_requests == [{"url": "http://x/other", "failure": "net::ERR_FAILED"}]
+    assert screen.console_errors == scratch.console_errors[1:]
+    assert screen.page_errors == ["Error: page"]
+
+    # Nothing aborted: an upload route's failure is kept (negative).
+    none = cs.Screen("/documents", "http://x/documents", "interaction")
+    none.console_errors = ["Failed to load resource: net::ERR_FAILED (http://x/documents/upload)"]
+    kept = cs.Screen("/documents", "http://x/documents", "interaction")
+    cs._keep_errors(none, kept)
+    assert kept.console_errors == none.console_errors
+
+
+def _result(browser: Browser, base_url: str, query: str = "") -> cs.Screen:
+    context = cs.new_context(browser, "light")
+    screen = cs.Screen("/documents/r1", urljoin(base_url, "/documents/r1" + query), "app")
+    try:
+        page = context.new_page()
+        assert cs.open_screen(page, screen)
+        cs.field_state_check(page, screen)
+    finally:
+        context.close()
+    return screen
+
+
+def test_field_states_pass_when_each_cell_names_one_state(browser: Browser, base_url: str) -> None:
+    screen = _result(browser, base_url)
+    assert status(screen, "field states shown in words") == "pass", screen.checks
+    detail = next(c.detail for c in screen.checks if c.name == "field states shown in words")
+    assert detail == "4 cells: Absent 1, Check 1, Not validated 1, Trusted 1"
+
+
+def test_field_states_fail_on_a_missing_or_contradicting_mark(
+    browser: Browser, base_url: str
+) -> None:
+    screen = _result(browser, base_url, "?bad")
+    check = next(c for c in screen.checks if c.name == "field states shown in words")
+    assert check.status == "fail"
+    assert "Tax: Absent with a printed value" in check.detail
+    assert "line 1 Price: 0 field states" in check.detail
+    assert "18.000" not in check.detail and "TEA" not in check.detail  # no value in the record
+
+
+def test_field_states_skip_pages_without_a_receipt(browser: Browser, base_url: str) -> None:
+    context, page, screen = _inbox(browser, base_url)
+    try:
+        cs.field_state_check(page, screen)
+    finally:
+        context.close()
+    assert all(c.name != "field states shown in words" for c in screen.checks)
+
+
+def _rows_signed_in(browser: Browser, base_url: str, query: str) -> cs.Screen:
+    conftest.POSTS.clear()
+    context = cs.new_context(browser, "light")
+    screen = cs.Screen("/documents", urljoin(base_url, "/documents?" + query), "interaction")
+    try:
+        cs.check_upload_rows_kept(context, base_url, screen)
+    finally:
+        context.close()
+    assert conftest.POSTS == [], "a POST reached the fixture server"
+    return screen
+
+
+def test_sign_out_warning_and_account_panel_pass_signed_in(browser: Browser, base_url: str) -> None:
+    screen = _rows_signed_in(browser, base_url, "signed-in")
+    for name in (
+        "upload rows kept across a move",
+        cs.SIGN_OUT_CHECK,
+        cs.ACCOUNT_CHECK,
+        cs.NOTHING_SENT_CHECK,
+    ):
+        assert status(screen, name) == "pass", (name, screen.checks)
+    assert screen.ok, screen.failures()
+
+
+def test_an_escape_that_closes_the_whole_panel_fails(browser: Browser, base_url: str) -> None:
+    """M1 of the wave 23 review: the panel's document listener ignoring a handled Escape."""
+    screen = _rows_signed_in(browser, base_url, "signed-in&leaky")
+    assert status(screen, cs.SIGN_OUT_CHECK) == "fail", screen.checks
+    assert status(screen, cs.ACCOUNT_CHECK) == "skip"  # not reached
+
+
+def test_a_panel_that_keeps_focus_on_escape_fails(browser: Browser, base_url: str) -> None:
+    screen = _rows_signed_in(browser, base_url, "signed-in&sticky")
+    assert status(screen, cs.SIGN_OUT_CHECK) == "pass", screen.checks
+    assert status(screen, cs.ACCOUNT_CHECK) == "fail", screen.checks
+
+
+def test_a_second_post_is_aborted_and_fails_the_no_write_check(
+    browser: Browser, base_url: str
+) -> None:
+    screen = _rows_signed_in(browser, base_url, "extra-post")
+    check = next(c for c in screen.checks if c.name == cs.NOTHING_SENT_CHECK)
+    assert check.status == "fail" and "POSTs aborted in the browser: 2" in check.detail
+
+
+def test_the_upload_route_is_the_apps() -> None:
+    upload = (REPO / "apps" / "web" / "src" / "lib" / "upload.ts").read_text(encoding="utf-8")
+    assert f'export const UPLOAD_PATH = "{cs.UPLOAD_ROUTE}";' in upload
+
+
+def test_the_field_state_words_are_the_apps() -> None:
+    web = REPO / "apps" / "web" / "src"
+    status_ts = (web / "lib" / "status.ts").read_text(encoding="utf-8")
+    for state, words in cs.FIELD_STATE_WORDS.items():
+        if state == "not_validated":
+            assert f'NOT_VALIDATED_MARK: Mark = {{ symbol: "·", label: "{words}"' in status_ts
+        else:
+            assert re.search(rf'{state}: {{ symbol: "[^"]+", label: "{words}"', status_ts), state
+    result = (web / "components" / "document-result.tsx").read_text(encoding="utf-8")
+    assert 'data-field-state={state ?? "not_validated"}' in result
+    assert 'data-printed={text === null ? "false" : "true"}' in result
+
+
+def test_help_that_lets_keys_through_fails(browser: Browser, base_url: str) -> None:
+    context, page, screen = _inbox(browser, base_url, "?help-leaks")
+    try:
+        cs.check_help_focus(page, screen)
+    finally:
+        context.close()
+    assert status(screen, "keyboard help: keys go no further") == "fail", screen.checks

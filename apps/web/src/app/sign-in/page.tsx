@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 
-import { buttonClass } from "@/components/controls";
+import { SignOutButton } from "@/components/sign-out-button";
 import { Timestamp } from "@/components/timestamp";
+import { readAccount } from "@/lib/account";
 import { currentSession } from "@/lib/auth";
+import { accountKey } from "@/lib/whoami";
 
-import { signOutAction } from "./actions";
 import { ForgetUploads } from "./forget-uploads";
 import { SignInForm } from "./sign-in-form";
 
@@ -57,11 +58,8 @@ async function SignInState({ searchParams }: { searchParams: Promise<Search> }) 
               <Timestamp iso={session.expires_at} />
             </dd>
           </dl>
-          <form action={signOutAction}>
-            <button type="submit" className={buttonClass}>
-              Sign out
-            </button>
-          </form>
+          {/* The account whose unsent upload rows the warning counts (follow-up 334). */}
+          <SignOutButton owner={accountKey(await readAccount())} />
         </section>
       </>
     );

@@ -788,18 +788,28 @@ def _git(*args: str) -> str:
     ).stdout.strip()
 
 
-def write_snapshot(snapshot: Mapping[str, Any], path: Path) -> None:
+def sidecar_path(path: Path) -> Path:
+    """Where the snapshot's own sha256 is written: `<snapshot>.sha256` beside it."""
+    return path.with_name(path.name + ".sha256")
+
+
+def write_snapshot(snapshot: Mapping[str, Any], path: Path) -> str:
+    """Write the snapshot and, beside it, the sha256 of exactly the bytes written (follow-up
+    127): `<snapshot>.sha256` holds `<hex>  <file name>` (sha256sum's format). The registry
+    row names that hash (as Snapshot sha256 `<hex>`), and `pnpm build:showcase` refuses a file
+    whose bytes don't match it, so a snapshot edited after export is not built. Returns it."""
+    data = (json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as f:
-        json.dump(snapshot, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+    path.write_bytes(data)
+    sidecar_path(path).write_bytes(f"{digest}  {path.name}\n".encode())
+    return digest
 
 
-async def _run(opts: Options, out: Path) -> dict[str, Any]:
+async def _run(opts: Options, out: Path) -> tuple[dict[str, Any], str]:
     async with exporter_client() as client:
         snapshot = await export_snapshot(client, opts)
-    write_snapshot(snapshot, out)
-    return snapshot
+    return snapshot, write_snapshot(snapshot, out)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -834,15 +844,16 @@ def main(argv: list[str] | None = None) -> int:
     # psycopg's async mode can't run on Windows' default ProactorEventLoop.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     try:
-        snapshot = asyncio.run(_run(opts, args.out), loop_factory=loop_factory)
+        snapshot, digest = asyncio.run(_run(opts, args.out), loop_factory=loop_factory)
     except ExportRefusedError as exc:
         print(exc, file=sys.stderr)
         return 2
     print(
         f"wrote {args.out}: snapshot {snapshot['snapshot_id']}, "
         f"{len(snapshot['documents'])} documents, {len(snapshot['runs']['stages'])} stage runs, "
-        f"{len(snapshot['runs']['models'])} model calls. Add a registry row for "
-        f"{snapshot['snapshot_id']} (PROJECT.md §12) before pnpm build:showcase."
+        f"{len(snapshot['runs']['models'])} model calls; sha256 {digest} (also in "
+        f"{sidecar_path(args.out).name}). Add a registry row for {snapshot['snapshot_id']} "
+        f"(PROJECT.md §12) naming it as: Snapshot sha256 `{digest}`, before pnpm build:showcase."
     )
     return 0
 

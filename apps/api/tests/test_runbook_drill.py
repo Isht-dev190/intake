@@ -366,3 +366,45 @@ def test_the_catalog_sees_a_database_acl_difference(admin_sql: psycopg.Connectio
     source = {"api_may_create_temporary_tables": admin_sql.execute(query).fetchone()[0]}  # type: ignore[index]
     copy = {"api_may_create_temporary_tables": "true"}
     assert not drill.compare_catalogs(source, copy)["api_may_create_temporary_tables"]["same"]
+
+
+# -- the record's working-tree state (follow-up 523) ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("porcelain", "dirty", "tree_dirty", "verified"),
+    [
+        ("", False, False, True),
+        # Only an earlier run's record untracked: not dirty in the block; the old flag keeps its
+        # old meaning (any untracked file).
+        ("?? docs/runs/runbook-drill-20261229-090000-000-abcd.json\0", False, True, True),
+        (" M scripts/runbook_drill.py\0", True, True, True),
+        ("?? notes/other.txt\0", True, True, True),
+    ],
+)
+def test_the_record_keeps_tracked_changes_and_untracked_paths_apart(
+    monkeypatch: pytest.MonkeyPatch, porcelain: str, dirty: bool, tree_dirty: bool, verified: bool
+) -> None:
+    import intake_evals.tree_state as tree_state
+
+    monkeypatch.setattr(tree_state, "git_status_z", lambda root: porcelain)
+    fields = drill.tree_fields()
+    assert fields["tree_dirty"] is tree_dirty
+    assert fields["working_tree"]["verified"] is verified
+    assert fields["working_tree"]["dirty"] is dirty
+
+
+def test_a_git_failure_is_unknown_never_a_clean_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    import intake_evals.tree_state as tree_state
+
+    monkeypatch.setattr(tree_state, "git_status_z", lambda root: None)
+    fields = drill.tree_fields()
+    assert fields["working_tree"]["verified"] is False
+    assert fields["working_tree"]["dirty"] is None
+    assert fields["tree_dirty"] is True
+
+
+def test_the_record_uses_the_shared_tree_fields_not_a_bare_porcelain_flag() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert "**tree_fields()," in source
+    assert '_git("status"' not in source

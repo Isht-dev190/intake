@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture inbox views</title>
+<link rel="icon" href="data:,">
+</head>
+<body>
+<!-- A stand-in for apps/web's inbox views and pager (app/documents/page.tsx): the Views links,
+     aria-current on the chosen one, its rows or its empty heading, and Older/Newer. With
+     ?wrong, the "Needs review" view lists a Delivered row, so "inbox saved views" must fail. -->
+<main>
+  <h1>Documents</h1>
+  <nav aria-labelledby="views-heading">
+    <h2 id="views-heading">Views</h2>
+    <ul id="views"></ul>
+  </nav>
+  <div id="body"></div>
+</main>
+<script>
+const q = new URLSearchParams(location.search);
+const wrong = q.has("wrong") ? "&wrong" : "";
+const views = [
+  ["All documents", ""],
+  ["Needs review", "position=needs_review"],
+  ["Rejected", "position=rejected"],
+];
+const here = q.get("position") ? "position=" + q.get("position") : "";
+const ul = document.getElementById("views");
+for (const [label, query] of views) {
+  const li = document.createElement("li");
+  const a = document.createElement("a");
+  a.href = "/views.html" + (query || wrong ? "?" + [query, wrong.slice(1)].filter(Boolean).join("&") : "");
+  if (query === here) {
+    a.setAttribute("aria-current", "page");
+    a.innerHTML = '<span aria-hidden="true">\u203a</span>' + label;
+  } else {
+    a.textContent = label;
+  }
+  li.appendChild(a);
+  ul.appendChild(li);
+}
+const all = q.has("before")
+  ? [["/documents/a4", "older.png", "Received"]]
+  : [["/documents/a1", "a.png", "Delivered"], ["/documents/a2", "b.png", "Needs review"], ["/documents/a3", "c.png", "Received"]];
+let rows = all;
+if (here === "position=needs_review") {
+  rows = wrong ? all.slice(0, 2) : all.filter((r) => r[2] === "Needs review");
+}
+if (here === "position=rejected") rows = [];
+const body = document.getElementById("body");
+if (rows.length === 0) {
+  body.innerHTML = '<section><h2 id="empty-heading">No documents in \u201cRejected\u201d</h2></section>';
+} else {
+  body.innerHTML = "<table><thead><tr><th>File</th><th>Status</th></tr></thead><tbody>" +
+    rows.map((r) => '<tr><th scope="row"><a href="' + r[0] + '">' + r[1] + "</a></th><td>" + r[2] + "</td></tr>").join("") +
+    "</tbody></table>";
+  if (!here) {
+    body.innerHTML += q.has("before")
+      ? '<nav aria-label="Pages"><a href="/views.html">Newer</a></nav>'
+      : '<nav aria-label="Pages"><a href="/views.html?before=c1">Older</a></nav>';
+  }
+}
+</script>
+</body>
+</html>

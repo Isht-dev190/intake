@@ -220,6 +220,39 @@ export function holdsUnsentWork(items: readonly Pick<UploadItem, "state">[]): bo
   return items.some((i) => !isFinished(i));
 }
 
+function rows(count: number): string {
+  return `${count} upload ${count === 1 ? "row" : "rows"}`;
+}
+
+/**
+ * What an explicit sign-out would drop (follow-up 334): sign-out empties this tab's upload rows
+ * (`app/sign-in/forget-uploads.tsx`), so the Sign out buttons say this first and ask again.
+ * Null when every row is finished (or there are none): signing out loses nothing then. Counts
+ * only, never file names: the rows may be another account's that used this tab.
+ */
+export function signOutWarning(items: readonly Pick<UploadItem, "state">[]): string | null {
+  let sending = 0;
+  let waiting = 0;
+  let failed = 0;
+  for (const item of items) {
+    if (item.state === "uploading") sending += 1;
+    else if (item.state === "checking" || item.state === "queued") waiting += 1;
+    else if (item.state === "failed") failed += 1;
+  }
+  const total = sending + waiting + failed;
+  if (total === 0) return null;
+  const parts = [
+    sending > 0 ? `${sending} still sending` : null,
+    waiting > 0 ? `${waiting} waiting to send` : null,
+    failed > 0 ? `${failed} failed` : null,
+  ].filter((part): part is string => part !== null);
+  const late =
+    sending > 0
+      ? " An upload still sending may reach the API anyway: it would show in the inbox, not as a row."
+      : "";
+  return `Signing out drops ${rows(total)} in this tab that ${total === 1 ? "isn’t" : "aren’t"} finished (${parts.join(", ")}), and the keys a retry would need.${late}`;
+}
+
 /**
  * The route's JSON answer, read defensively: anything without the expected shape is a failure
  * that may be retried (a proxy or server error page, not the route).

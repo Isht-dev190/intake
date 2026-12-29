@@ -96,6 +96,7 @@ def test_the_fixed_ids_and_names_match_the_api_and_the_web_app() -> None:
 def test_the_error_titles_are_the_apps_error_pages() -> None:
     pages = ["app/error.tsx", "app/documents/error.tsx", "app/review/error.tsx"]
     pages += ["app/runs/error.tsx", "app/integrations/drive/error.tsx"]
+    pages += ["app/integrations/imap/error.tsx"]
     titles = set()
     for path in pages:
         match = re.search(r"<h1[^>]*>([^<]+)</h1>", _web(path))

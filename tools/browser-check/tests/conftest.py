@@ -23,10 +23,19 @@ ROUTES = {
     "/runs": "good.html",
     "/review": "good.html",
     "/sign-in": "good.html",
+    "/documents/r1": "result.html",
 }
 
 
+# Every POST that reached the server (path only): the no-write checks must leave this empty.
+POSTS: list[str] = []
+
+
 class Handler(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:
+        POSTS.append(urlparse(self.path).path)
+        self._send(405, b"fixture: no POST", "text/plain")
+
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/boom":

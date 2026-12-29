@@ -14,6 +14,8 @@ import {
   type StageRun,
 } from "@/lib/runs";
 
+import { isSweepMarker } from "./sweep-marker";
+
 const th = "px-3 py-1.5 font-medium";
 const td = "px-3 py-1.5";
 // Identifiers (model names, hashes, document IDs) never break inside themselves: a UUID's or
@@ -37,42 +39,54 @@ export function StageRunsTable({ runs, caption }: { runs: StageRun[]; caption: s
           </tr>
         </thead>
         <tbody>
-          {runs.map((run) => (
-            <tr key={run.id} className="border-b border-border align-top last:border-b-0">
-              <th scope="row" className={`${td} whitespace-nowrap font-normal text-muted`}>
-                <Timestamp iso={run.started_at} />
-              </th>
-              <td className={td}>{run.stage}</td>
-              <td className={td}>
-                <span className="flex flex-col">
-                  <StatusMark mark={outcomeMark(STAGE_OUTCOME_MARK, run.outcome)} />
-                  {run.error_class ? (
-                    <span className={`font-mono text-small text-muted ${ident}`}>
-                      {run.error_class}
-                    </span>
+          {runs.map((run) => {
+            // The sweeper's mark that the stage is dead (follow-up 282), not an attempt: its
+            // attempt number and timing are the sweep's own, so neither is shown as one.
+            const marker = isSweepMarker(run);
+            return (
+              <tr key={run.id} className="border-b border-border align-top last:border-b-0">
+                <th scope="row" className={`${td} whitespace-nowrap font-normal text-muted`}>
+                  <Timestamp iso={run.started_at} />
+                </th>
+                <td className={td}>{run.stage}</td>
+                <td className={td}>
+                  <span className="flex flex-col">
+                    <StatusMark mark={outcomeMark(STAGE_OUTCOME_MARK, run.outcome)} />
+                    {run.error_class ? (
+                      <span className={`font-mono text-small text-muted ${ident}`}>
+                        {run.error_class}
+                      </span>
+                    ) : null}
+                    {marker ? (
+                      <span className="text-small text-muted">
+                        Marked dead by the sweep: the stage waited with no job.
+                      </span>
+                    ) : null}
+                  </span>
+                </td>
+                <td className={`${td} text-right font-mono`}>
+                  {marker ? <span className="font-sans text-muted">sweep mark</span> : run.attempt}
+                  {run.generation > 1 ? (
+                    <span className="block font-sans text-small text-muted">gen {run.generation}</span>
                   ) : null}
-                </span>
-              </td>
-              <td className={`${td} text-right font-mono`}>
-                {run.attempt}
-                {run.generation > 1 ? (
-                  <span className="block font-sans text-small text-muted">gen {run.generation}</span>
-                ) : null}
-              </td>
-              <td className={`${td} text-right font-mono`}>
-                {run.duration_ms === null ? (
-                  <span className="font-sans text-muted">not finished</span>
-                ) : (
-                  formatMs(run.duration_ms)
-                )}
-              </td>
-              <td className={`${td} min-w-48`}>
-                <Link href={`/documents/${run.document_id}`} className="wrap-anywhere">
-                  {run.filename}
-                </Link>
-              </td>
-            </tr>
-          ))}
+                </td>
+                <td className={`${td} text-right font-mono`}>
+                  {marker ? (
+                    <span className="font-sans text-muted">not timed</span>
+                  ) : run.duration_ms === null ? (
+                    <span className="font-sans text-muted">not finished</span>
+                  ) : (
+                    formatMs(run.duration_ms)
+                  )}
+                </td>
+                <td className={`${td} min-w-48`}>
+                  <Link href={`/documents/${run.document_id}`} className="wrap-anywhere">
+                    {run.filename}
+                  </Link>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

@@ -41,8 +41,14 @@ function FieldValue({
   const text = printed(value);
   const state = validation?.verdict.fields[path];
   const mark = state ? FIELD_MARK[state] : NOT_VALIDATED_MARK;
+  // data-field-state and data-printed are read by tools/browser-check ("field states shown in
+  // words", follow-up 49); the state itself is shown in words by the mark.
   return (
-    <span className="flex flex-col gap-1">
+    <span
+      className="flex flex-col gap-1"
+      data-field-state={state ?? "not_validated"}
+      data-printed={text === null ? "false" : "true"}
+    >
       {text === null ? (
         <span className="text-muted italic">not printed</span>
       ) : (

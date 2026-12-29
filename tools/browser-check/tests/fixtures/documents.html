@@ -14,9 +14,17 @@ body{background:#ffffff;color:#111;font-family:sans-serif}
 <body>
 <!-- A stand-in for apps/web's inbox: the same markup hooks the interactions look for. With
      ?broken the keyboard handlers are left out, so every interaction check must fail. -->
-<header><nav aria-label="Main"><a href="/documents">Documents</a> <a href="/runs">Runs</a></nav></header>
+<header><nav aria-label="Main"><a href="/documents">Documents</a> <a href="/runs">Runs</a> <button type="button" id="keys" aria-haspopup="dialog">Keys</button></nav></header>
 <main>
   <h1>Documents</h1>
+  <nav aria-labelledby="views-heading">
+    <h2 id="views-heading">Views</h2>
+    <ul>
+      <li><a href="/documents" data-view="">All documents</a></li>
+      <li><a href="/documents?position=needs_review" data-view="needs_review">Needs review</a></li>
+    </ul>
+  </nav>
+  <div id="inbox">
   <section>
     <div>
       <button type="button" id="choose">Choose files…</button>
@@ -32,10 +40,13 @@ body{background:#ffffff;color:#111;font-family:sans-serif}
       <tr><th scope="row"><a href="/documents/a3">synthetic.pdf</a></th><td><span class="text-muted">Received</span></td></tr>
     </tbody>
   </table>
+  </div>
+  <table id="uploads" hidden><caption>Uploads from this page</caption><tbody></tbody></table>
+  <p id="runs-view" hidden>Runs</p>
   <aside id="peek" hidden style="position:sticky;bottom:0;height:160px;background:#eee">Peek</aside>
 </main>
 <dialog aria-label="Command palette"><label for="cmd">Type a command</label><input id="cmd"></dialog>
-<dialog aria-labelledby="help-h"><h2 id="help-h">Keyboard shortcuts</h2><button type="button">Close</button></dialog>
+<dialog aria-labelledby="help-h"><h2 id="help-h">Keyboard shortcuts</h2><button type="button" id="help-close">Close</button> <a href="/runs">Runs</a></dialog>
 <script>
 // ?long: 60 rows and a sticky panel at the window's bottom, like the app's peek panel
 // (follow-up 521). The handler scrolls the chosen row clear of it; with ?long&covered it leaves
@@ -51,8 +62,50 @@ if (long) {
   }
   document.getElementById("peek").hidden = false;
 }
+// Views (app/documents/page.tsx): the chosen one is marked; "Needs review" lists only its rows.
+const position = new URLSearchParams(location.search).get("position") || "";
+for (const a of document.querySelectorAll("a[data-view]")) {
+  if (a.dataset.view === position) a.setAttribute("aria-current", "page");
+}
+if (position === "needs_review") {
+  for (const tr of document.querySelectorAll("#inbox tbody tr")) {
+    if (!tr.textContent.includes("Needs review")) tr.remove();
+  }
+}
 if (!location.search.includes("broken")) {
-  const rows = [...document.querySelectorAll("tbody tr")];
+  // Uploads (app/documents/upload-panel.tsx): one row per file, Retry when it failed; the rows
+  // live in this page's memory and survive an in-app move (here: history.pushState).
+  document.querySelector("input[type=file]").addEventListener("change", (e) => {
+    for (const file of e.target.files) {
+      const table = document.getElementById("uploads");
+      table.hidden = false;
+      const tr = document.createElement("tr");
+      tr.innerHTML = "<th scope=\"row\"></th><td>Uploading</td><td></td>";
+      tr.querySelector("th").textContent = file.name;
+      table.querySelector("tbody").appendChild(tr);
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/documents/upload");
+      xhr.onerror = () => {
+        tr.querySelector("td").textContent = "Not uploaded";
+        tr.querySelectorAll("td")[1].innerHTML = "<button type=\"button\">Retry</button>";
+      };
+      xhr.send(file);
+      // ?extra-post: a second POST elsewhere, which the no-write check must also abort and count.
+      if (location.search.includes("extra-post")) fetch("/elsewhere", { method: "POST" }).catch(() => {});
+    }
+  });
+  const show = (runs) => {
+    document.getElementById("inbox").hidden = runs;
+    document.getElementById("uploads").hidden = runs || !document.querySelector("#uploads tbody tr");
+    document.getElementById("runs-view").hidden = !runs;
+    document.querySelector("h1").textContent = runs ? "Runs" : "Documents";
+  };
+  document.querySelector("header a[href='/documents']").addEventListener("click", (e) => {
+    e.preventDefault();
+    history.pushState(null, "", "/documents");
+    show(false);
+  });
+  const rows = [...document.querySelectorAll("#inbox tbody tr")];
   let active = -1;
   const palette = document.querySelector('dialog[aria-label="Command palette"]');
   const help = document.querySelector('dialog[aria-labelledby="help-h"]');
@@ -64,7 +117,9 @@ if (!location.search.includes("broken")) {
       if (palette.open) palette.close(); else { palette.showModal(); palette.querySelector("input").focus(); }
       return;
     }
-    if (document.querySelector("dialog[open]") || typing(e.target)) return;
+    // ?help-leaks: keys pressed in the open help reach the inbox, so "keys go no further" fails.
+    const leaks = location.search.includes("help-leaks");
+    if ((document.querySelector("dialog[open]") && !leaks) || typing(e.target)) return;
     if (e.key === "j" || e.key === "k") {
       active = Math.max(0, Math.min(rows.length - 1, active < 0 ? 0 : active + (e.key === "j" ? 1 : -1)));
       rows.forEach((r, i) => r.toggleAttribute("data-active", i === active));
@@ -79,12 +134,94 @@ if (!location.search.includes("broken")) {
         link.focus();
       }
     } else if (e.key === "?") {
+      e.preventDefault();
       help.showModal();
+      document.getElementById("help-close").focus();
     } else if (e.key === "u" && Date.now() - pendingG < 1000) {
-      location.href = "/runs";
+      history.pushState(null, "", "/runs");
+      show(true);
     } else if (e.key === "g") {
       pendingG = Date.now();
     }
+  });
+  // The app's keyboard help (components/keyboard-help.tsx): Keys opens it with focus on Close,
+  // Tab is kept inside, "?" closes it, keys go no further; Escape (native) returns focus.
+  document.getElementById("keys").addEventListener("click", () => {
+    help.showModal();
+    document.getElementById("help-close").focus();
+  });
+  document.getElementById("help-close").addEventListener("click", () => help.close());
+  help.addEventListener("keydown", (e) => {
+    if (!location.search.includes("help-leaks")) e.stopPropagation();
+    if (e.key === "?") { e.preventDefault(); help.close(); return; }
+    if (e.key !== "Tab") return;
+    const items = [...help.querySelectorAll("button, a")];
+    const here = document.activeElement;
+    if (e.shiftKey && here === items[0]) { e.preventDefault(); items[items.length - 1].focus(); }
+    else if (!e.shiftKey && here === items[items.length - 1]) { e.preventDefault(); items[0].focus(); }
+  });
+}
+// ?signed-in: the header's account panel (components/account-menu.tsx) and its Sign out
+// (components/sign-out-button.tsx): with a failed upload row, "Sign out…" opens a warning that
+// Escape closes alone (it marks the event handled), the panel closes on Escape (focus back on
+// its button) and on a click outside. The panel's Escape listener is on document, as React's is.
+// ?leaky: that listener ignores a handled Escape, so the warning's Escape closes the whole
+// panel. ?sticky: the panel's Escape leaves focus where it was.
+if (location.search.includes("signed-in")) {
+  const q = location.search;
+  const nav = document.querySelector("header nav");
+  const root = document.createElement("div");
+  root.innerHTML =
+    '<button type="button" id="acct" aria-expanded="false"><span class="sr-only">Account: </span><span>reviewer@example.test</span></button>' +
+    '<div id="panel" hidden><div id="signout"></div></div>';
+  nav.appendChild(root);
+  const acct = root.querySelector("#acct"), panel = root.querySelector("#panel");
+  const area = root.querySelector("#signout");
+  const setOpen = (open) => {
+    panel.hidden = !open;
+    acct.setAttribute("aria-expanded", String(open));
+    if (open) render();
+  };
+  const unsent = () => [...document.querySelectorAll("#uploads tbody tr")]
+    .filter((tr) => tr.textContent.includes("Not uploaded")).length;
+  const render = () => {
+    if (unsent() === 0) { area.innerHTML = '<button type="button">Sign out</button>'; return; }
+    area.innerHTML =
+      '<button type="button" id="ask" aria-expanded="false">Sign out…</button>' +
+      '<div id="confirm" hidden><p id="warn" tabindex="-1">Signing out drops 1 upload row in this tab that isn’t finished (1 failed), and the keys a retry would need.</p>' +
+      '<button type="button">Sign out anyway</button> <button type="button" id="keep">Keep signed in</button></div>';
+    const ask = area.querySelector("#ask"), confirm = area.querySelector("#confirm");
+    const close = () => { confirm.hidden = true; ask.setAttribute("aria-expanded", "false"); ask.focus(); };
+    ask.addEventListener("click", () => {
+      confirm.hidden = false;
+      ask.setAttribute("aria-expanded", "true");
+      area.querySelector("#warn").focus();
+    });
+    area.querySelector("#keep").addEventListener("click", close);
+    closeWarning = close;
+  };
+  let closeWarning = () => {};
+  acct.addEventListener("click", () => setOpen(panel.hidden));
+  // As React does it: the warning's handler runs from a listener on document (React's root),
+  // registered first, so its stopPropagation can't keep the panel's listener below from running.
+  document.addEventListener("keydown", (e) => {
+    const confirm = document.getElementById("confirm");
+    if (e.key !== "Escape" || !confirm || confirm.hidden || !confirm.contains(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeWarning();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (panel.hidden) return;
+    if (e.defaultPrevented && !q.includes("leaky")) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setOpen(false);
+      if (!q.includes("sticky")) acct.focus();
+    }
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!panel.hidden && !root.contains(e.target)) setOpen(false);
   });
 }
 </script>

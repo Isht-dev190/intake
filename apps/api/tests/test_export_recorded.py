@@ -425,3 +425,26 @@ def test_a_reparsed_file_is_exported_once_as_its_newest_document() -> None:
         {"id": "0", "sha256": sha_a, "created_at": "2026-12-26T10:00:00Z"},
     ]
     assert [d["id"] for d in export.newest_per_file(docs)] == ["3", "2"]
+
+
+# -- the snapshot's own hash (follow-up 127, review of wave 23) ----------------------------------
+
+
+def test_the_export_writes_the_sha256_of_exactly_the_bytes_it_wrote(tmp_path: Path) -> None:
+    snapshot = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    out = tmp_path / "snapshots" / "recorded.json"
+    digest = export.write_snapshot(snapshot, out)
+    assert digest == hashlib.sha256(out.read_bytes()).hexdigest()
+    sidecar = export.sidecar_path(out)
+    assert sidecar.name == "recorded.json.sha256"
+    assert sidecar.read_bytes() == f"{digest}  recorded.json\n".encode()
+    assert json.loads(out.read_text(encoding="utf-8")) == snapshot
+
+
+def test_a_changed_snapshot_no_longer_matches_its_sidecar(tmp_path: Path) -> None:
+    snapshot = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    out = tmp_path / "recorded.json"
+    digest = export.write_snapshot(snapshot, out)
+    out.write_bytes(out.read_bytes().replace(b"\n", b"\r\n"))  # e.g. an editor's line endings
+    assert hashlib.sha256(out.read_bytes()).hexdigest() != digest
+    assert export.sidecar_path(out).read_text(encoding="utf-8").split()[0] == digest

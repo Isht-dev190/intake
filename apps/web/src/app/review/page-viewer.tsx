@@ -129,7 +129,14 @@ function BoxSummary({
     body = (
       <div className="flex flex-col gap-1 text-small">
         <p>
-          {boxes.length === 0 ? (
+          {boxes.length === 0 && selection.ocrTolerant ? (
+            <>
+              <span aria-hidden="true">~ </span>
+              {selection.label} <span className="font-mono break-all">“{selection.value}”</span> is
+              on no line exactly: validation matched it to the OCR text with OCR tolerance, so
+              check it against the image.
+            </>
+          ) : boxes.length === 0 ? (
             <>
               <span aria-hidden="true">! </span>
               {selection.label} <span className="font-mono break-all">“{selection.value}”</span> is

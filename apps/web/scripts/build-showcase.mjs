@@ -14,7 +14,11 @@
  *   `build:showcase:fixture` does: a fixture build is for testing, never for deploying;
  * - a recorded snapshot whose `snapshot_id`, or any of whose `related_run_ids.registry`, is not a
  *   row of the results registry (docs/PROJECT.md §12): every duration, latency and cost the
- *   pages show must trace to a registry row (CLAUDE.md §4).
+ *   pages show must trace to a registry row (CLAUDE.md §4);
+ * - a recorded snapshot whose registry row doesn't name the file's own sha256, or names another
+ *   ("Snapshot sha256 `<hex>`", the hash export_recorded.py wrote; follow-up 127), or whose
+ *   `<snapshot>.sha256` beside it no longer matches: a snapshot edited after export is not built.
+ * The checks are `scripts/showcase-check.mjs` (tested in `scripts/showcase-check.test.mjs`).
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -22,6 +26,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { snapshotProblem } from "./showcase-check.mjs";
 import { flattenSegmentFiles } from "./showcase-segments.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,54 +35,6 @@ const PROJECT = join(ROOT, "..", "..", "docs", "PROJECT.md");
 function refuse(why) {
   console.error(`build:showcase: ${why}`);
   process.exit(2);
-}
-
-/** The run IDs of the results registry: the first cell of each row of PROJECT.md §12. */
-function registryRunIds() {
-  const text = readFileSync(PROJECT, "utf8").replaceAll("\r\n", "\n");
-  const start = text.search(/^## 12\. Results registry/m);
-  if (start === -1) refuse(`no results registry (## 12.) in ${PROJECT}`);
-  const rest = text.slice(start);
-  const end = rest.slice(1).search(/^## /m);
-  const section = end === -1 ? rest : rest.slice(0, end + 1);
-  const ids = new Set();
-  for (const line of section.split("\n")) {
-    const cell = /^\| ([a-z0-9][a-z0-9-]{2,99}) \|/.exec(line);
-    if (cell) ids.add(cell[1]);
-  }
-  return ids;
-}
-
-/** Refuse a snapshot that can't be built for publishing (see the header). */
-function checkPublishable(path, fixtureFlag) {
-  let data;
-  try {
-    data = JSON.parse(readFileSync(path, "utf8"));
-  } catch (cause) {
-    refuse(`${path} can't be read as JSON (${String(cause)})`);
-  }
-  if (data.test_fixture === true) {
-    if (!fixtureFlag) {
-      refuse(
-        `${path} is the synthetic test fixture; it is built only by build:showcase:fixture ` +
-          "(--fixture), and a fixture build is never deployed",
-      );
-    }
-    return;
-  }
-  if (fixtureFlag) refuse(`--fixture given, but ${path} is not the test fixture`);
-  const registry = data.related_run_ids?.registry;
-  if (!Array.isArray(registry) || registry.length === 0) {
-    refuse(`${path} names no results-registry run (related_run_ids.registry)`);
-  }
-  const known = registryRunIds();
-  const missing = [data.snapshot_id, ...registry].filter((id) => !known.has(id));
-  if (missing.length > 0) {
-    refuse(
-      `not in the results registry (docs/PROJECT.md §12): ${missing.join(", ")}. ` +
-        "Add the snapshot's row (and its runs) to the registry before building.",
-    );
-  }
 }
 
 function snapshotArg(argv) {
@@ -100,7 +57,15 @@ if (!existsSync(snapshot)) {
   console.error(`build:showcase: no snapshot at ${snapshot}`);
   process.exit(2);
 }
-checkPublishable(snapshot, args.includes("--fixture"));
+const sidecar = `${snapshot}.sha256`; // written by export_recorded.py beside the snapshot
+const problem = snapshotProblem({
+  bytes: readFileSync(snapshot),
+  fixtureFlag: args.includes("--fixture"),
+  projectText: readFileSync(PROJECT, "utf8"),
+  sidecarText: existsSync(sidecar) ? readFileSync(sidecar, "utf8") : null,
+  path: snapshot,
+});
+if (problem !== null) refuse(problem);
 
 const next = createRequire(import.meta.url).resolve("next/dist/bin/next");
 const result = spawnSync(process.execPath, [next, "build"], {

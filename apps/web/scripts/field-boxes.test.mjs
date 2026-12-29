@@ -17,7 +17,9 @@ import {
   boxesByPage,
   casefold,
   groundedIn,
+  OCR_TOLERANT,
   groundingBoxes,
+  matchedWithOcrTolerance,
   normText,
   parseLayout,
 } from "../src/lib/field-boxes.ts";
@@ -191,5 +193,31 @@ describe("groundingBoxes", () => {
       pages: [{ page: 1, width: 10, height: 1000, lines: Array.from({ length: 50 }, (_, i) => ({ text: "1.00", bbox: [0, i, 1, i + 1] })) }],
     });
     assert.equal(groundingBoxes(many, "1.00").length, MAX_BOXES);
+  });
+});
+
+describe("matchedWithOcrTolerance (follow-up 460)", () => {
+  const RULES = [
+    { rule: "grounded", status: "pass", fields: ["total"], detail: "ocr_tolerant" },
+    { rule: "grounded", status: "pass", fields: ["line_items[0].price"], detail: "" },
+    { rule: "grounded", status: "fail", fields: ["tax"], detail: "ocr_tolerant" },
+  ];
+  test("a value validate grounded only with OCR tolerance, still as it checked it", () => {
+    assert.equal(matchedWithOcrTolerance(RULES, "total", "18.000", "18.000"), true);
+  });
+  test("an exactly grounded value, a failed rule or another path is not (negative)", () => {
+    assert.equal(matchedWithOcrTolerance(RULES, "line_items[0].price", "4.50", "4.50"), false);
+    assert.equal(matchedWithOcrTolerance(RULES, "tax", "1.00", "1.00"), false);
+    assert.equal(matchedWithOcrTolerance(RULES, "subtotal", "18.000", "18.000"), false);
+    assert.equal(matchedWithOcrTolerance([], "total", "18.000", "18.000"), false);
+  });
+  test("a value the reviewer changed, or none, is not what validate checked (negative)", () => {
+    assert.equal(matchedWithOcrTolerance(RULES, "total", "18.500", "18.000"), false);
+    assert.equal(matchedWithOcrTolerance(RULES, "total", null, null), false);
+  });
+  test("the detail is the one rules.py writes", () => {
+    const rules = readFileSync(new URL("../../api/src/intake_api/rules.py", import.meta.url), "utf8");
+    assert.ok(rules.includes(`OCR_TOLERANT: Final = "${OCR_TOLERANT}"`));
+    assert.match(rules, /_check\("grounded", \[path\], in_text, detail\)/);
   });
 });

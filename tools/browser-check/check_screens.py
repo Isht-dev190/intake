@@ -73,7 +73,16 @@ MAX_TEXT = 300
 REVIEWER_NAME = "browser-check"  # a reviewer name the app records, not a credential
 
 # The app's screens (apps/web/src/app). /documents/<id> pages are added from the inbox's links.
-APP_SCREENS = ["/", "/documents", "/review", "/runs", "/design", "/sign-in", "/integrations/drive"]
+APP_SCREENS = [
+    "/",
+    "/documents",
+    "/review",
+    "/runs",
+    "/design",
+    "/sign-in",
+    "/integrations/drive",
+    "/integrations/imap",
+]
 # The static showcase build (`*.showcase.tsx`, trailingSlash); document pages come from its inbox.
 SHOWCASE_SCREENS = ["/", "/documents/", "/runs/", "/review/", "/sign-in/"]
 
@@ -633,6 +642,99 @@ def _shown(path: Path) -> str:
 HeaderCheck = Any  # Callable[[Page, Screen], None]: a check of the header (sign-in mode)
 
 
+# The extracted receipt's field states (follow-up 49): every header field and line-item cell of
+# a result page shows exactly one state mark in words (components/document-result.tsx
+# `FieldValue`, lib/status.ts `FIELD_MARK`), and it agrees with the value: "Absent" only for a
+# value not printed, "Trusted" and "Check" only for a printed one. Places are named by field
+# label, or line number and column header, never by value.
+FIELD_STATES_JS = r"""
+() => {
+  const h = document.getElementById('receipt-heading');
+  if (!h) return null;
+  const section = h.closest('section');
+  const places = [];
+  for (const div of section.querySelectorAll('dl > div')) {
+    const dt = div.querySelector('dt'), dd = div.querySelector('dd');
+    if (dt && dd) places.push([dt.textContent.trim(), dd]);
+  }
+  const table = section.querySelector('table');
+  if (table) {
+    const heads = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim());
+    table.querySelectorAll('tbody tr').forEach((tr, r) => {
+      tr.querySelectorAll('td').forEach((td, c) => {
+        places.push(['line ' + (r + 1) + ' ' + (heads[c + 1] || 'column ' + (c + 2)), td]);
+      });
+    });
+  }
+  return places.map(([where, cell]) => {
+    const fields = [...cell.querySelectorAll('[data-field-state]')];
+    const one = fields.length === 1 ? fields[0] : null;
+    return {
+      where,
+      count: fields.length,
+      state: one ? one.dataset.fieldState : null,
+      // The mark's words: the text that isn't aria-hidden inside its whitespace-nowrap mark.
+      words: one
+        ? [...one.querySelectorAll('span.whitespace-nowrap > span:not([aria-hidden])')]
+            .map((s) => s.textContent.trim())
+        : [],
+      printed: one ? one.dataset.printed === 'true' : null,
+    };
+  });
+}
+"""
+
+# lib/status.ts FIELD_MARK and NOT_VALIDATED_MARK: each state's words.
+FIELD_STATE_WORDS = {
+    "trusted": "Trusted",
+    "untrusted": "Check",
+    "absent": "Absent",
+    "not_validated": "Not validated",
+}
+
+
+def field_state_problems(cells: list[dict[str, Any]]) -> list[str]:
+    """What is wrong with the read cells (empty: nothing)."""
+    problems = []
+    for cell in cells:
+        if cell["count"] != 1:
+            problems.append(f"{cell['where']}: {cell['count']} field states")
+            continue
+        state, words = cell["state"], FIELD_STATE_WORDS.get(cell["state"])
+        if words is None:
+            problems.append(f"{cell['where']}: unknown state {state!r}")
+            continue
+        if cell["words"] != [words]:
+            problems.append(f"{cell['where']}: {state} not shown as {words!r}")
+            continue
+        if state == "absent" and cell["printed"]:
+            problems.append(f"{cell['where']}: Absent with a printed value")
+        if state in ("trusted", "untrusted") and not cell["printed"]:
+            problems.append(f"{cell['where']}: {words} with no value printed")
+    return problems
+
+
+def field_state_check(page: Page, screen: Screen) -> None:
+    if not urlparse(page.url).path.startswith("/documents/"):
+        return  # the review screen has its own editable receipt panel
+    cells = page.evaluate(FIELD_STATES_JS)
+    if cells is None:
+        return  # not a result page with an extraction
+    name = "field states shown in words"
+    if not cells:
+        screen.add(name, False, "the extracted receipt section has no fields")
+        return
+    problems = field_state_problems(cells)
+    counts: dict[str, int] = {}
+    for cell in cells:
+        for words in cell["words"]:
+            counts[words] = counts.get(words, 0) + 1
+    summary = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
+    screen.add(
+        name, not problems, _list(problems) if problems else f"{len(cells)} cells: {summary}"
+    )
+
+
 def check_screen(
     light: BrowserContext,
     dark: BrowserContext | None,
@@ -654,6 +756,7 @@ def check_screen(
         if header_check is not None:
             guarded(screen, "header", header_check, page, screen)
         focus_checks(page, screen)
+        guarded(screen, "field states shown in words", field_state_check, page, screen)
     except PlaywrightError as err:  # one screen breaking never loses the others (M3)
         screen.add("screen checks completed", False, _error_text(err))
         return page
@@ -1003,6 +1106,445 @@ def check_upload_write(
     page.close()
 
 
+# --- keyboard help focus, saved views and paging, upload rows across a move (wave 23) ----------
+
+HELP_DIALOG = 'dialog:not([aria-label="Command palette"])'
+HELP_TABS = 12
+
+FOCUS_JS = """(sel) => {
+  const d = document.querySelector(sel);
+  const a = document.activeElement;
+  return {
+    open: !!(d && d.open),
+    inside: !!(d && a && d.contains(a)),
+    text: ((a && a.textContent) || '').trim().slice(0, 40),
+    keys: !!(a && a.matches('button[aria-haspopup=dialog]')),
+  };
+}"""
+
+
+def check_help_focus(page: Page, screen: Screen) -> None:
+    """Follow-up 332: opened from the header's Keys button, focus is on Close; Tab stays inside;
+    Escape closes it and focus returns to Keys; `?` opened then `?` again closes it. And, as its
+    own check, `j` doesn't reach the inbox behind it: the active row is first put on row 1 (with
+    `k`), where `j` would move it without the dialog; an inbox of 0 or 1 rows is a skip."""
+    name = "keyboard help: focus kept and returned"
+    behind = "keyboard help: keys go no further"
+    keys = page.locator("header button[aria-haspopup=dialog]")
+    if keys.count() != 1:
+        screen.add(name, False, f"{keys.count()} header Keys buttons")
+        screen.add(behind, None, "not reached: no Keys button")
+        return
+    before = _top_row(page)
+    keys.focus()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(150)
+    opened = page.evaluate(FOCUS_JS, HELP_DIALOG)
+    if not opened["open"]:
+        screen.add(name, False, "Enter on Keys did not open the help")
+        screen.add(behind, None, "not reached: the help did not open")
+        return
+    problems = []
+    if not opened["text"].startswith("Close"):
+        problems.append(f"focus on open is {opened['text']!r}, not Close")
+    for n in range(1, HELP_TABS + 1):
+        page.keyboard.press("Shift+Tab" if n % 4 == 0 else "Tab")
+        now = page.evaluate(FOCUS_JS, HELP_DIALOG)
+        if not now["inside"]:
+            problems.append(f"Tab {n} left the dialog (focus {now['text']!r})")
+            break
+    page.keyboard.press("j")
+    page.wait_for_timeout(100)
+    after_j = _active_row(page)
+    if before["rows"] < 2:
+        screen.add(behind, None, f"{before['rows']} inbox rows: j could not move anyway")
+    elif before["active"] != 0:
+        screen.add(behind, False, f"k did not put the active row on row 1 ({before['active']})")
+    else:
+        screen.add(
+            behind,
+            after_j["active"] == 0,
+            f"j with the help open: active row {before['active'] + 1} -> {after_j['active'] + 1}",
+        )
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+    closed = page.evaluate(FOCUS_JS, HELP_DIALOG)
+    if closed["open"]:
+        problems.append("Escape left the help open")
+    elif not closed["keys"]:
+        problems.append(f"focus after Escape is {closed['text']!r}, not the Keys button")
+    _blur(page)
+    page.keyboard.press("?")
+    page.wait_for_timeout(150)
+    by_key = page.evaluate(FOCUS_JS, HELP_DIALOG)["open"]
+    page.keyboard.press("?")
+    page.wait_for_timeout(150)
+    shut = not page.evaluate(FOCUS_JS, HELP_DIALOG)["open"]
+    if not (by_key and shut):
+        problems.append(f"? opened={by_key}, ? again closed={shut}")
+    if page.evaluate(FOCUS_JS, HELP_DIALOG)["open"]:
+        page.keyboard.press("Escape")
+    _blur(page)
+    screen.add(
+        name,
+        not problems,
+        "; ".join(problems)
+        or f"focus on Close, {HELP_TABS} Tabs inside, Escape back to Keys, ? toggles",
+    )
+
+
+def _top_row(page: Page) -> dict[str, Any]:
+    """Press `k` until the first inbox row is active (at most one press per row), so a `j`
+    after it has somewhere to go; the state after. Focus is left where the inbox put it."""
+    state = _active_row(page)
+    if state["rows"] < 2:
+        return state
+    _blur(page)
+    for _ in range(min(state["rows"], MAX_WALK) + 1):
+        page.keyboard.press("k")
+        page.wait_for_timeout(30)
+        state = _active_row(page)
+        if state["active"] == 0:
+            break
+    return state
+
+
+VIEW_LINKS = "nav[aria-labelledby=views-heading] a"
+# The inbox's status word each saved view's rows must show (lib/inbox.ts VIEWS and
+# app/documents/status-word.ts); "All documents" has none.
+VIEW_WORDS = {
+    "Needs review": "Needs review",
+    "Waiting": "Waiting",
+    "Retrying": "Retrying",
+    "Failed": "Failed",
+    "Rejected": "Rejected",
+    "Delivered": "Delivered",
+}
+
+
+def _row_words(page: Page) -> list[str]:
+    return page.evaluate(
+        """(sel) => [...document.querySelectorAll(sel)].map((r) => {
+          const cell = r.querySelector('td');
+          return ((cell && cell.textContent) || '').trim();
+        })""",
+        INBOX_ROWS,
+    )
+
+
+def check_views(page: Page, screen: Screen) -> None:
+    """Follow-up 91: each saved view, clicked in the app, is marked current and shows either its
+    own documents (every row with the view's status word) or its designed empty state, never a
+    "no match on this page" state."""
+    name = "inbox saved views"
+    labels = [t.strip() for t in page.locator(VIEW_LINKS).all_inner_texts()]
+    labels = [label.lstrip("\u203a").strip() for label in labels]  # the current view's mark
+    if not labels:
+        screen.add(name, False, "no Views links")
+        return
+    seen, problems = [], []
+    for label in labels:
+        link = page.locator(VIEW_LINKS).filter(has_text=label).first
+        link.click()
+        with contextlib.suppress(PlaywrightTimeout):
+            page.wait_for_function(
+                """([sel, label]) => [...document.querySelectorAll(sel)].some(
+                     (a) => a.getAttribute('aria-current') === 'page'
+                       && a.textContent.replace('\\u203a', '').trim() === label)""",
+                arg=[VIEW_LINKS, label],
+                timeout=8_000,
+            )
+        current = page.evaluate(
+            """(sel) => [...document.querySelectorAll(sel)]
+                 .filter((a) => a.getAttribute('aria-current') === 'page')
+                 .map((a) => a.textContent.replace('\\u203a', '').trim())""",
+            VIEW_LINKS,
+        )
+        words = _row_words(page)
+        empty = page.locator("#empty-heading").all_inner_texts()
+        if current != [label]:
+            problems.append(f"{label}: current view {current}")
+            continue
+        want = VIEW_WORDS.get(label)
+        if words:
+            wrong = [w for w in words if want is not None and want not in w]
+            if wrong:
+                problems.append(f"{label}: {len(wrong)} of {len(words)} rows without {want!r}")
+            seen.append(f"{label} {len(words)} rows")
+        elif empty:
+            expected = (
+                "No documents yet" if want is None else f"No documents in \u201c{label}\u201d"
+            )
+            if empty[0].strip() != expected:
+                problems.append(f"{label}: empty heading {empty[0].strip()!r}")
+            seen.append(f"{label} empty")
+        else:
+            problems.append(f"{label}: neither rows nor the empty state")
+    screen.add(name, not problems, "; ".join(problems) or ", ".join(seen))
+
+
+def check_paging(page: Page, screen: Screen) -> None:
+    """Follow-up 91: on "All documents", Older then Newer returns to the same first page (by its
+    first row's link); one page only is a skip."""
+    name = "inbox Older and Newer"
+    page.locator(VIEW_LINKS).filter(has_text="All documents").first.click()
+    # A soft navigation: the old view's rows stay until the new page has rendered, so wait for
+    # All documents to be the current view (review of wave 23), then read.
+    try:
+        page.wait_for_function(
+            """([sel, label]) => !location.search.includes('before=')
+                 && [...document.querySelectorAll(sel)].some(
+                   (a) => a.getAttribute('aria-current') === 'page'
+                     && a.textContent.replace('\\u203a', '').trim() === label)""",
+            arg=[VIEW_LINKS, "All documents"],
+            timeout=8_000,
+        )
+    except PlaywrightTimeout:
+        screen.add(name, False, "All documents never became the current view")
+        return
+    pager = page.locator("nav[aria-label=Pages]")
+    first = document_links(page, 1)
+    older = pager.get_by_role("link", name="Older")
+    if older.count() == 0:
+        screen.add(name, None, "one page only: no Older link")
+        return
+    older.first.click()
+    try:
+        # The older page rendered: its URL has a cursor and its pager offers a way back.
+        page.wait_for_function(
+            """() => location.search.includes('before=')
+                 && [...document.querySelectorAll('nav[aria-label=Pages] a')]
+                   .some((a) => /^(Newer|Newest)$/.test(a.textContent.trim()))""",
+            timeout=8_000,
+        )
+    except PlaywrightTimeout:
+        screen.add(name, False, f"Older did not reach a before= page ({urlparse(page.url).path})")
+        return
+    second = document_links(page, 1)
+    newer = page.locator("nav[aria-label=Pages]").get_by_role(
+        "link", name=re.compile("^Newer$|^Newest$")
+    )
+    if newer.count() == 0:
+        screen.add(name, False, "no Newer or Newest link on the older page")
+        return
+    newer.first.click()
+    with contextlib.suppress(PlaywrightTimeout):
+        page.wait_for_function(
+            """(href) => !location.search.includes('before=')
+                 && !!document.querySelector(`main a[href='${href}']`)""",
+            arg=first[0] if first else "",
+            timeout=8_000,
+        )
+    back = document_links(page, 1)
+    ok = bool(first) and back[:1] == first[:1] and second[:1] != first[:1]
+    screen.add(
+        name,
+        ok,
+        f"first row {first[:1]}, older page's {second[:1]}, after Newer {back[:1]}",
+    )
+
+
+# A PNG's signature and padding: enough for the upload's client-side type and size checks. The
+# request is aborted in the browser (`page.route`), so nothing reaches this server or the API.
+ABORTED_PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 56
+ABORTED_NAME = "browser-check-aborted.png"
+ROW_WAIT_MS = 15_000  # how long the aborted upload's row may take to offer Retry
+
+
+def _upload_row(page: Page) -> Any:
+    return page.locator("table:has(caption:text('Uploads from this page')) tbody tr").filter(
+        has_text=ABORTED_NAME
+    )
+
+
+def check_upload_rows_kept(context: BrowserContext, base: str, screen: Screen) -> None:
+    """Follow-ups 316 and 334, no write: an upload the browser itself aborts leaves a failed row
+    with Retry; `g u` to /runs and the header's Documents link back keep the row (an in-app
+    move); signed in, Sign out first warns that the row would be dropped, and Escape keeps the
+    session and returns focus.
+
+    Fails closed (review of wave 23): every POST the page makes is aborted in the browser unless
+    it is a Server Action (`Next-Action` header; the app's reads such as the page layout), so no
+    upload under any path reaches the web server; "upload rows check sent nothing" then passes
+    only if exactly one POST was aborted and it went to the upload route."""
+    name = "upload rows kept across a move"
+    later = (SIGN_OUT_CHECK, ACCOUNT_CHECK)
+    # This page's own errors go to a scratch screen first: the one request the check aborts
+    # on purpose (its failed request and Chrome's console line for it) is left out, the rest kept.
+    scratch = Screen(screen.path, screen.url, screen.build)
+    page = _fresh(context, scratch)
+    if page is None:
+        _keep_errors(scratch, screen)
+        if scratch.sign_in_required:
+            screen.add(name, None, "the inbox redirected to /sign-in")
+        else:
+            screen.add(name, False, f"the inbox did not open ({scratch.navigation_error})")
+        _not_reached(screen, later, "the inbox did not open")
+        return
+    aborted: list[str] = []
+
+    def guard(route: Any) -> None:
+        request = route.request
+        if request.method == "POST" and "next-action" not in request.headers:
+            aborted.append(urlparse(request.url).path)
+            route.abort()
+        else:
+            route.continue_()
+
+    try:
+        page.route("**/*", guard)
+        page.locator("input[type=file]").first.set_input_files(
+            {"name": ABORTED_NAME, "mimeType": "image/png", "buffer": ABORTED_PNG}
+        )
+        row = _upload_row(page)
+        try:
+            row.get_by_role("button", name=re.compile(r"^Retry")).wait_for(timeout=ROW_WAIT_MS)
+        except PlaywrightTimeout:
+            screen.add(name, False, f"the aborted upload's row shows no Retry in {ROW_WAIT_MS} ms")
+            _not_reached(screen, later, "no failed upload row")
+            return
+        _blur(page)
+        page.keyboard.press("g")
+        page.keyboard.press("u")
+        try:
+            page.wait_for_url(re.compile(r"/runs/?(\?.*)?$"), timeout=8_000)
+        except PlaywrightTimeout:
+            screen.add(name, False, f"g u stayed on {urlparse(page.url).path}")
+            _not_reached(screen, later, "g u did not leave the inbox")
+            return
+        page.locator("header nav").get_by_role("link", name="Documents", exact=True).click()
+        try:
+            page.wait_for_url(re.compile(r"/documents/?(\?.*)?$"), timeout=8_000)
+            _upload_row(page).get_by_role("button", name=re.compile(r"^Retry")).wait_for(
+                timeout=8_000
+            )
+        except PlaywrightTimeout:
+            screen.add(name, False, "back on /documents, the failed row or its Retry is gone")
+            _not_reached(screen, later, "the failed row was not kept")
+            return
+        screen.add(name, True, "failed row with Retry kept across g u and the Documents link")
+        check_sign_out_warning(page, screen)
+    finally:
+        with contextlib.suppress(PlaywrightError):
+            page.close()
+        _keep_errors(scratch, screen)
+        screen.add(
+            NOTHING_SENT_CHECK,
+            aborted == [UPLOAD_ROUTE],
+            f"POSTs aborted in the browser: {len(aborted)}"
+            + (f" ({_list(sorted(set(aborted)))})" if aborted else ""),
+        )
+
+
+# The web app's upload route (apps/web/src/lib/upload.ts UPLOAD_PATH; a test pins it).
+UPLOAD_ROUTE = "/documents/upload"
+NOTHING_SENT_CHECK = "upload rows check sent nothing"
+SIGN_OUT_CHECK = "sign-out warns about unsent rows"
+ACCOUNT_CHECK = "account panel: Escape and outside click"
+
+
+def _not_reached(screen: Screen, names: tuple[str, ...], why: str) -> None:
+    """Checks a failed earlier step kept from running: recorded as skips, never left out."""
+    for name in names:
+        screen.add(name, None, f"not reached: {why}")
+
+
+def _keep_errors(scratch: Screen, screen: Screen) -> None:
+    """Every error the scratch screen saw, except the upload request this check aborted."""
+    aborted = [r for r in scratch.failed_requests if urlparse(r["url"]).path == UPLOAD_ROUTE]
+    screen.failed_requests += [r for r in scratch.failed_requests if r not in aborted]
+    screen.console_errors += [
+        line
+        for line in scratch.console_errors
+        if not (aborted and "net::ERR_FAILED" in line and UPLOAD_ROUTE in line)
+    ]
+    screen.page_errors += scratch.page_errors
+    screen.error_responses += scratch.error_responses
+
+
+def check_sign_out_warning(page: Page, screen: Screen) -> None:
+    """Follow-up 334: with an unsent row, the account panel's Sign out asks first; Escape closes
+    the warning only (the account panel stays open), focus returns to Sign out, and the session
+    is kept. Not signed in: a skip."""
+    name = SIGN_OUT_CHECK
+    account = page.locator("header button[aria-expanded]").filter(has_text="Account:")
+    if account.count() != 1:
+        screen.add(name, None, "not signed in: the header has no account menu")
+        _not_reached(screen, (ACCOUNT_CHECK,), "not signed in")
+        return
+    account.click()
+    ask = page.locator("header").get_by_role("button", name="Sign out…")
+    if ask.count() != 1:
+        screen.add(name, False, "no 'Sign out…' button while a row is unsent")
+        _not_reached(screen, (ACCOUNT_CHECK,), "no 'Sign out…' button")
+        return
+    ask.click()
+    page.wait_for_timeout(150)
+    state = page.evaluate(
+        """() => {
+          const a = document.activeElement;
+          const anyway = [...document.querySelectorAll('header button')]
+            .find((b) => b.textContent.trim() === 'Sign out anyway');
+          return {
+            focus: ((a && a.textContent) || '').trim().slice(0, 120),
+            anyway: !!anyway && anyway.offsetParent !== null,
+          };
+        }"""
+    )
+    warned = state["focus"].startswith("Signing out drops") and state["anyway"]
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+    focus = page.evaluate(
+        "() => ((document.activeElement && document.activeElement.textContent) || '').trim()"
+    )
+    menu = page.evaluate(ACCOUNT_JS)["open"]
+    kept = focus == "Sign out…" and menu and urlparse(page.url).path.rstrip("/") == "/documents"
+    screen.add(
+        name,
+        warned and kept,
+        f"warning focused={state['focus'][:40]!r}, Sign out anyway shown={state['anyway']},"
+        f" after Escape focus={focus[:20]!r}, account panel still open={menu}",
+    )
+    if not menu:
+        _not_reached(screen, (ACCOUNT_CHECK,), "the account panel closed with the warning")
+        return
+    check_account_panel(page, screen)
+
+
+ACCOUNT_JS = """() => {
+  const b = [...document.querySelectorAll('header button[aria-expanded]')]
+    .find((x) => x.textContent.includes('Account:'));
+  return {open: !!b && b.getAttribute('aria-expanded') === 'true',
+          focused: !!b && document.activeElement === b};
+}"""
+
+
+def check_account_panel(page: Page, screen: Screen) -> None:
+    """Follow-up 302: the header's account panel (a disclosure) closes on Escape with focus back
+    on its button, and on a click outside it. Run while the panel is open."""
+    name = ACCOUNT_CHECK
+    first = page.evaluate(ACCOUNT_JS)
+    if not first["open"]:
+        screen.add(name, False, "the account panel was not open")
+        return
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
+    escaped = page.evaluate(ACCOUNT_JS)
+    page.locator("header button[aria-expanded]").filter(has_text="Account:").click()
+    page.wait_for_timeout(100)
+    reopened = page.evaluate(ACCOUNT_JS)["open"]
+    page.locator("main h1").first.click()
+    page.wait_for_timeout(100)
+    outside = page.evaluate(ACCOUNT_JS)
+    ok = (not escaped["open"]) and escaped["focused"] and reopened and not outside["open"]
+    screen.add(
+        name,
+        ok,
+        f"Escape closed={not escaped['open']} focus back={escaped['focused']},"
+        f" reopened={reopened}, outside click closed={not outside['open']}",
+    )
+
+
 def run_interactions(
     context: BrowserContext, base: str, allow_writes: bool, write_timeout: float
 ) -> Screen:
@@ -1014,6 +1556,9 @@ def run_interactions(
         guarded(screen, "? opens help", check_help, page, screen)
         guarded(screen, "upload: Choose files button", check_upload_zone, page, screen)
         guarded(screen, "inbox j keeps the row in view", check_inbox_row_in_view, page, screen)
+        guarded(screen, "keyboard help: focus kept and returned", check_help_focus, page, screen)
+        guarded(screen, "inbox saved views", check_views, page, screen)
+        guarded(screen, "inbox Older and Newer", check_paging, page, screen)
         guarded(screen, "g u goes to /runs", check_go_runs, page, screen)
         with contextlib.suppress(PlaywrightError):
             page.close()
@@ -1023,6 +1568,7 @@ def run_interactions(
         guarded(review, "review image loads", check_review_image, rpage, review, allow_writes)
         with contextlib.suppress(PlaywrightError):
             rpage.close()
+    guarded(screen, "upload rows kept across a move", check_upload_rows_kept, context, base, screen)
     screen.checks += review.checks
     screen.console_errors += review.console_errors
     screen.page_errors += review.page_errors

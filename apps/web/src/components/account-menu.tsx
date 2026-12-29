@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { signOutAction } from "@/app/sign-in/actions";
-import { buttonClass, smallButtonClass } from "@/components/controls";
-import { accountLabel, type WhoAmI } from "@/lib/whoami";
+import { smallButtonClass } from "@/components/controls";
+import { SignOutButton } from "@/components/sign-out-button";
+import { accountKey, accountLabel, type WhoAmI } from "@/lib/whoami";
 
 /**
  * The signed-in account in the header (U9): a button naming the account (and the workspace,
@@ -26,6 +26,10 @@ export function AccountMenu({ who }: { who: WhoAmI | null }) {
       if (root.current && !root.current.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
+      // Handled inside the panel already (the sign-out warning closes itself on Escape and
+      // marks the event): the panel stays open. React's root listener and this one both sit
+      // on document, so stopPropagation there can't keep this one from running.
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") {
         event.preventDefault();
         setOpen(false);
@@ -92,11 +96,11 @@ export function AccountMenu({ who }: { who: WhoAmI | null }) {
           </p>
         )}
         <div className="flex flex-wrap items-center gap-3">
-          <form action={signOutAction}>
-            <button type="submit" className={buttonClass}>
-              Sign out
-            </button>
-          </form>
+          {/* Keyed by `open`: a reopened panel starts without the sign-out warning shown. */}
+          <SignOutButton
+            key={open ? "open" : "closed"}
+            owner={who ? accountKey({ kind: "signed_in", who }) : null}
+          />
           <Link href="/sign-in" onClick={() => setOpen(false)}>
             Session details
           </Link>

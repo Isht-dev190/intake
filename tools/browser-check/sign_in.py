@@ -84,6 +84,7 @@ ERROR_TITLES = frozenset(
         "Can\u2019t reach the Intake API",
         "The review screen failed",
         "Can\u2019t load Google Drive",
+        "Can\u2019t load mail intake",
     }
 )
 BUILD = "sign-in"

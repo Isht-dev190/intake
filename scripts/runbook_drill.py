@@ -38,7 +38,7 @@ What it does (runbook: docs/runbooks/runbook-drill.md):
      the Alembic revision, row counts) and a service role's tenant read on the copy; then the
      runbook's clean-up.
   6. `secret-hygiene`: no API key or webhook secret of this run in any process log.
-- Writes the record (commit, dirty flag, each step's checks and evidence; no key, prefix or
+- Writes the record (commit, working-tree state, each step's checks and evidence; no key, prefix or
   secret: each is replaced by a label, and a record that still held one is flagged and fails),
   then stops every process it started, removes the container, removes the dump, drops the
   restored copy, deletes the run tenant's objects (its own fresh prefix only) and drops the
@@ -246,6 +246,16 @@ def check_scratch_name(name: str) -> str:
 def new_run_id(started: datetime) -> str:
     ms = started.microsecond // 1000
     return f"{RUN_PREFIX}{started:%Y%m%d-%H%M%S}-{ms:03d}-{secrets.token_hex(2)}"
+
+
+def tree_fields() -> dict[str, Any]:
+    """The record's working-tree fields (follow-up 523), as the fault drill writes them
+    (`fault_drill.tree_fields`): the shared `working_tree` block (tracked changes and untracked
+    paths apart, only run records named, unknown when git failed) and `tree_dirty`, the old flag
+    with its old meaning (any change, untracked files included; dirty when git failed)."""
+    from intake_evals.tree_state import git_status_z
+
+    return fd.tree_fields(git_status_z(fd.REPO))
 
 
 # -- secrets held in memory only ---------------------------------------------------------------
@@ -1508,7 +1518,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "started_at": started.isoformat(),
         "finished_at": datetime.now(UTC).isoformat(),
         "commit": fd._git("rev-parse", "--short", "HEAD"),
-        "tree_dirty": bool(fd._git("status", "--porcelain")),
+        **tree_fields(),
         "python": sys.version.split()[0],
         "procrastinate": metadata.version("procrastinate"),
         "parse_driver_image": drill.container_image,

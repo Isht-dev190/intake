@@ -7,7 +7,8 @@ import { buttonClass, panelInputClass, primaryButtonClass } from "@/components/c
 import { SignInAgain } from "@/components/sign-in-again";
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
-import { HEADER_FIELDS, ITEM_FIELDS, editPath, toReceipt, type Receipt } from "@/lib/receipt";
+import { matchedWithOcrTolerance } from "@/lib/field-boxes";
+import { HEADER_FIELDS, ITEM_FIELDS, editPath, toReceipt, verdictPath, type Receipt } from "@/lib/receipt";
 import type { FieldEdit, FieldProblem, ReviewFailure, TaskDetail } from "@/lib/review";
 import {
   REVIEWER_MAX_LENGTH,
@@ -672,6 +673,15 @@ function TaskView({
           path: selectedRef.kind === "header" ? selectedRef.key : `line_items/${selectedRef.line}/${selectedRef.key}`,
           label: selectedRef.label,
           value: refValue(selectedRef, receipt, draft),
+          // Follow-up 460: validate trusted this value only with OCR tolerance.
+          ocrTolerant: matchedWithOcrTolerance(
+            rules,
+            selectedRef.kind === "header"
+              ? verdictPath(selectedRef.key)
+              : verdictPath(selectedRef.key, selectedRef.line),
+            refValue(selectedRef, receipt, draft),
+            result.extraction ? refValue(selectedRef, toReceipt(result.extraction.output), null) : null,
+          ),
         };
 
   return (

@@ -23,6 +23,7 @@ import {
   newItem,
   newUploadKey,
   parseUploadAnswer,
+  signOutWarning,
   sniffType,
 } from "../src/lib/upload.ts";
 
@@ -168,5 +169,37 @@ describe("holdsUnsentWork (review of wave 11)", () => {
   test("only finished rows, or none, let the page go without a warning", () => {
     assert.equal(holdsUnsentWork([]), false);
     assert.equal(holdsUnsentWork([{ state: "done" }, { state: "refused" }]), false);
+  });
+});
+
+describe("signOutWarning (follow-up 334)", () => {
+  test("names how many unsent rows a sign-out drops, by state, and the keys with them", () => {
+    const text = signOutWarning([
+      { state: "uploading" },
+      { state: "queued" },
+      { state: "checking" },
+      { state: "failed" },
+      { state: "done" },
+      { state: "refused" },
+    ]);
+    assert.equal(
+      text,
+      "Signing out drops 4 upload rows in this tab that aren’t finished (1 still sending, 2 waiting to send, 1 failed), and the keys a retry would need. An upload still sending may reach the API anyway: it would show in the inbox, not as a row.",
+    );
+  });
+  test("one failed row: singular words, and no note about a late upload", () => {
+    assert.equal(
+      signOutWarning([{ state: "failed" }]),
+      "Signing out drops 1 upload row in this tab that isn’t finished (1 failed), and the keys a retry would need.",
+    );
+  });
+  test("no warning when nothing would be lost (negative)", () => {
+    assert.equal(signOutWarning([]), null);
+    assert.equal(signOutWarning([{ state: "done" }, { state: "refused" }]), null);
+  });
+  test("warns exactly when the page's unload warning would (the same rows count)", () => {
+    for (const state of ["checking", "queued", "uploading", "failed", "done", "refused"]) {
+      assert.equal(signOutWarning([{ state }]) !== null, holdsUnsentWork([{ state }]), state);
+    }
   });
 });

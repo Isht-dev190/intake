@@ -172,11 +172,16 @@ with its URL and model in the extract worker's credentials folder, a passing pro
    ```
 
    It exports every public-samples document, one per file (`newest_per_file`), so a document imported earlier and
-   still held at parsed is in the snapshot with no extraction. Note the printed `snapshot_id` and document count.
+   still held at parsed is in the snapshot with no extraction. Note the printed `snapshot_id`, document count and
+   sha256 (also in `recorded.json.sha256`).
 7. **Registry row.** Add the "showcase snapshot" row to `docs/PROJECT.md` §12 (format there): the `snapshot_id`, its
-   `source.commit` and dirty flag, the document count, the registry run it names and `dataset.manifest_sha256`.
+   `source.commit` and dirty flag, the document count, the registry run it names, `dataset.manifest_sha256` and
+   the snapshot file's own sha256 as ``Snapshot sha256 `<hex>` ``: the hash the export printed when it wrote the
+   file, also written beside it as `snapshots/recorded.json.sha256` (`<hex>  recorded.json`). Take it from there,
+   never from a later hash of the file, which would vouch for whatever the file holds by then.
 8. **Build** from `apps/web`: `pnpm build:showcase --snapshot snapshots/recorded.json`. It refuses a snapshot whose ID
-   or registry run is not a §12 row.
+   or registry run is not a §12 row, or whose bytes don't match the sha256 its row names or its `.sha256` file
+   holds (follow-up 127: a snapshot edited after export is not built).
 9. **Browser check.** Serve the build (from the repo root:
    `uv run --project apps/api --no-sync python -m http.server 4000 --bind 127.0.0.1 --directory apps/web/out`), then
    from `tools/browser-check`:

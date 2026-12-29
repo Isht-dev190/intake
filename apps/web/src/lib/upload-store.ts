@@ -14,7 +14,8 @@
  * tenant and actor from /whoami). Another account's rows are dropped before they are shown
  * (`rowsFor` hides them until `claim` has dropped them), the same account's are kept, so the
  * "Sign in" button on a refused upload (follow-up 320) brings the person back to their rows.
- * An explicit sign-out also empties the store (`app/sign-in/forget-uploads.tsx`).
+ * An explicit sign-out also empties the store (`app/sign-in/forget-uploads.tsx`); the Sign out
+ * buttons say first what it would drop (`components/sign-out-button.tsx`, follow-up 334).
  *
  * `createUploadStore` takes its I/O as arguments, so `scripts/upload-store.test.mjs` drives it
  * without a browser; `uploadStore` is the browser's one instance.
@@ -61,7 +62,10 @@ export type UploadStore = {
   /** Queue a failed row again with the same key; anything else is left as it is. */
   retry: (id: string) => void;
   clearFinished: () => void;
-  /** Drop every row, file and key. An upload in flight still finishes on the server. */
+  /**
+   * Drop every row, file and key. An upload in flight still finishes on the server and keeps
+   * its concurrency slot until it does; its answer changes no row.
+   */
   forget: () => void;
   /**
    * `owner` (an account key) is signed in: if the rows belong to another account they are
@@ -74,9 +78,19 @@ export type UploadStore = {
    * them, or before any claim; none for anyone else, or when it isn't known who is signed in.
    */
   rowsFor: (owner: string | null) => readonly UploadItem[];
+  /** How many uploads are in flight now, this epoch's and earlier ones'. */
+  inFlight: () => number;
 };
 
 const NO_ROWS: readonly UploadItem[] = [];
+
+const SEND_THREW: UploadAnswer = {
+  ok: false,
+  message: "The upload failed in this page. Retrying sends the same key.",
+  retryable: true,
+  retryAfterS: null,
+  signIn: false,
+};
 
 export function createUploadStore(io: UploadIO): UploadStore {
   let items: readonly UploadItem[] = NO_ROWS;
@@ -108,11 +122,12 @@ export function createUploadStore(io: UploadIO): UploadStore {
     }
   };
 
+  // `running` is not reset here (follow-up 334): an upload in flight keeps its slot until its
+  // answer comes, so right after `forget` no more than `concurrency` requests run at once.
   const forget = () => {
     epoch += 1;
     files.clear();
     ready.length = 0;
-    running = 0;
     owner = undefined;
     if (items.length === 0) return;
     items = NO_ROWS;
@@ -131,12 +146,29 @@ export function createUploadStore(io: UploadIO): UploadStore {
         .send(source.file, source.key, (fraction) => {
           if (started === epoch) update(id, (it) => itemProgress(it, fraction));
         })
+        .then(
+          (answer) => answer,
+          // `send` should never reject (`sendUpload` doesn't); if one does, the slot is still
+          // given back and the row can be retried with its key.
+          (): UploadAnswer => SEND_THREW,
+        )
         .then((answer) => {
-          if (started !== epoch) return; // forgotten: `forget` reset the count
-          running -= 1;
-          update(id, (it) => itemAnswered(it, answer));
-          for (const listener of answerListeners) listener({ name: source.file.name, answer });
-          pump();
+          running -= 1; // given back whichever epoch the upload started in
+          try {
+            if (started === epoch) {
+              update(id, (it) => itemAnswered(it, answer));
+              for (const listener of answerListeners) {
+                try {
+                  listener({ name: source.file.name, answer });
+                } catch (cause) {
+                  console.error("upload answer listener failed", cause); // the row is updated
+                }
+              }
+            }
+          } finally {
+            // A listener that throws (an unmounted panel's setState, a bug) can't stall the queue.
+            pump();
+          }
         });
     }
   };
@@ -207,6 +239,7 @@ export function createUploadStore(io: UploadIO): UploadStore {
         emit();
       }
     },
+    inFlight: () => running,
     rowsFor(account) {
       if (owner === undefined) return account === null && items.length > 0 ? NO_ROWS : items;
       return account === owner ? items : NO_ROWS;

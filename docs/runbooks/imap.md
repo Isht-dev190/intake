@@ -115,7 +115,9 @@ uv run python -m intake_api.imap retry test-receipts
 ```
 
 The API serves the same counts and states, without the cursor, server or account, to the tenant's callers:
-`GET /integrations/imap` (each mailbox's status, counts, last error, and an `action`). An active mailbox due for over
+`GET /integrations/imap` (each mailbox's status, counts, last error, and an `action`), shown read-only on the web
+app's **Mail** screen (`/integrations/imap`, header link or Ctrl+K "Go to mail intake"; follow-up 197): no controls,
+since adding a mailbox and `retry` stay with this CLI, whose command the screen quotes. An active mailbox due for over
 15 minutes is `overdue: true` ("is the IMAP poller running?"): a running poller claims a due mailbox within a tick.
 The maintenance worker's queue-age check (`maintenance.queue_age`, every minute) logs a
 warning "queue age alert: oldest due IMAP mailbox has waited ..." for the same case, with a count and an age only.

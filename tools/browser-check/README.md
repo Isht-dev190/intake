@@ -97,8 +97,8 @@ uv run --no-sync python check_screens.py --web-url http://127.0.0.1:3010 --sign-
 ## What it checks
 
 Screens: `/`, `/documents`, up to N `/documents/<id>` (links from the inbox's first page), `/review`, `/runs`,
-`/design`, `/sign-in`, `/integrations/drive`; with `--showcase-url`, the showcase's `/`, `/documents/`, its
-document pages, `/runs/`, `/review/` and `/sign-in/` (with `--showcase-only`, only these, and `--screens` names
+`/design`, `/sign-in`, `/integrations/drive`, `/integrations/imap`; with `--showcase-url`, the showcase's `/`,
+`/documents/`, its document pages, `/runs/`, `/review/` and `/sign-in/` (with `--showcase-only`, only these, and `--screens` names
 showcase paths; the app's interactions are not run).
 
 For each screen, in a 1280x800 viewport:
@@ -124,6 +124,10 @@ For each screen, in a 1280x800 viewport:
 - Key hints readable, in light and in dark (follow-up 520): every exposed `<kbd>` with a background of its own
   has text at 3:1 or more against it (a hint inside a primary button once took the button's text colour on its
   own white surface, an empty box). Only `rgb()` colours are read; the background behind a transparent hint is not.
+- Field states on a document page (follow-up 49): every field of the extracted receipt and every line-item cell
+  shows exactly one state in words (Trusted, Check, Absent or Not validated), "Absent" only beside "not printed"
+  and "Trusted" or "Check" only beside a printed value ("field states shown in words"; pages without an
+  extraction add no check). Places are named by field label or line and column, never by value.
 
 Interactions (the app only), from a fresh `/documents`:
 
@@ -133,7 +137,24 @@ Interactions (the app only), from a fresh `/documents`:
 - The upload drop zone: one focusable, enabled "Choose files" button, a file input, and the zone's "drop" text.
 - `j` held down (up to 60 presses, from the top): after each press the active row is inside the window and not
   under a sticky or fixed element, such as the peek panel ("inbox j keeps the row in view"; follow-up 521).
+- Keyboard help focus (follow-up 332): the header's Keys button opens the help with focus on Close; 12 Tab and
+  Shift+Tab presses stay inside it; `Escape` closes it and focus is back on Keys; `?` opens it and `?` again closes
+  it. Its own check "keyboard help: keys go no further": the active row is put on row 1 with `k` first, then `j`
+  with the help open must leave it there (an inbox of 0 or 1 rows is a skip).
+- Saved views (follow-up 91): each Views link, clicked in the app, is marked `aria-current="page"` and shows rows
+  that all carry its status word ("Needs review", "Waiting", "Retrying", "Failed", "Rejected", "Delivered"), or
+  its designed empty heading. On All documents, Older then Newer comes back to the same first row (one page
+  only: skipped).
 - `g` `u` goes to `/runs`.
+- Upload rows across a move (follow-ups 316, 334), **no write**: a file of 64 bytes with a PNG signature is chosen;
+  every POST the page makes without a `Next-Action` header (a Server Action) is aborted inside the browser
+  (`page.route("**/*")`), so no upload reaches the web server or the API, and "upload rows check sent nothing"
+  passes only if exactly one POST was aborted and it went to `/documents/upload`; the row
+  must offer Retry, and still do so after `g` `u` and the header's Documents link. Signed in, the account panel's
+  Sign out must first show the warning (focused) with "Sign out anyway", `Escape` must close only the warning and
+  return focus to Sign out, and the panel must close on `Escape` (focus back on its button) and on a click outside
+  (follow-up 302). Not signed in, or when an earlier step failed: those two are recorded as "not reached" skips. The aborted request's own failed-request entry and console
+  line are left out of the screen's errors.
 - `/review`: with `--allow-writes`, enters the reviewer name `browser-check` (a name the app records, not a
   credential), presses Next task and checks the page image loads (`naturalWidth > 0`); an empty queue is a
   skip. The claim stays on the task until its lease ends. Without `--allow-writes`: skipped.

@@ -311,8 +311,45 @@ export function groundingBoxes(layout: Layout, value: string | null): FieldBox[]
   return boxes;
 }
 
-/** What the reviewer asked to see on the page: one field, by its label and the value shown. */
-export type FieldSelection = { path: string; label: string; value: string | null };
+/**
+ * What the reviewer asked to see on the page: one field, by its label and the value shown.
+ * `ocrTolerant`: validate grounded this very value only with OCR tolerance
+ * (`matchedWithOcrTolerance`), so no line holds it exactly and the viewer says so.
+ */
+export type FieldSelection = {
+  path: string;
+  label: string;
+  value: string | null;
+  ocrTolerant?: boolean;
+};
+
+/** The `grounded` rule's detail for a value grounded with OCR tolerance (`rules.OCR_TOLERANT`). */
+export const OCR_TOLERANT = "ocr_tolerant";
+
+type RuleLike = { rule: string; status: string; fields: readonly string[]; detail: string };
+
+/**
+ * Whether validate trusted this value only with OCR tolerance (`receipt-rules-v7`, follow-up
+ * 460): its `grounded` rule for `verdictPath` (`line_items[0].price`) passed with the detail
+ * `ocr_tolerant`, and the value shown is the one validate checked (`checked`, the extraction's
+ * value at that path). A value the reviewer changed, or one grounded exactly, is not.
+ */
+export function matchedWithOcrTolerance(
+  rules: readonly RuleLike[],
+  verdictPath: string,
+  shown: string | null,
+  checked: string | null,
+): boolean {
+  if (shown === null || shown !== checked) return false;
+  return rules.some(
+    (r) =>
+      r.rule === "grounded" &&
+      r.status === "pass" &&
+      r.detail === OCR_TOLERANT &&
+      r.fields.length === 1 &&
+      r.fields[0] === verdictPath,
+  );
+}
 
 /** The boxes on one page and how many are on the others, for the viewer's summary. */
 export function boxesByPage(
