@@ -109,7 +109,8 @@ types.
 ## Making a real snapshot (end to end)
 
 No hand-written SQL: the receipts reach `public-samples` through `intake-import`, the only writer of that tenant, and
-leave through the exporter. Not yet run (follow-up 572). Commands are PowerShell, from `apps/api` unless named.
+leave through the exporter. First run 2026-12-29 on clean 1014266: snapshot `showcase-20261229-142124`, checked by
+`browser-check-20261229-143557-ff18` (both in the registry). Commands are PowerShell, from `apps/api` unless named.
 
 **Before you start.** A clean commit (the snapshot records `source.tree_dirty`). Compose `db`, `objects`, `s3` and
 `parser` healthy (`docker compose ps`). CORD v2 dev fetched (`scripts/fetch_cord.py`). Ollama ready on the GPU machine
@@ -212,8 +213,8 @@ A deploy workflow (8.0) must build with `build:showcase`, never the fixture scri
 
 ## Open
 
-- No real snapshot exists yet: no extraction of a public dataset has been exported (eval runs are not exports). The
-  procedure above is written but not yet run (follow-up 572).
+- The first real snapshot, `showcase-20261229-142124`, is local only (`apps/web/snapshots/` is gitignored) and
+  nothing is hosted yet (8.0). Its banner and landing copy have faults listed in follow-up 840.
 - CORD v2 is CC-BY-4.0: every page of a snapshot whose dataset is CORD carries the credit (`DatasetCredit`,
   `apps/web/src/lib/attribution.ts`); the fixture has none. Not yet seen in a browser (follow-up 126).
 - The landing page names registry entries from `apps/web/src/lib/showcase.ts` but quotes no figure: §12 allows only
