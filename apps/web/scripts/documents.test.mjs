@@ -127,6 +127,7 @@ const route = await import(`${SRC}app/documents/upload/route.ts`);
 const actions = await import(`${SRC}app/documents/actions.ts`);
 const pollRoute = await import(`${SRC}app/documents/poll/route.ts`);
 const review = await import(`${SRC}lib/review.ts`);
+const reviewActions = await import(`${SRC}app/review/actions.ts`);
 
 beforeEach(() => {
   fake.cookieValue = undefined;
@@ -263,6 +264,32 @@ describe("review calls (follow-up 850)", () => {
       assert.equal(outcome.failure.kind, "signed_out", String(status));
       assert.match(outcome.failure.message, /refused this browser’s session/);
     }
+  });
+
+  test("with sign-in required, a review action without a usable session goes to /sign-in", async () => {
+    process.env.INTAKE_WEB_REQUIRE_SIGN_IN = "1";
+    try {
+      for (const cookie of [undefined, "junk"]) {
+        fake.cookieValue = cookie;
+        fake.calls = [];
+        await assert.rejects(reviewActions.nextTaskAction("alex"), (error) => {
+          assert.equal(error.redirectTo, "/sign-in");
+          return true;
+        });
+        assert.equal(fake.calls.length, 0, "no API call without a token");
+      }
+    } finally {
+      delete process.env.INTAKE_WEB_REQUIRE_SIGN_IN;
+    }
+  });
+
+  test("on the dev tenant a review action still asks for a valid name (negative)", async () => {
+    fake.cookieValue = undefined;
+    fake.host = "localhost:3000";
+    fake.calls = [];
+    const outcome = await reviewActions.nextTaskAction("not a name!");
+    assert.equal(outcome.failure.kind, "invalid");
+    assert.equal(fake.calls.length, 0);
   });
 
   test("a 500 stays an ordinary failure, not a sign-in prompt", async () => {

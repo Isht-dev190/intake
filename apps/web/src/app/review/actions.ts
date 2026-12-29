@@ -10,7 +10,7 @@
 
 import { cookies } from "next/headers";
 
-import { sessionToken } from "@/lib/auth";
+import { sessionHeaders, sessionToken } from "@/lib/auth";
 import { layoutEtag } from "@/lib/layout-cache";
 import { ITEM_FIELDS, type LineItem } from "@/lib/receipt";
 import {
@@ -48,6 +48,9 @@ const REVIEWER_RULE = "Use 1–64 letters, digits, or . _ @ -";
  */
 async function reviewerToSend(reviewer: unknown): Promise<{ name: string | undefined } | null> {
   if ((await sessionToken()) !== null) return { name: undefined };
+  // No usable session: where the dev tenant isn't served (sign-in required, or not a local
+  // Host) this redirects to /sign-in, as every API call would, instead of asking for a name.
+  await sessionHeaders();
   return isReviewerName(reviewer) ? { name: reviewer } : null;
 }
 
