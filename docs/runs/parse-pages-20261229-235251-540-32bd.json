@@ -1,0 +1,112 @@
+{
+  "record_format": "parse-pages-v1",
+  "run_id": "parse-pages-20261229-235251-540-32bd",
+  "date": "2026-12-29T23:52:51.540335+00:00",
+  "git_sha": "77a5d67",
+  "working_tree_dirty": false,
+  "working_tree": {
+    "verified": true,
+    "dirty": false,
+    "dirty_tracked": false,
+    "untracked_count": 0,
+    "untracked_other_count": 0,
+    "untracked_records": []
+  },
+  "purpose": "follow-up 362: wall time and memory of one synthetic long PDF through the running parser, sent as the parse driver sends it",
+  "input": {
+    "kind": "synthetic plain-text receipts, one per page, hand-built PDF, Helvetica",
+    "pages": 50,
+    "bytes": 93306,
+    "sha256": "2587de3c1ca950f094ec20b197ebfa829d4e3dc5e6cd58e8178947348a7381ac",
+    "seed": 362,
+    "page_size_pt": [
+      300,
+      500
+    ]
+  },
+  "images": {
+    "parser": {
+      "image": "intake-parser:dev",
+      "image_id": "sha256:9e9df00725e3eaae42c414a0e2f3d81c93503527a2f8e9dac130e36da223f862",
+      "label": "77a5d67e2844aa5b94abb6fd862fa645744c9f47",
+      "commit": "77a5d67e2844aa5b94abb6fd862fa645744c9f47",
+      "matches_commit": true,
+      "note": null
+    },
+    "parse-driver": {
+      "image": "intake-api:dev",
+      "image_id": "sha256:e87242ea42d8dcb5a00584a2d3e9bbee11cc98bed9e210015310f4fe7895ebcc",
+      "label": "f44a03aba3c53390d04ecaff5a9661a261475563",
+      "commit": "77a5d67e2844aa5b94abb6fd862fa645744c9f47",
+      "matches_commit": false,
+      "note": "the parse-driver image was built from f44a03aba3c53390d04ecaff5a9661a261475563, not the recorded commit 77a5d67e2844aa5b94abb6fd862fa645744c9f47: it may run other parse code"
+    }
+  },
+  "parser_limits": {
+    "memory_bytes": 3221225472,
+    "cpus": 2.0,
+    "pids_limit": 128,
+    "env": {
+      "INTAKE_PARSER_TIMEOUT_S": {
+        "value": "120",
+        "source": "default in apps/parser/src/intake_parser/supervisor.py at this commit"
+      },
+      "INTAKE_PARSER_MAX_BYTES": {
+        "value": "20971520",
+        "source": "default in apps/parser/src/intake_parser/supervisor.py at this commit"
+      },
+      "OMP_NUM_THREADS": {
+        "value": "2",
+        "source": "container environment"
+      }
+    }
+  },
+  "exec_timeout_s": 1050.0,
+  "result": {
+    "ok": false,
+    "stage": "parse",
+    "error_class": "ParseTimedOut",
+    "status": 504,
+    "detail": "the supervisor's per-document time limit",
+    "bytes_sent": 93306,
+    "timeout_s": 150.0,
+    "ready_timeout_s": 120.0,
+    "ready_wait_s": 0.069,
+    "parse_s": 120.6
+  },
+  "wall_s": 124.0,
+  "memory": {
+    "cgroup_peak_before_bytes": 37240832,
+    "cgroup_peak_after_bytes": 1279868928,
+    "peak_raised_during_probe": true,
+    "stats_max_bytes": 1123133947,
+    "stats_samples": 59,
+    "limit_bytes": 3221225472,
+    "peak_share_of_limit": 0.3973
+  },
+  "checks": [
+    {
+      "name": "the parse succeeded",
+      "result": "fail",
+      "detail": "ParseTimedOut"
+    },
+    {
+      "name": "every page came back",
+      "result": "fail",
+      "detail": {
+        "sent": 50,
+        "returned": null
+      }
+    }
+  ],
+  "setup_error": null,
+  "overall": "fail",
+  "limits": [
+    "One synthetic PDF of plain-text receipts in a standard font: no images, no embedded fonts, no scanned pages. A real long PDF may take longer or use more memory.",
+    "One parse on one Docker host, as found; no repeats, so no spread.",
+    "The parse stage's own worker is not paused: a document it picks up may wait for the parser ahead of the probe (counted in ready_wait_s) or overlap its memory readings.",
+    "memory.peak is the parser cgroup's high-water mark since the container started: `peak_raised_during_probe` says the mark rose while the probe ran, which is this parse's peak only if no other parse overlapped; otherwise the reading is an upper bound.",
+    "docker stats samples about once a second and can miss a short spike.",
+    "The parse driver's timeouts are the worker's defaults, not read from a running worker; unset parser settings are recorded with this commit's supervisor.py defaults, which an image built from another tree may not share."
+  ]
+}
