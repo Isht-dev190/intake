@@ -121,7 +121,7 @@ with its URL and model in the extract worker's credentials folder, a passing pro
 1. **Choose the recorded run the snapshot names.** The Ollama hybrid run on the dev selection sample,
    `eval-20261227-161641-598-2228` (selection only, labels unaudited). The snapshot names it with
    `--registry-run-id`; its own extractions are new pipeline runs, not that eval's predictions, and the landing page
-   quotes no figure from it (follow-up 129).
+   quotes no figure from it.
 2. **List that run's files.** Every one is checked against the committed CORD v2 hashes
    (`evals/data/cord-v2/images-sha256.json`) first, or nothing is listed (exit 2). No key and no network:
 
@@ -217,8 +217,9 @@ A deploy workflow (8.0) must build with `build:showcase`, never the fixture scri
   nothing is hosted yet (8.0).
 - CORD v2 is CC-BY-4.0: every page of a snapshot whose dataset is CORD carries the credit (`DatasetCredit`,
   `apps/web/src/lib/attribution.ts`); the fixture has none. Not yet seen in a browser (follow-up 126).
-- The landing page names registry entries from `apps/web/src/lib/showcase.ts` but quotes no figure: §12 allows only
-  published eval rows to be quoted as results, and those rows are measurements (follow-up 129).
+- The landing page names registry entries from `apps/web/src/lib/showcase.ts` but quotes no figure: §12 calls only
+  published eval rows results; its amendment of 2026-12-29 allows labelled measurement figures with their run IDs,
+  which the page may add later.
   `apps/api/tests/test_showcase_registry.py` checks each run ID is a registry row and each number in an entry is in it.
 - `tools/browser-check/check_screens.py --showcase-only --showcase-url <url>` checks every showcase page, light and
   dark, with Tab focus. The faults it found on a fixture build are fixed; browser check pending (follow-up 126):

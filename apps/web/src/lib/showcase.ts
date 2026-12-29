@@ -5,7 +5,7 @@
  * The registry (docs/PROJECT.md §12) allows only rows whose purpose is "published (test)" to be
  * quoted as results, and none exists yet: these rows are measurements. So the page names each
  * run, its own label and what it covered, and links to the record, but quotes no figure from it
- * (follow-up 129: the maintainer may amend the rule to allow labelled measurement figures).
+ * (the rule's amendment of 2026-12-29 allows labelled measurement figures; none is shown yet).
  * apps/api/tests/test_showcase_registry.py checks that every run ID here is a registry row and
  * that every number in an entry appears in that row. No extraction eval has run.
  */

@@ -3,7 +3,8 @@
 **Draft**, 2026-12-29. Describes the code and records as of commit `02596dc`, plus the clean drill run on 7a016e5 (branch `s1-vertical-slice`). Not yet reviewed by the
 maintainer. Dn are decisions in `docs/PROJECT.md` §11; "follow-up n" is a row of `docs/review-followups.md`. Every measured number below is quoted from a row of the results registry (`docs/PROJECT.md` §12) and carries that
 row's run ID and caveats. **None of them is a published result**: the registry admits only "published (test)" rows as
-results, and no test-split run exists yet. They are dev-split screening measurements, selection only, labels
+results, and no test-split run exists yet; §12's amendment of 2026-12-29 lets labelled screening and measurement
+figures be quoted with their run IDs, as here. They are dev-split screening measurements, selection only, labels
 unaudited, or measurements of the running system (drills, checks), not accuracy claims.
 
 ## 1. The problem

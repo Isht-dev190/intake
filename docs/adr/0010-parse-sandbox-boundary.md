@@ -181,7 +181,7 @@ Acceptance tests (`apps/parser/tests` in the image with `--network none` and the
 The Compose-level tests run only on the dev machine, not in CI (follow-up 25). (Update 2026-12-28: CI's `parser`
 job now runs them on a Linux runner and fails on any skip; first green run 52358189327 on 53a92c1. Follow-up 25 closed.)
 
-**Per-document cost** (run `parse-soak-20261224-054907` at fee151f, 25 synthetic receipts, one at a time, upload to
+**Per-document cost** (measurements, not results, quoted under PROJECT.md §12's amendment of 2026-12-29; run `parse-soak-20261224-054907` at fee151f, 25 synthetic receipts, one at a time, upload to
 `parsed`, no retries): median 8.22 s, range 7.78 to 9.42 s, with the parser limited to 2 CPUs. Earlier runs: 6.92 s
 median before the review fixes (`parse-soak-20261224-043244`, dd03110, with a test load running at the same time) and
 8.27 s after the first fixes (`parse-soak-20261224-051116`, 5421bcf). One pass each under different conditions: the

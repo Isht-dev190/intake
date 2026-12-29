@@ -88,6 +88,13 @@ Option 2 is the default, and the input mode is a configuration setting:
   `config_hash()` as `prompt_hash`). Queries and reports that compare modes group by provider as well as input mode.
   The rules read at most 30,000 characters of the text, the text-first prompt's bound, and set `input_truncated`
   when they read less.
+- **Eval 0 winner for Ollama (2026-12-29, the maintainer):** **hybrid**. On the 30-document dev sample
+  hybrid scored 0.8532 (`eval-20261227-161641-598-2228`) and image-first 0.8364 (`eval-20261227-121951-199-9ee0`),
+  both with spread 0 (selection only (dev), labels unaudited), so under the rule above hybrid wins outright. The spread
+  of 0 comes from deterministic decoding at temperature 0, not a measured noise floor, and the two records come from
+  different commits; the maintainer took the rule as written. Hybrid and the rules baseline now run on the CORD v2
+  test split (`evals/configs/eval0-test-*.json`, which name this note as their `winner_decision`). Gemini has no
+  winner yet (its dev screening stops at the free-tier quota).
 
 ## Cost
 $0 at 1x, 10x and 100x: local GPU time (electricity only) and the Gemini free tier on public samples. At 100x the
