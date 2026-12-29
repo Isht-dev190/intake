@@ -209,6 +209,89 @@ def test_a_value_found_but_failing_another_rule_is_other_rule() -> None:
     assert grounding.field_failures(verdict)["cash"] == ["change_from_cash"]
 
 
+def test_other_rule_fields_are_split_by_the_rule_that_failed_them() -> None:
+    # Follow-up 400: `change_from_cash` fails total, cash and change; the two correct values count
+    # under it, alone, and the wrong change too, on the wrong side.
+    truth = Receipt.model_validate(
+        _receipt({"total": "12.500", "cash": "20.000", "change": "7.500"})
+    )
+    predicted = Receipt.model_validate(
+        _receipt({"total": "12.500", "cash": "20.000", "change": "8.500"})
+    )
+    text = "KOPI\nTOTAL 12.500\nCASH 20.000\nCHANGE 8.500"
+    doc = grounding.document("fx-x", truth, predicted, text, "hybrid")["exact"]
+    assert doc["other_rule_by_rule"] == {
+        "correct": {"change_from_cash": {"fields": 2, "sole": 2}},
+        "wrong": {"change_from_cash": {"fields": 1, "sole": 1}},
+    }
+    classes = {"total": "correct_other_rule", "tax": "correct_other_rule", "cash": "wrong_trusted"}
+    split = grounding.other_rule_by_rule(
+        classes, {"total": ["near_label", "total_from_parts"], "cash": ["near_label"]}
+    )
+    assert split["correct"] == {
+        grounding.NO_FAILED_RULE: {"fields": 1, "sole": 1},
+        "near_label": {"fields": 1, "sole": 0},
+        "total_from_parts": {"fields": 1, "sole": 0},
+    }
+    assert split["wrong"] == {}  # a trusted field is not split
+
+
+def test_near_label_splits_out_across_repeats() -> None:
+    truth = {ESCAPED: {"total": "12.500"}}
+    source = {ESCAPED: ESCAPED_TEXT}
+    rec = record(truth=truth, source_texts=source, repeats={r: truth for r in (1, 2, 3)})
+    body = grounding.report_body(rec, texts(source=source))
+    assert body["repeats"][0]["other_rule_by_rule"]["tolerant"]["correct"] == {
+        "near_label": {"fields": 1, "sole": 1}
+    }
+    assert body["repeats"][0]["other_rule_by_rule"]["exact"] == {"correct": {}, "wrong": {}}
+    near = body["summary"]["other_rule_by_rule"]["tolerant"]["correct"]["near_label"]
+    assert near["fields"]["per_repeat"] == near["sole"]["per_repeat"] == [1, 1, 1]
+    assert body["summary"]["other_rule_by_rule"]["exact"] == {"correct": {}, "wrong": {}}
+
+
+def _items(*items: tuple[str, str, str, str]) -> list[dict[str, str]]:
+    return [{"name": n, "quantity": q, "unit_price": u, "price": p} for n, q, u, p in items]
+
+
+def test_line_items_failing_line_amount_are_counted_as_exact_or_not() -> None:
+    # 2 x 5.000 is not 9.000: line_amount fails the first item of each prediction. In the first
+    # the item is CORD's own (exact); in the second the price differs from CORD's (not exact).
+    printed = ("KOPI", "2", "5.000", "9.000")
+    truth = Receipt.model_validate(
+        {
+            **_receipt({"total": "12.000"}),
+            "line_items": _items(printed, ("TEH", "1", "3.000", "3.000")),
+        }
+    )
+    same = Receipt.model_validate(
+        {
+            **_receipt({"total": "12.000"}),
+            "line_items": _items(printed, ("TEH", "1", "3.000", "3.000")),
+        }
+    )
+    other = Receipt.model_validate(
+        {
+            **_receipt({"total": "12.000"}),
+            "line_items": _items(("KOPI", "2", "5.000", "9.500"), ("TEH", "1", "3.000", "3.000")),
+        }
+    )
+    text = "KOPI 2 5.000 9.000 9.500\nTEH 1 3.000 3.000\nTOTAL 12.000"
+    for predicted, expected in (
+        (same, {"exact": 1, "not_exact": 0}),
+        (other, {"exact": 0, "not_exact": 1}),
+    ):
+        verdict = grounding.verdicts(predicted, text, "hybrid")["exact"]
+        assert any(r.rule == "line_amount" and r.status == "fail" for r in verdict.rules)
+        assert grounding.line_amount_items(truth, predicted, verdict) == expected
+    # One to one: a second copy of CORD's one item is not exact.
+    twice = Receipt.model_validate(
+        {**_receipt({"total": "18.000"}), "line_items": _items(printed, printed)}
+    )
+    verdict = grounding.verdicts(twice, text, "hybrid")["exact"]
+    assert grounding.line_amount_items(truth, twice, verdict) == {"exact": 1, "not_exact": 1}
+
+
 def test_tolerance_trusts_ocr_noise_and_counts_what_it_costs() -> None:
     body = grounding.report_body(record(), texts())
     ocr, wrong = _doc(body, OCR), _doc(body, WRONG_OCR)
@@ -541,6 +624,59 @@ def test_cli_writes_a_report_and_verify_reproduces_it(
     report["summary"]["tolerant"]["accepted"]["per_repeat"] = [0, 0, 0]
     _write(written, report)
     assert main(verify) == 1
+
+
+def _as_v1(report: Mapping[str, Any]) -> dict[str, Any]:
+    """The report as `grounding-report-v1` wrote it: no v2 keys anywhere."""
+    added = ("other_rule_by_rule", "line_amount_items")
+
+    def strip(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: strip(v) for k, v in value.items() if k not in added}
+        if isinstance(value, list):
+            return [strip(v) for v in value]
+        return value
+
+    return {**strip(report), "record_format": "grounding-report-v1"}
+
+
+def test_a_v1_report_still_reads_but_never_verifies(
+    tmp_path: Path, cache: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _write(tmp_path / "eval-fixture.json", record())
+    report = grounding.build_report(
+        source, grounding.texts_for(record(), cache, None), now=NOW, git=lambda: GIT
+    )
+    assert report["record_format"] == grounding.RECORD_FORMAT == "grounding-report-v2"
+    assert "other_rule_by_rule" in report["summary"]
+    lines = grounding.summary_lines(report)
+    assert any("other-rule fields by rule" in line for line in lines)
+    assert any("line items failing line_amount" in line for line in lines)
+    old = _as_v1(report)
+    assert "line_amount_items" not in old["repeats"][0]["documents"][0]["exact"]
+    old_lines = grounding.summary_lines(old)
+    assert old_lines[0].startswith(report["run_id"])
+    assert not any("by rule" in line or "line_amount" in line for line in old_lines)
+    # Its versions even match this tree's here, yet it is refused: v1 was made by other source.
+    path = _write(tmp_path / "old.json", old)
+    assert main(_verify_args(path, source, cache)) == 2
+    assert "grounding-report-v1 report" in capsys.readouterr().err
+    _write(path, {**old, "record_format": "grounding-report-v0"})
+    assert main(_verify_args(path, source, cache)) == 2
+    assert "not a grounding-report-v2 report" in capsys.readouterr().err
+
+
+def test_the_committed_v1_reports_still_read() -> None:
+    found = sorted(harness.RUNS_DIR.glob("grounding-report-*.json"))
+    assert found
+    for path in found:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if report["record_format"] != "grounding-report-v1":
+            continue
+        assert grounding.summary_lines(report)[0].startswith(report["run_id"])
+        # Made under an earlier rules source (this module is part of it): refused, not a crash.
+        with pytest.raises(GroundingRefused, match="not reproducible"):
+            grounding.verify(report, path, texts())
 
 
 def test_cli_refuses_a_partial_report_unless_allowed(

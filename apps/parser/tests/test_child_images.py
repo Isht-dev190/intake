@@ -138,6 +138,10 @@ def test_a_large_png_gets_a_page_image_under_the_drivers_bound() -> None:
     assert abs(shown.width / shown.height - source.width / source.height) < 0.005
     # The page itself (the OCR's coordinates) is the original's size: 72 dpi, so points = pixels.
     assert (page["width"], page["height"]) == (1800, 2400)
+    # Follow-up 322: the reply says it was shrunk, and by how much.
+    note = page["image_note"]
+    assert (note["action"], note["reason"]) == ("scaled", "over_budget")
+    assert abs(note["scale"] - shown.width / source.width) < 0.001
 
 
 def test_fitting_shrinks_only_what_is_over_budget() -> None:
@@ -155,6 +159,39 @@ def test_fitting_shrinks_only_what_is_over_budget() -> None:
     with Image.open(io.BytesIO(base64.b64decode(fitted))) as shown:
         assert abs(shown.width / shown.height - 600 / 900) < 0.01
     assert child.fit_png_b64(noisy, 10) is None  # never fits: no image rather than a bad one
+
+
+def test_a_page_image_note_says_dropped_or_scaled() -> None:
+    """Follow-up 322: `page_image` gives the reply's image and a note when it isn't the one
+    rendered; the driver's `parse.ImageNote` reads the note (same fields and bounds)."""
+    small = Image.new("RGB", (400, 300), "white")
+    encoded, note = child.page_image(small, 1_000_000, from_source=True)
+    assert encoded and note is None  # sent as rendered: no note
+    noisy = chroma_noise(600, 900)
+    encoded, note = child.page_image(noisy, 200_000, from_source=True)
+    assert encoded and len(encoded) <= 200_000
+    assert note is not None and set(note) == {"action", "reason", "scale"}
+    assert (note["action"], note["reason"]) == ("scaled", "over_budget")
+    with Image.open(io.BytesIO(base64.b64decode(encoded))) as shown:
+        assert abs(note["scale"] - shown.width / 600) < 0.002
+    assert 0 < note["scale"] < 1
+    assert child.page_image(noisy, 10, from_source=True) == (
+        None,
+        {"action": "dropped", "reason": "over_budget"},
+    )
+    assert child.page_image(None, 1_000_000, from_source=True) == (
+        None,
+        {"action": "dropped", "reason": "unreadable"},
+    )
+    assert child.page_image(None, 1_000_000, from_source=False) == (
+        None,
+        {"action": "dropped", "reason": "not_rendered"},
+    )
+
+
+def test_a_page_image_sent_as_rendered_has_no_note() -> None:
+    (page,) = parse_ok("image/png", png(drawn_total()))["pages"]
+    assert page["image_png_b64"] and "image_note" not in page
 
 
 @pytest.mark.parametrize("pages", [1, 2, 4, 5, 13, 50])

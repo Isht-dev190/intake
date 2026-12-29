@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import tracemalloc
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -16,6 +17,7 @@ from uuid import UUID, uuid4
 import httpx
 import psycopg
 import pytest
+from pydantic import ConfigDict, create_model
 from sqlalchemy import insert
 from sqlalchemy.exc import IntegrityError
 
@@ -27,6 +29,7 @@ from intake_api.schema import documents
 from intake_api.settings import Settings
 from intake_api.stages import Outcome, StageRunner
 from intake_api.tenancy import tenant_session
+from intake_api.validate import layout_of
 from tests.conftest import TENANT_A, SessionsFor
 from tests.test_queue import NO_WAIT, _doc, _jobs, _runs
 
@@ -258,6 +261,161 @@ async def test_a_page_without_an_image_stores_no_page_image(
         ("page_image", 1),
         ("parsed_text", None),
     ]
+
+
+SCALED = {"action": "scaled", "reason": "over_budget", "scale": 0.5}
+DROPPED = {"action": "dropped", "reason": "over_budget"}
+
+
+def _noted_reply() -> dict[str, Any]:
+    """Three pages: page 1's image scaled, page 2's dropped, page 3's as rendered."""
+    body = _reply(pages=3)
+    body["pages"][0]["image_note"] = SCALED
+    body["pages"][1]["image_png_b64"] = None
+    body["pages"][1]["image_note"] = DROPPED
+    return body
+
+
+async def test_a_dropped_or_scaled_page_image_is_visible_in_the_artefacts(
+    new_upload: NewUpload,
+    runner_for: Callable[[FakeParser], StageRunner],
+    store_for: Callable[[str], S3BlobStore],
+    admin_sql: psycopg.Connection,
+) -> None:
+    """Follow-up 322: parser `+child.6` says why a page has no image, or by how much it was
+    shrunk. The text and layout artefacts' metadata hold every page's note (a dropped image has
+    no page_image artefact), a scaled page's page_image artefact holds its own, and the stored
+    layout is byte for byte what the same reply without notes stores."""
+    doc_id, _ = await new_upload()
+    runner = runner_for(FakeParser(_ok(_noted_reply())))
+    assert await runner.run(JobInfo(None, 1), TENANT_A, doc_id, 1) is Outcome.SUCCEEDED
+    rows = {(r[0], r[1]): r for r in _artefacts(admin_sql, doc_id)}
+    assert set(rows) == {
+        ("layout", None),
+        ("page_image", 1),
+        ("page_image", 3),
+        ("parsed_text", None),
+    }
+    assert rows["page_image", 1][6]["image_note"] == SCALED
+    assert "image_note" not in rows["page_image", 3][6]  # sent as rendered
+    for kind in ("layout", "parsed_text"):
+        assert rows[kind, None][6]["page_image_notes"] == {"1": SCALED, "2": DROPPED}
+
+    plain = _reply(pages=3)
+    plain["pages"][1]["image_png_b64"] = None
+    other_id, _ = await new_upload()
+    plain_runner = runner_for(FakeParser(_ok(plain)))
+    assert await plain_runner.run(JobInfo(None, 1), TENANT_A, other_id, 1) is Outcome.SUCCEEDED
+    other = {(r[0], r[1]): r for r in _artefacts(admin_sql, other_id)}
+    reader = store_for("extract")
+    layout_bytes = await reader.get(ARTEFACTS, rows["layout", None][3])
+    assert layout_bytes == await reader.get(ARTEFACTS, other["layout", None][3])
+    assert b"image_note" not in layout_bytes
+    assert set(other["layout", None][6]) == {"parser", "pages"}  # no notes, metadata as before
+    # A reader whose page model has no `image_note` (strict, as the driver's was) reads it.
+    old_page = create_model(
+        "OldPage",
+        __config__=ConfigDict(extra="forbid"),
+        **{
+            name: (f.annotation, f)
+            for name, f in parse.Page.model_fields.items()
+            if name != "image_note"
+        },
+    )
+    for page in json.loads(layout_bytes)["pages"]:
+        old_page.model_validate(page)
+    layout_of(layout_bytes)  # validate's reader
+
+
+async def test_a_page_with_no_note_stores_metadata_as_before(
+    new_upload: NewUpload,
+    runner_for: Callable[[FakeParser], StageRunner],
+    admin_sql: psycopg.Connection,
+) -> None:
+    doc_id, _ = await new_upload()
+    assert await runner_for(FakeParser(_ok())).run(JobInfo(None, 1), TENANT_A, doc_id, 1) is (
+        Outcome.SUCCEEDED
+    )
+    for kind, page, *_, metadata, _generation in _artefacts(admin_sql, doc_id):
+        expected = {"parser", "pages"} if page is None else {"width", "height", "parser"}
+        assert set(metadata) == expected, (kind, page)
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        {"action": "scaled", "reason": "over_budget"},  # scaled without a factor
+        {"action": "scaled", "reason": "over_budget", "scale": 1.0},  # not shrunk
+        {"action": "scaled", "reason": "over_budget", "scale": 0.0},
+        {"action": "scaled", "reason": "unreadable", "scale": 0.5},
+        {"action": "dropped", "reason": "over_budget", "scale": 0.5},
+        {"action": "dropped", "reason": "too_big"},
+        {"action": "cropped", "reason": "over_budget"},
+        {"action": "dropped", "reason": "over_budget", "detail": "x"},
+    ],
+)
+def test_a_malformed_image_note_is_refused(note: dict[str, Any]) -> None:
+    page = {**_page(1), "image_note": note}
+    with pytest.raises(ValueError):
+        parse.Page.model_validate(page)
+
+
+@pytest.mark.parametrize(
+    ("note", "image"),
+    [(DROPPED, True), (SCALED, False)],
+    ids=["dropped-with-an-image", "scaled-without-one"],
+)
+def test_a_note_that_contradicts_the_reply_is_refused(note: dict[str, Any], image: bool) -> None:
+    body = _reply(pages=1)
+    body["pages"][0]["image_note"] = note
+    if not image:
+        body["pages"][0]["image_png_b64"] = None
+    with pytest.raises(ValueError, match="dropped image has no image_png_b64"):
+        parse.ParseResponse.model_validate(body)
+
+
+@pytest.mark.parametrize(
+    ("note", "image", "where"),
+    [
+        ({"action": "cropped", "reason": "over_budget"}, True, "pages.*.image_note.action"),
+        (SCALED, False, "pages"),
+    ],
+    ids=["unknown-action", "scaled-without-an-image"],
+)
+async def test_a_bad_image_note_fails_the_parse_and_stores_nothing(
+    new_upload: NewUpload,
+    runner_for: Callable[[FakeParser], StageRunner],
+    admin_sql: psycopg.Connection,
+    note: dict[str, Any],
+    image: bool,
+    where: str,
+) -> None:
+    body = _reply(pages=2)
+    body["pages"][1]["image_note"] = note
+    if not image:
+        body["pages"][1]["image_png_b64"] = None
+    doc_id, _ = await new_upload()
+    await _expect_dead(
+        runner_for(FakeParser(_ok(body))),
+        admin_sql,
+        doc_id,
+        match=re.escape(f"at {where}"),
+        error_class="ParseOutputInvalid",
+    )
+
+
+def test_a_well_formed_image_note_reads() -> None:
+    page = {**_page(1), "image_note": {"action": "scaled", "reason": "over_budget", "scale": 0.25}}
+    assert parse.Page.model_validate(page).image_note == parse.ImageNote(
+        action="scaled", reason="over_budget", scale=0.25
+    )
+    for reason in ("unreadable", "not_rendered", "over_budget"):
+        dropped = {**_page(1), "image_png_b64": None}
+        dropped["image_note"] = {"action": "dropped", "reason": reason}
+        dumped = parse.Page.model_validate(dropped).model_dump()
+        assert dumped["image_note"] == {"action": "dropped", "reason": reason}  # no scale key
+    assert parse.Page.model_validate(_page(1)).model_dump()["image_note"] is None
+    assert {"action", "reason", "scale"} <= parse._FIELD_NAMES
 
 
 async def test_a_busy_parser_is_waited_for_and_the_wait_is_not_an_attempt(

@@ -429,6 +429,12 @@ tolerance's first values (480) on predictions already recorded. It writes `docs/
   failed rules that hit it, each document its failed rules under both passes. Per document: the decision under both,
   accepted holding a wrong value, accepted not fully correct, and `review_fully_correct` (the false-review count).
   Counts per repeat with min, max, mean and spread.
+- **By rule** (format `grounding-report-v2`, follow-up 400): `other_rule_by_rule` splits the `other_rule` fields, correct
+  and wrong apart, by the rule that failed them (`near_label`, `change_from_cash`, ...): per rule the fields it failed
+  and the fields it alone failed (a field failing two rules counts under each). `line_amount_items` counts the line
+  items failing `line_amount` as exact (equal to a CORD item on name, quantity, unit price and price, metric-v1's
+  one-to-one exact matching) or not. A `grounding-report-v1` report's summary still reads (`summary_lines`), but
+  `--verify` refuses it, as it refuses any report made from other source than the tree's (see Refused, below).
 - **Text**: the gitignored parse cache (`--parse-cache DIR`, default `evals/data/cord-v2/parsed/`), only entries of the
   image's pinned sha256. A record that names its parsed_text sha256 per sample (hybrid) gets exactly those bytes. An
   image-first record read no text: the report takes one parser version (`--parser-version`, else the one running this

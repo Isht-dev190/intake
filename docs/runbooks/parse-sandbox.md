@@ -90,10 +90,22 @@ Since parser version `...+child.2` (follow-up 144, 2026-12-27) the child fits ev
 `MAX_IMAGE_B64_CHARS` (`PAGE_IMAGE_B64_BUDGET`), and all of a document's images under half of `MAX_RESPONSE_BYTES`
 (`DOC_IMAGE_B64_BUDGET`), downscaling with the aspect ratio kept; an image's page image is the photo at its own size,
 no longer twice it. A `ParsePageImageTooLarge` from that version on is a parser bug: compare the two constants in
-`apps/parser/src/intake_parser/child.py` with `parse.py`'s bounds. The page image's pixel size over the page's
-`width` (points) gives the scale it was sent at; the reply has no field for the factor, nor for a page image dropped
-because it never fitted (`fit_png_b64` gave up) or could not be read: such a page simply has no `page_image` artefact
-(follow-up 322).
+`apps/parser/src/intake_parser/child.py` with `parse.py`'s bounds.
+
+Since `+child.6` (follow-up 322) a reply page says when its image is not the one rendered, in `image_note`
+(`parse.ImageNote`): `{"action": "scaled", "reason": "over_budget", "scale": 0.42}` (shrunk to fit, both sides by
+`scale`) or `{"action": "dropped", "reason": ...}` (no image: `over_budget`, no size tried fit; `unreadable`, an image
+input's frame failed to open; `not_rendered`, Docling gave the PDF page none). The driver keeps it out of the stored
+layout (byte for byte as before) and records it in the artefacts' metadata: every page's note in the `parsed_text` and
+`layout` artefacts' `page_image_notes` (keyed by page number, so a dropped image, which has no `page_image` artefact,
+shows there), and a scaled page's in its `page_image` artefact's `image_note`. Replies from older parsers have no
+notes: a missing `page_image` artefact is then the only trace.
+
+**Rollout order for `+child.6`.** The driver's reply model is strict (`extra="forbid"`): a driver older than this
+tree refuses a `+child.6` reply (`ParseOutputInvalid` at `pages.*.?`), and every PDF and image upload goes dead at
+parse. Deploy the driver and API image first (`parse-driver`, `api` and the workers, one `intake-api` image), then the
+parser. To roll back, roll the parser back first, then the driver: a new driver reads an old parser's replies, never
+the other way round.
 
 ## Which parser read it?
 
@@ -174,14 +186,15 @@ text counts as empty. Image uploads are never marked: their text is OCR of the r
 | `overlap` | overprints a glyph of another character (white text laid on other text); same-character overprints (fake bold) are not marked |
 | `actual_text` | the glyphs drawn spell other text than the one Docling read for the cell (an `/ActualText` replacement; the ink pass decodes with `apply_actual_text=False`) |
 | `off_page` | a glyph box wholly off the page (docling-parse drops most of these itself; the driver's line-box rule stays) |
-| `unverified` | the page could not be checked: the check failed on these bytes, the page has over `MAX_INK_GLYPHS` (10000) glyphs, a cell matched no glyph, or the document may use optional content (`child.may_use_optional_content`: a byte scan of the file and its content, form and object streams; a layer a viewer switches off is still drawn by docling-parse). Fails closed: the line's values go to review |
+| `unverified` | the page could not be checked: the check failed on these bytes, the page has over `MAX_INK_GLYPHS` (10000) glyphs, a cell matched no glyph, a glyph is not upright on the page (since `+child.6`: a `/Rotate` page, or a turned, skewed or mirrored text matrix; `child.upright`, because the size and ink rules measure height in the page's frame), or the document may use optional content (`child.may_use_optional_content`: a byte scan of the file and its content, form and object streams; a layer a viewer switches off is still drawn by docling-parse). Fails closed: the line's values go to review |
 
 To see the marks of a document, read its `layout` artefact and look for lines with `hidden`. The thresholds are first
 values: the ink ones are about half of what black text in five standard PDF fonts at 6 to 14 pt gives (a scratch
 measurement, kept by `test_visible_standard_font_text_clears_the_ink_thresholds`), not measured on real PDFs; a wrong
 mark sends a receipt to review, never trusts a value. Known misses and false marks are in follow-ups 352 and 360-366:
 stroke-only text (render mode 1) is not painted by docling-parse's renderer, so it is marked `no_ink` although a viewer
-shows it; a vertical sliver of a glyph a pixel or more wide still counts as visible; Docling may join a visible and a
+shows it; a vertical sliver of a glyph a pixel or more wide still counts as visible; every PDF with turned text goes to
+review (`unverified`, above), honest ones included; Docling may join a visible and a
 hidden value into one text cell, and then both are hidden. The check adds two docling-parse passes per PDF; their time
 is not measured (362).
 

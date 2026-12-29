@@ -29,6 +29,15 @@ the decision and the failed rules under each grounding, whether it was accepted 
 scalar value or while not fully correct (metric-v1, so line items count), and whether it went to
 review although fully correct (`review_fully_correct`, the false-review count). Line items are not
 classified one by one.
+Follow-up 400: the `other_rule` fields are split by the rule that failed them
+(`other_rule_by_rule`: per grounding, for correct and for wrong values, per rule the fields it
+failed and the fields it alone failed; a field failing two rules counts under each, and one
+untrusted without a failed rule counts under `NO_FAILED_RULE`), and the line items failing
+`line_amount` are counted as exact (the item equals a CORD item on name, quantity, unit price and
+price, metric-v1's `items_exact` matching, one to one in item order) or not
+(`line_amount_items`). Format `grounding-report-v2` adds both. A `grounding-report-v1` report's
+summary still reads (`summary_lines` prints what it holds), but `--verify` refuses it, as it refuses
+any report made from other source than this tree's (`RULES_SOURCES`, this module included).
 A prediction with no receipt (a failed call) is counted and not validated. Counts are per repeat,
 with min, max, mean and spread (max minus min) across the repeats.
 
@@ -56,8 +65,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import secrets
 import sys
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -85,12 +96,26 @@ from intake_evals.harness import (
     unpack_git,
     version_differences,
 )
-from intake_evals.metrics import METRIC_VERSION, SCALAR_FIELDS, FieldStatus, field_status
+from intake_evals.metrics import (
+    METRIC_VERSION,
+    SCALAR_FIELDS,
+    FieldStatus,
+    field_status,
+    item_exact,
+)
 from intake_evals.metrics import score_document as metric_score
 from intake_evals.normalise import NORMALISATION_VERSION, amount_form
 from intake_schemas.receipt import SCHEMA_VERSION, Receipt
 
-RECORD_FORMAT: Final = "grounding-report-v1"
+# v2 (follow-up 400): `other_rule_by_rule` and `line_amount_items` per document, repeat and
+# summary. A v1 report's summary still prints; `--verify` refuses it (made from other source).
+RECORD_FORMAT: Final = "grounding-report-v2"
+OLDER_FORMATS: Final = ("grounding-report-v1",)
+# An `other_rule` field untrusted by the verdict with no failed rule naming it.
+NO_FAILED_RULE: Final = "(no failed rule)"
+SIDES: Final = ("correct", "wrong")
+ITEM_SIDES: Final = ("exact", "not_exact")
+_ITEM_INDEX: Final = re.compile(r"line_items\[(\d+)\]\.")
 RUN_PREFIX: Final = "grounding-report-"
 # The classification below; a change to what a class means bumps it.
 CLASSES_VERSION: Final = "grounding-classes-v2"
@@ -417,6 +442,50 @@ def _item_values(verdict: rules.Verdict, state: str) -> int:
     )
 
 
+def other_rule_by_rule(
+    classes: Mapping[str, str], field_rules: Mapping[str, Sequence[str]]
+) -> dict[str, dict[str, dict[str, int]]]:
+    """The `other_rule` fields by the rule that failed them, for correct and for wrong values:
+    per rule, `fields` (fields it failed) and `sole` (fields no other rule failed). A field
+    failing two rules counts under each; one with no failed rule under `NO_FAILED_RULE`."""
+    out: dict[str, dict[str, dict[str, int]]] = {side: {} for side in SIDES}
+    for name, cls in classes.items():
+        side, _, trust = cls.partition("_")
+        if trust != "other_rule":
+            continue
+        failed = list(field_rules.get(name, ())) or [NO_FAILED_RULE]
+        for rule in failed:
+            slot = out[side].setdefault(rule, {"fields": 0, "sole": 0})
+            slot["fields"] += 1
+            slot["sole"] += len(failed) == 1
+    return {side: dict(sorted(by_rule.items())) for side, by_rule in out.items()}
+
+
+def line_amount_items(truth: Receipt, predicted: Receipt, verdict: rules.Verdict) -> dict[str, int]:
+    """The predicted line items failing `line_amount`, as exact (equal to a CORD item on every
+    field by metric-v1's normal forms, `metrics.item_exact`) or not. Each CORD item matches one
+    predicted item at most, taken in the prediction's item order: as many items match as
+    metric-v1's `items_exact` counts, and of two predicted copies of one CORD item, the first is
+    the exact one."""
+    failing: set[int] = set()
+    for r in verdict.rules:
+        if r.rule == "line_amount" and r.status == "fail":
+            for path in r.fields:
+                found = _ITEM_INDEX.match(path)
+                if found:
+                    failing.add(int(found.group(1)))
+    available = Counter(item_exact(t) for t in truth.line_items)
+    out = dict.fromkeys(ITEM_SIDES, 0)
+    for i, item in enumerate(predicted.line_items):
+        key = item_exact(item)
+        exact = available[key] > 0
+        if exact:
+            available[key] -= 1
+        if i in failing:
+            out["exact" if exact else "not_exact"] += 1
+    return out
+
+
 def verdicts(receipt: Receipt, text: str, mode: str) -> dict[str, rules.Verdict]:
     """The validate stage's verdict for a PNG upload extracted in `mode`, with
     `INTAKE_VALIDATE_OCR_TOLERANCE` off and on: `ValidateStage` calls `verdict_of` with the text
@@ -456,6 +525,25 @@ def document(
             # Line-item values by trust only: they are not classified by correctness.
             "item_values_trusted": _item_values(verdict, "trusted"),
             "item_values_untrusted": _item_values(verdict, "untrusted"),
+            "other_rule_by_rule": other_rule_by_rule(classes, field_rules),
+            "line_amount_items": line_amount_items(truth, predicted, verdict),
+        }
+    return out
+
+
+def _sum_by_rule(
+    found: Sequence[Mapping[str, Mapping[str, Mapping[str, int]]]],
+) -> dict[str, dict[str, dict[str, int]]]:
+    """`other_rule_by_rule` summed over documents (or anything of its shape)."""
+    out: dict[str, dict[str, dict[str, int]]] = {}
+    for side in SIDES:
+        names = sorted({rule for f in found for rule in f[side]})
+        out[side] = {
+            rule: {
+                k: sum(f[side][rule][k] for f in found if rule in f[side])
+                for k in ("fields", "sole")
+            }
+            for rule in names
         }
     return out
 
@@ -487,6 +575,11 @@ def _repeat(
             **{c: sum(per_field[g][n][c] for n in SCALAR_FIELDS) for c in CLASSES},
             **{k: sum(int(d[g][k]) for d in docs) for k in DOC_COUNTS},
         }
+    by_rule = {g: _sum_by_rule([d[g]["other_rule_by_rule"] for d in docs]) for g in GROUNDINGS}
+    items = {
+        g: {k: sum(d[g]["line_amount_items"][k] for d in docs) for k in ITEM_SIDES}
+        for g in GROUNDINGS
+    }
     failing = {
         g: {
             rule: sum(rule in d[g]["failed_rules"] for d in docs)
@@ -515,6 +608,8 @@ def _repeat(
         "counts": counts,
         "flips": flips,
         "documents_failing_rule": failing,
+        "other_rule_by_rule": by_rule,
+        "line_amount_items": items,
         "per_field": per_field,
         "documents": docs,
     }
@@ -558,6 +653,31 @@ def summarise(repeats: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 rule: _stats([r["documents_failing_rule"][g].get(rule, 0) for r in repeats])
                 for rule in sorted({k for r in repeats for k in r["documents_failing_rule"][g]})
             }
+            for g in GROUNDINGS
+        },
+        # A rule a repeat never failed a field by counts 0 there.
+        "other_rule_by_rule": {
+            g: {
+                side: {
+                    rule: {
+                        k: _stats(
+                            [
+                                r["other_rule_by_rule"][g][side].get(rule, {}).get(k, 0)
+                                for r in repeats
+                            ]
+                        )
+                        for k in ("fields", "sole")
+                    }
+                    for rule in sorted(
+                        {name for r in repeats for name in r["other_rule_by_rule"][g][side]}
+                    )
+                }
+                for side in SIDES
+            }
+            for g in GROUNDINGS
+        },
+        "line_amount_items": {
+            g: {k: _stats([r["line_amount_items"][g][k] for r in repeats]) for k in ITEM_SIDES}
             for g in GROUNDINGS
         },
     }
@@ -815,7 +935,13 @@ def texts_for(
 
 def verify(report: Mapping[str, Any], record_path: Path, texts: Texts) -> list[str]:
     """Recompute the report from its source record and texts; the parts that differ."""
-    if report.get("record_format") != RECORD_FORMAT:
+    found = report.get("record_format")
+    if found in OLDER_FORMATS:
+        raise GroundingRefused(
+            f"{report.get('run_id')}: a {found} report, made from other source than this tree's:"
+            " not reproducible here (its summary still reads)"
+        )
+    if found != RECORD_FORMAT:
         raise GroundingRefused(f"not a {RECORD_FORMAT} report")
     recorded, current = report["versions"], versions()
     changed = sorted(
@@ -859,6 +985,19 @@ def summary_lines(report: Mapping[str, Any]) -> list[str]:
         failing = s["documents_failing_rule"][g]
         parts = ", ".join(f"{k} {v['per_repeat']}" for k, v in failing.items()) or "none"
         lines.append(f"{g}: documents failing each rule: {parts}")
+    for g in GROUNDINGS:  # absent from a grounding-report-v1 report
+        by_rule = s.get("other_rule_by_rule", {}).get(g)
+        if by_rule is not None:
+            parts = "; ".join(
+                f"{side} {rule} {v['fields']['per_repeat']} (alone {v['sole']['per_repeat']})"
+                for side in SIDES
+                for rule, v in by_rule[side].items()
+            )
+            lines.append(f"{g}: other-rule fields by rule: {parts or 'none'}")
+        items = s.get("line_amount_items", {}).get(g)
+        if items is not None:
+            parts = ", ".join(f"{k} {items[k]['per_repeat']}" for k in ITEM_SIDES)
+            lines.append(f"{g}: line items failing line_amount: {parts}")
     flips = ", ".join(f"{k} {s['flips'][k]['per_repeat']}" for k in FLIPS)
     lines.append(f"exact -> tolerant: {flips}")
     if not report["labels_audited"]:

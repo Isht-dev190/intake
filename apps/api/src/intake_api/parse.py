@@ -327,6 +327,33 @@ class Line(_Strict):
         return data
 
 
+class ImageNote(_Strict):
+    """Why a page's image in the reply is not the image as rendered (parser `+child.6` on,
+    follow-up 322). `dropped`: no image was sent, because an image input's frame failed to open
+    (`unreadable`), Docling gave the PDF page none (`not_rendered`), or no size tried fit the
+    reply's budget (`over_budget`). `scaled`: the image was shrunk to fit the budget, both sides
+    by `scale` (between 0 and 1). Kept in the artefacts' metadata, never in the stored layout."""
+
+    action: Literal["dropped", "scaled"]
+    reason: Literal["unreadable", "not_rendered", "over_budget"]
+    scale: float | None = Field(default=None, gt=0, lt=1, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _scale_when_scaled(self) -> "ImageNote":
+        if (self.action == "scaled") != (self.scale is not None):
+            raise ValueError("a scale comes with a scaled image only")
+        if self.action == "scaled" and self.reason != "over_budget":
+            raise ValueError("an image is scaled only to fit the budget")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _scale_only_when_scaled(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.scale is None:
+            data.pop("scale", None)
+        return data
+
+
 class Page(_Strict):
     page: int = Field(ge=1, le=MAX_PAGES)
     width: float = Field(gt=0, le=1e6, allow_inf_nan=False)
@@ -337,6 +364,11 @@ class Page(_Strict):
     # checked for text a person can't see, so validate trusts a value only if it is found in
     # visible text (`rules.Layout.checked`). Absent (False) from older parsers and images.
     visibility_checked: bool = False
+    # From parser `+child.6` on (follow-up 322): set in the reply when the page's image was
+    # dropped or scaled down; absent when it is sent as rendered, and from older parsers (which
+    # say neither). Never stored in the layout (`LAYOUT_EXCLUDED`): the artefacts' metadata holds
+    # it, so a stored layout is what it was before and readers without the field still read it.
+    image_note: ImageNote | None = None
 
     @model_serializer(mode="wrap")
     def _checked_only_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -345,6 +377,11 @@ class Page(_Strict):
         if not self.visibility_checked:
             data.pop("visibility_checked", None)
         return data
+
+
+# What a reply's page holds that the stored layout leaves out: the image (its own artefact) and
+# the image's note (in the artefacts' metadata).
+LAYOUT_EXCLUDED: Final = frozenset({"image_png_b64", "image_note"})
 
 
 class ParserInfo(_Strict):
@@ -374,6 +411,12 @@ class ParseResponse(_Strict):
         # would refuse duplicate page_image rows only after their objects were written.
         if [p.page for p in pages] != list(range(1, len(pages) + 1)):
             raise ValueError("pages must be numbered 1..n in order")
+        # A note matches the image the reply holds: a dropped image has none, a scaled one has
+        # one; a page with no note may lack one (parsers before `+child.6`).
+        for p in pages:
+            note = p.image_note
+            if note is not None and (note.action == "dropped") != (p.image_png_b64 is None):
+                raise ValueError("a dropped image has no image_png_b64, a scaled one has one")
         return pages
 
 
@@ -495,7 +538,9 @@ def _check_framing(headers: httpx.Headers) -> None:
 # Field names the reply's schema defines: a validation error's location is reported with these,
 # indexes as `*`, and anything else (an unknown key: its name is the parser's) as `?`.
 _FIELD_NAMES: Final = frozenset(
-    name for model in (Line, Page, ParserInfo, ParseResponse) for name in model.model_fields
+    name
+    for model in (Line, Page, ImageNote, ParserInfo, ParseResponse)
+    for name in model.model_fields
 )
 _ERROR_TYPE: Final = re.compile(r"[a-z_]{1,40}")
 _PAGE_IMAGE: Final = "pages.*.image_png_b64"
@@ -590,7 +635,18 @@ class ParseStage:
             wait = NOT_READY_RETRY_S + self.rng.uniform(0, NOT_READY_JITTER_S)
             raise Deferred(datetime.now(UTC) + timedelta(seconds=wait), type(exc).__name__) from exc
         producer = f"{parsed.parser.name}-{parsed.parser.version}"[:100]
-        metadata = {"parser": parsed.parser.model_dump(), "pages": len(parsed.pages)}
+        metadata: dict[str, object] = {
+            "parser": parsed.parser.model_dump(),
+            "pages": len(parsed.pages),
+        }
+        # A page whose image was dropped has no page_image artefact to say so (follow-up 322):
+        # the text and layout artefacts hold every page's note, keyed by page number (jsonb keys
+        # are strings). Absent when every image is as rendered.
+        notes = {
+            str(p.page): p.image_note.model_dump() for p in parsed.pages if p.image_note is not None
+        }
+        if notes:
+            metadata["page_image_notes"] = notes
 
         artefacts = [
             await self._store(
@@ -608,7 +664,7 @@ class ParseStage:
                 producer,
                 None,
                 json.dumps(
-                    {"pages": [p.model_dump(exclude={"image_png_b64"}) for p in parsed.pages]},
+                    {"pages": [p.model_dump(exclude=set(LAYOUT_EXCLUDED)) for p in parsed.pages]},
                     separators=(",", ":"),
                 ).encode(),
                 "application/json",
@@ -625,6 +681,8 @@ class ParseStage:
             if not png.startswith(b"\x89PNG\r\n\x1a\n"):
                 raise ParsePageImageInvalid(f"page {page.page} is not a PNG")
             page_meta = {"width": page.width, "height": page.height, "parser": metadata["parser"]}
+            if page.image_note is not None:  # scaled down to fit (follow-up 322)
+                page_meta["image_note"] = page.image_note.model_dump()
             artefacts.append(
                 await self._store(
                     job, "page_image", producer, page.page, png, "image/png", page_meta

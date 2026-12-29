@@ -246,7 +246,7 @@ def _running_parse(body: bytes) -> ParseResponse:
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace").strip().splitlines()[-1:]
     reply = ParseResponse.model_validate_json(done.stdout)
     # A parser image older than this tree fails here, not further down.
-    assert "+child.5+" in reply.parser.version, reply.parser.version
+    assert "+child.6+" in reply.parser.version, reply.parser.version
     assert all(page.visibility_checked for page in reply.pages)
     return reply
 

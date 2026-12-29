@@ -77,7 +77,8 @@ def _item_key(item: LineItem) -> tuple[NormalForm, NormalForm]:
     return text_form(item.name), amount_form(item.price)
 
 
-def _item_exact(item: LineItem) -> tuple[NormalForm, ...]:
+def item_exact(item: LineItem) -> tuple[NormalForm, ...]:
+    """A line item's key for exact matching: every field's normal form."""
     return (
         text_form(item.name),
         amount_form(item.quantity),
@@ -148,7 +149,7 @@ def score_document(sample_id: str, truth: Receipt, predicted: Receipt | None) ->
         items_truth=len(truth.line_items),
         items_predicted=len(pred_items),
         items_matched=_matches(map(_item_key, truth.line_items), map(_item_key, pred_items)),
-        items_exact=_matches(map(_item_exact, truth.line_items), map(_item_exact, pred_items)),
+        items_exact=_matches(map(item_exact, truth.line_items), map(item_exact, pred_items)),
         failed=predicted is None,
     )
 

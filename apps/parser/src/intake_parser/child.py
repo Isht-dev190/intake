@@ -84,7 +84,9 @@ IMAGE_TESSERACT_LANG: Final = ["ind", "eng"]
 # image text from Tesseract's lines). 4: follow-up 86 (a PDF's lines a person can't see are
 # marked: `hidden` and `visible_text`). 5: its review (ink share and extent in a glyph's own
 # pixels, `tiny`, `actual_text`, optional content unverified, `visibility_checked` pages).
-CHILD_REVISION: Final = 5
+# 6: follow-up 322 (a page's `image_note`: its image dropped, or scaled down and by how much);
+# review of follow-up 360 (a glyph not upright on the page is `unverified`).
+CHILD_REVISION: Final = 6
 
 # The driver refuses a page image over 16 MiB of base64 (`MAX_IMAGE_B64_CHARS`) and a reply over
 # 64 MiB (`MAX_RESPONSE_BYTES`, both in apps/api/src/intake_api/parse.py). Page images are
@@ -392,11 +394,12 @@ def page_image_budget(pages: int) -> int:
     return min(PAGE_IMAGE_B64_BUDGET, DOC_IMAGE_B64_BUDGET // max(1, pages))
 
 
-def fit_png_b64(image: Any, budget: int) -> str | None:
-    """The image as base64 PNG of at most `budget` characters: as it is if it fits, otherwise
-    downscaled (aspect ratio kept) until it does. None if it still doesn't after FIT_ATTEMPTS
-    tries. A PNG's size goes roughly with its pixel count, so each try shrinks both sides by the
-    square root of the overshoot, and a little more."""
+def fit_page_image(image: Any, budget: int) -> tuple[str | None, float]:
+    """The image as base64 PNG of at most `budget` characters, and the factor its sides were
+    scaled by: as it is if it fits (1.0), otherwise downscaled (aspect ratio kept) until it does.
+    (None, the last factor tried) if it still doesn't after FIT_ATTEMPTS tries. A PNG's size goes
+    roughly with its pixel count, so each try shrinks both sides by the square root of the
+    overshoot, and a little more."""
     from PIL import Image
 
     current = image
@@ -404,11 +407,39 @@ def fit_png_b64(image: Any, budget: int) -> str | None:
     for _ in range(FIT_ATTEMPTS):
         encoded = _png_b64(current)
         if len(encoded) <= budget:
-            return encoded
+            return encoded, factor
         factor *= math.sqrt(budget / len(encoded)) * 0.9
         size = (max(1, round(image.width * factor)), max(1, round(image.height * factor)))
         current = image.resize(size, Image.Resampling.LANCZOS)
-    return None
+    return None, factor
+
+
+def fit_png_b64(image: Any, budget: int) -> str | None:
+    """`fit_page_image`'s PNG only."""
+    return fit_page_image(image, budget)[0]
+
+
+# Digits kept of a scale factor in an `image_note` (the driver bounds it to (0, 1)).
+NOTE_SCALE_DIGITS: Final = 6
+
+
+def page_image(picture: Any | None, budget: int, from_source: bool) -> tuple[str | None, Any]:
+    """A page's image for the reply and its `image_note` (follow-up 322), None when the image is
+    sent as rendered: `dropped` with why (`unreadable`: an image input's frame failed to open;
+    `not_rendered`: Docling gave a PDF page no image; `over_budget`: no size tried fit), or
+    `scaled` with the factor its sides were scaled by to fit the budget."""
+    if picture is None:
+        return None, {
+            "action": "dropped",
+            "reason": "unreadable" if from_source else "not_rendered",
+        }
+    encoded, factor = fit_page_image(picture, budget)
+    if encoded is None:
+        return None, {"action": "dropped", "reason": "over_budget"}
+    if factor < 1.0:
+        scale = min(max(round(factor, NOTE_SCALE_DIGITS), 10.0**-NOTE_SCALE_DIGITS), 0.999999)
+        return encoded, {"action": "scaled", "reason": "over_budget", "scale": scale}
+    return encoded, None
 
 
 def _source_frame(image: ImageInput, path: Path, page_no: int) -> Any:
@@ -498,7 +529,8 @@ def image_text(result: Any, numbers: Sequence[int], heights: dict[int, float]) -
 # clearly); too little ink in its own pixels between the renders with and without text (white or
 # background-coloured, covered, clipped, transparent, a sliver showing); drawn glyphs other than
 # the text Docling read (`actual_text`); or the page could not be checked (`unverified`: the
-# check failed, the page has over MAX_INK_GLYPHS, or the document may use optional content).
+# check failed, the page has over MAX_INK_GLYPHS, or the document may use optional content), or
+# the glyph could not be (`unverified` too: it is not upright on the page, see `upright`).
 RENDER_MODE: Final = "render_mode"
 OFF_PAGE: Final = "off_page"
 OVERLAP: Final = "overlap"
@@ -544,6 +576,9 @@ CELL_SLACK_PT: Final = 0.5
 # The driver's bound on a line's text (`parse.Line`); a longer visible text is cut, which only
 # hides more.
 MAX_LINE_CHARS: Final = 4000
+# How far, in points, a glyph's corners may be off an upright box and the glyph still count as
+# upright (`upright`): float noise only, far below any real rotation or skew.
+UPRIGHT_TOLERANCE_PT: Final = 0.001
 
 Box = tuple[float, float, float, float]  # left, top, right, bottom in page points, top-left
 Pixels = tuple[int, int, int, int]  # x0, y0, x1, y1 in raster pixels
@@ -715,6 +750,27 @@ def _ink_parser(render_text: bool) -> Any:
     )
 
 
+def upright(corners: Sequence[float]) -> bool:
+    """Whether a glyph's rect (x0, y0, x1, y1, x2, y2, x3, y3: docling-parse's corners, bottom-left
+    origin, from the baseline's start along the baseline, then up) is upright on the page: its
+    baseline runs left to right along x and its height up along y, within UPRIGHT_TOLERANCE_PT.
+    The size rules (`tiny`, MIN_GLYPH_HEIGHT_PT; the ink's extent, MIN_INK_EXTENT) read a
+    glyph's height as its box's height on the page, which is only its height when it is upright:
+    on a turned page (/Rotate) or under a turned or skewed text matrix it is the glyph's width,
+    so a 1.5 pt glyph stretched with `Tz` reads tall enough, and an honest "." reads `tiny`
+    (review of follow-up 360). Such a glyph is not checked: it is `unverified` (fail closed)."""
+    x0, y0, x1, y1, x2, y2, x3, y3 = corners
+    tol = UPRIGHT_TOLERANCE_PT
+    return (
+        abs(y1 - y0) <= tol
+        and abs(y2 - y3) <= tol
+        and abs(x3 - x0) <= tol
+        and abs(x2 - x1) <= tol
+        and x1 - x0 >= -tol
+        and y3 - y0 >= -tol
+    )
+
+
 def _page_glyphs(shown: Any, bare: Any) -> list[Glyph]:
     """One page's glyphs from the two renders' results (docling-parse `PageParseResult`s)."""
     import numpy as np
@@ -727,8 +783,12 @@ def _page_glyphs(shown: Any, bare: Any) -> list[Glyph]:
     if len(cells) > MAX_INK_GLYPHS:
         raise ValueError("too many glyphs to check")
     chars = []
+    turned: list[bool] = []
     for cell in cells:
-        box = cell.rect.to_bounding_box().to_top_left_origin(page_height=size[1])
+        r = cell.rect
+        corners = (r.r_x0, r.r_y0, r.r_x1, r.r_y1, r.r_x2, r.r_y2, r.r_x3, r.r_y3)
+        turned.append(not upright([float(v) for v in corners]))
+        box = r.to_bounding_box().to_top_left_origin(page_height=size[1])
         mode = getattr(cell, "rendering_mode", None)
         chars.append((str(cell.text), (box.l, box.t, box.r, box.b), mode in invisible))
     scale = min(INK_SCALE, math.sqrt(INK_MAX_PIXELS / max(size[0] * size[1], 1e-9)))
@@ -737,6 +797,13 @@ def _page_glyphs(shown: Any, bare: Any) -> list[Glyph]:
     if with_text.shape != without_text.shape:
         raise ValueError("the two renders differ in size")
     reasons = glyph_reasons(chars, with_text, without_text, size)
+    # A glyph not upright is `unverified`, never visible: what the size and ink rules found for
+    # it was measured in the wrong frame. An invisible render mode or a box off the page does not
+    # depend on the frame and is kept.
+    reasons = [
+        UNVERIFIED if bad and text.strip() and why not in (RENDER_MODE, OFF_PAGE) else why
+        for (text, _, _), why, bad in zip(chars, reasons, turned, strict=True)
+    ]
     return [Glyph(t, b, r) for (t, b, _), r in zip(chars, reasons, strict=True)]
 
 
@@ -1012,15 +1079,16 @@ def parse(path: Path, content_type: str = "application/pdf") -> dict[str, Any]:
                 picture = None
         else:
             picture = page.image.pil_image if page.image else None
+        encoded, note = page_image(picture, budget, from_source=image is not None)
         pages[number] = {
             "page": number,
             "width": page.size.width,
             "height": page.size.height,
             "lines": [],
-            # None also when it would not fit the budget: the reply has no field that says so
-            # (follow-up 322); the missing page_image artefact is the only trace.
-            "image_png_b64": None if picture is None else fit_png_b64(picture, budget),
+            "image_png_b64": encoded,
         }
+        if note is not None:  # dropped or scaled (follow-up 322); absent when sent as rendered
+            pages[number]["image_note"] = note
         if image is None:
             # The lines were checked (or are `unverified`): validate trusts a value only if it
             # is found in visible text, so parsed text no line holds fails closed.
