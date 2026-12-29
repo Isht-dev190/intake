@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import http.client
+import importlib.util
 import ipaddress
 import json
 import os
@@ -52,10 +53,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Final
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[1]
@@ -463,8 +465,30 @@ def overall(checks: Sequence[dict[str, Any]], manual: Sequence[dict[str, Any]] |
 # --- Record -----------------------------------------------------------------------------------
 
 
-def git_state() -> tuple[str, bool]:
-    """(short SHA, working tree dirty); 'unknown' and dirty if git cannot answer."""
+TREE_STATE: Final = REPO_ROOT / "evals" / "src" / "intake_evals" / "tree_state.py"
+
+
+def _tree_state() -> ModuleType:
+    """The recorders' shared `intake_evals.tree_state` (standard library only), loaded by path so
+    this script still needs no installed package (the CI `ci-scripts` job)."""
+    module = sys.modules.get("intake_evals.tree_state")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("intake_evals_tree_state", TREE_STATE)
+        if spec is None or spec.loader is None:  # pragma: no cover - the file is in the repo
+            raise ImportError(f"cannot load {TREE_STATE.name}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+tree_state = _tree_state()
+
+
+def git_snapshot() -> tuple[str, bool, dict[str, Any]]:
+    """(short SHA, old dirty flag, `tree_state` block): the flag keeps its old meaning (any
+    change, untracked files included; dirty when git fails), the block keeps tracked changes and
+    untracked paths apart (follow-up 523). 'unknown', dirty and an unverified block if git cannot
+    answer."""
     try:
         sha = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -473,16 +497,24 @@ def git_state() -> tuple[str, bool]:
             text=True,
             check=True,
         ).stdout.strip()
-        status = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
     except (OSError, subprocess.CalledProcessError):
-        return "unknown", True
-    return sha or "unknown", bool(status.strip())
+        return "unknown", True, tree_state.unknown()
+    tree = tree_state.working_tree(REPO_ROOT)
+    return sha or "unknown", tree_state.legacy_dirty(tree), tree
+
+
+def git_state() -> tuple[str, bool]:
+    """(short SHA, working tree dirty), the old pair; 'unknown' and dirty if git cannot answer."""
+    sha, dirty, _ = git_snapshot()
+    return sha, dirty
+
+
+def _tree_of(git: Sequence[Any]) -> dict[str, Any]:
+    """The block of a `git_snapshot` triple; a pair (no block) claims nothing (follow-up 523)."""
+    if len(git) > 2 and isinstance(git[2], Mapping):
+        return dict(git[2])
+    found: dict[str, Any] = tree_state.unknown()
+    return found
 
 
 def new_run_id(started: datetime) -> str:
@@ -502,7 +534,7 @@ def build_record(
     *,
     run_id: str,
     started: datetime,
-    git: tuple[str, bool],
+    git: tuple[str, bool] | tuple[str, bool, Mapping[str, Any]],
     target: Target,
     model: str,
     expect_digest: str | None,
@@ -517,6 +549,7 @@ def build_record(
         "date": started.isoformat(),
         "git_sha": git[0],
         "working_tree_dirty": git[1],
+        "working_tree": _tree_of(git),
         "test_mode": target.loopback,
         "target": target.facts(),
         "model_requested": model,
@@ -577,7 +610,7 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     ask: Callable[[str], str] = input,
-    git: Callable[[], tuple[str, bool]] = git_state,
+    git: Callable[[], tuple[str, bool] | tuple[str, bool, Mapping[str, Any]]] = git_snapshot,
 ) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -600,7 +633,8 @@ def main(
             if expect is None:
                 raise Refused("--expect-digest must be 64 hex, with or without sha256:")
         target = parse_target(url, allow_loopback=args.allow_loopback)
-        sha, dirty = git()
+        found = git()
+        sha, dirty = found[0], found[1]
         if sha == "unknown" and not target.loopback:
             raise Refused("git could not name the commit: a recorded run must carry its SHA")
     except Refused as exc:
@@ -621,7 +655,7 @@ def main(
     record = build_record(
         run_id=run_id,
         started=started,
-        git=(sha, dirty),
+        git=found,
         target=target,
         model=model,
         expect_digest=expect,
@@ -641,7 +675,10 @@ def main(
     unchecked = [c["id"] for c in [*checks, *(manual or [])] if c["result"] == NOT_CHECKED]
     summary = f"; not checked: {', '.join(unchecked)}" if unchecked else ""
     print(f"ollama probe {run_id}: {record['overall']}{summary}; record {path.name}")
-    if dirty:
+    tree = record["working_tree"]
+    # Untracked records under docs/runs/ or docs/incidents/ alone don't count (follow-up 523);
+    # with no verified block, the old flag decides.
+    if not tree_state.is_clean(tree) if tree.get("verified") is True else dirty:
         print("  note: the working tree is dirty; re-run on a clean commit before citing it")
     return {"pass": 0, "fail": 1}.get(record["overall"], 3)
 

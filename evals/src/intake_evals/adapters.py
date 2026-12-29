@@ -119,7 +119,7 @@ from intake_evals.cord import (
     load_split,
 )
 from intake_evals.harness import RUNS_DIR, StopRun
-from intake_evals.types import Prediction, Sample
+from intake_evals.types import ModelCall, Prediction, Sample
 from intake_schemas.receipt import SCHEMA_VERSION, Receipt
 
 if TYPE_CHECKING:
@@ -774,11 +774,18 @@ class RulesExtractor:
                 Decimal(0),
                 error,
                 model_served=baseline.BASELINE_VERSION,
+                calls=(),  # no model call (follow-up 87)
             )
         receipt = baseline.extract_receipt(self._texts[sample.id].text)
         latency = self.clock() - start
         return Prediction(
-            sample.id, receipt, latency, Decimal(0), None, model_served=baseline.BASELINE_VERSION
+            sample.id,
+            receipt,
+            latency,
+            Decimal(0),
+            None,
+            model_served=baseline.BASELINE_VERSION,
+            calls=(),
         )
 
 
@@ -885,6 +892,8 @@ class _Calls:
     completions: list[Completion] = field(default_factory=list)
     latency_s: float = 0.0
     repairs: int = 0
+    # Where each model call came from (follow-up 87): made now, or replayed from the call cache.
+    sources: list[ModelCall] = field(default_factory=list)
 
     def prediction(self, sample_id: str, receipt: Receipt | None, error: str | None) -> Prediction:
         done = self.completions
@@ -898,6 +907,7 @@ class _Calls:
             output_tokens=_total([c.output_tokens for c in done]),
             model_served=_served_name(done[-1]) if done else None,
             repair_calls=self.repairs,
+            calls=tuple(self.sources),
         )
 
 
@@ -1356,7 +1366,10 @@ class ModelExtractor:
       repair request, else the repair call is made now. A quota stop or a transient failure
       left after the retries is not stored, so a re-run after the quota resets calls only what
       is missing. `prepare` puts the cached count per repeat, the call dates and any ignored
-      entries of the old format in the notes. Checks that make no call are not cached.
+      entries of the old format in the notes. Checks that make no call are not cached. Each
+      prediction's `calls` (follow-up 87) says per call whether it was replayed from the cache or
+      made in this run, with the call's UTC date (the original call's for a replay); a
+      prediction that needed no call has `()`.
     - Latency is the time inside the model calls only (every attempt, the repair included);
       pacing and backoff waits, and the parse, are not in it. Tokens and cost add up over the
       calls that answered; `model_served` is the last answer's.
@@ -1851,22 +1864,31 @@ class ModelExtractor:
                 # The key carries the digest: an answer from other weights was edited in.
                 raise CallCacheError(f"{where}: a cached {kind} call names another model digest")
             calls.latency_s += found.latency_s
+            calls.sources.append(ModelCall(kind, cached=True, called_on=found.called_on))
             made = False
         else:
             made = True
             before = calls.latency_s
+            attempted = self._calls_attempted
             try:
                 completion = self._attempt(where, provider, request, calls)
             except (ProviderRefusedError, ProviderBadResponseError) as exc:
                 found = CachedOutput.failed(
                     kind, request_sha, self._today(), calls.latency_s - before, _error_class(exc)
                 )
+            except BaseException:
+                # A transient error left after the retries, a spend cap: the prediction fails,
+                # and the record still says a call was made in this run, when one was.
+                if self._calls_attempted > attempted:
+                    calls.sources.append(ModelCall(kind, cached=False, called_on=self._today()))
+                raise
             else:
                 completion = self._check_served_digest(where, completion, provider)
                 found = CachedOutput.answered(
                     kind, request_sha, self._today(), calls.latency_s - before, completion
                 )
             outputs[kind] = found
+            calls.sources.append(ModelCall(kind, cached=False, called_on=found.called_on))
             if kind == FIRST:
                 outputs.pop(REPAIR, None)  # a repair of another first output is not this one's
         if found.text is not None:

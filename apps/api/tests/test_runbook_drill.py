@@ -103,14 +103,23 @@ def test_the_drill_receipt_is_accepted_however_the_parser_groups_its_lines(joine
     assert "untrusted" not in verdict.fields.values()
 
 
-def test_a_subtotal_on_the_same_visible_line_would_send_it_to_review() -> None:
-    # Negative, and why the drill's receipt has no subtotal (the fault drill's has one).
+def test_a_subtotal_on_the_same_visible_line_is_accepted_since_v8() -> None:
+    # Under receipt-rules-v6 and v7 this went to review, which is why the drill's receipt has no
+    # subtotal; v8 places the total by its own label (follow-up 610). The receipt keeps no
+    # subtotal so it stays the one the recorded runbook drills used.
     from intake_api import rules
     from intake_schemas.receipt import Receipt
 
     receipt = Receipt.model_validate({**drill.DRILL_RECEIPT, "subtotal": "7.75"})
     lines = ["RUNBOOK CAFE #001", "LATTE 4.50", "MUFFIN 3.25", "SUBTOTAL 7.75", "TAX 0.62"]
     verdict = rules.check(receipt, " ".join([*lines, "TOTAL 8.37"]))
+    assert verdict.decision == "accepted", verdict.rules
+    assert verdict.fields["total"] == "trusted"
+    # Negative: the subtotal read as the total, the tax left out, still goes to review.
+    wrong = Receipt.model_validate(
+        {**drill.DRILL_RECEIPT, "subtotal": "7.75", "tax": None, "total": "7.75"}
+    )
+    verdict = rules.check(wrong, " ".join([*lines, "TOTAL 8.37"]))
     assert verdict.decision == "needs_review"
     assert verdict.fields["total"] == "untrusted"
 

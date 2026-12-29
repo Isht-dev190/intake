@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -33,6 +34,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -48,7 +50,10 @@ CORD_HASHES = REPO_ROOT / "evals" / "data" / "cord-v2" / "images-sha256.json"
 CORD_RAW = REPO_ROOT / "evals" / "data" / "cord-v2" / "raw"
 
 LABEL = "browser smoke, not an accessibility audit"
-RECORD_VERSION = 2  # 2: dirty split into dirty_tracked and untracked counts (follow-up 523)
+# 2: dirty split into dirty_tracked and untracked counts (follow-up 523). 3: the shared
+# `intake_evals.tree_state` rule (a record is a recorder-named file directly in docs/runs/ or
+# docs/incidents/), `untracked_run_records` renamed `untracked_records` (follow-up 612).
+RECORD_VERSION = 3
 VIEWPORT = {"width": 1280, "height": 800}
 NAV_TIMEOUT_MS = 30_000
 IDLE_TIMEOUT_MS = 6_000
@@ -1031,69 +1036,58 @@ def _git(*args: str) -> str:
     return "" if out is None else out.strip()
 
 
-RUN_RECORDS = "docs/runs/"
-MAX_UNTRACKED = 50
+# The recorders' shared tree-state rule (follow-up 612): `intake_evals.tree_state`, standard
+# library only, loaded by path as `scripts/probe_ollama.py` loads it, so this tool needs no
+# installed package. Its `git status` runs with `--no-optional-locks`.
+TREE_STATE_FILE = REPO_ROOT / "evals" / "src" / "intake_evals" / "tree_state.py"
+
+
+def _load_tree_state() -> ModuleType:
+    module = sys.modules.get("intake_evals.tree_state")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("intake_evals_tree_state", TREE_STATE_FILE)
+        if spec is None or spec.loader is None:  # pragma: no cover - the file is in the repo
+            raise ImportError(f"cannot load {TREE_STATE_FILE.name}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+shared_tree = _load_tree_state()
+MAX_UNTRACKED: int = shared_tree.MAX_NAMED
 
 
 def git_status() -> str | None:
-    """`git status --porcelain=v1 -z --untracked-files=all` unstripped (a status code's leading
-    space matters), or None when git is missing or fails: an empty string is a clean tree, so a
-    failure must not read as one."""
-    return _git_out("status", "--porcelain=v1", "-z", "--untracked-files=all")
+    """`git --no-optional-locks status --porcelain=v1 -z --untracked-files=all` unstripped (a
+    status code's leading space matters), or None when git is missing or fails: an empty string
+    is a clean tree, so a failure must not read as one (`intake_evals.tree_state.git_status_z`)."""
+    out: str | None = shared_tree.git_status_z(REPO_ROOT)
+    return out
 
 
 def tree_state(porcelain_z: str | None) -> dict[str, Any]:
-    """The working tree beside `commit`, from `git_status()`, with tracked changes and untracked
-    paths kept apart (follow-up 523): a run on a clean commit must not read dirty because an
-    earlier run's record sits untracked under docs/runs/.
+    """The working tree beside `commit`, from `git_status()`, by the shared rule
+    (`intake_evals.tree_state.tree_state`, follow-ups 523 and 612), under this record's flat keys:
 
-    - `tree_verified`: git answered. When it didn't, `dirty` and `dirty_tracked` are None
+    - `tree_verified`: git answered. When it didn't, every other field is None or empty
       (unknown), never a clean tree that was not checked.
     - `dirty_tracked`: a tracked file is modified, staged, deleted or renamed.
-    - `untracked_count`: untracked paths; `untracked_other_count` those outside docs/runs/.
-      Records go to docs/runs in a public repo, so no other untracked path is named (a stray
-      local file name could be anything); `untracked_run_records` names the ones under
-      docs/runs/ (other runs' records, at most MAX_UNTRACKED).
-    - `dirty`: what differs from the commit beyond run records: `dirty_tracked`, or an untracked
-      path outside docs/runs/.
+    - `untracked_count`: untracked paths; `untracked_other_count` those that are not a record.
+      A record is a file directly in docs/runs/ or docs/incidents/ with a recorder's name
+      (`is_record`); any other untracked path there (a `.py`, `notes.json`, a subfolder) is
+      other. Records are published in a public repo, so no other untracked path is named;
+      `untracked_records` names the records (other runs', at most MAX_UNTRACKED).
+    - `dirty`: what differs from the commit beyond records: `dirty_tracked`, or an untracked
+      path that is not a record.
     """
-    if porcelain_z is None:
-        return {
-            "tree_verified": False,
-            "dirty": None,
-            "dirty_tracked": None,
-            "untracked_count": None,
-            "untracked_other_count": None,
-            "untracked_run_records": [],
-        }
-    tracked = False
-    untracked: list[str] = []
-    entries = porcelain_z.split("\0")
-    i = 0
-    while i < len(entries):
-        entry = entries[i]
-        i += 1
-        if len(entry) < 4:
-            continue
-        code, path = entry[:2], entry[3:]
-        if code == "??":
-            untracked.append(path)
-            continue
-        if code == "!!":
-            continue
-        tracked = True
-        if "R" in code or "C" in code:
-            i += 1  # -z puts a rename's or copy's source path in the next entry
-    untracked.sort()
-    records = [p for p in untracked if p.startswith(RUN_RECORDS)]
-    others = len(untracked) - len(records)
+    block = shared_tree.tree_state(porcelain_z)
     return {
-        "tree_verified": True,
-        "dirty": tracked or others > 0,
-        "dirty_tracked": tracked,
-        "untracked_count": len(untracked),
-        "untracked_other_count": others,
-        "untracked_run_records": records[:MAX_UNTRACKED],
+        "tree_verified": block["verified"],
+        "dirty": block["dirty"],
+        "dirty_tracked": block["dirty_tracked"],
+        "untracked_count": block["untracked_count"],
+        "untracked_other_count": block["untracked_other_count"],
+        "untracked_records": list(block["untracked_records"]),
     }
 
 

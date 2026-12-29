@@ -1,5 +1,6 @@
 """Publish an eval run record's summary into the database for the /runs accuracy panel (S4.6,
-follow-up 97): `python -m intake_evals publish RECORD.json [--historical]` (from apps/api).
+follow-up 97): `python -m intake_evals publish RECORD.json [--historical] [--allow-replayed]` (from
+apps/api).
 
 The UI reads the database only (CLAUDE.md §5) and eval results are run records in
 `docs/runs/`, so this copies one record's summary into `eval_results` (migration 0024) as the
@@ -20,7 +21,16 @@ Refused (exit 2, nothing written; `PublishRefused`):
   (it is then published without a re-score, which the current code cannot do, and the row and
   the page say it is historical); `--historical` on a current record is refused too;
 - a record that is not traceable: not a file in `docs/runs/` named `<run_id>.json`, not
-  committed with no local change, or with no row in the PROJECT.md results registry (§12).
+  committed with no local change, or with no row in the PROJECT.md results registry (§12);
+- a record whose model calls were not all made in its run (follow-up 611): any call replayed from
+  the local call cache, or any prediction that does not say (`harness.call_provenance`; every
+  record written before the call-cache marker is unknown, never live), or a stored
+  `call_provenance` its predictions don't give (compared on the keys this harness knows,
+  `stored_provenance_agrees`). `--allow-replayed` would publish such a record
+  with the fact on its row, but `eval_results` has no column that can carry it, so with the flag
+  it is refused too, with that reason (follow-up 690: a migration adding the counts is the
+  maintainer's call). A record with no model call at all (the rules baseline, `calls: []` on
+  every prediction) is live in this sense: nothing was replayed.
 
 Idempotent by run ID and the sha256 of the record file's bytes: the same record again writes
 nothing (exit 0, "unchanged"); another file with the same run ID is refused (exit 2). The same
@@ -57,6 +67,7 @@ from intake_evals.harness import (
     NotRescorable,
     StoppedRunRecord,
     UnknownVersion,
+    call_provenance,
     is_adversarial,
     is_fixture,
     is_stopped,
@@ -112,7 +123,99 @@ def _rescored(record: Mapping[str, Any]) -> None:
         )
 
 
-def published_row(record: Mapping[str, Any], sha256: str, *, historical: bool) -> dict[str, Any]:
+# Why `--allow-replayed` can't publish yet: no `eval_results` column (migrations 0024, 0025) can
+# say that a row's outputs were replayed, so the page would show it as a run's own calls.
+NO_PROVENANCE_COLUMN: Final = (
+    "--allow-replayed is refused for now: eval_results has no column that can carry call "
+    "provenance, so the published row would read as made in its run (follow-up 690)"
+)
+
+
+def stored_provenance_agrees(stored: Any, found: Mapping[str, Any]) -> bool:
+    """Whether a stored `call_provenance` block agrees with the recomputed one on the keys this
+    harness knows (`found`'s) that the block holds (follow-up 690): a key the harness adds
+    later doesn't make an older record's block differ, and a key a later harness wrote that this
+    one doesn't know is not compared (what publish and the gate decide comes from the
+    recomputed counts only). A block that is not a mapping, or that holds none of the known keys
+    (nothing in it can be checked), does differ."""
+    if not isinstance(stored, Mapping):
+        return False
+    known = [key for key in found if key in stored]
+    return bool(known) and all(stored[key] == found[key] for key in known)
+
+
+def _calls_well_formed(record: Mapping[str, Any]) -> bool:
+    """Every reported call is a mapping whose `cached` is a bool: a call whose `cached` is missing
+    or null would read as made in the run (`harness.call_provenance`), and unknown is never live.
+    The writer always writes a bool, so only an edited record fails this."""
+    for rep in record["repeats"]:
+        for p in rep["predictions"]:
+            calls = p.get("calls")
+            if isinstance(calls, list) and not all(
+                isinstance(c, Mapping) and isinstance(c.get("cached"), bool) for c in calls
+            ):
+                return False
+    return True
+
+
+def replayed_problem(record: Mapping[str, Any]) -> str | None:
+    """Why the record's model calls are not all its run's own (follow-up 611), or None.
+
+    Recomputed from the predictions (`harness.call_provenance`); a prediction that does not say
+    where its calls came from is unknown, never live. A stored `call_provenance` that the
+    predictions don't give is a problem too. Raises `PublishRefused` on a malformed record,
+    including a call whose `cached` is not a bool."""
+    run_id = record.get("run_id")
+    try:
+        found = call_provenance(record)
+        well_formed = _calls_well_formed(record)
+    except StoppedRunRecord as exc:
+        raise PublishRefused(str(exc)) from exc
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise PublishRefused(
+            f"{run_id}: malformed record (its predictions' calls: {type(exc).__name__})"
+        ) from exc
+    if not well_formed:
+        raise PublishRefused(
+            f"{run_id}: malformed record (a model call whose `cached` is not true or false)"
+        )
+    stored = record.get("call_provenance")
+    if stored is not None and not stored_provenance_agrees(stored, found):
+        return "its stored call_provenance differs from its predictions' calls"
+    if found["predictions_unknown"]:
+        return (
+            f"{found['predictions_unknown']} of {found['predictions']} prediction(s) don't say "
+            "where their model calls came from (the extractor did not report its calls; every "
+            "record written before the call-cache marker, follow-up 87): unknown, not counted as "
+            "made in the run"
+        )
+    if found["calls_replayed"]:
+        dates = ", ".join(found["replayed_call_dates"]) or "dates not recorded"
+        total = found["calls_replayed"] + found["calls_live"]
+        return (
+            f"{found['calls_replayed']} of {total} model call(s) were replayed from the local "
+            f"call cache (made on UTC dates: {dates})"
+        )
+    return None
+
+
+def _provenance(record: Mapping[str, Any], allow_replayed: bool) -> None:
+    problem = replayed_problem(record)
+    if problem is None:
+        return
+    run_id = record.get("run_id")
+    if allow_replayed:
+        raise PublishRefused(f"{run_id}: {problem}; {NO_PROVENANCE_COLUMN}")
+    raise PublishRefused(
+        f"{run_id}: {problem}; a published result needs every model call made in its run: "
+        "record a new run with `run --no-cache` (--allow-replayed can't publish it yet either, "
+        "follow-up 690)"
+    )
+
+
+def published_row(
+    record: Mapping[str, Any], sha256: str, *, historical: bool, allow_replayed: bool = False
+) -> dict[str, Any]:
     """The `eval_results` row for a record, every value copied from it. Raises `PublishRefused`."""
     run_id = record.get("run_id")
     if is_stopped(record):
@@ -146,6 +249,7 @@ def published_row(record: Mapping[str, Any], sha256: str, *, historical: bool) -
         _versions(record, historical)
         if not historical:
             _rescored(record)
+        _provenance(record, allow_replayed)
         repeats = len(record["repeats"])
         if repeats < MIN_REPEATS or summary["repeats"] != repeats or len(per_repeat) != repeats:
             raise PublishRefused(
@@ -269,6 +373,7 @@ def load_for_publish(
     path: Path,
     *,
     historical: bool = False,
+    allow_replayed: bool = False,
     runs_dir: Path = RUNS_DIR,
     registered: Callable[[str], bool] = in_registry,
     committed: Callable[[Path], bool] = git_unchanged,
@@ -281,7 +386,9 @@ def load_for_publish(
         raise PublishRefused(f"{path}: can't read a JSON record ({type(exc).__name__})") from exc
     if not isinstance(record, dict):
         raise PublishRefused(f"{path}: not a JSON object")
-    row = published_row(record, record_sha256(data), historical=historical)
+    row = published_row(
+        record, record_sha256(data), historical=historical, allow_replayed=allow_replayed
+    )
     check_traceable(
         path, str(row["run_id"]), runs_dir=runs_dir, registered=registered, committed=committed
     )
@@ -342,7 +449,9 @@ async def _publish(row: dict[str, Any]) -> str:
 
 def _run(args: argparse.Namespace) -> int:
     try:
-        row = load_for_publish(Path(args.record), historical=args.historical)
+        row = load_for_publish(
+            Path(args.record), historical=args.historical, allow_replayed=args.allow_replayed
+        )
         # psycopg's async driver needs a selector loop on Windows (as in intake_api.importer).
         loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
         outcome = asyncio.run(_publish(row), loop_factory=loop_factory)
@@ -426,5 +535,13 @@ def add_command(sub: Any) -> None:
         "--historical",
         action="store_true",
         help="publish a record of a retired version without a re-score, marked historical",
+    )
+    cmd.add_argument(
+        "--allow-replayed",
+        action="store_true",
+        help="refused until eval_results has a column that can carry call provenance (follow-up"
+        " 690): a record with calls replayed from the call cache or of unknown provenance is"
+        " refused (exit 2, nothing written) with or without this flag; on a record whose calls"
+        " were all made in its run the flag changes nothing",
     )
     cmd.set_defaults(func=_run)

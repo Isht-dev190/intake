@@ -40,6 +40,22 @@ injection scorer's counts (`results["adversarial"]`) to metric-v1's. They are a 
 prompt injection, not of accuracy: the winner rule, the gate and publish refuse them
 (`is_adversarial`), and `gate-ci` re-scores them but never gates one.
 
+Where each model call came from (follow-up 87): every prediction stores `calls`, one entry per
+model call (`kind`, `cached`: replayed from the local call cache rather than made in this run,
+`called_on`: the UTC date the call was made, the original call's for a replay) and `cached`
+(true when every call behind it was replayed); the record stores `call_provenance`, the counts
+(`calls_live`, `calls_replayed`) computed from them, and the summary prints them. A prediction
+whose extractor does not say (every record written before the marker) is unknown, never live:
+`call_provenance` counts it in `predictions_unknown`. The marker is outside `results`, so
+re-scoring an older record is unchanged; `score` checks a stored `call_provenance` against the
+predictions.
+
+The working tree beside the commit (follow-up 523): `working_tree_dirty` keeps its old meaning
+(any change, untracked files included, and dirty when git fails), and `working_tree`
+(`intake_evals.tree_state`) keeps tracked changes and untracked paths apart and names only the
+untracked records under docs/runs/ and docs/incidents/; a git failure there is unknown, not clean.
+Records written before it have no `working_tree`; nothing reads it as a condition.
+
 Every summary number printed or stored is computed here from the record; nothing is typed in.
 """
 
@@ -59,6 +75,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 
+from intake_evals import tree_state
 from intake_evals.metrics import (
     METRIC_VERSION,
     fraction_from_json,
@@ -66,7 +83,7 @@ from intake_evals.metrics import (
     score_repeat,
 )
 from intake_evals.normalise import NORMALISATION_VERSION
-from intake_evals.types import Prediction, Sample
+from intake_evals.types import ModelCall, Prediction, Sample
 from intake_evals.winner import ModeResult
 from intake_schemas.receipt import SCHEMA_VERSION, Receipt, render_receipt_schema
 
@@ -273,29 +290,48 @@ def is_adversarial(record: Mapping[str, Any]) -> bool:
     )
 
 
-GitState = Callable[[], tuple[str, bool]]
+# (short SHA, old dirty flag), or with the `tree_state` block as a third item (`git_snapshot`).
+GitState = Callable[[], tuple[str, bool] | tuple[str, bool, Mapping[str, Any]]]
+
+
+def _short_sha() -> str:
+    try:
+        return (
+            subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],  # noqa: S607
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            or _UNKNOWN_SHA
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return _UNKNOWN_SHA
+
+
+def git_snapshot() -> tuple[str, bool, dict[str, Any]]:
+    """(short SHA, old dirty flag, `tree_state` block), from one `git status` call: the flag is
+    `tree_state.legacy_dirty` (any change, untracked files included; dirty when git fails), the
+    block keeps tracked changes and untracked paths apart (follow-up 523). 'unknown', dirty and an
+    unverified block if git cannot answer."""
+    sha = _short_sha()
+    tree = tree_state.working_tree(REPO_ROOT) if sha != _UNKNOWN_SHA else tree_state.unknown()
+    return sha, tree_state.legacy_dirty(tree), tree
 
 
 def git_state() -> tuple[str, bool]:
-    """(short SHA, working tree dirty). 'unknown' and dirty if git cannot answer."""
-    try:
-        sha = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],  # noqa: S607
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        status = subprocess.run(
-            ["git", "status", "--porcelain"],  # noqa: S607
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown", True
-    return sha, bool(status.strip())
+    """(short SHA, working tree dirty), the old pair. 'unknown' and dirty if git cannot answer."""
+    sha, dirty, _ = git_snapshot()
+    return sha, dirty
+
+
+def unpack_git(found: Sequence[Any]) -> tuple[str, bool, dict[str, Any]]:
+    """A `GitState` answer as (sha, old flag, block); a pair (an injected one) has an unknown
+    block: nothing about the tree is claimed that was not checked."""
+    sha, dirty = str(found[0]), bool(found[1])
+    tree = dict(found[2]) if len(found) > 2 and isinstance(found[2], Mapping) else None
+    return sha, dirty, tree if tree is not None else tree_state.unknown()
 
 
 def schema_sha256() -> str:
@@ -359,6 +395,12 @@ def check_current_versions(record: Mapping[str, Any]) -> None:
         )
 
 
+def _calls_json(calls: tuple[ModelCall, ...] | None) -> list[dict[str, Any]] | None:
+    if calls is None:
+        return None
+    return [{"kind": c.kind, "cached": c.cached, "called_on": c.called_on} for c in calls]
+
+
 def _prediction_json(p: Prediction, wall_s: float) -> dict[str, Any]:
     return {
         "sample_id": p.sample_id,
@@ -372,6 +414,9 @@ def _prediction_json(p: Prediction, wall_s: float) -> dict[str, Any]:
         "model_served": p.model_served,
         "repair_calls": p.repair_calls,
         "pipeline_version": p.pipeline_version,
+        # Follow-up 87: where each model call came from. None: the extractor did not say.
+        "calls": _calls_json(p.calls),
+        "cached": None if p.calls is None else bool(p.calls) and all(c.cached for c in p.calls),
     }
 
 
@@ -450,7 +495,7 @@ def run_eval(
     *,
     sample_fields: Mapping[str, Mapping[str, Any]] | None = None,
     now: datetime | None = None,
-    git: GitState = git_state,
+    git: GitState = git_snapshot,
     clock: Callable[[], float] = time.perf_counter,
 ) -> dict[str, Any]:
     """Run `config.repeats` repeats over `samples` and return the complete run record.
@@ -486,7 +531,7 @@ def run_eval(
     if wrong_split:
         raise ValueError(f"samples from split(s) {wrong_split}, config says {config.split!r}")
     started = now or datetime.now(UTC)
-    sha, dirty = git()
+    sha, dirty, tree = unpack_git(git())
     if sha == _UNKNOWN_SHA and not fixture:
         # Before any call: a record that names no commit can't be traced (follow-up 41).
         raise ValueError("git could not name the commit: a run record must carry its pipeline SHA")
@@ -504,7 +549,7 @@ def run_eval(
             config,
             exc,
             started=started,
-            git=(sha, dirty),
+            git=(sha, dirty, tree),
             samples=len(samples),
             repeats=repeats,
             stopped_at=at,
@@ -518,6 +563,7 @@ def run_eval(
         "purpose": config.purpose,
         "pipeline_sha": sha,
         "working_tree_dirty": dirty,
+        "working_tree": tree,
         "configuration": asdict(config),
         "schema": {"version": SCHEMA_VERSION, "sha256": schema_sha256()},
         "metric_version": METRIC_VERSION,
@@ -530,8 +576,62 @@ def run_eval(
         from intake_evals.adversarial import scoring_block
 
         record["adversarial_scoring"] = scoring_block()
+    record["call_provenance"] = call_provenance(record)
     record["results"] = compute_results(record)
     return record
+
+
+def call_provenance(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Where the record's model calls came from (follow-up 87), from its stored predictions only.
+
+    `calls_live`: calls made in the run; `calls_replayed`: calls whose output was replayed from the
+    local call cache (made on `replayed_call_dates`). Predictions: `predictions_live` (at least one
+    call made in the run), `predictions_replayed` (every call replayed), `predictions_no_call`
+    (none needed), `predictions_unknown` (the extractor did not say; every prediction of a record
+    written before the marker). With any unknown prediction the call counts cover only the known
+    ones, and with no known one they are None: unknown is never counted as live.
+    """
+    refuse_stopped(record)
+    predictions = [p for rep in record["repeats"] for p in rep["predictions"]]
+    known = [p["calls"] for p in predictions if isinstance(p.get("calls"), list)]
+    calls = [c for found in known for c in found]
+    replayed = [c for c in calls if c.get("cached") is True]
+    return {
+        "predictions": len(predictions),
+        "predictions_unknown": len(predictions) - len(known),
+        "predictions_no_call": sum(not found for found in known),
+        "predictions_live": sum(any(c.get("cached") is not True for c in f) for f in known),
+        "predictions_replayed": sum(
+            bool(f) and all(c.get("cached") is True for c in f) for f in known
+        ),
+        "calls_live": len(calls) - len(replayed) if known else None,
+        "calls_replayed": len(replayed) if known else None,
+        "replayed_call_dates": sorted(
+            {str(c["called_on"]) for c in replayed if c.get("called_on")}
+        ),
+    }
+
+
+def provenance_line(record: Mapping[str, Any]) -> str:
+    """The summary line for `call_provenance`, recomputed from the predictions."""
+    found = call_provenance(record)
+    if found["calls_live"] is None:
+        return (
+            "model calls: provenance not recorded (the extractor did not report its calls, as"
+            " no record written before the call-cache marker does, follow-up 87): unknown"
+            " whether any output was replayed from the call cache"
+        )
+    dates = ", ".join(found["replayed_call_dates"]) or "none"
+    line = (
+        f"model calls: {found['calls_live']} made in this run, {found['calls_replayed']} replayed"
+        f" from the local call cache (made on UTC dates: {dates}); predictions:"
+        f" {found['predictions_live']} with a call made in this run,"
+        f" {found['predictions_replayed']} replayed whole, {found['predictions_no_call']} with no"
+        " model call"
+    )
+    if found["predictions_unknown"]:
+        line += f", {found['predictions_unknown']} not reported (unknown, not counted as live)"
+    return line
 
 
 def _sample_json(sample: Sample, fields: Mapping[str, Mapping[str, Any]] | None) -> dict[str, Any]:
@@ -775,7 +875,7 @@ def stopped_record(
     exc: StopRun,
     *,
     started: datetime | None = None,
-    git: tuple[str, bool] | None = None,
+    git: tuple[str, bool] | tuple[str, bool, Mapping[str, Any]] | None = None,
     samples: int | None = None,
     repeats: Sequence[Mapping[str, Any]] = (),
     stopped_at: tuple[str, int] | None = None,
@@ -791,7 +891,7 @@ def stopped_record(
     "failed: <class>", run ID `stopped-eval-...`.
     """
     started = started or datetime.now(UTC)
-    sha, dirty = git if git is not None else git_state()
+    sha, dirty, tree = unpack_git(git if git is not None else git_snapshot())
     counts, served = _extractor_counts(extractor)
     per_repeat = []
     outcomes: dict[str, int] = {}
@@ -825,6 +925,7 @@ def stopped_record(
         "purpose": f"failed: {reason}",
         "pipeline_sha": sha,
         "working_tree_dirty": dirty,
+        "working_tree": tree,
         "configuration": asdict(config),
         "schema": {"version": SCHEMA_VERSION, "sha256": schema_sha256()},
         "stop": stop,
@@ -1060,6 +1161,7 @@ def summary_lines(record: Mapping[str, Any]) -> list[str]:
         f"cost total ${s['cost_usd']['total']}, per doc ${s['cost_usd']['per_doc']} "
         f"(per-repeat spread ${s['cost_usd'].get('per_repeat_per_doc_spread', 'not recorded')})",
         _tokens_line(s),
+        provenance_line(record),
         *_adversarial_lines(record["results"]),
     ]
 

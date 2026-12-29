@@ -21,7 +21,7 @@ from typing import Any
 
 from intake_evals import synthetic
 from intake_evals.harness import FIXTURE_PURPOSE, RunConfig, fill_config, run_eval
-from intake_evals.types import Prediction, Sample
+from intake_evals.types import ModelCall, Prediction, Sample
 from intake_schemas.receipt import Receipt
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "gate"
@@ -72,24 +72,36 @@ def ticking() -> Callable[[], float]:
     return lambda: next(ticks)
 
 
-def scripted(schedule: Schedule) -> Callable[[Sample], Prediction]:
+def scripted(
+    schedule: Schedule, model_calls: tuple[ModelCall, ...] | None = None
+) -> Callable[[Sample], Prediction]:
+    """`model_calls`: what each prediction reports about its calls (follow-up 87); None, the
+    committed fixtures' default, says nothing (unknown provenance)."""
     calls: dict[str, int] = {}
 
     def extract(sample: Sample) -> Prediction:
         repeat = calls[sample.id] = calls.get(sample.id, 0) + 1
         changes = schedule.get(repeat, {}).get(sample.id, {})
         receipt = sample.truth.model_copy(update=dict(changes))
-        return Prediction(sample.id, receipt, 0.25, Decimal(0), None, model_served="fake")
+        return Prediction(
+            sample.id, receipt, 0.25, Decimal(0), None, model_served="fake", calls=model_calls
+        )
 
     return extract
 
 
-def scripted_record(run_id: str, schedule: Schedule, **config: Any) -> dict[str, Any]:
+def scripted_record(
+    run_id: str,
+    schedule: Schedule,
+    *,
+    model_calls: tuple[ModelCall, ...] | None = None,
+    **config: Any,
+) -> dict[str, Any]:
     run_config = RunConfig(**{**asdict(CONFIG), **config})
     record = run_eval(
         run_config,
         SAMPLES,
-        scripted(schedule),
+        scripted(schedule, model_calls),
         now=NOW,
         git=lambda: ("fixture", False),
         clock=ticking(),

@@ -80,6 +80,7 @@ from intake_api.blobstore import BlobAccessDeniedError
 from intake_api.documents import current_tenant
 from intake_api.settings import Settings, load_settings
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID
+from intake_evals import tree_state
 from intake_evals.cord import RAW_DIR, REVISION
 
 REPO: Final = Path(__file__).resolve().parents[1]
@@ -291,13 +292,16 @@ class SnapshotError(ValueError):
 @dataclass(frozen=True)
 class Options:
     commit: str
-    tree_dirty: bool
+    tree_dirty: bool  # the old meaning: any change, untracked files included (follow-up 523)
     exported_at: datetime
     # sha256 -> filename of every file in the fetched dataset (`dataset_manifest`).
     dataset_files: Mapping[str, str] = field(default_factory=dict)
     dataset_id_pattern: str = DEFAULT_DATASET_ID
     registry_run_ids: tuple[str, ...] = ()
     max_documents: int = MAX_DOCUMENTS
+    # `intake_evals.tree_state` block (follow-up 523): tracked changes and untracked paths apart,
+    # only untracked records under docs/runs/ and docs/incidents/ named. None: not recorded.
+    working_tree: Mapping[str, Any] | None = None
     max_runs: int = MAX_RUNS
 
 
@@ -547,7 +551,11 @@ async def export_snapshot(client: httpx.AsyncClient, opts: Options) -> dict[str,
         "schema_version": SCHEMA_VERSION,
         "snapshot_id": exported_at.strftime("showcase-%Y%m%d-%H%M%S"),
         "generator": {"name": GENERATOR, "version": GENERATOR_VERSION},
-        "source": {"commit": opts.commit, "tree_dirty": opts.tree_dirty},
+        "source": {
+            "commit": opts.commit,
+            "tree_dirty": opts.tree_dirty,
+            **({} if opts.working_tree is None else {"working_tree": dict(opts.working_tree)}),
+        },
         "dataset": {
             "filename_pattern": opts.dataset_id_pattern,
             "manifest_files": len(opts.dataset_files),
@@ -604,7 +612,14 @@ def validate_snapshot(data: Any, dataset_id_pattern: str = DEFAULT_DATASET_ID) -
     _require(data["schema"] == SCHEMA, "schema: not an Intake recorded snapshot")
     _require(data["schema_version"] == SCHEMA_VERSION, "schema_version: unsupported")
     _keys(data["generator"], ("name", "version"), "generator")
-    _keys(data["source"], ("commit", "tree_dirty"), "source")
+    source_keys = ("commit", "tree_dirty")
+    if isinstance(data["source"], dict) and "working_tree" in data["source"]:
+        source_keys += ("working_tree",)  # optional (follow-up 523): older snapshots have none
+        try:
+            tree_state.check(data["source"]["working_tree"])
+        except ValueError as exc:
+            raise SnapshotError(f"source.{exc}") from None
+    _keys(data["source"], source_keys, "source")
     _require(
         isinstance(data["source"]["commit"], str)
         and bool(_SHA.fullmatch(data["source"]["commit"])),
@@ -805,13 +820,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-documents", type=int, default=MAX_DOCUMENTS)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    tree = tree_state.working_tree(REPO)  # one `git status` read two ways (follow-up 523)
     opts = Options(
         dataset_id_pattern=args.dataset_id_pattern,
         dataset_files=dataset_manifest(args.dataset_root),
         registry_run_ids=tuple(args.registry_run_id),
         max_documents=args.max_documents,
         commit=_git("rev-parse", "HEAD"),
-        tree_dirty=_git("status", "--porcelain") != "",
+        tree_dirty=tree_state.legacy_dirty(tree),
+        working_tree=tree,
         exported_at=datetime.now(UTC),
     )
     # psycopg's async mode can't run on Windows' default ProactorEventLoop.

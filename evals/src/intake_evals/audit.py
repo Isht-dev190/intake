@@ -76,7 +76,7 @@ from intake_evals.cord import (
     load_overlay,
     map_gt_parse,
 )
-from intake_evals.harness import REPO_ROOT, RUNS_DIR, git_state
+from intake_evals.harness import REPO_ROOT, RUNS_DIR, GitState, git_snapshot, unpack_git
 from intake_evals.normalise import (
     NORMALISATION_VERSION,
     amount_form,
@@ -1015,7 +1015,7 @@ def run_audit(
     splits: Sequence[str] = SPLITS,
     *,
     now: datetime | None = None,
-    git: Callable[[], tuple[str, bool]] = git_state,
+    git: GitState = git_snapshot,
     hash_parquet: bool = True,
 ) -> dict[str, Any]:
     """The complete audit record. Refuses before reading labels when git can't name the commit."""
@@ -1025,7 +1025,7 @@ def run_audit(
     unknown = sorted(set(splits) - set(SPLITS))
     if unknown or not splits:
         raise AuditRefused(f"splits must be among {SPLITS}, got {list(splits)}")
-    sha, dirty = git()
+    sha, dirty, tree = unpack_git(git())
     if sha == "unknown":
         raise AuditRefused("git could not name the commit: an audit record must carry its SHA")
     started = now or datetime.now(UTC)
@@ -1043,6 +1043,7 @@ def run_audit(
         "check_version": CHECK_VERSION,
         "pipeline_sha": sha,
         "working_tree_dirty": dirty,
+        "working_tree": tree,  # follow-up 523 (`tree_state`); the flag keeps its old meaning
         "dataset": DATASET,
         "dataset_revision": REVISION,
         "splits": list(splits),

@@ -32,6 +32,20 @@ class Sample:
 
 
 @dataclass(frozen=True)
+class ModelCall:
+    """Where one model call behind a prediction came from (follow-up 87).
+
+    `kind` is "first" or "repair"; `cached` is True when the call's output was replayed from the
+    local call cache instead of being made in this run; `called_on` is the UTC date (YYYY-MM-DD)
+    the call was made: the original call's for a replay (the cache stores the date, not a
+    time), or None when not known."""
+
+    kind: str
+    cached: bool
+    called_on: str | None = None
+
+
+@dataclass(frozen=True)
 class Prediction:
     """What one extractor call returned for one sample.
 
@@ -46,6 +60,12 @@ class Prediction:
     `pipeline_version` the extraction stage recorded on its `extraction_runs` row (None when no
     stage ran, as for the in-process rules baseline). The harness refuses a reported version
     that is not the run's commit, `"dev"` included (follow-up 41).
+
+    `calls` says where each model call behind the prediction came from (follow-up 87): one
+    `ModelCall` per call (the first, then the repair when one was needed), made in this run or
+    replayed from the local call cache; `()` when no model call was needed (the rules baseline,
+    a sample refused before any call); None when the extractor does not say, which a record
+    reads as unknown, never as live.
     """
 
     sample_id: str
@@ -58,3 +78,4 @@ class Prediction:
     model_served: str | None = None
     repair_calls: int = 0
     pipeline_version: str | None = None
+    calls: tuple[ModelCall, ...] | None = None

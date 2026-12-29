@@ -105,12 +105,15 @@ screenshots looked at.
 
 ## Output
 
-- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 2): commit and the working tree
-  beside it (`git status`, without taking the index lock; follow-up 523): `dirty_tracked` (a tracked file
-  changed), `untracked_count` and `untracked_other_count` (counts only: no untracked path outside `docs/runs/` is
-  named, as records are published), `untracked_run_records` (up to 50 paths under `docs/runs/`, earlier runs'
-  records), and `dirty`, true for a tracked change or an untracked path outside `docs/runs/`, so a leftover record
-  alone doesn't make a clean commit read dirty; when git fails, `tree_verified` is false and `dirty` is null; Chrome version, viewport, the label, and per screen the results above. It holds no
+- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 3): commit and the working tree
+  beside it (`git --no-optional-locks status`, by the recorders' shared rule `intake_evals.tree_state`, loaded by
+  path; follow-ups 523, 612): `dirty_tracked` (a tracked file changed), `untracked_count` and
+  `untracked_other_count` (counts only: no untracked path that is not a record is named, as records are
+  published), `untracked_records` (up to 50 records: files directly in `docs/runs/` or `docs/incidents/` with a
+  recorder's name, earlier runs' records and postmortems), and `dirty`, true for a tracked change or any other
+  untracked path (a stray file in `docs/runs/` included), so a leftover record alone doesn't make a clean commit
+  read dirty; when git fails, `tree_verified` is false and `dirty` is null. Version 2 records named every
+  untracked path under `docs/runs/` as `untracked_run_records`, so a stray file there read clean; Chrome version, viewport, the label, and per screen the results above. It holds no
   page text beyond error messages (clipped to 300 characters) and element descriptions. `dev_data` counts how
   many inbox rows on the first page have CORD v2 file names (counts only, no file names), to show whether the
   screenshots show only public samples.
@@ -132,6 +135,7 @@ indicator, a missing alt, a broken image, two `h1`s, no `main`, a colour-only st
 sub-request, dark mode with no change, an inbox without its keyboard handlers, a table clipped by its box, a short word
 broken across lines in a cell, an unreadable key hint and a row `j` leaves under a sticky panel all
 fail; the record's tree state is
-tested on porcelain samples (a leftover `docs/runs/` record alone is not dirty); a sign-in redirect
+tested on porcelain samples against the shared rule (a leftover `docs/runs/` record alone is not dirty; a stray
+file there is); a sign-in redirect
 is recorded, not failed, and exits 3; a Playwright error in one check or on one screen fails only that check or
 screen; an unexpected error writes a partial record (exit 2); an unreachable web app exits 2 with no record. pytest is in the `dev` dependency group (installed from the local uv cache).

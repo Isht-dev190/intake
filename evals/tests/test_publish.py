@@ -22,9 +22,11 @@ from intake_evals.harness import (
     RUNS_DIR,
     RunConfig,
     StopRun,
+    call_provenance,
     stopped_record,
 )
 from intake_evals.publish import (
+    NO_PROVENANCE_COLUMN,
     PublishRefused,
     check_traceable,
     git_unchanged,
@@ -32,18 +34,28 @@ from intake_evals.publish import (
     load_for_publish,
     published_row,
     record_sha256,
+    replayed_problem,
+    stored_provenance_agrees,
 )
+from intake_evals.types import ModelCall
 
 RUN_ID = "eval-20261225-090000-000-abcd"
 SHA = "0" * 64
 # The one real record (docs/runs/): receipt-v1, a retired schema version.
 REAL = RUNS_DIR / "eval-20261226-081234-447-91ec.json"
+# Every model call made in the run (follow-up 611: the only provenance publish accepts).
+LIVE = (ModelCall("first", False, "2026-12-25"),)
+REPLAYED = (ModelCall("first", True, "2026-12-24"),)
 
 
-def _shaped_like_a_result(**config: Any) -> dict[str, Any]:
+def _shaped_like_a_result(
+    model_calls: tuple[ModelCall, ...] | None = LIVE, **config: Any
+) -> dict[str, Any]:
     """A record whose configuration is not a fixture's: dev split, its purpose, CORD v2."""
     purpose = PURPOSE_FOR_SPLIT["dev"]
-    record = scripted_record(RUN_ID, BASELINE, dataset="cord-v2", purpose=purpose, **config)
+    record = scripted_record(
+        RUN_ID, BASELINE, model_calls=model_calls, dataset="cord-v2", purpose=purpose, **config
+    )
     record["purpose"] = purpose
     return record
 
@@ -138,7 +150,7 @@ def test_an_unknown_version_is_refused_even_as_historical() -> None:
 
 def test_fewer_than_three_repeats_are_refused() -> None:
     # A fixture may have 2 repeats; relabelled as a result, its re-score still matches.
-    record = scripted_record(RUN_ID, BASELINE, repeats=2)
+    record = scripted_record(RUN_ID, BASELINE, model_calls=LIVE, repeats=2)
     purpose = PURPOSE_FOR_SPLIT["dev"]
     record["configuration"] |= {"dataset": "cord-v2", "purpose": purpose}
     record["purpose"] = purpose
@@ -212,18 +224,181 @@ def test_git_unchanged_refuses_a_file_outside_the_repository(tmp_path: Path) -> 
     assert git_unchanged(path) is False
 
 
-def test_the_real_record_is_refused_unless_published_as_historical() -> None:
-    """The only recorded eval run is of receipt-v1 (retired): it can't be re-scored, so it is
-    publishable only marked historical. No number from it is typed here: the row is compared
-    with the file it came from."""
+def test_the_real_record_is_refused_even_as_historical_for_unknown_provenance() -> None:
+    """The first recorded eval run is of receipt-v1 (retired): it can't be re-scored, so it
+    needs --historical; and it predates the call-cache marker, so its provenance is unknown and
+    it is refused with the flag too (follow-up 611), as is every committed record so far."""
     with pytest.raises(PublishRefused, match="--historical"):
         load_for_publish(REAL, committed=_yes)
-    row = load_for_publish(REAL, historical=True, committed=_yes)
-    record = json.loads(REAL.read_text(encoding="utf-8"))
-    assert row["run_id"] == record["run_id"] == REAL.stem
-    assert row["historical"] is True
-    assert row["field_accuracy"] == record["results"]["summary"]["field_accuracy"]
-    assert row["labels_audited"] is False
+    with pytest.raises(PublishRefused, match="unknown, not counted as made in the run"):
+        load_for_publish(REAL, historical=True, committed=_yes)
+
+
+# -- call provenance (follow-up 611) ----------------------------------------------------------
+
+
+def test_a_record_whose_calls_were_all_made_in_its_run_is_published() -> None:
+    record = _shaped_like_a_result()
+    assert record["call_provenance"]["calls_live"] == 9  # 3 docs x 3 repeats, one call each
+    assert replayed_problem(record) is None
+    assert published_row(record, SHA, historical=False)["run_id"] == RUN_ID
+
+
+def test_a_record_with_no_model_call_is_not_refused_as_replayed() -> None:
+    """The rules baseline reports `calls: []`: nothing was replayed, so it is not refused."""
+    record = _shaped_like_a_result(model_calls=())
+    assert record["call_provenance"]["predictions_no_call"] == 9
+    assert published_row(record, SHA, historical=False)["run_id"] == RUN_ID
+
+
+def test_a_replayed_record_is_refused() -> None:
+    """Negative: outputs replayed from the local call cache are not the run's own calls."""
+    record = _shaped_like_a_result(model_calls=REPLAYED)
+    with pytest.raises(PublishRefused, match="9 of 9 model call\\(s\\) were replayed") as refused:
+        published_row(record, SHA, historical=False)
+    assert "2026-12-24" in str(refused.value) and "--no-cache" in str(refused.value)
+
+
+def test_a_partly_replayed_record_is_refused() -> None:
+    record = _shaped_like_a_result()
+    first = record["repeats"][0]["predictions"][0]
+    first["calls"] = [{"kind": "first", "cached": True, "called_on": "2026-12-24"}]
+    first["cached"] = True
+    record["call_provenance"] = call_provenance(record)
+    with pytest.raises(PublishRefused, match="1 of 9 model call"):
+        published_row(record, SHA, historical=False)
+
+
+def test_an_old_record_without_provenance_is_unknown_not_live() -> None:
+    """Negative: a record written before the marker (`calls` absent, no `call_provenance`) is
+    refused as unknown, never published as live."""
+    record = _shaped_like_a_result(model_calls=None)
+    for rep in record["repeats"]:
+        for p in rep["predictions"]:
+            del p["calls"], p["cached"]
+    del record["call_provenance"]
+    with pytest.raises(PublishRefused, match="9 of 9 prediction\\(s\\) don't say"):
+        published_row(record, SHA, historical=False)
+
+
+def test_a_stored_provenance_edited_to_live_is_refused() -> None:
+    """Negative: a stored `call_provenance` claiming live calls the predictions replayed."""
+    record = _shaped_like_a_result(model_calls=REPLAYED)
+    record["call_provenance"] = {
+        **record["call_provenance"],
+        "calls_live": 9,
+        "calls_replayed": 0,
+    }
+    with pytest.raises(PublishRefused, match="stored call_provenance differs"):
+        published_row(record, SHA, historical=False)
+
+
+def test_a_stored_provenance_is_compared_on_the_known_keys() -> None:
+    """A key the harness gains later doesn't make an older block differ (review of wave 18), and
+    a key a later harness wrote that this one doesn't know is not compared (follow-up 690); a
+    block that is not a mapping, or holds no known key, still differs."""
+    from intake_api.eval_results import PUBLISHED_COLUMNS
+
+    record = _shaped_like_a_result()
+    found = call_provenance(record)
+    record["call_provenance"] = {k: v for k, v in found.items() if k != "replayed_call_dates"}
+    assert replayed_problem(record) is None
+    assert stored_provenance_agrees(record["call_provenance"], found)
+    future = {**found, "calls_from_the_future": 1}
+    assert stored_provenance_agrees(future, found)
+    record["call_provenance"] = future
+    assert replayed_problem(record) is None
+    assert set(published_row(record, SHA, historical=False)) == PUBLISHED_COLUMNS
+    # Negative
+    assert not stored_provenance_agrees([], found)
+    assert not stored_provenance_agrees({}, found)
+    assert not stored_provenance_agrees({"calls_from_the_future": 1}, found)
+    assert not stored_provenance_agrees({**future, "calls_live": found["calls_live"] + 1}, found)
+    record["call_provenance"] = {"calls_from_the_future": 1}
+    with pytest.raises(PublishRefused, match="stored call_provenance differs"):
+        published_row(record, SHA, historical=False)
+
+
+def test_a_future_key_does_not_hide_a_replayed_record() -> None:
+    """Negative: an unknown stored key is not compared, but publish still decides from the
+    recomputed calls, so a replayed record stays refused whatever the block adds."""
+    record = _shaped_like_a_result(model_calls=REPLAYED)
+    record["call_provenance"] = {**call_provenance(record), "calls_from_the_future": 0}
+    with pytest.raises(PublishRefused, match="were replayed from the local call cache"):
+        published_row(record, SHA, historical=False)
+
+
+@pytest.mark.parametrize("cached", [None, "missing", "false", 0])
+def test_a_call_whose_cached_is_not_a_bool_is_a_malformed_record(cached: Any) -> None:
+    """Negative: `harness.call_provenance` counts any call not marked `cached: true` as made in
+    the run, so a missing or non-bool mark (only an edited record has one) is refused, not
+    read as live."""
+    record = _shaped_like_a_result()
+    call = record["repeats"][0]["predictions"][0]["calls"][0]
+    if cached == "missing":
+        del call["cached"]
+    else:
+        call["cached"] = cached
+    del record["call_provenance"]
+    with pytest.raises(PublishRefused, match="malformed record"):
+        published_row(record, SHA, historical=False)
+
+
+def test_the_synthetic_rules_extractor_reports_no_model_call() -> None:
+    """Its records say "no model call", not "provenance not recorded" (review of wave 18)."""
+    from intake_evals import synthetic
+
+    extractor = synthetic.rules_extractor()
+    sample = next(iter(synthetic.samples()))
+    assert extractor(sample).calls == ()
+
+
+def test_allow_replayed_is_refused_while_no_column_can_carry_it() -> None:
+    """--allow-replayed: eval_results (0024, 0025) has no column for provenance, so the row
+    could not say its outputs were replayed: refused with that reason, nothing published."""
+    from intake_api.eval_results import PUBLISHED_COLUMNS
+
+    # When a migration adds one, this fails: then publish should write it (follow-up 690).
+    assert not {c for c in PUBLISHED_COLUMNS if any(w in c for w in ("replay", "cache", "proven"))}
+    for calls in (REPLAYED, None):
+        record = _shaped_like_a_result(model_calls=calls)
+        with pytest.raises(PublishRefused, match="no column") as refused:
+            published_row(record, SHA, historical=False, allow_replayed=True)
+        assert NO_PROVENANCE_COLUMN in str(refused.value)
+    # The flag changes nothing for a live record.
+    live = published_row(_shaped_like_a_result(), SHA, historical=False, allow_replayed=True)
+    assert set(live) == PUBLISHED_COLUMNS
+
+
+def test_cli_refuses_a_replayed_record_with_and_without_the_flag(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import intake_evals.publish as publish
+
+    async def no_database(_: object) -> str:
+        raise AssertionError("connected for a refused record")
+
+    monkeypatch.setattr(publish, "_publish", no_database)
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    path = _write(runs, _shaped_like_a_result(model_calls=REPLAYED))
+    real_load = publish.load_for_publish
+
+    def load(p: Path, historical: bool, allow_replayed: bool) -> dict[str, Any]:
+        return real_load(
+            p,
+            historical=historical,
+            allow_replayed=allow_replayed,
+            runs_dir=runs,
+            registered=_yes,
+            committed=_yes,
+        )
+
+    monkeypatch.setattr(publish, "load_for_publish", load)
+    assert main(["publish", str(path)]) == 2
+    assert "were replayed from the local call cache" in capsys.readouterr().err
+    assert main(["publish", str(path), "--allow-replayed"]) == 2
+    assert "no column that can carry call provenance" in capsys.readouterr().err
 
 
 def test_cli_refuses_a_record_outside_docs_runs(
@@ -274,7 +449,7 @@ def test_cli_publish_of_a_withdrawn_result_says_so_and_exits_2(
     import intake_evals.publish as publish
 
     row = {"run_id": RUN_ID}
-    monkeypatch.setattr(publish, "load_for_publish", lambda path, historical: row)
+    monkeypatch.setattr(publish, "load_for_publish", lambda path, historical, allow_replayed: row)
 
     async def withdrawn(_: object) -> str:
         return f"{publish.WITHDRAWN_PREFIX} 2026-12-27: found wrong; not shown)"

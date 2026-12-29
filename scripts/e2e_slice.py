@@ -25,7 +25,10 @@ What it does (runbook: docs/runbooks/e2e-slice.md):
   `needs_review`, `rejected` or `dead`, then reads `GET /documents/{id}` and its `/result`
   through the API and its stage runs, extraction runs, parse producer and deliveries from the
   scratch database.
-- Writes the record: commit and dirty flag, stack versions, provider, model, digest, per
+- Writes the record: commit and dirty flag (`tree_dirty`, the old meaning: any change, untracked
+  files included) beside `working_tree` (`intake_evals.tree_state`, follow-up 523: tracked
+  changes and untracked paths apart, only untracked records under docs/runs/ and docs/incidents/
+  named, a git failure unknown), stack versions, provider, model, digest, per
   document the final state, stage timings, the extraction runs (model requested and served,
   digest, prompt hash, tokens, latency, cost), the validation verdict, the deliveries and the
   webhooks received (signature checked) and a per-field comparison with the CORD label
@@ -71,6 +74,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # fault_drill, a sibli
 
 import fault_drill as fd
 
+from intake_evals import tree_state
+
 RECORD_FORMAT: Final = "e2e-slice-v1"
 RUN_PREFIX: Final = "e2e-"
 KIND: Final = "end-to-end smoke, not an eval result"
@@ -100,15 +105,35 @@ class Refused(Exception):
 # -- checks before anything starts -------------------------------------------------------------
 
 
+def git_snapshot(repo: Path = fd.REPO) -> tuple[str, bool, dict[str, Any]]:
+    """(short commit, old dirty flag, `tree_state` block) from one `git status` call: the flag
+    keeps its old meaning (any change, untracked files included; dirty when git fails), the
+    block keeps tracked changes and untracked paths apart (follow-up 523)."""
+    commit = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    tree = tree_state.working_tree(repo)
+    return commit, tree_state.legacy_dirty(tree), tree
+
+
 def git_state(repo: Path = fd.REPO) -> tuple[str, bool]:
-    """(short commit, tree dirty), as the fault drill records them."""
+    """(short commit, tree dirty), as the fault drill records them (the old flag)."""
+    commit, dirty, _ = git_snapshot(repo)
+    return commit, dirty
 
-    def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", *args], cwd=repo, check=True, capture_output=True, text=True
-        ).stdout.strip()
 
-    return git("rev-parse", "--short", "HEAD"), bool(git("status", "--porcelain"))
+def tree_clean(record: Mapping[str, Any]) -> bool:
+    """The "clean tree" check: a verified `working_tree` with no tracked change and no untracked
+    path that is not a record (`tree_state.is_record`; an earlier run's record is not a code
+    change); a record without one, or with git unanswered, falls back to the old `tree_dirty`."""
+    found = record.get("working_tree")
+    if isinstance(found, Mapping) and found.get("verified") is True:
+        return tree_state.is_clean(found)
+    return not record["tree_dirty"]
 
 
 def compose_services(lines: str) -> dict[str, dict[str, str]]:
@@ -370,7 +395,7 @@ def run_checks(record: Mapping[str, Any], fake: bool) -> list[dict[str, Any]]:
         return cleanup
 
     return [
-        check("clean tree", not record["tree_dirty"], record["commit"]),
+        check("clean tree", tree_clean(record), record["commit"]),
         check(
             "a real model on the tailnet, not the fake or a loopback stand-in",
             real_model,
@@ -780,8 +805,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     started = datetime.now(UTC)
     run_id = new_run_id(started)
-    commit, dirty = git_state()
-    pipeline_version = commit + ("+dirty" if dirty else "")
+    commit, dirty, tree = git_snapshot()
+    clean = tree_state.is_clean(tree)  # untracked run records alone leave the code as committed
+    pipeline_version = commit + ("" if clean else "+dirty")
     log_dir = args.log_dir or Path(tempfile.mkdtemp(prefix=f"{run_id}-"))
     log_dir.mkdir(parents=True, exist_ok=True)
     run = Slice(
@@ -794,7 +820,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         plan=plan,
         fake=fake,
     )
-    if dirty:
+    if not clean:
         run.note("the tree is dirty: the record says so and cannot pass")
 
     from intake_api.extract import prompt_hash
@@ -860,6 +886,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "finished_at": datetime.now(UTC).isoformat(),
         "commit": commit,
         "tree_dirty": dirty,
+        "working_tree": tree,
         "pipeline_version": pipeline_version,
         "stack": {
             "python": sys.version.split()[0],

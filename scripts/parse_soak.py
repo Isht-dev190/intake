@@ -24,7 +24,26 @@ from pathlib import Path
 import httpx
 from PIL import Image, ImageDraw, ImageFont
 
+from intake_evals import tree_state
+
 REPO = Path(__file__).resolve().parents[1]
+
+
+def git_snapshot(repo: Path = REPO) -> tuple[str, bool, dict[str, object]]:
+    """(short SHA, `working_tree_dirty` with its old meaning: any change, untracked files
+    included, dirty when git fails; the `tree_state` block: tracked changes and untracked paths
+    apart, follow-up 523)."""
+    sha = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=repo,
+    ).stdout.strip()
+    tree = tree_state.working_tree(repo)
+    return sha, tree_state.legacy_dirty(tree), tree
+
+
 ITEMS = ["FLAT WHITE", "LATTE", "CROISSANT", "MUFFIN", "BAGEL", "TEA", "JUICE", "SCONE"]
 
 
@@ -143,18 +162,7 @@ def main() -> None:
     args = parser.parse_args()
 
     rng = random.Random(args.seed)
-    sha = subprocess.run(
-        ["git", "rev-parse", "--short", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=REPO,
-    ).stdout.strip()
-    dirty = bool(
-        subprocess.run(
-            ["git", "status", "--porcelain"], capture_output=True, text=True, check=True, cwd=REPO
-        ).stdout.strip()
-    )
+    sha, dirty, tree = git_snapshot()
     started_at = datetime.now(UTC)
     run_id = f"parse-soak-{started_at:%Y%m%d-%H%M%S}"
     docs = []
@@ -194,6 +202,7 @@ def main() -> None:
         "purpose": "measurement: parse soak, one document at a time (ADR 0010 acceptance)",
         "pipeline_sha": sha,
         "working_tree_dirty": dirty,
+        "working_tree": tree,
         "documents": "synthetic receipts drawn by scripts/parse_soak.py (no real data)",
         "seed": args.seed,
         "count": args.count,

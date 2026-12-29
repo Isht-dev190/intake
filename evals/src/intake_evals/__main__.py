@@ -1,6 +1,6 @@
 """CLI: `python -m intake_evals run|score|winner|gate|gate-ci|gate-changes` (from apps/api).
 
-- `run --config CONFIG.json --samples MOD:ATTR --extractor MOD:ATTR [--out-dir DIR]`:
+- `run --config CONFIG.json --samples MOD:ATTR --extractor MOD:ATTR [--out-dir DIR] [--no-cache]`:
   CONFIG.json holds the `RunConfig` fields; `--samples` names a zero-argument callable that
   returns the samples; `--extractor` names a zero-argument factory that returns the
   extractor (a callable `Sample -> Prediction`). Writes `docs/runs/eval-<id>.json`.
@@ -13,10 +13,19 @@
   same way (`--samples intake_evals.adversarial:samples`, configs
   `evals/configs/adversarial-ollama-*.json`, docs/evals/adversarial.md): its records
   (`eval-adversarial-*.json`) add the injection scores and are never gated or published.
+  `--no-cache` turns the model adapters' local call cache off for this run, as
+  `INTAKE_EVALS_NO_CALL_CACHE=1` does: every model call is made in the run. Each record says per
+  call whether it was made in the run or replayed from the cache (`call_provenance`, follow-up
+  87), and the summary prints the counts.
 - `score RECORD.json ...`: re-score recorded predictions offline (no model calls); exit 1 if
   any recomputed result differs from the stored one, 2 if a record is of another metric,
   normalisation or schema version than the code's (not re-scored, `harness.NotRescorable`) or is
-  a stopped run's failure record (`harness.StoppedRunRecord`).
+  a stopped run's failure record (`harness.StoppedRunRecord`). A stored `call_provenance` that
+  its predictions don't give is exit 1 too (compared on the keys this harness knows, so a key a
+  later harness adds is not "DIFFERS", follow-up 690); a record without one (written before
+  follow-up 87) prints its call provenance as unknown. Every record read prints its provenance line
+  (`harness.provenance_line`: calls made in the run vs replayed from the local call cache), one
+  that can't be re-scored too, and whether the stored `call_provenance` agrees.
 - `winner RECORD.json ...`: apply the ADR 0014 winner rule to one model's screening records
   (plus the rules baseline's); exit 2 without a decision if the records are not comparable
   (`harness.check_comparable`: same dev sample, overlay, versions and schema; one model).
@@ -27,9 +36,12 @@
   over docs/runs/: re-scores every eval record, then gates the newest later run of each pinned
   baseline's configuration; prints "skipped: no recorded baseline" when none is pinned. Failure
   records (`stopped-eval-*.json`) are listed as skipped, never scored; exit 2 if one is malformed
-  or a test fixture.
-- `publish RECORD.json [--historical]`: copy a re-scored record's summary into the database for
-  the /runs accuracy panel, as the importer role (`intake_evals.publish`); exit 2 if refused.
+  or a test fixture. Each gated record's replayed-call count is printed, and a baseline wholly or
+  partly replayed, or of unknown provenance, gets a warning line (never a failure; follow-up 611).
+- `publish RECORD.json [--historical] [--allow-replayed]`: copy a re-scored record's summary into
+  the database for the /runs accuracy panel, as the importer role (`intake_evals.publish`); exit 2
+  if refused, including a record whose calls were not all made in its run (replayed or unknown;
+  `--allow-replayed` is refused too until eval_results can carry it, follow-up 690).
   `unpublish RUN_ID --reason TEXT` withdraws one (kept, marked withdrawn; exit 2 if refused).
 - `gate-changes --base REF`: warns (exit 0, a workflow warning in Actions) when the diff from
   the merge base with REF changes extraction code (`gate.EXTRACTION_PATHS`) and adds no
@@ -47,6 +59,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -69,11 +82,13 @@ from intake_evals.harness import (
     StoppedRunRecord,
     StopRun,
     UnknownVersion,
+    call_provenance,
     check_comparable,
     fill_config,
     is_fixture,
     load_record,
     mode_result,
+    provenance_line,
     rescore,
     run_eval,
     stopped_record,
@@ -82,7 +97,7 @@ from intake_evals.harness import (
     write_record,
 )
 from intake_evals.publish import add_command as add_publish_command
-from intake_evals.publish import add_unpublish_command
+from intake_evals.publish import add_unpublish_command, stored_provenance_agrees
 from intake_evals.winner import choose
 
 
@@ -104,6 +119,11 @@ def _run(args: argparse.Namespace) -> int:
         )
     except (label_exclusions.LabelExclusionError, OSError, ValueError) as exc:
         raise SystemExit(f"{args.config}: {exc}") from exc
+    if args.no_cache:
+        # Before the factory runs: it reads the variable (`adapters.model_extractor`).
+        from intake_evals.adapters import ENV_NO_CALL_CACHE
+
+        os.environ[ENV_NO_CALL_CACHE] = "1"
     extractor = _resolve(args.extractor)()
     # Optional hooks (intake_evals.adapters): the samples say which snapshot they came from, and
     # `prepare` does the untimed work (parsing) before the repeats and reports what it used.
@@ -140,17 +160,48 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _provenance_checked(record: dict[str, Any]) -> bool:
+    """Print whether a stored `call_provenance` agrees with the predictions; False if it differs.
+    A record without one says so (unknown, never live; follow-up 87)."""
+    stored = record.get("call_provenance")
+    if stored is None:
+        print(f"{record['run_id']}: no stored call_provenance (unknown, not counted as live)")
+        return True
+    found = call_provenance(record)
+    if not stored_provenance_agrees(stored, found):
+        print(f"{record['run_id']}: call_provenance DIFFERS from its predictions' calls")
+        return False
+    if stored == found:
+        print(f"{record['run_id']}: stored call_provenance equals its predictions' calls")
+    else:  # an older block lacks a key, or a later harness wrote one this one doesn't know
+        print(
+            f"{record['run_id']}: stored call_provenance agrees with its predictions' calls on"
+            " the keys this harness knows (any other key not compared)"
+        )
+    return True
+
+
 def _score(args: argparse.Namespace) -> int:
     status = 0
     for name in args.records:
         try:
             record = load_record(Path(name))
-            results, same = rescore(record)
-        except (NotRescorable, UnknownVersion, StoppedRunRecord) as exc:
+        except StoppedRunRecord as exc:
             print(f"score: {exc}")
             status = 2
             continue
+        try:
+            results, same = rescore(record)
+        except (NotRescorable, UnknownVersion) as exc:
+            print(f"score: {exc}")
+            # Not re-scored, but where its calls came from is still read (follow-up 611).
+            print(f"{record['run_id']}: {provenance_line(record)}")
+            _provenance_checked(record)  # exit 2 already: not re-scored
+            status = 2
+            continue
         print("\n".join(summary_lines({**record, "results": results})))
+        if not _provenance_checked(record):
+            status = max(status, 1)
         if same:
             print(f"{record['run_id']}: re-scored results equal the recorded results")
         else:
@@ -234,6 +285,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--samples", required=True)
     run.add_argument("--extractor", required=True)
     run.add_argument("--out-dir", default=str(RUNS_DIR))
+    run.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="no local call cache: every model call is made in this run"
+        " (as INTAKE_EVALS_NO_CALL_CACHE=1)",
+    )
     run.set_defaults(func=_run)
     score = sub.add_parser("score", help="re-score recorded runs offline")
     score.add_argument("records", nargs="+")

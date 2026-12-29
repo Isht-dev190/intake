@@ -121,8 +121,8 @@ def test_tokens_and_cost_carry_a_spread_across_repeats() -> None:
     assert s["output_tokens"]["per_repeat_mean_spread"] == 5
     assert s["cost_usd"]["per_repeat_per_doc_spread"] == "0.0005"
     lines = summary_lines(rec)
-    assert "per-repeat spread $0.0005" in lines[-2]
-    assert "input_tokens: mean 108.0 per doc over 5 calls (per-repeat spread 10.0)" in lines[-1]
+    assert "per-repeat spread $0.0005" in lines[-3]
+    assert "input_tokens: mean 108.0 per doc over 5 calls (per-repeat spread 10.0)" in lines[-2]
 
 
 def test_a_repeat_with_no_token_counts_leaves_the_token_spread_undefined() -> None:
@@ -138,7 +138,7 @@ def test_a_repeat_with_no_token_counts_leaves_the_token_spread_undefined() -> No
     s = rec["results"]["summary"]
     assert s["input_tokens"]["per_repeat_mean_spread"] is None
     assert [r["input_tokens_mean_per_doc"] for r in rec["results"]["per_repeat"]] == [50, None, 50]
-    assert "per-repeat spread undefined in a repeat" in summary_lines(rec)[-1]
+    assert "per-repeat spread undefined in a repeat" in summary_lines(rec)[-2]
 
 
 def _versioned(version: str | None) -> Callable[[Sample], Prediction]:

@@ -75,6 +75,7 @@ class SyntheticRulesExtractor:
             Decimal(0),
             None,
             model_served=baseline.BASELINE_VERSION,
+            calls=(),  # no model call, as the real rules adapter reports (follow-up 87)
         )
 
 

@@ -31,7 +31,7 @@ import statistics
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,6 +39,7 @@ from typing import Any, Final
 
 from intake_api import sessions
 from intake_api.sessions import Scrypt
+from intake_evals import tree_state
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[1]
 OUT_DIR: Final = REPO_ROOT / "docs" / "runs"
@@ -61,7 +62,11 @@ class RefusedError(Exception):
     pass
 
 
-def git_state(root: Path = REPO_ROOT) -> tuple[str, bool]:
+def git_snapshot(root: Path = REPO_ROOT) -> tuple[str, bool, dict[str, Any]]:
+    """(short SHA, old dirty flag, `tree_state` block): the flag keeps its old meaning (any
+    change, untracked files included; dirty when git fails), the block keeps tracked changes and
+    untracked paths apart (follow-up 523). 'unknown', dirty and an unverified block if git
+    cannot answer."""
     try:
         sha = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -70,16 +75,22 @@ def git_state(root: Path = REPO_ROOT) -> tuple[str, bool]:
             text=True,
             check=True,
         ).stdout.strip()
-        status = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
     except (OSError, subprocess.CalledProcessError):
-        return "unknown", True
-    return sha or "unknown", bool(status.strip())
+        return "unknown", True, tree_state.unknown()
+    tree = tree_state.working_tree(root)
+    return sha or "unknown", tree_state.legacy_dirty(tree), tree
+
+
+def git_state(root: Path = REPO_ROOT) -> tuple[str, bool]:
+    sha, dirty, _ = git_snapshot(root)
+    return sha, dirty
+
+
+def _tree_of(git: Sequence[Any]) -> dict[str, Any]:
+    """The block of a `git_snapshot` triple; a pair (no block) claims nothing (follow-up 523)."""
+    if len(git) > 2 and isinstance(git[2], Mapping):
+        return dict(git[2])
+    return tree_state.unknown()
 
 
 def host_facts() -> dict[str, Any]:
@@ -152,7 +163,7 @@ def build_record(
     *,
     run_id: str,
     started: datetime,
-    git: tuple[str, bool],
+    git: tuple[str, bool] | tuple[str, bool, Mapping[str, Any]],
     params: Scrypt,
     repeats: int,
     timings: dict[str, Any],
@@ -163,6 +174,7 @@ def build_record(
         "date": started.isoformat(),
         "git_sha": git[0],
         "working_tree_dirty": git[1],
+        "working_tree": _tree_of(git),
         "host": host_facts(),
         "function": "intake_api.sessions.verify_password",
         "params": {"n": params.n, "r": params.r, "p": params.p},
@@ -200,7 +212,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         record = build_record(
             run_id=new_run_id(started),
             started=started,
-            git=git_state(),
+            git=git_snapshot(),
             params=params,
             repeats=args.repeats,
             timings=timings,

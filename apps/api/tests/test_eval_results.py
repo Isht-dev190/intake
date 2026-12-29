@@ -24,7 +24,7 @@ from intake_api.dbadmin import libpq_dsn
 from intake_api.eval_results import PUBLISHED_COLUMNS
 from intake_evals.harness import PURPOSE_FOR_SPLIT, RunConfig, run_eval
 from intake_evals.publish import PublishRefused, publish_row, published_row, unpublish_row
-from intake_evals.types import Prediction, Sample
+from intake_evals.types import ModelCall, Prediction, Sample
 from intake_schemas.receipt import Receipt
 from tests.conftest import ClientFor, Db, SessionsFor, api_settings
 
@@ -61,7 +61,16 @@ def _record(run_id: str, started: datetime, *, wrong_in_repeat: int = 2) -> dict
         repeat = calls[sample.id] = calls.get(sample.id, 0) + 1
         update = {"total": "0"} if repeat == wrong_in_repeat and sample.id == "t-0001" else {}
         receipt = sample.truth.model_copy(update=update)
-        return Prediction(sample.id, receipt, 0.25, Decimal(0), None, model_served="fake-model")
+        # Every call made in the run: publish refuses replayed or unknown provenance (611).
+        return Prediction(
+            sample.id,
+            receipt,
+            0.25,
+            Decimal(0),
+            None,
+            model_served="fake-model",
+            calls=(ModelCall("first", False, f"{started:%Y-%m-%d}"),),
+        )
 
     ticks = iter(float(i) for i in range(1000))
     record = run_eval(

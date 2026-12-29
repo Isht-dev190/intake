@@ -22,11 +22,39 @@ What it does (runbook: docs/runbooks/fault-drill.md):
      backoff until the provider pause (ADR 0015 2.3) starts, then defer without calling the
      provider, keep the API answering, and finish on its own once the provider is back, with no
      operator retry.
-  3. `webhook-500`: the receiver answers 500 for a fixed outage (`WEBHOOK_OUTAGE_S`, 5 minutes
+  3. `peer-unreachable`: the fake Ollama's port is taken over by a tarpit, a listener that
+     accepts every connection and never answers (what a stopped peer behind Tailscale can do),
+     with the extract worker's Ollama timeout cut to `PEER_TIMEOUT_S`; each call must time out
+     (not be refused), the pause must start after the configured failures (the time to pause
+     is recorded), and the document must finish on its own once a working fake is back.
+  3a. `long-outage` (follow-ups 118, 641): the fake Ollama stopped for longer than a document's
+     attempts last, twice. With `INTAKE_EXTRACT_FREE_PROBES` at 0 (ADR 0015 as accepted) each
+     failed probe is an attempt, so the probing document goes `dead` after its attempts, and
+     stays dead once the provider is back: recorded as the expected behaviour, not a failure.
+     Then (the pause's end brought forward and a new document's probe clearing it, so the
+     second half starts from no pause) the extract worker restarted with
+     `INTAKE_EXTRACT_FREE_PROBES` at `LONG_OUTAGE_FREE_PROBES`: the same outage leaves its
+     document waiting (`ProviderProbeFailed`, not attempts), and it is delivered on its own
+     once the provider is back.
+  4. `quota-429`: the fake answers one per-minute 429 (Retry-After `MINUTE_RETRY_AFTER_S`, no
+     pause, the document deferred for the Retry-After), then one per-day quota 429 with
+     `INTAKE_EXTRACT_PAUSE_ON_QUOTA` on: the pause must start at once, for the quota wait
+     (`containment.quota_pause_s`), the document must defer for the Retry-After and then wait
+     on the pause without calling. The pause's end is then brought forward on the scratch
+     database (a stand-in for its 15-minute floor) and a new document's probe must clear it
+     and wake the waiting one.
+  5. `bulkhead-default`: the extract worker with the per-provider bulkhead at its default (one
+     Ollama call at a time, `INTAKE_OLLAMA_MAX_CONCURRENCY` unset) and three jobs at once: one
+     call in flight at most, the others deferred (`ProviderBusy`, not an attempt), all
+     delivered.
+  6. `queue-age`: the validate worker stopped, one validate job queued and its queue time set
+     back past `containment.QUEUE_AGE_ALERT` on the scratch database: the maintenance worker
+     must log the queue-age alert for validate, and no longer once the worker is back.
+  7. `webhook-500`: the receiver answers 500 for a fixed outage (`WEBHOOK_OUTAGE_S`, 5 minutes
      from the first delivery attempt), then 200; deliver must retry with its own schedule
      (`queue.retry_policy("deliver")`), never go dead, and deliver the same event once the
      receiver is back, with no operator retry (follow-ups 93, 265).
-  4. `held-replies`: every model reply is held for 90 s with five extract jobs in flight (the
+  8. `held-replies`: every model reply is held for 90 s with five extract jobs in flight (the
      per-provider bulkhead raised to five for the drill); the API must keep answering reads and
      no extract session may sit idle in a transaction.
 - Writes a JSON run record and a markdown summary (default `docs/incidents/<run id>.*`), then
@@ -52,6 +80,7 @@ import math
 import os
 import re
 import socket
+import socketserver
 import statistics
 import subprocess
 import sys
@@ -81,16 +110,45 @@ IN_FLIGHT: Final = 5  # extract jobs held at once in the held-replies fault
 WEBHOOK_OUTAGE_S: Final = 300.0
 # A read is "answered" if it returns 2xx within this. A first value for the drill, not an SLO.
 READ_OK_MS: Final = 2000.0
+# The extract worker's Ollama timeout (`INTAKE_OLLAMA_TIMEOUT_S`) in the peer-unreachable fault:
+# cut from the 120 s default so that the pause's failures take under a minute. A first value.
+PEER_TIMEOUT_S: Final = 15.0
+# The long-outage fault's INTAKE_EXTRACT_FREE_PROBES in its second half (follow-up 118): more
+# than the failed probes its outage gives the document, so none of them uses an attempt. A first
+# value for the drill, not a recommendation for N (row 640).
+LONG_OUTAGE_FREE_PROBES: Final = 3
+FREE_PROBES_ENV: Final = "INTAKE_EXTRACT_FREE_PROBES"
+# The quota-429 fault's fake replies (Google-style bodies: the shared provider client reads
+# `QuotaFailure` ids and `RetryInfo` from any provider's 429, `providers._quota_details`).
+MINUTE_RETRY_AFTER_S: Final = 30
+QUOTA_RETRY_AFTER_S: Final = 45
+QUOTA_RETRY_DELAY_S: Final = 50
+PER_MINUTE_QUOTA_ID: Final = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+PER_DAY_QUOTA_ID: Final = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+# The bulkhead-default fault: jobs started at once, and how long the fake holds each call (over
+# `containment.BUSY_WAIT_S`, so the jobs without the slot defer).
+BULKHEAD_DOCS: Final = 3
+BULKHEAD_HOLD_S: Final = 20.0
+# The queue-age fault sets one job's queue time back this far: past `containment.QUEUE_AGE_ALERT`
+# (15 min), the shipped threshold (there is no setting for it).
+QUEUE_AGE_BACKDATE_S: Final = 16 * 60
+QUEUE_AGE_ALERT_TEXT: Final = "queue age alert: oldest due {stage} job"
 
 # The drill receipt: what the fake model returns and what the PDF prints, so the rules ground
-# every value and the sums check (D36). Synthetic.
-RECEIPT_LINES: Final = ("LATTE 4.50", "MUFFIN 3.25", "SUBTOTAL 7.75", "TAX 0.62", "TOTAL 8.37")
+# every value and the sums check (D36). Synthetic. No subtotal line (as the runbook drill's):
+# the parser's checked layout gives these lines as one visible line, and under receipt-rules-v6
+# and v7 a line that also named a subtotal labelled no total (`rules.label_kinds`), so
+# `near_label` sent every drill receipt to review and no fault could reach `delivered` (seen
+# 2026-12-28 in an unrecorded scratch run on a dirty tree; follow-up 580). v8 fixed that
+# (follow-up 610); the receipt stays without a subtotal so every fault keeps the receipt it had,
+# and the `subtotal-receipt` check covers the subtotal.
+RECEIPT_LINES: Final = ("LATTE 4.50", "MUFFIN 3.25", "TAX 0.62", "TOTAL 8.37")
 DRILL_RECEIPT: Final[Mapping[str, Any]] = {
     "line_items": [
         {"name": "LATTE", "quantity": None, "unit_price": None, "price": "4.50"},
         {"name": "MUFFIN", "quantity": None, "unit_price": None, "price": "3.25"},
     ],
-    "subtotal": "7.75",
+    "subtotal": None,
     "tax": "0.62",
     "service_charge": None,
     "discount": None,
@@ -98,6 +156,18 @@ DRILL_RECEIPT: Final[Mapping[str, Any]] = {
     "cash": None,
     "change": None,
 }
+# The receipt with its subtotal (follow-up 610): the same honest receipt with SUBTOTAL 7.75
+# printed. Under `receipt-rules-v6` and v7 it went to `needs_review` when the layout gave
+# SUBTOTAL and TOTAL on one visible line; v8 places the total by its own label, so the
+# `subtotal-receipt` check expects it accepted and delivered.
+SUBTOTAL_RECEIPT_LINES: Final = (
+    "LATTE 4.50",
+    "MUFFIN 3.25",
+    "SUBTOTAL 7.75",
+    "TAX 0.62",
+    "TOTAL 8.37",
+)
+SUBTOTAL_RECEIPT: Final[Mapping[str, Any]] = {**DRILL_RECEIPT, "subtotal": "7.75"}
 
 
 # -- synthetic documents --------------------------------------------------------------------
@@ -107,10 +177,10 @@ def _pdf_text(line: str) -> str:
     return line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
-def receipt_pdf(n: int) -> bytes:
-    """A one-page PDF with a text layer: the drill receipt under a numbered header (so every
-    document has its own hash). Built by hand, so the drill needs no PDF library."""
-    lines = [f"DRILL CAFE #{n:03d}", *RECEIPT_LINES]
+def receipt_pdf(n: int, body: Sequence[str] = RECEIPT_LINES) -> bytes:
+    """A one-page PDF with a text layer: the drill receipt (or `body`) under a numbered header
+    (so every document has its own hash). Built by hand, so the drill needs no PDF library."""
+    lines = [f"DRILL CAFE #{n:03d}", *body]
     ops = ["BT", "/F1 14 Tf", "18 TL", "72 720 Td"]
     ops += [f"({_pdf_text(line)}) Tj T*" for line in lines]
     ops.append("ET")
@@ -188,7 +258,10 @@ def _round(value: float | None) -> float | None:
 class FakeOllama:
     """An Ollama `/api/chat` and `/api/tags` on loopback with a fixed reply. `hold(s)` holds
     every chat for `s` seconds (or until `release()`); `stop()` closes the listener, so calls
-    are refused as with a stopped Ollama; `start()` comes back on the same port."""
+    are refused as with a stopped Ollama; `start()` comes back on the same port.
+    `fail_next(n, ...)` answers the next `n` chats with an error reply instead (a 429, say);
+    `reply_next(receipt)` answers the next successful chat with `receipt` instead of the drill
+    receipt."""
 
     def __init__(self, model: str = FAKE_MODEL, port: int = 0) -> None:
         self.model = model
@@ -201,6 +274,9 @@ class FakeOllama:
         self.chats = 0
         self.clients_gone = 0
         self.arrivals: list[float] = []
+        self._errors: list[tuple[int, dict[str, str], bytes]] = []
+        self._replies: list[Mapping[str, Any]] = []
+        self.errors_sent = 0
         self._server: ThreadingHTTPServer | None = None
 
     @property
@@ -211,8 +287,8 @@ class FakeOllama:
     def running(self) -> bool:
         return self._server is not None
 
-    def reply_body(self) -> bytes:
-        content = json.dumps(DRILL_RECEIPT)
+    def reply_body(self, receipt: Mapping[str, Any] = DRILL_RECEIPT) -> bytes:
+        content = json.dumps(receipt)
         reply = {
             "model": self.model,
             "message": {"role": "assistant", "content": content},
@@ -235,16 +311,41 @@ class FakeOllama:
         self.hold_s = 0.0
         self._release.set()
 
-    def _chat(self) -> bytes:
+    def fail_next(
+        self, n: int, status: int, headers: Mapping[str, str] | None = None, body: bytes = b"{}"
+    ) -> None:
+        """The next `n` chats get `status` with `headers` and `body`, unheld; then the fixed
+        reply again."""
+        with self._lock:
+            self._errors += [(status, dict(headers or {}), body)] * n
+
+    def reply_next(self, receipt: Mapping[str, Any]) -> None:
+        """The next successful chat answers `receipt`; then the drill receipt again."""
+        with self._lock:
+            self._replies.append(receipt)
+
+    @property
+    def errors_pending(self) -> int:
+        with self._lock:
+            return len(self._errors)
+
+    def _chat(self) -> tuple[int, dict[str, str], bytes]:
         with self._lock:
             self.chats += 1
             self.in_flight += 1
             self.max_in_flight = max(self.max_in_flight, self.in_flight)
             self.arrivals.append(time.monotonic())
+            error = self._errors.pop(0) if self._errors else None
+            if error is not None:
+                self.errors_sent += 1
         try:
+            if error is not None:
+                return error
             if self.hold_s > 0:
                 self._release.wait(self.hold_s)
-            return self.reply_body()
+            with self._lock:
+                receipt = self._replies.pop(0) if self._replies else DRILL_RECEIPT
+            return 200, {}, self.reply_body(receipt)
         finally:
             with self._lock:
                 self.in_flight -= 1
@@ -258,8 +359,8 @@ class FakeOllama:
                 if self.path != "/api/chat":
                     self._send(404, b"{}")
                     return
-                body = fake._chat()
-                if not self._send(200, body):
+                status, headers, body = fake._chat()
+                if not self._send(status, body, headers):
                     with fake._lock:
                         fake.clients_gone += 1
 
@@ -273,6 +374,84 @@ class FakeOllama:
         self.port = self._server.server_address[1]
 
     def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+
+
+def quota_body(quota_id: str, retry_delay_s: int | None = None) -> bytes:
+    """A Google-style 429 body: one `QuotaFailure` violation and, given a delay, a `RetryInfo`.
+    The shape the provider client reads (`providers._quota_details`); synthetic."""
+    details: list[dict[str, Any]] = [
+        {
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            "violations": [{"quotaId": quota_id}],
+        }
+    ]
+    if retry_delay_s is not None:
+        details.append(
+            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": f"{retry_delay_s}s"}
+        )
+    error = {"code": 429, "status": "RESOURCE_EXHAUSTED", "details": details}
+    return json.dumps({"error": error}).encode()
+
+
+# -- tarpit -----------------------------------------------------------------------------------
+
+
+class Tarpit:
+    """A loopback listener that accepts every connection and never answers: a call waits until
+    the client's own timeout. What a stopped peer behind Tailscale can look like, unlike a closed
+    port on loopback, which refuses at once. `start()` binds `port` (0: a free one) as the fake
+    Ollama's server does, so it can take over the fake's port; `stop()` closes the listener and
+    every held connection."""
+
+    def __init__(self, port: int = 0) -> None:
+        self.port = port
+        self.accepted = 0
+        self.first_at: float | None = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._server: socketserver.ThreadingTCPServer | None = None
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def running(self) -> bool:
+        return self._server is not None
+
+    def _arrived(self) -> None:
+        with self._lock:
+            self.accepted += 1
+            if self.first_at is None:
+                self.first_at = time.monotonic()
+
+    def start(self) -> None:
+        tarpit = self
+        self._stop.clear()
+
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self) -> None:
+                tarpit._arrived()
+                tarpit._stop.wait()  # never reads, never answers
+
+        class Server(socketserver.ThreadingTCPServer):
+            daemon_threads = True
+            allow_reuse_address = True  # as http.server's, so the fake's port can be taken over
+
+            def handle_error(self, request: Any, client_address: Any) -> None:
+                if not isinstance(sys.exc_info()[1], ConnectionError):
+                    super().handle_error(request, client_address)
+
+        self._server = Server(("127.0.0.1", self.port), Handler)
+        self.port = self._server.server_address[1]
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()  # the held handlers return, and their connections close
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
@@ -370,12 +549,14 @@ class _QuietHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(length) if length else b""
 
-    def _send(self, status: int, body: bytes) -> bool:
+    def _send(self, status: int, body: bytes, headers: Mapping[str, str] | None = None) -> bool:
         """False if the client had gone (a killed worker's held call)."""
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
             self.wfile.flush()
@@ -518,6 +699,57 @@ class Fault:
         }
 
 
+def worker_env(base: Mapping[str, str], changes: Mapping[str, str | None] | None) -> dict[str, str]:
+    """`base` with `changes` applied: a value replaces the variable, None removes it."""
+    env = dict(base)
+    for name, value in (changes or {}).items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value
+    return env
+
+
+# Sets a queued job's queue time back by `secs`, as `containment.queue_ages` reads it: its
+# schedule when it has one, else its first `deferred` event (when it was queued). Admin only,
+# on the scratch database.
+_BACKDATE_EVENT: Final = (
+    "UPDATE procrastinate_events SET at = now() - make_interval(secs => %s)"
+    " WHERE job_id = %s AND type = 'deferred'"
+)
+_BACKDATE_SCHEDULE: Final = (
+    "UPDATE procrastinate_jobs SET scheduled_at = now() - make_interval(secs => %s)"
+    " WHERE id = %s AND status = 'todo' AND scheduled_at IS NOT NULL"
+)
+_QUEUED_AGE: Final = (
+    "SELECT extract(epoch FROM now() - coalesce(j.scheduled_at,"
+    " (SELECT min(e.at) FROM procrastinate_events e WHERE e.job_id = j.id AND e.type = 'deferred'),"
+    " now())) FROM procrastinate_jobs j WHERE j.id = %s AND j.status = 'todo'"
+)
+
+
+def backdate_queued(conn: Any, job_id: int, secs: float) -> float | None:
+    """Sets the todo job `job_id`'s queue time `secs` back (`_BACKDATE_*`; `conn` is an admin
+    psycopg connection in autocommit) and returns its queue age in seconds as the queue-age
+    alert computes it, or None if the job is no longer todo."""
+    conn.execute(_BACKDATE_EVENT, (secs, job_id))
+    conn.execute(_BACKDATE_SCHEDULE, (secs, job_id))
+    row = conn.execute(_QUEUED_AGE, (job_id,)).fetchone()
+    return None if row is None or row[0] is None else float(row[0])
+
+
+# The pause's end brought forward to now (the quota-429 fault's stand-in for waiting out the
+# quota pause's floor): the row is otherwise left as the pause set it, so the next call probes.
+_END_PAUSE_NOW: Final = (
+    "UPDATE provider_pauses SET paused_until = now() WHERE provider = %s AND paused_until > now()"
+)
+
+
+def end_pause_now(conn: Any, provider: str) -> int:
+    """`_END_PAUSE_NOW` on an admin connection; the rows changed (0: no live pause)."""
+    return int(conn.execute(_END_PAUSE_NOW, (provider,)).rowcount)
+
+
 def wait_for(predicate: Callable[[], bool], timeout_s: float, interval_s: float = 0.5) -> bool:
     deadline = time.monotonic() + timeout_s
     while True:
@@ -540,6 +772,14 @@ class Proc:
 
     def log_has(self, text: str) -> bool:
         return text.encode() in self.log_path.read_bytes()
+
+    def log_size(self) -> int:
+        return len(self.log_path.read_bytes())
+
+    def log_lines(self, text: str, start: int = 0) -> list[str]:
+        """The log's lines from byte `start` that contain `text`."""
+        tail = self.log_path.read_bytes()[start:].decode("utf-8", errors="replace")
+        return [line for line in tail.splitlines() if text in line]
 
     def kill(self) -> None:
         if self.alive():
@@ -736,6 +976,9 @@ class Drill:
                 "INTAKE_OLLAMA_MAX_CONCURRENCY": str(concurrency),
                 # Empty switches Gemini off even if a key file exists: no paid or remote call.
                 "INTAKE_GEMINI_API_KEY": "",
+                # The default (maintainer decision A10), set so the quota-429 fault doesn't
+                # depend on it: a per-day quota 429 pauses the provider at once.
+                "INTAKE_EXTRACT_PAUSE_ON_QUOTA": "true",
             }
         if stage == "deliver":
             return self._loopback_webhooks()
@@ -745,14 +988,18 @@ class Drill:
             return {"INTAKE_ORPHAN_SWEEP": "off"}
         return {}
 
-    def start_worker(self, stage: str, concurrency: int = 1) -> Proc:
+    def start_worker(
+        self, stage: str, concurrency: int = 1, env: Mapping[str, str | None] | None = None
+    ) -> Proc:
+        """One worker. `env` changes `stage_env` for this process: a value replaces the
+        variable, None removes it (so the setting's default applies)."""
         role = {
             "extract": "extract",
             "validate": "validate",
             "deliver": "deliver",
             "maintenance": "maintenance",
         }[stage]
-        extra = self.stage_env(stage, concurrency)
+        extra = worker_env(self.stage_env(stage, concurrency), env)
         code = (
             "import sys; sys.argv[0] = 'intake-worker'; from intake_api.worker import main; main()"
         )
@@ -769,8 +1016,25 @@ class Drill:
 
         if not wait_for(started, 60):
             raise RuntimeError(f"worker {stage} did not start")
-        self.note("worker started", stage=stage, pid=proc.popen.pid, concurrency=concurrency)
+        self.note(
+            "worker started",
+            stage=stage,
+            pid=proc.popen.pid,
+            concurrency=concurrency,
+            **({"env_changed": sorted(env)} if env else {}),
+        )
         return proc
+
+    def restart_worker(
+        self,
+        old: Proc,
+        stage: str,
+        concurrency: int = 1,
+        env: Mapping[str, str | None] | None = None,
+    ) -> Proc:
+        """Hard-kills `old` (call it only while that worker is idle) and starts a new one."""
+        old.kill()
+        return self.start_worker(stage, concurrency, env)
 
     def start_parse_driver(self) -> None:
         url = f"postgresql+psycopg://parse_driver@db:5432/{self.scratch}"
@@ -891,12 +1155,12 @@ class Drill:
 
     # -- API calls and observations ----------------------------------------------------------
 
-    def upload(self) -> str:
+    def upload(self, body: Sequence[str] = RECEIPT_LINES) -> str:
         self.uploaded += 1
         n = self.uploaded
         r = self._http.post(
             "/documents",
-            files={"file": (f"drill-{n:03d}.pdf", receipt_pdf(n), "application/pdf")},
+            files={"file": (f"drill-{n:03d}.pdf", receipt_pdf(n, body), "application/pdf")},
         )
         r.raise_for_status()
         return str(r.json()["id"])
@@ -977,21 +1241,103 @@ class Drill:
             for e, s, a, c, x in rows
         ]
 
-    def provider_pause(self, provider: str) -> dict[str, Any] | None:
+    def verdicts(self, document_id: str) -> list[dict[str, Any]]:
         rows = self.sql(
-            "SELECT consecutive_failures, pauses, paused_until IS NOT NULL, reason, probe_token"
-            " IS NOT NULL FROM provider_pauses WHERE provider = %s",
+            "SELECT rules_version, decision, verdict->'fields'->>'total'"
+            " FROM validation_results WHERE document_id = %s ORDER BY created_at",
+            (document_id,),
+        )
+        return [{"rules_version": v, "decision": d, "total": t} for v, d, t in rows]
+
+    def provider_pause(self, provider: str) -> dict[str, Any] | None:
+        """The pause row; `paused` is a live pause (its end ahead), `cleared` no pause at all
+        (a success cleared it), `pause_s` the length the pause was set for (from its last
+        update), `left_s` what is left of it."""
+        rows = self.sql(
+            "SELECT consecutive_failures, pauses, paused_until > now(), paused_until IS NULL,"
+            " reason, probe_token IS NOT NULL, extract(epoch FROM paused_until - updated_at),"
+            " extract(epoch FROM paused_until - now())"
+            " FROM provider_pauses WHERE provider = %s",
             (provider,),
         )
         if not rows:
             return None
-        failures, pauses, paused, reason, probing = rows[0]
+        failures, pauses, paused, cleared, reason, probing, pause_s, left_s = rows[0]
         return {
             "consecutive_failures": failures,
             "pauses": pauses,
-            "paused": paused,
+            "paused": bool(paused),
+            "cleared": bool(cleared),
             "reason": reason,
             "probing": probing,
+            "pause_s": None if pause_s is None else round(float(pause_s), 1),
+            "left_s": None if left_s is None else round(float(left_s), 1),
+        }
+
+    def db_now(self) -> datetime:
+        now: datetime = self.sql("SELECT now()")[0][0]
+        return now
+
+    def todo_job(self, document_id: str, queue_name: str) -> dict[str, Any] | None:
+        """The document's waiting job on `queue_name`: its id and how far ahead it is scheduled
+        (None: no schedule, due now)."""
+        rows = self.sql(
+            "SELECT id, extract(epoch FROM scheduled_at - now()), scheduled_at"
+            " FROM procrastinate_jobs WHERE args->>'document_id' = %s AND queue_name = %s"
+            " AND status = 'todo' ORDER BY id DESC LIMIT 1",
+            (document_id, queue_name),
+        )
+        if not rows:
+            return None
+        job_id, ahead, at = rows[0]
+        return {
+            "id": int(job_id),
+            "ahead_s": None if ahead is None else round(float(ahead), 1),
+            "scheduled_at": at,
+        }
+
+    def deferral_after_error(self, document_id: str) -> float | None:
+        """Seconds from the document's latest failed extract call (its `extraction_runs` row)
+        to its extract job's schedule: how long the deferral of that call's error waits."""
+        rows = self.sql(
+            "SELECT extract(epoch FROM j.scheduled_at - r.created_at)"
+            " FROM procrastinate_jobs j, LATERAL (SELECT max(created_at) AS created_at"
+            " FROM extraction_runs WHERE document_id = %s AND outcome = 'error') r"
+            " WHERE j.args->>'document_id' = %s AND j.queue_name = 'extract'"
+            " AND j.status = 'todo' AND j.scheduled_at IS NOT NULL ORDER BY j.id DESC LIMIT 1",
+            (document_id, document_id),
+        )
+        return None if not rows or rows[0][0] is None else round(float(rows[0][0]), 1)
+
+    def deferred_runs(self, document_id: str, reason: str) -> int:
+        return sum(
+            1
+            for r in self.stage_runs(document_id)
+            if r["stage"] == "extract" and r["outcome"] == "deferred" and r["error_class"] == reason
+        )
+
+    def ticks_since(self, task: str, since: datetime) -> int:
+        """The maintenance task's runs that started after `since` and succeeded."""
+        rows = self.sql(
+            "SELECT count(DISTINCT j.id) FROM procrastinate_jobs j JOIN procrastinate_events e"
+            " ON e.job_id = j.id WHERE j.task_name = %s AND j.status = 'succeeded'"
+            " AND e.type = 'started' AND e.at > %s",
+            (task, since),
+        )
+        return int(rows[0][0])
+
+    def readiness(self) -> dict[str, Any]:
+        """`GET /healthz/ready`: the HTTP status, the overall status and each listed provider's
+        provider, state and reason (no times)."""
+        r = self._http.get("/healthz/ready")
+        body = r.json()
+        return {
+            "status_code": r.status_code,
+            "status": body.get("status"),
+            "providers": [
+                {k: p.get(k) for k in ("provider", "state", "reason")}
+                for p in body.get("providers") or []
+            ],
         }
 
     def extract_sessions(self) -> dict[str, int]:
@@ -1107,6 +1453,35 @@ def baseline(drill: Drill) -> Fault:
     return fault
 
 
+def subtotal_receipt(drill: Drill) -> Fault:
+    """Not a fault: the honest receipt with a subtotal, delivered (follow-up 610)."""
+    fault = Fault(
+        "subtotal-receipt",
+        "No fault: the drill receipt with SUBTOTAL 7.75 printed (an honest receipt) is accepted "
+        "with its total trusted and delivered once, though the parser's layout gives SUBTOTAL "
+        "and TOTAL on one visible line: `receipt-rules-v8` places the total by its own label "
+        "there. Under v6 and v7 it went to needs_review (follow-up 610).",
+        injected="nothing (a receipt with a subtotal)",
+    )
+    with phase(drill, fault):
+        drill.fake.reply_next(SUBTOTAL_RECEIPT)
+        doc = drill.upload(SUBTOTAL_RECEIPT_LINES)
+        drill.sampler.document_id = doc
+        reached = wait_for(lambda: drill.at(doc, "delivered"), 180)
+        fault.check("reached delivered (follow-up 610)", reached, drill.doc(doc))
+        verdicts = drill.verdicts(doc)
+        fault.check(
+            "one verdict, accepted, total trusted",
+            len(verdicts) == 1
+            and verdicts[0]["decision"] == "accepted"
+            and verdicts[0]["total"] == "trusted",
+            verdicts,
+        )
+        drill.delivered_once(fault, doc)
+        fault.observed["document"] = drill.snapshot(doc)
+    return fault
+
+
 def worker_killed(drill: Drill, extract: Proc) -> tuple[Fault, Proc]:
     from intake_api import queue
 
@@ -1154,6 +1529,17 @@ def worker_killed(drill: Drill, extract: Proc) -> tuple[Fault, Proc]:
         fault.observed["fake_ollama_clients_gone"] = drill.fake.clients_gone
         fault.observed["document"] = drill.snapshot(doc)
     return fault, new
+
+
+def waits_on_pause(deferred: Sequence[Mapping[str, Any]]) -> bool:
+    """True when there are deferred extract runs and each waits on the provider pause: a plain
+    `ProviderPaused` deferral or, with `INTAKE_EXTRACT_FREE_PROBES` above 0, a free probe's
+    `ProviderProbeFailed` (follow-up 671), the set `containment.WAITING_ON_PAUSE`."""
+    from intake_api import containment
+
+    return bool(deferred) and all(
+        r["error_class"] in containment.WAITING_ON_PAUSE for r in deferred
+    )
 
 
 def provider_down(drill: Drill) -> Fault:
@@ -1205,8 +1591,8 @@ def provider_down(drill: Drill) -> Fault:
             [(r["outcome"], r["error_class"]) for r in calls],
         )
         fault.check(
-            "the deferred runs are ProviderPaused",
-            bool(deferred) and all(r["error_class"] == "ProviderPaused" for r in deferred),
+            "the deferred runs wait on the pause (ProviderPaused, or ProviderProbeFailed)",
+            waits_on_pause(deferred),
             [r["error_class"] for r in deferred],
         )
         fault.observed["api_reads_while_down"] = drill.reads(fault, fault.name)
@@ -1240,12 +1626,707 @@ def provider_down(drill: Drill) -> Fault:
         fault.observed["pause_after_recovery"] = pause
         fault.check(
             "the probe's success cleared the pause",
-            pause is not None and not pause["paused"] and pause["consecutive_failures"] == 0,
+            pause is not None and pause["cleared"] and pause["consecutive_failures"] == 0,
             pause,
         )
         drill.delivered_once(fault, doc)
         fault.observed["document"] = drill.snapshot(doc)
     return fault
+
+
+def peer_unreachable(drill: Drill, extract: Proc) -> tuple[Fault, Proc]:
+    from intake_api import containment, queue
+
+    attempts = queue.retry_policy("extract").max_attempts
+    trip = containment.PAUSE_AFTER_FAILURES
+    fault = Fault(
+        "peer-unreachable",
+        "ADR 0015 2.1/2.3 (follow-up 84): a peer that accepts the connection and never answers "
+        "(a stopped Ollama behind Tailscale can) is a timeout, transient like a refusal: each "
+        f"call waits the Ollama timeout ({PEER_TIMEOUT_S:.0f} s here), and after {trip} "
+        "failures in a row the provider pause starts and the document defers (`waiting`, "
+        "`ProviderPaused`) instead of going `dead`. Once a working provider answers on the "
+        "same address the pause's probe succeeds and the document finishes on its own, within "
+        f"{attempts} attempts and with no operator retry. The API keeps answering.",
+        injected="the fake Ollama's port taken over by a tarpit (a loopback listener that "
+        "accepts every connection and never answers), the extract worker restarted with "
+        f"INTAKE_OLLAMA_TIMEOUT_S={PEER_TIMEOUT_S:g} (default 120); after the pause had started "
+        "and the document was waiting, the tarpit replaced by the working fake on the same "
+        "port; no operator action",
+    )
+    new = extract
+    tarpit = Tarpit()
+    with phase(drill, fault):
+        try:
+            new = drill.restart_worker(
+                extract,
+                "extract",
+                IN_FLIGHT,
+                {"INTAKE_OLLAMA_TIMEOUT_S": f"{PEER_TIMEOUT_S:g}"},
+            )
+            drill.fake.stop()
+            tarpit.port = drill.fake.port
+            tarpit.start()
+            doc = drill.upload()
+            drill.sampler.document_id = doc
+            t0 = time.monotonic()
+
+            def paused() -> bool:
+                state = drill.provider_pause("ollama")
+                return bool(state and state["paused"])
+
+            # Parsing, then `trip` calls of one timeout each with the queue's backoff between.
+            limit = 120 + trip * (PEER_TIMEOUT_S + 20)
+            started = wait_for(paused, limit, 0.5)
+            at_pause = time.monotonic()
+            pause = drill.provider_pause("ollama")
+            fault.observed["pause_when_started"] = pause
+            fault.observed["upload_to_pause_s"] = round(at_pause - t0, 1) if started else None
+            fault.observed["first_connection_to_pause_s"] = (
+                round(at_pause - tarpit.first_at, 1)
+                if started and tarpit.first_at is not None
+                else None
+            )
+            fault.observed["tarpit_connections"] = tarpit.accepted
+            fault.check(
+                f"the provider pause started after {trip} failures in a row",
+                started and pause is not None and pause["consecutive_failures"] == trip,
+                pause,
+            )
+            waiting = wait_for(lambda: drill.at(doc, "parsed", "waiting"), 60, 0.5)
+            fault.check("the document waits at `parsed`, not dead", waiting, drill.doc(doc))
+            runs = [r for r in drill.stage_runs(doc) if r["stage"] == "extract"]
+            fault.observed["extract_runs_while_unreachable"] = runs
+            calls = [r for r in runs if r["outcome"] not in ("deferred", "running")]
+            fault.check(
+                f"{trip} attempts called the provider, all ProviderUnavailableError (transient)",
+                len(calls) == trip
+                and all(r["error_class"] == "ProviderUnavailableError" for r in calls),
+                [(r["outcome"], r["error_class"]) for r in calls],
+            )
+            fault.check(
+                f"each failed attempt waited the {PEER_TIMEOUT_S:g} s timeout (a hang, not a"
+                " refusal)",
+                bool(calls)
+                and all(
+                    r["seconds"] is not None and r["seconds"] >= PEER_TIMEOUT_S - 1 for r in calls
+                ),
+                [r["seconds"] for r in calls],
+            )
+            fault.check(
+                f"the tarpit took at least {trip} connections and answered none",
+                tarpit.accepted >= trip,
+                tarpit.accepted,
+            )
+            deferred = [r for r in runs if r["outcome"] == "deferred"]
+            fault.check(
+                "the deferred runs are ProviderPaused",
+                bool(deferred) and all(r["error_class"] == "ProviderPaused" for r in deferred),
+                [r["error_class"] for r in deferred],
+            )
+            fault.observed["api_reads_while_unreachable"] = drill.reads(fault, fault.name)
+            drill.sampler.phase = f"{fault.name}/recovery"
+            tarpit.stop()
+            drill.fake.start()
+            t1 = time.monotonic()
+            went_dead: list[bool] = []
+
+            def delivered() -> bool:
+                d = drill.doc(doc)
+                if d["stage_status"] == "dead":
+                    went_dead.append(True)
+                return bool(d["position"] == "delivered")
+
+            limit = containment.PAUSE_BASE_S + containment.RESUME_JITTER_S + 90
+            done = wait_for(delivered, limit, 1)
+            fault.observed["restore_to_delivered_s"] = (
+                round(time.monotonic() - t1, 1) if done else None
+            )
+            fault.check(
+                f"delivered within {limit:.0f} s of the restore, with no operator retry",
+                done,
+                drill.doc(doc),
+            )
+            fault.check("never `dead` while recovering", not went_dead)
+            runs = [r for r in drill.stage_runs(doc) if r["stage"] == "extract"]
+            used = [r for r in runs if r["outcome"] not in ("deferred", "running")]
+            fault.check(
+                f"at most {attempts} attempts called the provider", len(used) <= attempts, len(used)
+            )
+            pause = drill.provider_pause("ollama")
+            fault.observed["pause_after_recovery"] = pause
+            fault.check(
+                "the probe's success cleared the pause",
+                pause is not None and pause["cleared"] and pause["consecutive_failures"] == 0,
+                pause,
+            )
+            drill.delivered_once(fault, doc)
+            fault.observed["document"] = drill.snapshot(doc)
+        finally:
+            tarpit.stop()
+            if not drill.fake.running:
+                drill.fake.start()
+            # Back to the default timeout: the held-replies fault holds calls for 90 s.
+            new = drill.restart_worker(new, "extract", IN_FLIGHT)
+    return fault, new
+
+
+def attempts_used(runs: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The extract runs that used an attempt: every run but a deferral or one still running."""
+    return [r for r in runs if r["outcome"] not in ("deferred", "running")]
+
+
+def failed_free_probes(runs: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The deferrals of a failed free probe (`ProviderProbeFailed`): a call made, no attempt."""
+    from intake_api import containment
+
+    return [
+        r
+        for r in runs
+        if r["outcome"] == "deferred" and r["error_class"] == containment.PROBE_FAILED
+    ]
+
+
+def dead_of_the_outage(runs: Sequence[Mapping[str, Any]], attempts: int) -> bool:
+    """Free probes off (ADR 0015 as accepted): `attempts` runs called the provider, each a
+    transient `ProviderUnavailableError`, the last one `dead`; its waits were plain pause
+    deferrals (`ProviderPaused`), never a free probe."""
+    used = attempts_used(runs)
+    deferred = [r for r in runs if r["outcome"] == "deferred"]
+    return (
+        len(used) == attempts
+        and all(r["error_class"] == "ProviderUnavailableError" for r in used)
+        and used[-1]["outcome"] == "dead"
+        and all(r["outcome"] == "retrying" for r in used[:-1])
+        and bool(deferred)
+        and all(r["error_class"] == "ProviderPaused" for r in deferred)
+    )
+
+
+def outlived_the_attempts(runs: Sequence[Mapping[str, Any]], attempts: int, trip: int) -> bool:
+    """Free probes on: as many failed calls as a document has attempts (or more), yet only the
+    `trip` failures before the pause used an attempt (`retrying`, none `dead`); every failed
+    probe after them was a free one (`ProviderProbeFailed`)."""
+    used = attempts_used(runs)
+    return (
+        len(used) == trip
+        and all(
+            r["outcome"] == "retrying" and r["error_class"] == "ProviderUnavailableError"
+            for r in used
+        )
+        and len(used) + len(failed_free_probes(runs)) >= attempts
+    )
+
+
+def long_outage_limit_s(probes: int) -> float:
+    """How long the long-outage fault waits for a document to make `probes` failed probes:
+    parsing and the failures before the pause, then each pause in a row (`containment.backoff_s`)
+    with its resume and probe jitter, and a margin. Bounds of the shipped values, not a
+    measurement."""
+    from intake_api import containment
+
+    waits = sum(
+        containment.backoff_s(k) + containment.RESUME_JITTER_S + containment.PROBE_JITTER_S
+        for k in range(1, probes + 1)
+    )
+    return 120 + waits + 60
+
+
+def long_outage(drill: Drill, extract: Proc) -> tuple[Fault, Proc]:
+    from intake_api import containment, queue
+
+    attempts = queue.retry_policy("extract").max_attempts
+    trip = containment.PAUSE_AFTER_FAILURES
+    probes = attempts - trip  # failed probes after which, by default, a document is dead
+    fault = Fault(
+        "long-outage",
+        "ADR 0015 2.3, follow-up 118: an outage longer than a document's attempts last. With "
+        f"{FREE_PROBES_ENV}=0 (ADR 0015 as accepted) each failed probe is an attempt: after "
+        f"{trip} failures and {probes} failed probes the probing document is `dead` at extract, "
+        "and it stays dead once the provider is back (an operator retry, row 93): this is the "
+        "expected behaviour, recorded, not a failure. With "
+        f"{FREE_PROBES_ENV}={LONG_OUTAGE_FREE_PROBES} (the proposed ADR 0015 amendment) the same "
+        f"outage leaves its document waiting: its {probes} failed probes defer it "
+        "(`ProviderProbeFailed`, not attempts), and it is delivered on its own, within "
+        f"{attempts} attempts, once the provider is back. The API keeps answering.",
+        injected=f"the extract worker restarted with {FREE_PROBES_ENV}=0, the fake Ollama "
+        f"stopped until the document was dead; the fake restored, the pause's end set to now "
+        "on the scratch database and a new document probing (a fresh pause for the second "
+        f"half); the worker restarted with {FREE_PROBES_ENV}={LONG_OUTAGE_FREE_PROBES}, the "
+        f"fake stopped until the document had made {probes} failed probes, then restored; no "
+        "operator action",
+    )
+    new = extract
+    limit = long_outage_limit_s(probes)
+    with phase(drill, fault):
+        try:
+            # 1. Free probes off: the probing document runs out of attempts.
+            new = drill.restart_worker(new, "extract", IN_FLIGHT, {FREE_PROBES_ENV: "0"})
+            drill.sampler.phase = f"{fault.name}/off"
+            drill.fake.stop()
+            off = drill.upload()
+            drill.sampler.document_id = off
+            t0 = time.monotonic()
+            dead = wait_for(lambda: drill.doc(off)["stage_status"] == "dead", limit, 1)
+            fault.observed["off_upload_to_dead_s"] = (
+                round(time.monotonic() - t0, 1) if dead else None
+            )
+            runs = [r for r in drill.stage_runs(off) if r["stage"] == "extract"]
+            fault.observed["off_extract_runs"] = runs
+            fault.check(
+                f"free probes off: the document went dead at extract (expected, ADR 0015 as"
+                f" accepted; follow-up 118) within {limit:.0f} s",
+                dead and drill.doc(off)["failed_stage"] == "extract",
+                drill.doc(off),
+            )
+            fault.check(
+                f"free probes off: {attempts} attempts called the provider ({trip} failures,"
+                f" then {probes} failed probes), all ProviderUnavailableError, the waits"
+                " ProviderPaused only",
+                dead_of_the_outage(runs, attempts),
+                [(r["outcome"], r["error_class"]) for r in runs],
+            )
+            fault.observed["api_reads_free_probes_off"] = drill.reads(fault, f"{fault.name}/off")
+
+            # The provider back; a new document's probe clears the pause for the second half.
+            drill.sampler.phase = f"{fault.name}/between"
+            drill.fake.start()
+            ended = end_pause_now(drill._admin, "ollama")
+            fault.observed["pause_ended_now"] = ended
+            bridge = drill.upload()
+            drill.sampler.document_id = bridge
+            back = wait_for(lambda: drill.at(bridge, "delivered"), 180, 1)
+            pause = drill.provider_pause("ollama")
+            fault.check(
+                "between: with the provider back, a new document's probe cleared the pause",
+                back and pause is not None and pause["cleared"],
+                pause,
+            )
+            fault.check(
+                "free probes off: the dead document stays dead once the provider is back (it"
+                " needs an operator retry)",
+                drill.doc(off)["stage_status"] == "dead",
+                drill.doc(off),
+            )
+
+            # 2. Free probes on: the same outage, and the document outlives it.
+            new = drill.restart_worker(
+                new, "extract", IN_FLIGHT, {FREE_PROBES_ENV: str(LONG_OUTAGE_FREE_PROBES)}
+            )
+            drill.sampler.phase = f"{fault.name}/on"
+            drill.fake.stop()
+            on = drill.upload()
+            drill.sampler.document_id = on
+            went_dead: list[bool] = []
+
+            def probed_enough() -> bool:
+                if drill.doc(on)["stage_status"] == "dead":
+                    went_dead.append(True)
+                    return True
+                extract_runs = [r for r in drill.stage_runs(on) if r["stage"] == "extract"]
+                return len(failed_free_probes(extract_runs)) >= probes
+
+            t1 = time.monotonic()
+            survived = wait_for(probed_enough, limit, 1) and not went_dead
+            fault.observed["on_upload_to_last_probe_s"] = (
+                round(time.monotonic() - t1, 1) if survived else None
+            )
+            waiting = survived and wait_for(lambda: drill.at(on, "parsed", "waiting"), 30, 0.5)
+            runs = [r for r in drill.stage_runs(on) if r["stage"] == "extract"]
+            fault.observed["on_extract_runs_while_down"] = runs
+            fault.check(
+                f"free probes on: after {trip} failures and {probes} failed probes (what sent the"
+                " first document dead) the document waits at `parsed`, not dead",
+                waiting,
+                drill.doc(on),
+            )
+            fault.check(
+                f"free probes on: only the {trip} failures before the pause used attempts; the"
+                " failed probes deferred as ProviderProbeFailed",
+                outlived_the_attempts(runs, attempts, trip),
+                [(r["outcome"], r["error_class"]) for r in runs],
+            )
+            fault.observed["api_reads_free_probes_on"] = drill.reads(fault, f"{fault.name}/on")
+
+            drill.sampler.phase = f"{fault.name}/recovery"
+            pause = drill.provider_pause("ollama")
+            fault.observed["pause_at_restore"] = pause
+            left = max(float((pause or {}).get("left_s") or 0.0), 0.0)
+            drill.fake.start()
+            t2 = time.monotonic()
+
+            def delivered() -> bool:
+                d = drill.doc(on)
+                if d["stage_status"] == "dead":
+                    went_dead.append(True)
+                return bool(d["position"] == "delivered")
+
+            # What is left of the pause, then up to the resume jitter, then the pipeline.
+            recover = left + containment.RESUME_JITTER_S + 90
+            done = wait_for(delivered, recover, 1)
+            fault.observed["restore_to_delivered_s"] = (
+                round(time.monotonic() - t2, 1) if done else None
+            )
+            fault.check(
+                f"free probes on: delivered within {recover:.0f} s of the restore, with no"
+                " operator retry",
+                done,
+                drill.doc(on),
+            )
+            fault.check("free probes on: never `dead`", not went_dead)
+            runs = [r for r in drill.stage_runs(on) if r["stage"] == "extract"]
+            used = attempts_used(runs)
+            fault.check(
+                f"free probes on: at most {attempts} attempts used",
+                len(used) <= attempts,
+                len(used),
+            )
+            pause = drill.provider_pause("ollama")
+            fault.observed["pause_after_recovery"] = pause
+            fault.check(
+                "free probes on: the probe's success cleared the pause",
+                pause is not None and pause["cleared"] and pause["consecutive_failures"] == 0,
+                pause,
+            )
+            drill.delivered_once(fault, on, prefix="free probes on: ")
+            fault.observed["documents"] = [drill.snapshot(d) for d in (off, bridge, on)]
+        finally:
+            if not drill.fake.running:
+                drill.fake.start()
+            # Back to the drill's own settings (free probes at the default) for the next faults.
+            new = drill.restart_worker(new, "extract", IN_FLIGHT)
+    return fault, new
+
+
+def quota_429(drill: Drill) -> Fault:
+    from intake_api import containment
+
+    minute_wait = containment.quota_wait_s(MINUTE_RETRY_AFTER_S)
+    day_wait = containment.quota_wait_s(QUOTA_RETRY_AFTER_S)
+    day_pause = max(
+        containment.quota_wait_s(max(QUOTA_RETRY_AFTER_S, QUOTA_RETRY_DELAY_S)),
+        containment.QUOTA_WAIT_DEFAULT_S,
+    )
+    fault = Fault(
+        "quota-429",
+        "ADR 0015 2.3 and its amendment (maintainer decision A10), follow-up 84: a 429 defers "
+        "the document for the provider's Retry-After (bounded to "
+        f"{containment.QUOTA_WAIT_MIN_S:.0f} s to {containment.QUOTA_WAIT_MAX_S:.0f} s), never an "
+        "attempt. A per-minute rate limit "
+        "counts as one failure and does not pause the provider; a per-day quota (a `PerDay` "
+        "quota id) with INTAKE_EXTRACT_PAUSE_ON_QUOTA on pauses it at once, for the longer of "
+        f"Retry-After and RetryInfo and at least {containment.QUOTA_WAIT_DEFAULT_S:.0f} s "
+        f"({day_pause:.0f} s here); readiness is `degraded` with the provider `paused`; the "
+        "document's retry waits on the pause without calling. When the pause has ended, the next "
+        "call probes; its success clears the pause and wakes the waiting document.",
+        injected=f"the fake Ollama answering one chat 429 with Retry-After {MINUTE_RETRY_AFTER_S}"
+        f" and quota id {PER_MINUTE_QUOTA_ID}, then (a second document) one chat 429 with "
+        f"Retry-After {QUOTA_RETRY_AFTER_S}, quota id {PER_DAY_QUOTA_ID} and RetryInfo "
+        f"{QUOTA_RETRY_DELAY_S}s; after the checks, the pause's end set to now on the scratch "
+        f"database (`end_pause_now`: a stand-in for waiting {day_pause:.0f} s) and a third "
+        "document uploaded",
+    )
+    with phase(drill, fault):
+        # 1. A per-minute rate limit: one failure, no pause, the document deferred.
+        drill.fake.fail_next(
+            1,
+            429,
+            {"Retry-After": str(MINUTE_RETRY_AFTER_S)},
+            quota_body(PER_MINUTE_QUOTA_ID),
+        )
+        doc1 = drill.upload()
+        drill.sampler.document_id = doc1
+        deferred = wait_for(
+            lambda: drill.deferred_runs(doc1, "ProviderUnavailableError") >= 1, 180, 0.5
+        )
+        fault.check(
+            "rate limit: the 429 deferred the document (not an attempt)",
+            deferred and drill.fake.errors_sent >= 1,
+            drill.stage_runs(doc1),
+        )
+        wait = drill.deferral_after_error(doc1)
+        fault.observed["rate_limit_deferral_s"] = wait
+        fault.check(
+            f"rate limit: the deferral waits the Retry-After ({minute_wait:.0f} s)",
+            wait is not None and minute_wait - 1 <= wait <= minute_wait + 5,
+            wait,
+        )
+        pause = drill.provider_pause("ollama")
+        fault.observed["pause_after_rate_limit"] = pause
+        fault.check(
+            "rate limit: counted as one failure, no pause",
+            pause is not None and not pause["paused"] and pause["consecutive_failures"] == 1,
+            pause,
+        )
+        done = wait_for(lambda: drill.at(doc1, "delivered"), minute_wait + 120, 1)
+        fault.check("rate limit: delivered after the wait, no operator retry", done)
+        pause = drill.provider_pause("ollama")
+        fault.check(
+            "rate limit: the next success reset the failure count",
+            pause is not None and pause["consecutive_failures"] == 0,
+            pause,
+        )
+        drill.delivered_once(fault, doc1, prefix="rate limit: ")
+
+        # 2. A per-day quota: the pause starts at once.
+        drill.sampler.phase = f"{fault.name}/quota"
+        drill.fake.fail_next(
+            1,
+            429,
+            {"Retry-After": str(QUOTA_RETRY_AFTER_S)},
+            quota_body(PER_DAY_QUOTA_ID, QUOTA_RETRY_DELAY_S),
+        )
+        doc2 = drill.upload()
+        drill.sampler.document_id = doc2
+        t0 = time.monotonic()
+
+        def paused() -> bool:
+            state = drill.provider_pause("ollama")
+            return bool(state and state["paused"])
+
+        started = wait_for(paused, 180, 0.5)
+        fault.observed["upload_to_pause_s"] = round(time.monotonic() - t0, 1) if started else None
+        pause = drill.provider_pause("ollama")
+        fault.observed["pause_when_started"] = pause
+        fault.check(
+            "quota: one 429 started the pause (no failures in a row needed)",
+            started and pause is not None and pause["consecutive_failures"] == 1,
+            pause,
+        )
+        fault.check(
+            f"quota: the pause was set for {day_pause:.0f} s, with reason"
+            " `ProviderUnavailableError 429`",
+            pause is not None
+            and pause["pause_s"] is not None
+            and abs(pause["pause_s"] - day_pause) <= 1
+            and pause["reason"] == "ProviderUnavailableError 429",
+            pause,
+        )
+        deferred = wait_for(
+            lambda: drill.deferred_runs(doc2, "ProviderUnavailableError") >= 1, 30, 0.5
+        )
+        wait = drill.deferral_after_error(doc2)
+        fault.observed["quota_deferral_s"] = wait
+        fault.check(
+            f"quota: the document's own deferral waits the Retry-After ({day_wait:.0f} s), not"
+            " the pause",
+            deferred and wait is not None and day_wait - 1 <= wait <= day_wait + 5,
+            wait,
+        )
+        ready = drill.readiness()
+        fault.observed["ready_while_paused"] = ready
+        fault.check(
+            "quota: readiness is `degraded` (HTTP 200) with the provider `paused`",
+            ready["status_code"] == 200
+            and ready["status"] == "degraded"
+            and [(p["provider"], p["state"]) for p in ready["providers"]] == [("ollama", "paused")],
+            ready,
+        )
+        chats = drill.fake.chats
+        waited = wait_for(
+            lambda: drill.deferred_runs(doc2, "ProviderPaused") >= 1, day_wait + 60, 1
+        )
+        job = drill.todo_job(doc2, "extract")
+        fault.observed["waiting_job"] = job and {"ahead_s": job["ahead_s"]}
+        fault.check(
+            "quota: the document's retry deferred on the pause (`ProviderPaused`) without a call",
+            waited and drill.fake.chats == chats,
+            {"chats_during_wait": drill.fake.chats - chats},
+        )
+        fault.observed["api_reads_while_paused"] = drill.reads(fault, f"{fault.name}/quota")
+
+        # 3. The pause's end brought forward; a new document probes and wakes the waiting one.
+        drill.sampler.phase = f"{fault.name}/recovery"
+        ended = end_pause_now(drill._admin, "ollama")
+        fault.check("quota: the pause's end was brought forward to now", ended == 1, ended)
+        t1 = time.monotonic()
+        doc3 = drill.upload()
+        drill.sampler.document_id = doc3
+        both = wait_for(lambda: drill.at(doc3, "delivered") and drill.at(doc2, "delivered"), 180, 1)
+        fault.observed["end_to_both_delivered_s"] = (
+            round(time.monotonic() - t1, 1) if both else None
+        )
+        fault.check(
+            "quota: the probe's success woke the waiting document (delivered well before its"
+            " schedule)",
+            both and job is not None and (job["ahead_s"] or 0) > 180,
+            {"schedule_ahead_s_before": job and job["ahead_s"]},
+        )
+        pause = drill.provider_pause("ollama")
+        fault.observed["pause_after_recovery"] = pause
+        fault.check(
+            "quota: the probe's success cleared the pause",
+            pause is not None and pause["cleared"] and pause["consecutive_failures"] == 0,
+            pause,
+        )
+        drill.delivered_once(fault, doc2, prefix="quota doc: ")
+        drill.delivered_once(fault, doc3, prefix="probe doc: ")
+        fault.observed["documents"] = [drill.snapshot(d) for d in (doc1, doc2, doc3)]
+    return fault
+
+
+def bulkhead_default(drill: Drill, extract: Proc) -> tuple[Fault, Proc]:
+    from intake_api import containment
+
+    fault = Fault(
+        "bulkhead-default",
+        "ADR 0015 2.3 (follow-up 84): with the per-provider bulkhead at its default (one Ollama "
+        f"call in flight) and {BULKHEAD_DOCS} extract jobs at once, one call runs; each other "
+        f"job waits up to {containment.BUSY_WAIT_S:.0f} s for the slot, then defers "
+        "(`ProviderBusy`, not an attempt) and comes back; every document is delivered once.",
+        injected=f"the extract worker restarted with --concurrency {BULKHEAD_DOCS} and "
+        f"INTAKE_OLLAMA_MAX_CONCURRENCY unset (default 1) once {BULKHEAD_DOCS} documents were "
+        f"parsed; the fake Ollama holding each chat {BULKHEAD_HOLD_S:.0f} s until the other jobs "
+        "had deferred, then answering at once",
+    )
+    new = extract
+    with phase(drill, fault):
+        try:
+            extract.kill()  # idle: nothing in flight
+            drill.sampler.phase = f"{fault.name}/parse"
+            docs = [drill.upload() for _ in range(BULKHEAD_DOCS)]
+            drill.sampler.document_id = docs[0]
+            parsed = wait_for(lambda: all(drill.at(d, "parsed") for d in docs), 240, 1)
+            fault.check(f"{BULKHEAD_DOCS} documents parsed and waiting for extract", parsed)
+            drill.fake.hold(BULKHEAD_HOLD_S)
+            drill.sampler.phase = fault.name
+            new = drill.start_worker(
+                "extract", BULKHEAD_DOCS, {"INTAKE_OLLAMA_MAX_CONCURRENCY": None}
+            )
+            busy = wait_for(
+                lambda: (
+                    sum(drill.deferred_runs(d, "ProviderBusy") for d in docs) >= BULKHEAD_DOCS - 1
+                ),
+                BULKHEAD_HOLD_S + 30,
+                0.5,
+            )
+            fault.check(
+                f"the other {BULKHEAD_DOCS - 1} jobs deferred as ProviderBusy while one call held"
+                " the slot",
+                busy,
+                {d[:8]: drill.deferred_runs(d, "ProviderBusy") for d in docs},
+            )
+            fault.observed["max_in_flight_while_held"] = drill.fake.max_in_flight
+            drill.fake.release()
+            limit = 2 * containment.BUSY_RETRY_S + 120
+            done = wait_for(lambda: all(drill.at(d, "delivered") for d in docs), limit, 1)
+            fault.check(f"all {BULKHEAD_DOCS} delivered within {limit:.0f} s", done)
+            fault.check(
+                "never more than one call in flight",
+                drill.fake.max_in_flight == 1,
+                drill.fake.max_in_flight,
+            )
+            calls = {
+                d[:8]: [
+                    r
+                    for r in drill.stage_runs(d)
+                    if r["stage"] == "extract" and r["outcome"] not in ("deferred", "running")
+                ]
+                for d in docs
+            }
+            fault.check(
+                "each document called the provider once (the deferrals used no attempt)",
+                all(len(c) == 1 for c in calls.values()),
+                {k: len(c) for k, c in calls.items()},
+            )
+            fault.observed["provider_busy_deferrals"] = {
+                d[:8]: drill.deferred_runs(d, "ProviderBusy") for d in docs
+            }
+            fault.observed["api_reads"] = drill.reads(fault, fault.name)
+            for i, d in enumerate(docs, start=1):
+                drill.delivered_once(fault, d, prefix=f"doc {i}: ")
+            fault.observed["documents"] = [drill.snapshot(d) for d in docs]
+        finally:
+            drill.fake.release()
+            new = drill.restart_worker(new, "extract", IN_FLIGHT)
+    return fault, new
+
+
+def queue_age(drill: Drill, validate: Proc, maintenance: Proc) -> tuple[Fault, Proc]:
+    from intake_api import containment
+
+    threshold = containment.QUEUE_AGE_ALERT.total_seconds()
+    alert = QUEUE_AGE_ALERT_TEXT.format(stage="validate")
+    fault = Fault(
+        "queue-age",
+        f"ADR 0015 2.3 (follow-up 84): a stage whose oldest due job has waited past {threshold:.0f}"
+        " s gets a warning from the maintenance worker's queue-age check (every minute); once "
+        "the stage's worker is back and the job has run, the next check logs none for it.",
+        injected="the validate worker stopped, one document's validate job queued, and that "
+        f"job's queue time set back {QUEUE_AGE_BACKDATE_S} s on the scratch database "
+        "(`backdate_queued`; the threshold is the shipped one, there is no setting for it), "
+        "then the validate worker restarted",
+    )
+    new = validate
+    with phase(drill, fault):
+        try:
+            fault.check(
+                "no validate queue-age alert in the maintenance log before the fault",
+                not maintenance.log_lines(alert),
+                len(maintenance.log_lines(alert)),
+            )
+            validate.kill()  # idle
+            doc = drill.upload()
+            drill.sampler.document_id = doc
+            queued = wait_for(lambda: drill.todo_job(doc, "validate") is not None, 240, 1)
+            job = drill.todo_job(doc, "validate")
+            fault.check("the document's validate job is queued", queued and job is not None)
+            if job is None:
+                return fault, new
+            age = backdate_queued(drill._admin, job["id"], QUEUE_AGE_BACKDATE_S)
+            fault.observed["queue_age_after_backdate_s"] = None if age is None else round(age, 1)
+            fault.check(
+                f"the job's queue age is past the {threshold:.0f} s threshold",
+                age is not None and age > threshold,
+                age,
+            )
+            t0 = time.monotonic()
+            alerted = wait_for(lambda: bool(maintenance.log_lines(alert)), 90, 1)
+            fault.observed["backdate_to_alert_s"] = (
+                round(time.monotonic() - t0, 1) if alerted else None
+            )
+            lines = maintenance.log_lines(alert)
+            fault.observed["alert_line"] = alert_summary(lines[0]) if lines else None
+            fault.check(
+                "the maintenance worker logged the validate queue-age alert within 90 s, as a"
+                " warning",
+                alerted and bool(lines) and alert_summary(lines[0]).get("level") == "WARNING",
+                fault.observed["alert_line"],
+            )
+            new = drill.start_worker("validate")
+            done = wait_for(lambda: drill.at(doc, "delivered"), 120, 1)
+            fault.check("delivered once the validate worker was back", done, drill.doc(doc))
+            time.sleep(2)  # a check already running when the job left the queue logs first
+            since, offset = drill.db_now(), maintenance.log_size()
+            task = "intake.maintenance.queue_age"
+            ticked = wait_for(lambda: drill.ticks_since(task, since) >= 1, 90, 1)
+            after = maintenance.log_lines(alert, offset)
+            fault.check(
+                "the next queue-age check logged no validate alert",
+                ticked and not after,
+                {"checks_since": drill.ticks_since(task, since), "alert_lines": len(after)},
+            )
+            fault.observed["api_reads"] = drill.reads(fault, fault.name)
+            drill.delivered_once(fault, doc)
+            fault.observed["document"] = drill.snapshot(doc)
+        finally:
+            if not new.alive():
+                new = drill.start_worker("validate")
+    return fault, new
+
+
+def alert_summary(line: str) -> dict[str, Any]:
+    """A log line's level and message only (a JSON line from `intake_api.logs`; a text line is
+    kept as its message)."""
+    try:
+        parsed = json.loads(line)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        return {"level": parsed.get("level"), "message": str(parsed.get("message", ""))[:300]}
+    # `INTAKE_LOG_FORMAT=text`: "<time> <LEVEL> <logger> <message>".
+    level = next((w for w in line.split()[:4] if w in ("INFO", "WARNING", "ERROR")), None)
+    return {"level": level, "message": line[:300]}
 
 
 def webhook_500(drill: Drill) -> Fault:
@@ -1362,12 +2443,51 @@ def _git(*args: str) -> str:
     ).stdout.strip()
 
 
+def _git_out(*args: str) -> str | None:
+    """git's output unstripped, or None when git is missing or fails."""
+    try:
+        return subprocess.run(
+            ["git", "--no-optional-locks", *args],
+            cwd=REPO,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def tree_fields(porcelain_z: str | None) -> dict[str, Any]:
+    """The record's working-tree fields (follow-up 523), from `git status --porcelain=v1 -z
+    --untracked-files=all` (None: git failed): `working_tree`, the shared block
+    (`intake_evals.tree_state`: tracked changes and untracked paths apart, only run records under
+    docs/runs/ and docs/incidents/ named, unknown when git failed), and `tree_dirty`, the old flag
+    with its old meaning (any change, untracked files included; dirty when git failed), as the
+    other recorders keep it."""
+    from intake_evals.tree_state import legacy_dirty, tree_state
+
+    block = tree_state(porcelain_z)
+    return {"tree_dirty": legacy_dirty(block), "working_tree": block}
+
+
+def _tree_words(record: Mapping[str, Any]) -> str:
+    block = record.get("working_tree")
+    if block is None:  # a record from before follow-up 523
+        return " (tree dirty)" if record["tree_dirty"] else " (clean tree)"
+    if not block.get("verified"):
+        return " (tree state unknown: git failed)"
+    if block.get("dirty"):
+        return " (tree dirty)"
+    others = "; untracked run records only" if block.get("untracked_count") else ""
+    return f" (clean tree{others})"
+
+
 def render_markdown(record: Mapping[str, Any]) -> str:
     lines = [
         f"# Fault drill {record['run_id']}",
         "",
-        f"- Date: {record['started_at'][:10]}; commit {record['commit']}"
-        + (" (tree dirty)" if record["tree_dirty"] else " (clean tree)"),
+        f"- Date: {record['started_at'][:10]}; commit {record['commit']}" + _tree_words(record),
         f"- Result: {record['passed_count']} of {len(record['faults'])} faults passed",
         f"- Record: `{record['run_id']}.json` (written by `scripts/fault_drill.py`)",
         *(
@@ -1409,21 +2529,30 @@ def render_markdown(record: Mapping[str, Any]) -> str:
 
 
 NOT_COVERED: Final = (
-    "Stopping a real Ollama: none runs on this machine (Tailscale to the GPU machine is not set "
-    "up); a fake Ollama with its listener closed stands in. A stopped peer over Tailscale may "
-    "time out instead of refusing the connection, and that path is not injected.",
-    "A provider that accepts the call and never answers within the 120 s Ollama timeout: not "
-    "injected (held replies end at 90 s; five timed-out attempts would take over 10 minutes).",
-    "Gemini (rate limits, 429 deferral): the drill switches Gemini off and makes no remote "
-    "model call.",
-    "The provider pause is drilled with Ollama refusing connections only: not with a 429 or "
-    "`INTAKE_EXTRACT_PAUSE_ON_QUOTA`, and not through a pause long enough to use up a "
-    "document's attempts. The queue-age alert (15 min) is not drilled; Sentry issues on dead "
-    "stages are not built (S7).",
-    "The per-provider bulkhead at its default (1 Ollama call per process): the drill raises it "
-    "to the extract worker's concurrency so the held-replies fault can hold 5 calls at once.",
-    "Readiness reporting Ollama as `degraded` (ADR 0015 2.3): the API holds no provider "
-    "settings and does not check Ollama, so there is nothing to observe.",
+    "Stopping a real Ollama over Tailscale: the drill uses fakes only. A closed loopback port "
+    "(provider-down) and a loopback tarpit that accepts and never answers (peer-unreachable) "
+    "stand in for a stopped peer; packets dropped on the tailnet (no SYN-ACK at all, a connect "
+    "timeout) are not injected.",
+    "The peer-unreachable fault runs with the Ollama timeout cut to "
+    f"{PEER_TIMEOUT_S:g} s; with the 120 s default the pause's failures (3 by default) take "
+    "about 3 x 120 s plus the backoff (an estimate from the bounds, not run).",
+    "A real 429: the quota-429 fault's 429s come from the fake Ollama with Google-style bodies "
+    "(a real Ollama sends no quota 429); Gemini is switched off and no remote model call is "
+    "made. The quota pause's floor is not waited out: its end is set to now on the scratch "
+    "database, then a new document probes.",
+    "The long-outage fault (follow-up 118) waits out the pauses in a row but not a long "
+    "one: it restores the provider after the failed probes that send a document dead by "
+    "default, not at the backoff cap; with free probes on, using them all up (a failed probe "
+    "becoming an attempt again) is covered by `tests/test_free_probes.py`, not by the drill. "
+    "Between its halves the pause's end is set to now on the scratch database.",
+    "The queue-age alert is drilled by setting one job's queue time back on the scratch "
+    "database, not by a stage waiting 15 minutes; Sentry receiving the warning is not drilled "
+    "(Sentry is off in the drill).",
+    "The bulkhead at its default is drilled in one extract process; the slot leases shared "
+    "across processes (follow-up 104) are covered by tests, not by the drill. The other faults "
+    "keep the bulkhead raised to the worker's concurrency (held-replies holds 5 calls).",
+    "Readiness `degraded` is checked through `/healthz/ready` in the quota-429 fault only; the "
+    "`/runs` screen's provider line is not looked at (follow-up 105).",
     "The deliver dead letter (a receiver answering 500 until deliver's attempts are used up, "
     "then an operator retry): with deliver's 10 attempts it can take up to about 43 minutes, so "
     "the webhook-500 fault is a fixed outage that recovers instead; burying and resending dead "
@@ -1458,13 +2587,23 @@ def main() -> int:
         drill.register_webhook()
         drill.start_parse_driver()
         extract = drill.start_worker("extract", concurrency=IN_FLIGHT)
-        for stage in ("validate", "deliver", "maintenance"):
-            drill.start_worker(stage)
+        workers = {stage: drill.start_worker(stage) for stage in ("validate", "deliver")}
+        maintenance = drill.start_worker("maintenance")
         drill.sampler.start()
         faults.append(baseline(drill))
+        faults.append(subtotal_receipt(drill))
         killed, extract = worker_killed(drill, extract)
         faults.append(killed)
         faults.append(provider_down(drill))
+        unreachable, extract = peer_unreachable(drill, extract)
+        faults.append(unreachable)
+        outage, extract = long_outage(drill, extract)
+        faults.append(outage)
+        faults.append(quota_429(drill))
+        bulkhead, extract = bulkhead_default(drill, extract)
+        faults.append(bulkhead)
+        aged, workers["validate"] = queue_age(drill, workers["validate"], maintenance)
+        faults.append(aged)
         faults.append(webhook_500(drill))
         held, extract = held_replies(drill, extract)
         faults.append(held)
@@ -1478,16 +2617,20 @@ def main() -> int:
         except Exception as exc:  # every step was attempted; the record is still written
             teardown_error = f"{type(exc).__name__}: {exc}"
 
-    from intake_api import queue
+    from intake_api import containment, queue
 
     phases = sorted({s.phase for s in drill.sampler.samples})
+    from intake_evals.tree_state import git_status_z
+
+    tree = tree_fields(git_status_z(REPO))
+    commit = _git_out("rev-parse", "--short", "HEAD")
     record: dict[str, Any] = {
         "run_id": run_id,
         "kind": "fault drill (ADR 0015 2.4); not an eval, no model calls",
         "started_at": started.isoformat(),
         "finished_at": datetime.now(UTC).isoformat(),
-        "commit": _git("rev-parse", "--short", "HEAD"),
-        "tree_dirty": bool(_git("status", "--porcelain")),
+        "commit": None if commit is None else commit.strip(),
+        **tree,  # `tree_dirty` (old meaning) and `working_tree` (follow-up 523)
         "python": sys.version.split()[0],
         "procrastinate": metadata.version("procrastinate"),
         "parse_driver_image": drill.container_image,
@@ -1515,6 +2658,31 @@ def main() -> int:
             "read_ok_ms": READ_OK_MS,
             "read_sample_interval_s": drill.sampler.interval_s,
             "documents_uploaded": drill.uploaded,
+            "peer_timeout_s": PEER_TIMEOUT_S,
+            "pause_after_failures": containment.PAUSE_AFTER_FAILURES,
+            "pause_base_s": containment.PAUSE_BASE_S,
+            "long_outage_free_probes": LONG_OUTAGE_FREE_PROBES,
+            "pause_on_quota": True,
+            "quota_wait_default_s": containment.QUOTA_WAIT_DEFAULT_S,
+            "quota_replies": {
+                "per_minute": {
+                    "retry_after_s": MINUTE_RETRY_AFTER_S,
+                    "quota_id": PER_MINUTE_QUOTA_ID,
+                },
+                "per_day": {
+                    "retry_after_s": QUOTA_RETRY_AFTER_S,
+                    "retry_delay_s": QUOTA_RETRY_DELAY_S,
+                    "quota_id": PER_DAY_QUOTA_ID,
+                },
+            },
+            "bulkhead_default": {
+                "docs": BULKHEAD_DOCS,
+                "hold_s": BULKHEAD_HOLD_S,
+                "busy_wait_s": containment.BUSY_WAIT_S,
+                "busy_retry_s": containment.BUSY_RETRY_S,
+            },
+            "queue_age_alert_s": containment.QUEUE_AGE_ALERT.total_seconds(),
+            "queue_age_backdate_s": QUEUE_AGE_BACKDATE_S,
         },
         "setup_error": setup_error,
         "teardown_error": teardown_error,

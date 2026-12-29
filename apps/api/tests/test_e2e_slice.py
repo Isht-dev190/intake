@@ -644,7 +644,8 @@ def _main(
     }
     dataset = {"dataset_revision": "0123456789", "overlay_version": "v0", "labels_audited": False}
     monkeypatch.setattr(e2e, "preflight", lambda args, fake: (services, samples, dataset, plan))
-    monkeypatch.setattr(e2e, "git_state", lambda: ("abc1234", False))
+    clean = ("abc1234", False, e2e.tree_state.tree_state(""))
+    monkeypatch.setattr(e2e, "git_snapshot", lambda: clean)
     monkeypatch.setattr(e2e, "Slice", stub)
     out = tmp_path / "out"
     code = e2e.main(["--out-dir", str(out), "--log-dir", str(tmp_path / "logs"), *extra])

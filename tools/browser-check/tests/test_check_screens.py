@@ -304,16 +304,19 @@ def test_j_walk_fails_without_handlers(browser: Browser, base_url: str) -> None:
     assert status(screen, "inbox j keeps the row in view") == "fail"
 
 
+REC = "docs/runs/browser-check-20261228-071506-935c.json"
+REC2 = "docs/runs/e2e-20261227-195555-911-ff1b.json"
+
+
 def test_tree_state_keeps_tracked_changes_and_untracked_paths_apart() -> None:
     """Follow-up 523: an earlier run's untracked record alone doesn't make a clean tree dirty."""
-    record_only = "?? docs/runs/browser-check-20261228-071506-935c.json\0"
-    assert cs.tree_state(record_only) == {
+    assert cs.tree_state(f"?? {REC}\0") == {
         "tree_verified": True,
         "dirty": False,
         "dirty_tracked": False,
         "untracked_count": 1,
         "untracked_other_count": 0,
-        "untracked_run_records": ["docs/runs/browser-check-20261228-071506-935c.json"],
+        "untracked_records": [REC],
     }
     assert cs.tree_state("") == {
         "tree_verified": True,
@@ -321,24 +324,74 @@ def test_tree_state_keeps_tracked_changes_and_untracked_paths_apart() -> None:
         "dirty_tracked": False,
         "untracked_count": 0,
         "untracked_other_count": 0,
-        "untracked_run_records": [],
+        "untracked_records": [],
     }
     # A modified tracked file (leading space kept), and a rename whose source path follows.
-    modified = " M apps/web/src/app/runs/tables.tsx\0R  new.py\0old.py\0?? docs/runs/r.json\0"
+    modified = f" M apps/web/src/app/runs/tables.tsx\0R  new.py\0old.py\0?? {REC}\0"
     state = cs.tree_state(modified)
     assert state["dirty"] is True and state["dirty_tracked"] is True
     assert state["untracked_count"] == 1  # old.py is a rename source, not a path
-    # An untracked file outside docs/runs/ is new code or data: dirty, but not dirty_tracked.
-    stray = cs.tree_state("?? tools/browser-check/new_check.py\0?? docs/runs/r.json\0")
+    # An untracked file outside the record folders is new code or data: dirty, not tracked.
+    stray = cs.tree_state(f"?? tools/browser-check/new_check.py\0?? {REC}\0")
     assert stray["dirty"] is True and stray["dirty_tracked"] is False
-    assert stray["untracked_run_records"] == ["docs/runs/r.json"]
+    assert stray["untracked_records"] == [REC]
     assert stray["untracked_other_count"] == 1
+
+
+def test_tree_state_is_the_shared_rule_of_intake_evals() -> None:
+    """Follow-up 612: the browser check reads the tree by `intake_evals.tree_state`, the rule
+    every other recorder uses, so the two can't drift apart again."""
+    samples = [
+        "",
+        f"?? {REC}\0?? {REC2}\0",
+        "?? docs/incidents/fault-drill-20261225-062043.md\0",
+        "?? docs/runs/notes.json\0?? docs/runs/sub/eval-20261227-161641-598-2228.json\0",
+        f" M README.md\0R  a.py\0b.py\0?? {REC}\0",
+        None,
+    ]
+    for sample in samples:
+        block = cs.shared_tree.tree_state(sample)
+        state = cs.tree_state(sample)
+        assert state == {
+            "tree_verified": block["verified"],
+            "dirty": block["dirty"],
+            "dirty_tracked": block["dirty_tracked"],
+            "untracked_count": block["untracked_count"],
+            "untracked_other_count": block["untracked_other_count"],
+            "untracked_records": block["untracked_records"],
+        }
+    assert cs.TREE_STATE_FILE.is_file()
+    assert cs.MAX_UNTRACKED == cs.shared_tree.MAX_NAMED
+    assert cs.RECORD_VERSION == 3
+
+
+def test_tree_state_counts_a_stray_file_in_docs_runs_as_dirty() -> None:
+    """Negative (follow-up 612): only a recorder-named file directly in docs/runs/ or
+    docs/incidents/ is a record. A stray file there (notes, a script, a copied config, a file in
+    a subfolder) makes the tree dirty, and its name is not written to the record."""
+    for stray in (
+        "docs/runs/notes.json",
+        "docs/runs/r.json",
+        "docs/runs/fix.py",
+        "docs/runs/old/browser-check-20261228-071506-935c.json",
+        "docs/runs/browser-check-latest.json",
+        "docs/incidents/draft.md",
+    ):
+        state = cs.tree_state(f"?? {stray}\0?? {REC}\0")
+        assert state["dirty"] is True and state["dirty_tracked"] is False, stray
+        assert state["untracked_other_count"] == 1, stray
+        assert state["untracked_records"] == [REC], stray
+        assert stray not in json.dumps(state), stray
+    # A postmortem beside a drill record is a record too.
+    postmortem = "docs/incidents/fault-drill-20261225-062043.md"
+    state = cs.tree_state(f"?? {postmortem}\0")
+    assert state["dirty"] is False and state["untracked_records"] == [postmortem]
 
 
 def test_tree_state_names_no_untracked_path_outside_run_records() -> None:
     """Negative: a stray local file name (a note, a document-derived name) never reaches a
     record that may be published; only its count does."""
-    state = cs.tree_state("?? notes/private receipt 2026.txt\0?? docs/runs/r.json\0")
+    state = cs.tree_state(f"?? notes/private receipt 2026.txt\0?? {REC}\0")
     assert "private receipt" not in json.dumps(state)
     assert state["untracked_other_count"] == 1 and state["dirty"] is True
 
@@ -354,13 +407,36 @@ def test_tree_state_when_git_fails_is_unknown_not_clean(monkeypatch: pytest.Monk
     state = cs.tree_state(None)
     assert state["tree_verified"] is False
     assert state["dirty"] is None and state["dirty_tracked"] is None
+    assert state["untracked_count"] is None and state["untracked_records"] == []
+
+
+def test_tree_state_git_status_takes_no_optional_locks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Follow-up 612: `git status` runs with `--no-optional-locks`, so it never takes
+    `index.lock` and can't make a git command running at the same moment fail."""
+    seen: list[list[str]] = []
+
+    class Done:
+        stdout = f"?? {REC}\0"
+
+    def fake_run(args: list[str], **_kwargs: object) -> Done:
+        seen.append(list(args))
+        return Done()
+
+    monkeypatch.setattr(cs.subprocess, "run", fake_run)
+    assert cs.git_status() == f"?? {REC}\0"
+    assert seen and seen[0][:3] == ["git", "--no-optional-locks", "status"]
+    assert "-z" in seen[0] and "--untracked-files=all" in seen[0]
 
 
 def test_tree_state_caps_the_run_record_list() -> None:
-    many = "".join(f"?? docs/runs/r{i:03}.json\0" for i in range(cs.MAX_UNTRACKED + 5))
+    many = "".join(
+        f"?? docs/runs/browser-check-20261228-0715{i // 60:02}-{i % 60:02}aa.json\0"
+        for i in range(cs.MAX_UNTRACKED + 5)
+    )
     state = cs.tree_state(many)
     assert state["untracked_count"] == cs.MAX_UNTRACKED + 5
-    assert len(state["untracked_run_records"]) == cs.MAX_UNTRACKED
+    assert state["untracked_other_count"] == 0
+    assert len(state["untracked_records"]) == cs.MAX_UNTRACKED
     assert state["dirty"] is False
 
 

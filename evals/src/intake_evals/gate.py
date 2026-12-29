@@ -26,6 +26,12 @@ Runs on the synthetic adversarial set (`harness.is_adversarial`, follow-up 87) a
 baseline or a candidate: `compare` refuses them, `gate-ci` re-scores them (or skips one recorded
 under earlier rules, with a warning) and refuses one pinned as a baseline, and `gate-changes`
 does not count one as the new recorded run.
+Call provenance (follow-up 611): each gated record's model calls are counted from its predictions
+(`harness.call_provenance`) and printed, replayed from the local call cache vs made in its run. A
+baseline whose calls were wholly or partly replayed, or whose provenance is unknown (every record
+written before the call-cache marker), gets a warning line (`eval gate: warning: ...`, a workflow
+warning in `gate-ci`), never a failure: the gate re-scores recorded predictions, which a replay
+does not change, but a pinned baseline should say whether its outputs were its run's own.
 Arithmetic is exact (`Fraction`), so a drop equal to the allowance never fails by float rounding.
 """
 
@@ -46,6 +52,7 @@ from intake_evals.harness import (
     REPO_ROOT,
     RUNS_DIR,
     UnknownVersion,
+    call_provenance,
     check_same_sample,
     compute_results,
     is_adversarial,
@@ -186,10 +193,54 @@ def _reported(results: Mapping[str, Any]) -> str:
     return f"not gated: {', '.join(parts)}, failed calls {s['failed_calls']}"
 
 
+def provenance(role: str, record: Mapping[str, Any]) -> tuple[str, str | None]:
+    """The record's call-provenance line and, for a baseline wholly or partly replayed or of
+    unknown provenance, a warning line (follow-up 611; never a failure)."""
+    found = call_provenance(record)
+    run_id = record["run_id"]
+    unknown = found["predictions_unknown"]
+    if found["calls_live"] is None:
+        line = (
+            f"{role} {run_id}: calls replayed unknown: provenance not recorded (the extractor "
+            "did not report its calls, as no record before the call-cache marker does; not "
+            "counted as made in the run)"
+        )
+    else:
+        line = (
+            f"{role} {run_id}: calls replayed {found['calls_replayed']}, made in the run "
+            f"{found['calls_live']}"
+        )
+        if unknown:
+            line += f"; {unknown} prediction(s) not reported (unknown)"
+    if role != "baseline":
+        return line, None
+    if found["calls_live"] is None:
+        warning = f"has unknown call provenance for all {found['predictions']} prediction(s)"
+    elif found["calls_replayed"] and not found["calls_live"]:
+        warning = f"was wholly replayed ({found['calls_replayed']} call(s) from the call cache)"
+    elif found["calls_replayed"]:
+        total = found["calls_replayed"] + found["calls_live"]
+        warning = (
+            f"was partly replayed ({found['calls_replayed']} of {total} call(s) from the cache)"
+        )
+    elif unknown:
+        warning = (
+            f"has unknown call provenance for {unknown} of {found['predictions']} prediction(s)"
+        )
+    else:
+        return line, None
+    return line, (
+        f"eval gate: warning: baseline {run_id} {warning}: its outputs may not be its run's "
+        "own (not a failure; docs/evals/gate.md)"
+    )
+
+
 @dataclass(frozen=True)
 class GateResult:
     passed: bool
     lines: tuple[str, ...]
+    # Lines also in `lines` that `gate-ci` raises as workflow warnings (a replayed baseline).
+    warnings: tuple[str, ...] = ()
 
 
 def check_current(records: Iterable[Mapping[str, Any]]) -> None:
@@ -224,6 +275,7 @@ def compare(
         raise GateRefused(str(exc)) from exc
     check_current([baseline, candidate])
     lines: list[str] = []
+    warnings: list[str] = []
     recomputed = []
     stale = []
     for role, record in (("baseline", baseline), ("candidate", candidate)):
@@ -237,6 +289,11 @@ def compare(
                 f"at least {MIN_REPEATS} to measure spread"
             )
         lines.append(_describe(role, record, results))
+        line, warning = provenance(role, record)
+        lines.append(line)
+        if warning is not None:
+            lines.append(warning)
+            warnings.append(warning)
         if results != record["results"]:
             stale.append(record["run_id"])
             lines.append(
@@ -265,7 +322,7 @@ def compare(
         reasons += [f"stored results differ for {', '.join(stale)}"] if stale else []
         verdict = f"eval gate: FAIL ({'; '.join(reasons)})"
     lines.append(f"{verdict} ({marker})")
-    return GateResult(passed, tuple(lines))
+    return GateResult(passed, tuple(lines), tuple(warnings))
 
 
 # --- the CI wiring (`python -m intake_evals gate-ci`) -----------------------------------------
@@ -481,6 +538,12 @@ def run_ci(
                 f"eval gate: baseline {base['run_id']} ({base['configuration']['name']}, "
                 f"{base['configuration']['split']}): no later run of this configuration; {done}"
             )
+            # Pinned all the same: say where its calls came from (follow-up 611).
+            line, warning = provenance("baseline", base)
+            print(line)
+            if warning is not None:
+                print(warning)
+                _warning(warning)
             continue
         candidate = max(later, key=lambda r: (_date(r), r["run_id"]))
         try:
@@ -501,6 +564,8 @@ def run_ci(
             print(f"eval gate: refused: {exc}")
             continue
         print("\n".join(result.lines))
+        for warning in result.warnings:
+            _warning(warning)
         if not result.passed:
             status = 1
     return 2 if refused else status

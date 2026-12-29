@@ -40,13 +40,14 @@ import struct
 import sys
 import time
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
 from intake_api.providers import ModelRequest, OllamaProvider
-from intake_evals.harness import RUNS_DIR, git_state
+from intake_evals import tree_state
+from intake_evals.harness import RUNS_DIR, git_snapshot, unpack_git
 
 RECORD_FORMAT: Final = "image-check-v1"
 RUN_PREFIX: Final = "image-check-"
@@ -161,7 +162,7 @@ def build_record(
     run_id: str,
     started: datetime,
     finished: datetime,
-    git: tuple[str, bool],
+    git: tuple[str, bool] | tuple[str, bool, Mapping[str, Any]],
     provider: OllamaProvider,
     digest: str,
     host_class: str,
@@ -175,6 +176,7 @@ def build_record(
         "finished_at": finished.isoformat(),
         "git_sha": git[0],
         "working_tree_dirty": git[1],
+        "working_tree": unpack_git(git)[2],  # follow-up 523; a pair claims nothing about the tree
         "provider": cfg.name,
         "model_requested": cfg.model,
         "model_digest": digest,
@@ -266,7 +268,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         run_id=new_run_id(started),
         started=started,
         finished=datetime.now(UTC),
-        git=git_state(),
+        git=git_snapshot(),
         provider=provider,
         digest=digest,
         host_class=host_class(provider.config.base_url),
@@ -274,7 +276,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     path = write_record(record, args.out_dir)
     print(f"image check {record['run_id']}: {record['result']}; record {path.name}")
-    if record["working_tree_dirty"]:
+    # Untracked records under docs/runs/ or docs/incidents/ alone don't count (follow-up 523).
+    if not tree_state.is_clean(record["working_tree"]):
         print("  note: the working tree is dirty; re-run on a clean commit before citing it")
     return 0 if record["result"] == "pass" else 1
 

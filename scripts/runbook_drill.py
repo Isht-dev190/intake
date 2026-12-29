@@ -86,11 +86,13 @@ COMMAND_TIMEOUT_S: Final = 120.0
 FINAL_POSITIONS: Final = frozenset({"delivered", "needs_review", "rejected"})
 
 # The drill receipt: what the fake model returns and what the PDF prints. Synthetic. No subtotal
-# line, unlike the fault drill's: the parser's checked layout gives these lines as one visible
-# line, and a line that also names a subtotal labels no total (`rules.label_kinds`), so
-# `near_label` would send the receipt to review. Every value grounds, the sum checks and the
-# total sits on a line labelled only as a total and a tax, joined or split
-# (`tests/test_runbook_drill.py`).
+# line: the parser's checked layout gives these lines as one visible line, and under
+# receipt-rules-v6 and v7 a line that also named a subtotal labelled no total
+# (`rules.label_kinds`), so `near_label` sent the receipt to review. v8 fixed that (follow-up
+# 610). The receipt keeps no subtotal so it stays the one the recorded runbook drills used
+# (`docs/runs/`); the fault drill's `subtotal-receipt` check covers a subtotal on one line.
+# Every value grounds, the sum checks and the total sits on a line labelled only as a total and
+# a tax, joined or split (`tests/test_runbook_drill.py`).
 RECEIPT_LINES: Final = ("LATTE 4.50", "MUFFIN 3.25", "TAX 0.62", "TOTAL 8.37")
 DRILL_RECEIPT: Final[Mapping[str, Any]] = {
     "line_items": [
