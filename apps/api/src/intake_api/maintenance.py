@@ -50,6 +50,7 @@
 import json
 import logging
 import re
+import weakref
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -97,6 +98,17 @@ def _report_dead(exc: Exception, document_id: UUID, stage: str) -> None:
             observability.capture_dead(exc)
     except Exception as error:
         log.warning("dead-stage report failed (%s)", type(error).__name__)
+
+
+# Per queue app (one per maintenance process; each test makes its own): the stalled jobs whose
+# handling failed on the last pass (follow-up 830). A job is reported when its failure streak
+# starts, as `worker.reported_task` reports a task: once, then not again until a pass in which
+# it no longer fails (handled, gone, or no longer stalled). `stalled` runs every minute, so one
+# job whose handling keeps failing would otherwise send up to 60 events an hour and use up the
+# hourly cap that dead-stage reports share. Every failure is still logged.
+_STALLED_FAILING: Final[weakref.WeakKeyDictionary[procrastinate.App, frozenset[int]]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _report_task_failure(exc: Exception, task: str, **ids: object) -> None:
@@ -371,14 +383,23 @@ async def handle_stalled(
     """Returns the number of stalled jobs handled, maintenance's own included. Each job is
     capped by its stage's own policy (`queue.retry_policy`, as that stage's runner caps it);
     `policy` overrides that for every stage (tests). A job whose handling fails is logged and
-    left `doing` for the next pass; the jobs after it are still handled."""
+    left `doing` for the next pass; the jobs after it are still handled. It is reported once
+    per failure streak of that job ID (`_STALLED_FAILING`, follow-up 830)."""
     handled = 0
+    previous = _STALLED_FAILING.get(app, frozenset())
+    failing: set[int] = set()
+
+    def report(exc: Exception, key: int, /, **ids: object) -> None:
+        failing.add(key)
+        if key not in previous:
+            _report_task_failure(exc, "stalled", **ids)
+
     for job_id in await queue.stalled_maintenance_jobs(app, seconds_since_heartbeat):
         try:
             await queue.fail_stalled(app, job_id)
         except Exception as exc:
             log.exception("stalled maintenance job not ended; left for the next pass")
-            _report_task_failure(exc, "stalled", job_id=job_id)
+            report(exc, job_id, job_id=job_id)
         else:
             log.warning("stalled maintenance job ended: its worker is gone")
             handled += 1
@@ -390,9 +411,12 @@ async def handle_stalled(
                 "stalled job not handled; left for the next pass",
                 extra={"document_id": str(job.document_id), "stage": job.stage},
             )
-            _report_task_failure(exc, "stalled", document_id=job.document_id, stage=job.stage)
+            report(exc, job.job_id, document_id=job.document_id, stage=job.stage)
         else:
             handled += 1
+    # Only a pass that ran to the end replaces the streaks: one that raised out of itself (a
+    # listing failed; `worker.reported_task` reports that) keeps those it began with.
+    _STALLED_FAILING[app] = frozenset(failing)
     return handled
 
 
