@@ -9,6 +9,7 @@
  */
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 
 import {
@@ -16,6 +17,7 @@ import {
   cleanName,
   cleanText,
   failClosed,
+  redactSecrets,
   scrubEvent,
   scrubSpan,
 } from "../src/lib/sentry-scrub.ts";
@@ -145,6 +147,33 @@ describe("scrubSpan and cleanText", () => {
     assert.equal(cleanText(`a 1//0g${hex(12)}-x_y b`), "a 1//[redacted] b");
     assert.equal(cleanText(`a AQ.Zq4W${hex(12)}_x-y b`), "a AQ.[redacted] b");
     assert.equal(cleanText("a ya29.[redacted] b"), "a ya29.[redacted] b");
+  });
+
+});
+
+// Follow-up 158: the case list apps/api/tests/test_logs.py runs against `intake_api.logs.redact`,
+// so the two copies of the secret patterns are checked against each other. `<c*n>` in the file
+// is the character c repeated n times. Every value in it is made up.
+const REDACTION_CASES = JSON.parse(
+  readFileSync(new URL("../../api/tests/data/redaction-cases.json", import.meta.url), "utf8"),
+).cases;
+const expand = (text) => text.replace(/<(.)\*(\d+)>/g, (_, c, n) => c.repeat(Number(n)));
+
+describe("redactSecrets: the cases shared with logs.py", () => {
+  test("the case list is there", () => {
+    assert.ok(REDACTION_CASES.length > 20);
+  });
+
+  for (const { why, input, expected } of REDACTION_CASES) {
+    test(why, () => {
+      assert.equal(redactSecrets(expand(input)), expand(expected));
+      assert.equal(redactSecrets(expand(expected)), expand(expected)); // a second pass changes nothing
+    });
+  }
+
+  test("cleanText applies the same patterns first", () => {
+    const key = expand("AIza<y*35>");
+    assert.equal(cleanText(`k ${key} e`), "k [redacted] e");
   });
 });
 

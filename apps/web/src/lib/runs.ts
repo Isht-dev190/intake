@@ -140,6 +140,11 @@ export type EvalResult = {
   failed_calls: number;
   historical: boolean;
   published_at: string;
+  // Set together when the result was withdrawn (migration 0025, `python -m intake_evals
+  // unpublish`): when, and the reason given. The API lists withdrawn rows only when asked
+  // (`include_withdrawn=true`); app/runs/evals.ts `withdrawal` reads the pair.
+  withdrawn_at: string | null;
+  withdrawn_reason: string | null;
 };
 
 export type EvalResultPage = { items: EvalResult[]; next_before: string | null };
@@ -178,6 +183,8 @@ export function listModelCalls(query: RunsQuery): Promise<ModelCallPage> {
 export function listEvalResults(query: RunsQuery): Promise<EvalResultPage> {
   const params = new URLSearchParams({ limit: String(EVAL_PAGE_SIZE) });
   if (query.evals.before) params.set("before", query.evals.before);
+  // Withdrawn results are left out unless the reader asked to see them (follow-up 204).
+  if (query.withdrawn) params.set("include_withdrawn", "true");
   return required<EvalResultPage>(`/runs/evals?${params}`);
 }
 
@@ -221,6 +228,8 @@ export type RunsQuery = {
   stages: Paging;
   models: Paging;
   evals: Paging;
+  // Also list withdrawn eval results, each marked withdrawn with its reason (`withdrawn=1`).
+  withdrawn: boolean;
 };
 
 type Params = Record<string, string | string[] | undefined>;
@@ -254,6 +263,7 @@ export function parseRunsQuery(params: Params): RunsQuery {
     stages: paging(params, "before", "trail"),
     models: paging(params, "mbefore", "mtrail"),
     evals: paging(params, "ebefore", "etrail"),
+    withdrawn: one(params, "withdrawn") === "1",
   };
 }
 
@@ -266,6 +276,7 @@ function href(query: RunsQuery): string {
   if (query.hours !== DEFAULT_HOURS) params.set("hours", String(query.hours));
   if (query.stage) params.set("stage", query.stage);
   if (query.outcome) params.set("outcome", query.outcome);
+  if (query.withdrawn) params.set("withdrawn", "1");
   for (const [paging, before, trail] of [
     [query.stages, "before", "trail"],
     [query.models, "mbefore", "mtrail"],
@@ -305,6 +316,15 @@ export function olderHref(query: RunsQuery, table: Table, nextBefore: string): s
     ...query,
     [table]: { before: nextBefore, trail: [...paging.trail, paging.before ?? FIRST_PAGE] },
   });
+}
+
+/** The view with withdrawn eval results shown or hidden. The eval results go back to their
+ * newest page; the run tables keep theirs. The keyset cursor (run date and id) would still be a
+ * valid position in the other list, but the page boundaries and the trail behind the Newer link
+ * were built from this one: the switched view would start mid-list, at a page no link of its own
+ * leads to. */
+export function withdrawnHref(query: RunsQuery, show: boolean): string {
+  return href({ ...query, withdrawn: show, evals: NEWEST });
 }
 
 /** The previous (newer) page of one table, or null on its newest page or past the trail. */

@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import logging
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -165,6 +166,37 @@ SECRET_PARTS = (
 def test_redact_replaces_each_secret_shape(secret: str, redacted: str) -> None:
     assert logs.redact(f"value {secret} end") == f"value {redacted} end"
     assert logs.redact(redacted) == redacted  # a second pass changes nothing
+
+
+# Follow-up 158: the one case list both redaction copies run (apps/web/scripts/sentry.test.mjs
+# reads it too), so the API's patterns and the web's are checked against each other.
+REDACTION_CASES = Path(__file__).parent / "data" / "redaction-cases.json"
+_REPEAT = re.compile(r"<(.)\*(\d+)>")
+
+
+def _expand(text: str) -> str:
+    """`<c*n>` in the case file is the character c repeated n times."""
+    return _REPEAT.sub(lambda m: m[1] * int(m[2]), text)
+
+
+def _redaction_cases() -> list[Any]:
+    cases = json.loads(REDACTION_CASES.read_text(encoding="utf-8"))["cases"]
+    return [pytest.param(_expand(c["input"]), _expand(c["expected"]), id=c["why"]) for c in cases]
+
+
+@pytest.mark.parametrize(("text", "expected"), _redaction_cases())
+def test_redact_matches_the_shared_cases(text: str, expected: str) -> None:
+    assert logs.redact(text) == expected
+    assert logs.redact(expected) == expected  # a second pass changes nothing
+
+
+def test_shared_cases_cover_both_sides_of_each_google_shape() -> None:
+    # Each Google shape has a case it redacts and a near miss it leaves alone.
+    cases = json.loads(REDACTION_CASES.read_text(encoding="utf-8"))["cases"]
+    for prefix in ("AIza", "1//", "AQ."):
+        hits = [c for c in cases if prefix in c["input"] and c["input"] != c["expected"]]
+        misses = [c for c in cases if prefix in c["input"] and c["input"] == c["expected"]]
+        assert hits and misses, prefix
 
 
 def test_redact_leaves_ordinary_values_alone() -> None:

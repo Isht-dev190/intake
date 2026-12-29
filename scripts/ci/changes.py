@@ -35,7 +35,12 @@ FILTERS: dict[str, list[str]] = {
         # Recorded runs: the eval-gate job (which follows this output) re-scores and gates them.
         "docs/runs",
     ],
-    "frontend": ["apps/web", ".github/workflows/ci.yml"],
+    "frontend": [
+        "apps/web",
+        ".github/workflows/ci.yml",
+        # Read by apps/web/scripts/sentry.test.mjs too, against the web's redaction copy.
+        "apps/api/tests/data/redaction-cases.json",
+    ],
     # compose.yaml: the parser job runs the tests with its `parser` service's sandbox flags.
     # It also starts the parser stack for the Compose-level sandbox tests (follow-up 25), so
     # their file, the driver's image, the driver's parse code and the modules the driver and

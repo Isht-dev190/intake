@@ -50,15 +50,57 @@ export const SELECTION_ONLY: Mark = {
   tone: "muted",
 };
 
-/** The flags a result carries, in reading order: labels, tree, re-score, purpose. */
-export function resultMarks(result: Pick<EvalResult, "labels_audited" | "working_tree_dirty" | "historical" | "split">): Mark[] {
+export const WITHDRAWN: Mark = {
+  symbol: "⊘",
+  label: "Withdrawn: no longer a current result",
+  tone: "danger",
+};
+
+type WithdrawalFields = Partial<Pick<EvalResult, "withdrawn_at" | "withdrawn_reason">>;
+
+/** When and why a result was withdrawn, or null when it stands. */
+export type Withdrawal = { at: string | null; reason: string | null };
+
+/**
+ * A result's withdrawal (migration 0025), read defensively, failing safe: the database sets the
+ * two fields together, but any value in either one other than null or undefined counts as
+ * withdrawn (an empty string or a value of the wrong type too), so an odd reply never shows a
+ * withdrawn result as current. Only a non-empty string is shown as the time or the reason.
+ */
+export function withdrawal(result: WithdrawalFields): Withdrawal | null {
+  const absent = (value: unknown) => value === null || value === undefined;
+  if (absent(result.withdrawn_at) && absent(result.withdrawn_reason)) return null;
+  return { at: text(result.withdrawn_at), reason: text(result.withdrawn_reason) };
+}
+
+/** The flags a result carries, in reading order: withdrawn (first, when it is), labels, tree,
+ * re-score, purpose. */
+export function resultMarks(
+  result: Pick<EvalResult, "labels_audited" | "working_tree_dirty" | "historical" | "split"> & WithdrawalFields,
+): Mark[] {
   const marks = [
+    ...(withdrawal(result) === null ? [] : [WITHDRAWN]),
     result.labels_audited ? LABELS_AUDITED : LABELS_UNAUDITED,
     result.working_tree_dirty ? DIRTY_TREE : CLEAN_TREE,
     result.historical ? HISTORICAL : RESCORED,
   ];
   if (result.split === "dev") marks.push(SELECTION_ONLY);
   return marks;
+}
+
+/** Whether the list includes withdrawn results; `toggleHref` switches it (null: no live API,
+ * as on the showcase build, so no switch). */
+export type WithdrawnView = { shown: boolean; toggleHref: string | null };
+
+/** The empty list's heading: an older page, or none at all with withdrawn shown or hidden. */
+export function emptyAccuracyTitle(olderPage: boolean, withdrawnShown: boolean): string {
+  if (olderPage) return withdrawnShown ? "No older eval result, withdrawn or not" : "No older eval result";
+  return withdrawnShown ? "No eval result published yet, withdrawn or not" : "No eval result published yet";
+}
+
+/** The switch's words: what following it does, said as an action. */
+export function withdrawnToggleLabel(shown: boolean): string {
+  return shown ? "Hide withdrawn results" : "Show withdrawn results";
 }
 
 // -- provider status (S2.3's `providers` on GET /runs/summary) -----------------------------

@@ -23,6 +23,7 @@ import {
   olderHref,
   parseRunsQuery,
   windowLabel,
+  withdrawnHref,
   type EvalResultPage,
   type ModelCallPage,
   type RunSummary,
@@ -32,7 +33,7 @@ import {
 } from "@/lib/runs";
 
 import { AccuracyPanel } from "./accuracy-panel";
-import { providerMark, providerStatuses } from "./evals";
+import { providerMark, providerStatuses, withdrawnToggleLabel } from "./evals";
 import { SummaryPanel } from "./summary-panel";
 import { ModelCallsTable, StageRunsTable } from "./tables";
 
@@ -107,6 +108,8 @@ function Pager({ query, table, next }: { query: RunsQuery; table: Table; next: s
 function FilterForm({ query }: { query: RunsQuery }) {
   return (
     <Form action="/runs" className="flex flex-wrap items-end gap-3" aria-label="Filter runs">
+      {/* The filters leave the accuracy panel's withdrawn view as it is. */}
+      {query.withdrawn ? <input type="hidden" name="withdrawn" value="1" /> : null}
       <label className="flex flex-col gap-1">
         <span className="text-small text-muted">Summary window</span>
         <select name="hours" defaultValue={String(query.hours)} className={inputClass}>
@@ -320,11 +323,23 @@ function AccuracySection({ query, page }: { query: RunsQuery; page: Loaded<EvalR
     >
       {page.ok ? (
         <>
-          <AccuracyPanel runs={page.data.items} olderPage={query.evals.before !== null} />
+          <AccuracyPanel
+            runs={page.data.items}
+            olderPage={query.evals.before !== null}
+            withdrawn={{ shown: query.withdrawn, toggleHref: withdrawnHref(query, !query.withdrawn) }}
+          />
           <Pager query={query} table="evals" next={page.data.next_before} />
         </>
       ) : (
-        <PanelError failed={page} resetHref={reset} />
+        <>
+          <PanelError failed={page} resetHref={reset} />
+          {/* "Try again" keeps the withdrawn view; this is the way back to the default list. */}
+          {query.withdrawn ? (
+            <p className="text-small">
+              <Link href={withdrawnHref(query, false)}>{withdrawnToggleLabel(true)}</Link>
+            </p>
+          ) : null}
+        </>
       )}
     </Panel>
   );

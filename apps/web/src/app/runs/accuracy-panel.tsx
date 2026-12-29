@@ -1,10 +1,20 @@
+import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
 import { formatCount, shortHash, type EvalResult, type RateSpread } from "@/lib/runs";
 
-import { fractionText, percent, resultMarks } from "./evals";
+import {
+  emptyAccuracyTitle,
+  fractionText,
+  percent,
+  resultMarks,
+  withdrawal,
+  withdrawnToggleLabel,
+  type Withdrawal,
+  type WithdrawnView,
+} from "./evals";
 
 const RUNNING_EVALS = "https://github.com/Isht-dev190/intake/blob/main/docs/evals/running.md";
 
@@ -127,16 +137,40 @@ function Configuration({ result }: { result: EvalResult }) {
   );
 }
 
+/** When and why a result was withdrawn, above its figures, so it is read before them. The
+ * reason is plain text the publisher gave (bounded by migration 0025), rendered as text. */
+function WithdrawalNote({ withdrawn }: { withdrawn: Withdrawal }) {
+  return (
+    <p className="flex flex-col gap-1 rounded-panel border border-border p-2 text-small">
+      <span>
+        <span className="font-medium">Withdrawn</span>{" "}
+        {withdrawn.at === null ? (
+          <span className="text-muted">(time not given)</span>
+        ) : (
+          <Timestamp iso={withdrawn.at} />
+        )}
+        . Its figures are kept below as recorded; they are no longer a current result.
+      </span>
+      <span>
+        <span className="text-muted">Reason: </span>
+        {withdrawn.reason ?? <span className="text-muted">not given</span>}
+      </span>
+    </p>
+  );
+}
+
 function ResultCard({ result }: { result: EvalResult }) {
   const headingId = `eval-${result.id}`;
+  const withdrawn = withdrawal(result);
   return (
     <article
       aria-labelledby={headingId}
-      className="flex flex-col gap-3 rounded-panel border border-border bg-surface p-3"
+      className={`flex flex-col gap-3 rounded-panel border border-border bg-surface p-3${withdrawn ? " border-dashed" : ""}`}
     >
       <header className="flex flex-col gap-1">
         <h3 id={headingId} className="font-mono font-medium">
           {result.run_id}
+          {withdrawn ? <span className="sr-only"> (withdrawn)</span> : null}
         </h3>
         <p className="text-small text-muted">
           <Timestamp iso={result.run_date} /> · {result.purpose} ·{" "}
@@ -149,6 +183,7 @@ function ResultCard({ result }: { result: EvalResult }) {
             </li>
           ))}
         </ul>
+        {withdrawn ? <WithdrawalNote withdrawn={withdrawn} /> : null}
       </header>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
         <Row term="Field accuracy">
@@ -175,32 +210,66 @@ function ResultCard({ result }: { result: EvalResult }) {
   );
 }
 
+/** What the list holds and the switch to show or hide withdrawn results (follow-up 204). */
+function WithdrawnLine({ view }: { view: WithdrawnView }) {
+  return (
+    <p className="text-small text-muted">
+      {view.shown
+        ? "Withdrawn results are listed too, each marked Withdrawn with when and why."
+        : "Withdrawn results are hidden."}
+      {view.toggleHref ? (
+        <>
+          {" "}
+          <Link href={view.toggleHref}>{withdrawnToggleLabel(view.shown)}</Link>
+        </>
+      ) : null}
+    </p>
+  );
+}
+
 /**
  * Published eval results, newest run first (GET /runs/evals). Each is a run record's summary,
  * copied into the database by `python -m intake_evals publish`; every figure carries its run ID.
- * The page handles the read's error and paging; this renders the list or its empty state.
+ * The page handles the read's error and paging; this renders the list or its empty state, and,
+ * when given `withdrawn`, says whether withdrawn results are listed and offers the switch.
  */
-export function AccuracyPanel({ runs, olderPage = false }: { runs: EvalResult[]; olderPage?: boolean }) {
+export function AccuracyPanel({
+  runs,
+  olderPage = false,
+  withdrawn,
+}: {
+  runs: EvalResult[];
+  olderPage?: boolean;
+  withdrawn?: WithdrawnView;
+}) {
+  const line = withdrawn ? <WithdrawnLine view={withdrawn} /> : null;
   if (runs.length === 0) {
     return (
       <div className="flex flex-col gap-1 rounded-panel border border-dashed border-border p-4">
-        <p className="font-medium">{olderPage ? "No older eval result" : "No eval result published yet"}</p>
+        <p className="font-medium">{emptyAccuracyTitle(olderPage, withdrawn?.shown ?? false)}</p>
         <p className="text-muted">
           Accuracy is shown only from a recorded eval run whose record was re-scored and
           published, with its spread across repeats and whether its labels were audited.
           Nothing is estimated here. How to run one:{" "}
           <a href={RUNNING_EVALS}>docs/evals/running.md</a>.
         </p>
+        {line}
       </div>
     );
   }
   return (
-    <ol className="flex flex-col gap-3" aria-label="Published eval results, newest run first">
-      {runs.map((result) => (
-        <li key={result.id}>
-          <ResultCard result={result} />
-        </li>
-      ))}
-    </ol>
+    <div className="flex flex-col gap-3">
+      {line}
+      <ol
+        className="flex flex-col gap-3"
+        aria-label={`Published eval results${withdrawn?.shown ? ", withdrawn ones included" : ""}, newest run first`}
+      >
+        {runs.map((result) => (
+          <li key={result.id}>
+            <ResultCard result={result} />
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }

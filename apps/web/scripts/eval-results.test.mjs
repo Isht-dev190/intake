@@ -17,10 +17,14 @@ import {
   LABELS_UNAUDITED,
   RESCORED,
   SELECTION_ONLY,
+  WITHDRAWN,
+  emptyAccuracyTitle,
   fractionText,
   providerMark,
   providerStatuses,
   resultMarks,
+  withdrawal,
+  withdrawnToggleLabel,
 } from "../src/app/runs/evals.ts";
 
 describe("resultMarks", () => {
@@ -43,6 +47,66 @@ describe("resultMarks", () => {
       split: "test",
     });
     assert.deepEqual(marks, [LABELS_AUDITED, CLEAN_TREE, RESCORED]);
+  });
+});
+
+describe("withdrawn results (follow-up 204)", () => {
+  const standing = {
+    labels_audited: false,
+    working_tree_dirty: false,
+    historical: false,
+    split: "test",
+    withdrawn_at: null,
+    withdrawn_reason: null,
+  };
+
+  test("a standing result has no withdrawal and no withdrawn mark", () => {
+    assert.equal(withdrawal(standing), null);
+    assert.ok(!resultMarks(standing).includes(WITHDRAWN));
+    // A result from an API that sends no withdrawal fields at all stands too.
+    assert.equal(withdrawal({}), null);
+  });
+
+  test("a withdrawn result says so first, in words, with when and why", () => {
+    const result = { ...standing, withdrawn_at: "2026-12-30T09:00:00Z", withdrawn_reason: "made-up test reason" };
+    assert.deepEqual(withdrawal(result), { at: "2026-12-30T09:00:00Z", reason: "made-up test reason" });
+    const marks = resultMarks(result);
+    assert.equal(marks[0], WITHDRAWN);
+    assert.match(WITHDRAWN.label, /^Withdrawn/);
+    assert.ok(WITHDRAWN.symbol !== "");
+    assert.deepEqual(marks.slice(1), resultMarks(standing));
+  });
+
+  test("half a pair still counts as withdrawn, never as current (negative)", () => {
+    assert.deepEqual(withdrawal({ withdrawn_at: "2026-12-30T09:00:00Z", withdrawn_reason: null }), {
+      at: "2026-12-30T09:00:00Z",
+      reason: null,
+    });
+    assert.deepEqual(withdrawal({ withdrawn_at: null, withdrawn_reason: "made-up test reason" }), {
+      at: null,
+      reason: "made-up test reason",
+    });
+  });
+
+  test("an empty string or a value of the wrong type still counts as withdrawn (negative)", () => {
+    // Fails safe: only null or undefined in both fields means the result stands.
+    assert.deepEqual(withdrawal({ withdrawn_at: "", withdrawn_reason: "" }), { at: null, reason: null });
+    assert.deepEqual(withdrawal({ withdrawn_at: 0, withdrawn_reason: false }), { at: null, reason: null });
+    assert.deepEqual(withdrawal({ withdrawn_at: undefined, withdrawn_reason: "" }), { at: null, reason: null });
+    assert.equal(resultMarks({ ...standing, withdrawn_at: 0 })[0], WITHDRAWN);
+    assert.equal(withdrawal({ withdrawn_at: null, withdrawn_reason: undefined }), null);
+  });
+
+  test("the empty list's heading says whether withdrawn results were included", () => {
+    assert.equal(emptyAccuracyTitle(false, false), "No eval result published yet");
+    assert.equal(emptyAccuracyTitle(false, true), "No eval result published yet, withdrawn or not");
+    assert.equal(emptyAccuracyTitle(true, false), "No older eval result");
+    assert.equal(emptyAccuracyTitle(true, true), "No older eval result, withdrawn or not");
+  });
+
+  test("the switch names what it does", () => {
+    assert.equal(withdrawnToggleLabel(false), "Show withdrawn results");
+    assert.equal(withdrawnToggleLabel(true), "Hide withdrawn results");
   });
 });
 

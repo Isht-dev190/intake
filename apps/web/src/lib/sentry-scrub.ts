@@ -25,19 +25,26 @@ export const HEADER_ALLOWLIST: ReadonlySet<string> = new Set([
   "x-request-id",
 ]);
 
-// The API's SECRET_PATTERNS (apps/api/src/intake_api/logs.py), kept in step by hand.
+// The API's SECRET_PATTERNS (apps/api/src/intake_api/logs.py), kept in step by hand and run
+// against the same case list, apps/api/tests/data/redaction-cases.json (follow-up 158;
+// scripts/sentry.test.mjs). No `u` flag, so `\b` and case folding are ASCII-only, as Python's
+// `re.ASCII` makes them there; whitespace is spelled `[ \t\n\r\f\v]`, Python's ASCII `\s`.
+// Before `1//` and `AQ.`: not after a letter or digit (`FAQ.` is a word, not a key), unless after
+// a percent-escape (`%3DAQ.…`). No anchor before `AIza` or `ya29.`, so `%3DAIza…` is caught too.
+// The four Google shapes are kept wide, failing safe: Google's documentation confirms none of
+// them exactly (docs/research/2026-12-30-google-key-token-formats.md; logs.py says more).
 const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/whsec_[A-Za-z0-9+/=]+/g, `whsec_${REDACTED}`],
   [/intk_[A-Za-z0-9_]+/g, `intk_${REDACTED}`],
   [/ises_[A-Za-z0-9_-]+/g, `ises_${REDACTED}`],
-  [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${REDACTED}`],
-  [/\bAIza[0-9A-Za-z_-]{35}/g, REDACTED],
-  [/\bya29\.[A-Za-z0-9._-]+/g, `ya29.${REDACTED}`],
-  [/\b1\/\/[A-Za-z0-9._-]{20,}/g, `1//${REDACTED}`],
-  [/\bAQ\.[A-Za-z0-9._-]{20,}/g, `AQ.${REDACTED}`],
-  [/([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:/@"\\]*):[^\s/@"\\]*@/g, `$1:${REDACTED}@`],
+  [/\bBearer[ \t\n\r\f\v]+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${REDACTED}`],
+  [/AIza[0-9A-Za-z_-]{35,}/g, REDACTED],
+  [/ya29\.[A-Za-z0-9._-]+/g, `ya29.${REDACTED}`],
+  [/(?:(?<![A-Za-z0-9])|(?<=%[0-9A-Fa-f]{2}))1\/\/[A-Za-z0-9._-]{20,}/g, `1//${REDACTED}`],
+  [/(?:(?<![A-Za-z0-9])|(?<=%[0-9A-Fa-f]{2}))AQ\.[A-Za-z0-9._-]{20,}/g, `AQ.${REDACTED}`],
+  [/([A-Za-z][A-Za-z0-9+.-]*:\/\/[^ \t\n\r\f\v:/@"\\]*):[^ \t\n\r\f\v/@"\\]*@/g, `$1:${REDACTED}@`],
   [
-    /([?&](?:token|access_token|refresh_token|api_key|apikey|key|secret|password|sig|code|state)=)[^&\s"\\]+/gi,
+    /([?&](?:token|access_token|refresh_token|api_key|apikey|key|secret|password|sig|code|state)=)[^& \t\n\r\f\v"\\]+/gi,
     `$1${REDACTED}`,
   ],
 ];
@@ -158,13 +165,18 @@ function values(container: unknown): unknown[] {
   return [];
 }
 
-/** Secrets redacted, each URL cut to scheme and host, each path's query cut. */
-export function cleanText(text: string): string {
+/** The secret patterns alone, as the API's `intake_api.logs.redact` applies them. */
+export function redactSecrets(text: string): string {
   let clean = text;
   for (const [pattern, replacement] of SECRET_PATTERNS) {
     clean = clean.replace(pattern, replacement);
   }
-  return clean.replace(URL, "$1://$2").replace(PATH_TAIL, "$1$2");
+  return clean;
+}
+
+/** Secrets redacted, each URL cut to scheme and host, each path's query cut. */
+export function cleanText(text: string): string {
+  return redactSecrets(text).replace(URL, "$1://$2").replace(PATH_TAIL, "$1$2");
 }
 
 function deepClean(value: unknown): unknown {

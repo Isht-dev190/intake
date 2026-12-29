@@ -173,7 +173,9 @@ rules baseline `receipt-rules-v8`, field accuracy 0.1831 (`eval-20261229-172103-
 
 The dev screening that chose the winner, all rows below: CORD v2 `7f0115a` dev, 30 documents, 3 repeats, seed 20261221, **dev screening, selection only,
 labels unaudited**, cost $0. The model rows use `qwen3.5:9b` on Ollama at the pinned digest `56671c2ab938…` (the only served digest in each record), on
-a separate GPU machine over Tailscale. The dev records do not name the GPU model; the test-split record does. In the image-first and hybrid runs the
+a separate GPU machine over Tailscale. The 2026-12-27 dev screening records (`eval-20261227-*`) do not name the GPU
+model; the hybrid test-split record (`eval-20261229-185722-031-075b`) and the hybrid dev re-run
+(`eval-20261229-194707-281-9dc0`) do: "NVIDIA GeForce RTX 5080 16 GB", as the operator stated it at run time. In the image-first and hybrid runs the
 three repeats returned identical outputs at temperature 0, so their spread of 0 reflects deterministic decoding, not
 measurement precision; text-first's repeats differed slightly (spread 0.0029) even at temperature 0. The rules
 baseline is deterministic, so its spread is 0 by construction.
@@ -216,7 +218,7 @@ hybrid (ADR 0014 note, 2026-12-29).
   rows: the GPU also served the end-to-end slice for about 3 minutes of this run, which may have lengthened it.
 - **All 3 real receipts in the end-to-end slice went to review.** The end-to-end slice `e2e-20261227-195555-911-ff1b` (a3ce6f0, clean) passed
   14 of 14 checks with 3 CORD dev documents through the real stages, but all 3 ended `needs_review`: values the model
-  read off the photo did not ground in the OCR text (follow-up 353). So deliver and the signed webhook were not
+  read off the photo did not ground in the OCR text. So deliver and the signed webhook were not
   exercised with a real extraction. An OCR-tolerant grounding mode exists in `receipt-rules-v7` but is off by
   default, because it widens D36 and needs the maintainer's decision (follow-up 500).
 - **Gemini has no number.** Four image-mode attempts stopped at the free-tier daily quota (2026-12-26 to 29). The last
@@ -241,15 +243,22 @@ by heuristics, not an accessibility audit; no screen reader was used.
 - Eval 0's test split has run for the Ollama winner and the rules baseline only (`docs/evals/0.md`); no Gemini
   measurement.
 - No blind label audit.
-- Grounding of photo values (follow-up 353) is unresolved. In every real run so far (the 3-document e2e slice under
-  `receipt-rules-v5`, and the 1.7 browser check under v7) every receipt photo went to review. v8's effect on photos is
-  unmeasured (follow-up 700), and the delivery path has not carried a real extraction.
+- Grounding of photo values is unresolved. The 3-document e2e slice (`receipt-rules-v5`) and the 1.7 browser check
+  (v7) sent every receipt photo to review; the showcase snapshot run under v8 (`showcase-20261229-142124`, 30 dev
+  photos, Ollama hybrid) sent 29 to review and 1 reached `delivered`. The grounding reports
+  (`grounding-report-20261229-161030-477-2627`, `-161033-976-0636`) measure why: values read off the photo that the OCR
+  text doesn't hold the same way, which OCR tolerance (off by default, follow-up 500) moves no hybrid document out of.
 - Google Drive, Google Sheets, IMAP and Sentry are built against scripted transports only: no real Google connect,
   poll or export, no real mailbox, no confirmed event in a real Sentry project.
-- The showcase has no real snapshot; the landing page is built from a synthetic fixture only, and nothing is hosted.
+- The showcase has one real snapshot, `showcase-20261229-142124`: 30 CORD dev photos through the real pipeline (Ollama
+  hybrid, `receipt-rules-v8`), 1 delivered and 29 to review. Its static build passed a local browser smoke
+  (`browser-check-20261229-153207-46d1`, 7 of 7 pages), but nothing is hosted yet.
 - Drills have used fakes only: no real model failure or real quota 429 has been drilled. Several containment
   numbers (lease lengths, pause backoff, caps) are first values, not measured.
-- The records do not name the GPU model, so the latencies above lack their hardware context.
+- The 2026-12-27 dev screening records (`eval-20261227-*`) do not name the GPU, so their latencies above lack their
+  hardware context. The hybrid test-split record (`eval-20261229-185722-031-075b`) and the hybrid dev re-run
+  (`eval-20261229-194707-281-9dc0`) do: "NVIDIA GeForce RTX 5080 16 GB", stated by the operator at run time, not
+  detected by the harness.
 
 ## 7. Where to look
 

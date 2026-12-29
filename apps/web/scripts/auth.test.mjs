@@ -422,6 +422,7 @@ const NOT_CALLS = {
     "newestHref",
     "olderHref",
     "newerHref",
+    "withdrawnHref",
     "outcomeMark",
     "formatCount",
     "formatMs",

@@ -47,31 +47,51 @@ REDACTED: Final = "[redacted]"
 # Secret shapes this codebase hands out or holds, kept to the value: the prefix stays, so a line
 # still says what kind of secret was nearly logged. No pattern matches `"` or `\`, so redacting a
 # serialised JSON line never breaks it, and each replacement leaves nothing a pattern matches.
-SECRET_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
-    (re.compile(r"whsec_[A-Za-z0-9+/=]+"), "whsec_" + REDACTED),  # webhook signing secrets
-    (re.compile(r"intk_[A-Za-z0-9_]+"), "intk_" + REDACTED),  # API keys
-    (re.compile(r"ises_[A-Za-z0-9_-]+"), "ises_" + REDACTED),  # web session tokens
-    (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE), "Bearer " + REDACTED),
-    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}"), REDACTED),  # Google API keys (Gemini)
-    (re.compile(r"\bya29\.[A-Za-z0-9._-]+"), "ya29." + REDACTED),  # Google OAuth access tokens
-    (re.compile(r"\b1//[A-Za-z0-9._-]{20,}"), "1//" + REDACTED),  # Google OAuth refresh tokens
-    # Google API keys in the `AQ.` form (seen once; its exact shape is not confirmed, so this
-    # is broad: a backstop that over-matches only redacts more).
-    (re.compile(r"\bAQ\.[A-Za-z0-9._-]{20,}"), "AQ." + REDACTED),
-    # A URL's password: `scheme://user:password@host`.
-    (
-        re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^\s:/@\"\\]*):[^\s/@\"\\]*@"),
-        r"\1:" + REDACTED + "@",
-    ),
-    # Credential-named query parameters.
-    (
-        re.compile(
-            r"([?&](?:token|access_token|refresh_token|api_key|apikey|key|secret|password|sig"
-            r"|code|state)=)[^&\s\"\\]+",
-            re.IGNORECASE,
+#
+# The web copy (apps/web/src/lib/sentry-scrub.ts `SECRET_PATTERNS`) has the same sources, and
+# both are run against one case list, tests/data/redaction-cases.json (follow-up 158). So
+# they behave alike: every pattern is compiled with `re.ASCII` (JavaScript's `\b` and case
+# folding without the `u` flag are ASCII-only), and whitespace is spelled `[ \t\n\r\f\v]`
+# (Python's ASCII `\s`; JavaScript's `\s` also takes Unicode spaces).
+_W: Final = r" \t\n\r\f\v"
+# Before `1//` and `AQ.`: not after a letter or digit (`FAQ.` is a word, not a key), unless
+# after a percent-escape (`%3DAQ.…`, a URL-encoded `=`), so an encoded value is still caught.
+_START: Final = r"(?:(?<![A-Za-z0-9])|(?<=%[0-9A-Fa-f]{2}))"
+SECRET_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = tuple(
+    (re.compile(source, re.ASCII | flags), replacement)
+    for source, flags, replacement in (
+        (r"whsec_[A-Za-z0-9+/=]+", 0, "whsec_" + REDACTED),  # webhook signing secrets
+        (r"intk_[A-Za-z0-9_]+", 0, "intk_" + REDACTED),  # API keys
+        (r"ises_[A-Za-z0-9_-]+", 0, "ises_" + REDACTED),  # web session tokens
+        (rf"\bBearer[{_W}]+[A-Za-z0-9._~+/=-]+", re.IGNORECASE, "Bearer " + REDACTED),
+        # Google's own documentation confirms none of the four Google shapes below exactly
+        # (docs/research/2026-12-30-google-key-token-formats.md, follow-up 158), so each is
+        # kept wide, failing safe: a pattern that over-matches only redacts more. Standard API
+        # keys: Google's example key is `AIza` and 35 more characters, but no length is
+        # promised, so a longer one is redacted whole rather than leaving its tail. No anchor
+        # before `AIza` or `ya29.`: a word boundary would miss `%3DAIza…`.
+        (r"AIza[0-9A-Za-z_-]{35,}", 0, REDACTED),
+        # OAuth access and refresh tokens: documented only as opaque, up to 2048 and 512
+        # bytes; the prefixes are observed, not specified.
+        (r"ya29\.[A-Za-z0-9._-]+", 0, "ya29." + REDACTED),
+        (_START + r"1//[A-Za-z0-9._-]{20,}", 0, "1//" + REDACTED),
+        # Gemini auth keys in the `AQ.` form: Google AI Studio creates every new key as an
+        # auth key starting 2026-05-28, and documents the key type, never its string format.
+        (_START + r"AQ\.[A-Za-z0-9._-]{20,}", 0, "AQ." + REDACTED),
+        # A URL's password: `scheme://user:password@host`.
+        (
+            rf"([A-Za-z][A-Za-z0-9+.-]*://[^{_W}:/@\"\\]*):[^{_W}/@\"\\]*@",
+            0,
+            r"\1:" + REDACTED + "@",
         ),
-        r"\1" + REDACTED,
-    ),
+        # Credential-named query parameters.
+        (
+            r"([?&](?:token|access_token|refresh_token|api_key|apikey|key|secret|password|sig"
+            rf"|code|state)=)[^&{_W}\"\\]+",
+            re.IGNORECASE,
+            r"\1" + REDACTED,
+        ),
+    )
 )
 
 # An upstream's X-Request-ID is reused only if it is this shape; anything else is replaced, so a
