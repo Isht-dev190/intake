@@ -182,7 +182,8 @@ baseline is deterministic, so its spread is 0 by construction.
 
 These runs call the model in-process from the eval harness, not through the extract worker, so nothing is written to
 `extraction_runs`. Image-first and hybrid send the CORD PNG as stored, not the page images the parse stage renders
-for the extract worker (follow-up 220). They screen modes and prompts; they do not measure the deployed pipeline.
+for the extract worker; the page-image runs (`eval-20261229-202228-897-721e`, `-202951-550-dfc5`) later gave the same scores
+with those images. They screen modes and prompts; they do not measure the deployed pipeline.
 Latency is the model calls' time only, retries included.
 
 | Configuration | Run ID | Field accuracy (spread) | Doc fully correct | Median latency per doc (spread of per-repeat medians) |
