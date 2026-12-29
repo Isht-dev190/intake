@@ -33,8 +33,8 @@ def _marked(text: str, bbox: list[float], visible: str, *why: str) -> dict[str, 
     return {"text": text, "bbox": bbox, "hidden": list(why), "visible_text": visible}
 
 
-def test_the_rules_version_is_v7() -> None:
-    assert RULES_VERSION == "receipt-rules-v7"
+def test_the_rules_version_is_v8() -> None:
+    assert RULES_VERSION == "receipt-rules-v8"
 
 
 def test_a_marked_line_counts_its_visible_text_as_visible_and_its_text_as_hidden() -> None:

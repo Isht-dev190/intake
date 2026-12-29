@@ -95,8 +95,8 @@ def _statuses(verdict: rules.Verdict, rule: str) -> list[str]:
     return [r.status for r in verdict.rules if r.rule == rule]
 
 
-def test_the_rules_version_is_v7() -> None:
-    assert RULES_VERSION == "receipt-rules-v7"
+def test_the_rules_version_is_v8() -> None:
+    assert RULES_VERSION == "receipt-rules-v8"
 
 
 # -- honest OCR noise -------------------------------------------------------------------------

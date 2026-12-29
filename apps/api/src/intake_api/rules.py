@@ -62,6 +62,23 @@ too (wave 13 review); an image's lines are its parsed text's. A failure makes th
 untrusted (the receipt goes to review); nothing is refused. Its false-review rate on CORD is
 not measured yet (the rules eval after `receipt-rules-v6` is the first measure).
 
+A line that names a subtotal or an item count and also a whole-word total of its own
+(`receipt-rules-v8`, follow-up 610: a checked PDF layout can give "SUBTOTAL 7.75 TAX 0.62 TOTAL
+8.37" as one visible line) labels the total too. "SUBTOTAL" never names it ("total" inside a
+word is no label), nor does the "total" of "Sub Total" or "Total Qty", which the subtotal and
+count labels cover. On any line that names several kinds, every kind is placed only by its own
+label (follow-up 701): the value must be in the text after one of its labels and before the
+first label after that with an amount between (`_segments`), never elsewhere on the line and
+never on the next line, so a total taken from the subtotal amount beside it still fails, and so
+does a subtotal or a tax taken from the total. An amount there is bounded as grounding bounds a
+value, so one joined to its label or the next by ":", ",", ";" or "=" ("SUBTOTAL:7.75
+TAX:0.62") ends a segment too (wave 19 review). Labels with no amount between read as one
+("SERVICE TAX 1.000" places a service charge or a tax). Such a line with more than
+`MAX_LINE_LABELS` label starts places nothing, and the search is O(n log n) in the line's labels
+and amounts (wave 19 review: it was cubic on a line of labels, a cost any upload could set).
+"5ub total" and "su8 total" are subtotal labels in the exact reading too. A line naming one kind
+reads as under v7.
+
 OCR tolerance (follow-up 353, `receipt-rules-v7`): in image and hybrid modes the model reads the
 photo while grounding reads Tesseract's OCR of it, so an honest value can differ from the text by
 OCR noise alone. It widens what D36 counts as a value appearing in the parsed text, so it is off
@@ -108,9 +125,12 @@ alone (since v6, a summary amount on grounding and `near_label`).
 
 import re
 import unicodedata
+from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
+from functools import partial
+from itertools import accumulate, pairwise
 from typing import Final, Literal
 
 from intake_schemas.receipt import Receipt, plain_text
@@ -119,6 +139,13 @@ Status = Literal["pass", "fail", "not_applicable"]
 FieldState = Literal["trusted", "untrusted", "absent"]
 Decision = Literal["accepted", "needs_review"]
 
+# v8 (2026-12-29): a line naming a subtotal or an item count also labels a whole-word total of
+# its own, and on such a line the total is placed only by the text after its label (follow-up
+# 610). An honest receipt whose layout gives SUBTOTAL and TOTAL on one line can now be accepted.
+# On any line naming several kinds, each is placed only by the text after its own labels, and
+# "5ub total" is a subtotal label (701); an amount joined to a label by ":", ",", ";" or "="
+# ends a kind's text, more than `MAX_LINE_LABELS` labels place nothing (wave 19 review); a line
+# naming one kind reads as under v7.
 # v7 (2026-12-28): OCR tolerance for image uploads read in image or hybrid mode (follow-up 353):
 # their values may ground through OCR confusions and separators, and their text is read through
 # `markdown_plain`. Text mode and PDFs get the same verdicts as under v6, and so does every
@@ -136,7 +163,7 @@ Decision = Literal["accepted", "needs_review"]
 # v3 (2026-12-26): a text-mode extraction is grounded only in the whole lines within the
 # extraction's text bound (`validate.grounding_text`), so a long document can get another
 # verdict than under v2. Any change to what a verdict can be is a new version.
-RULES_VERSION: Final = "receipt-rules-v7"
+RULES_VERSION: Final = "receipt-rules-v8"
 MAX_AMOUNT_CHARS: Final = 32  # longer is not a receipt amount, and keeps int() bounded
 AMOUNT_FIELDS: Final = ("subtotal", "tax", "service_charge", "discount", "total", "cash", "change")
 # A fractional quantity's line may be off by less than this many steps of the price as printed
@@ -171,12 +198,15 @@ _LETTER_AT_START = re.compile(r"^([^\W\d_]+)")
 _MARKDOWN_ESCAPES = re.compile(r"\\_|&(?:amp|lt|gt);")
 _UNESCAPED: Final = {"\\_": "_", "&amp;": "&", "&lt;": "<", "&gt;": ">"}
 
-# Summary labels, as the rules baseline reads them (`baseline._kind`, which takes the first
-# match; here a line may label several fields).
+# Summary labels, from the rules baseline's (`baseline._kind`, which takes the first match; here
+# a line may label several fields). Since v8 they differ: `_SUBTOTAL` also reads "5ub total" and
+# "su8 total", which the baseline still reads as a total (follow-up 701).
 _COUNT = re.compile(
     r"\btotal\s*(?:qty|quantity|item|items|menu|pcs)\b|\bqty\s*total\b|\bitem\s*count\b"
 )
-_SUBTOTAL = re.compile(r"\bsub\s*-?\s*total\b|\bsubttl\b")
+# "5ub total" and "su8 total" too (v8, follow-up 701): the digits OCR gives for "s" and "b" in a
+# word of their own would otherwise leave "total" a total label in the exact reading.
+_SUBTOTAL = re.compile(r"\b[s5]u[b8]\s*-?\s*total\b|\bsubttl\b")
 _DISCOUNT = re.compile(r"\bdisc(?:ount)?\b|\bdiskon\b|\bpotongan\b")
 _SERVICE = re.compile(r"\bservice\b|\bsvc\b|\bsrv\b")
 _TAX = re.compile(r"\btax\b|\bppn\b|\bpb\s*1\b|\bpajak\b|\bvat\b|\bgst\b")
@@ -336,9 +366,191 @@ def label_kinds(line: str) -> frozenset[str]:
         kinds.add("change")
     if _CASH.search(line) and not total:
         kinds.add("cash")  # "Total Bayar" is the total to pay
-    if total and not kinds & {"count", "subtotal"}:
+    if _total_spans(line):
+        # v8: beside a subtotal or a count label, only a total label of its own counts
         kinds.add("total")
     return frozenset(kinds)
+
+
+_KIND_LABELS: Final = {
+    "count": _COUNT,
+    "subtotal": _SUBTOTAL,
+    "discount": _DISCOUNT,
+    "service_charge": _SERVICE,
+    "tax": _TAX,
+    "change": _CHANGE,
+    "cash": _CASH,
+}
+
+
+# A line naming several kinds with more label starts than this places nothing on that line (it
+# fails closed): no receipt line holds this many, and it bounds the work one line can cost (wave
+# 19 review). A first value, not measured.
+MAX_LINE_LABELS: Final = 64
+
+# An amount in a line, bounded as `grounded` bounds a value: no letter or digit beside it and no
+# separator and digit ("7.75" is not read inside "17.75" or "7.750"), so the amounts of
+# "SUBTOTAL:7.75", "7.75," and "TOTAL=8.37" are found (wave 19 review), as grounding finds them.
+_GROUND_BEFORE: Final = r"(?<![0-9a-z])(?<![0-9][.,])"
+_GROUND_AFTER: Final = r"(?![0-9a-z])(?![.,][0-9])"
+_AMOUNT_IN_TEXT = re.compile(
+    _GROUND_BEFORE + r"\(?-?(?:rp\.?|\$|idr|rm)?-?\d(?:[\d.,]*\d)?\)?" + _GROUND_AFTER
+)
+
+
+class _Cover:
+    """Spans, for asking whether a span overlaps any of them in O(log n)."""
+
+    def __init__(self, spans: Iterable[tuple[int, int]]) -> None:
+        ordered = sorted(spans)
+        self._starts = [start for start, _ in ordered]
+        self._reach = list(accumulate((end for _, end in ordered), max))
+
+    def overlaps(self, start: int, end: int) -> bool:
+        before = bisect_left(self._starts, end)  # the spans that start before `end`
+        return before > 0 and self._reach[before - 1] > start
+
+
+def _shared_spans(reads: list[str]) -> list[tuple[int, int]]:
+    """The spans of the subtotal and count labels on any of `reads` (a line and its readings)."""
+    return [m.span() for read in reads for p in (_COUNT, _SUBTOTAL) for m in p.finditer(read)]
+
+
+def _total_spans(line: str, taken: _Cover | None = None) -> list[tuple[int, int]]:
+    """The spans of the total labels on a (casefolded) line outside its subtotal and count
+    labels: the "total" of "sub total" or "total qty" is theirs, and "subtotal" holds none
+    (`_TOTAL` needs a word boundary). `taken`: those labels' spans, by default the line's own;
+    for OCR, every reading's (`_line_labels`)."""
+    if taken is None:
+        taken = _Cover(_shared_spans([line]))
+    return [m.span() for m in _TOTAL.finditer(line) if not taken.overlaps(*m.span())]
+
+
+def _right_after(read: str, spans: list[tuple[int, int]]) -> set[int]:
+    """The positions just after each span and the spaces, colons, dots and dashes after it."""
+    out: set[int] = set()
+    for _, end in spans:
+        while end < len(read) and read[end] in " :.-":
+            end += 1
+        out.add(end)
+    return out
+
+
+@dataclass(frozen=True)
+class _LineLabels:
+    """The labels of a line naming several kinds (`_line_labels`), as sorted positions."""
+
+    own_ends: list[int]  # the ends of the labels of the kind looked for
+    starts: list[int]  # the starts of every label that can end a segment
+    cuts: list[int]  # the starts and ends of every label
+
+
+def _line_labels(reads: list[str], kind: str) -> _LineLabels | None:
+    """The labels `_segments` reads on a line that names several kinds (v8, follow-ups 610 and
+    701), or None past `MAX_LINE_LABELS` (the line then places nothing). The labels are the
+    line's `label_kinds` of `reads` (so the tax of "Total incl. PPN" is none), and a cash label
+    not right after a total label ("Total Bayar" is the total to pay; "TOTAL 8.37 CASH 10.00"
+    ends at "cash"). `reads`: the casefolded line and its OCR readings, all of one length. A
+    total label that any reading's subtotal or count label covers is not one of its own ("5ub
+    total" read as "sub total"; review of wave 18)."""
+    kinds: frozenset[str] = frozenset().union(*(label_kinds(r) for r in reads))
+    taken = _Cover(_shared_spans(reads))
+    own: set[int] = set()
+    starts: set[int] = set()
+    cuts: set[int] = set()
+    for read in reads:
+        totals = _total_spans(read, taken)
+        named: list[tuple[str, tuple[int, int]]] = []
+        if "total" in kinds:
+            named += [("total", span) for span in totals]
+        for name, pattern in _KIND_LABELS.items():
+            if name in kinds:
+                named += [(name, m.span()) for m in pattern.finditer(read)]
+        after_total = _right_after(read, totals)
+        named += [("cash", m.span()) for m in _CASH.finditer(read) if m.start() not in after_total]
+        for name, (start, end) in named:
+            starts.add(start)
+            cuts.update((start, end))
+            if name == kind:
+                own.add(end)
+        if len(starts) > MAX_LINE_LABELS:
+            return None
+    return _LineLabels(sorted(own), sorted(starts), sorted(cuts))
+
+
+def _segments(
+    labels: _LineLabels, amounts: Iterable[tuple[int, int]], length: int
+) -> list[tuple[int, int]]:
+    """Where an amount labelled by the kind looked for may sit on a line that names several
+    kinds (v8, follow-ups 610 and 701): from the end of each of its labels to the start of the
+    first label after it with an amount (one of `amounts`, spans on the line) between, or the
+    line's end (`length`). So an amount is labelled by the labels just before it, read as one
+    when nothing but words and marks sit between them ("SERVICE TAX 1.000" labels both;
+    "SUBTOTAL 7.75 TAX 0.62" labels 0.62 a tax only). O(n log n) in the labels and amounts: the
+    least end of an amount starting at or after each label end, then the first label start at
+    or after it (wave 19 review; the search slice by slice was cubic on a line of labels)."""
+    ordered = sorted(amounts)
+    amount_starts = [start for start, _ in ordered]
+    least = [length + 1] * (len(ordered) + 1)
+    for k in range(len(ordered) - 1, -1, -1):
+        least[k] = min(ordered[k][1], least[k + 1])
+    out = []
+    for end in labels.own_ends:
+        first = least[bisect_left(amount_starts, end)]
+        k = bisect_left(labels.starts, first)
+        out.append((end, labels.starts[k] if k < len(labels.starts) else length))
+    return out
+
+
+def _amount_spans(line: str) -> list[tuple[int, int]]:
+    """The spans of the amounts in a (casefolded) line (`_AMOUNT_IN_TEXT`, read by
+    `amount_minor`)."""
+    return [m.span() for m in _AMOUNT_IN_TEXT.finditer(line) if amount_minor(m.group()) is not None]
+
+
+def _ocr_regions(line: str, cuts: list[int]) -> "list[tuple[int, int, _OcrNumbers]]":
+    """The OCR numbers of a line (case kept) between each two of `cuts` (its label starts and
+    ends), for the regions that hold an amount: a number never runs through a label, which
+    always holds a letter OCR never gives for a digit."""
+    bounds = sorted({0, len(line), *cuts})
+    out = []
+    for start, end in pairwise(bounds):
+        numbers = _ocr_numbers([line[start:end]])
+        if numbers.amounts:
+            out.append((start, end, numbers))
+    return out
+
+
+def _within(spans: list[tuple[int, int]], start: int, end: int) -> bool:
+    """Whether one of `spans` (sorted, their ends in the same order) lies in [start, end)."""
+    k = bisect_left(spans, (start, -1))
+    return k < len(spans) and spans[k][1] <= end
+
+
+def _placed_by_own_label(
+    value: str, kind: str, folded: str, reads: list[str], ocr_line: str | None
+) -> bool:
+    """`value` is in one of `kind`'s segments of a line that names several kinds (`_segments`):
+    found as `grounded` finds it in the whole line, or (`ocr_line`, the line with its case, for
+    OCR tolerance) as an OCR number between two labels."""
+    labels = _line_labels(reads, kind)
+    if labels is None or not labels.own_ends:
+        return False
+    amounts = _amount_spans(folded)
+    regions = [] if ocr_line is None else _ocr_regions(ocr_line, labels.cuts)
+    segments = _segments(labels, [*amounts, *((a, b) for a, b, _ in regions)], len(folded))
+    found = _occurrences(value, folded)
+    by_ocr = [(a, b) for a, b, numbers in regions if numbers.amount(value)]
+    return any(_within(found, a, b) or _within(by_ocr, a, b) for a, b in segments)
+
+
+def _occurrences(value: str, normalised_text: str) -> list[tuple[int, int]]:
+    """The spans where `grounded` finds `value` in the text, overlapping ones included."""
+    norm = _norm(value)
+    if not norm:
+        return []
+    pattern = _GROUND_BEFORE + "(?=" + re.escape(norm) + _GROUND_AFTER + ")"
+    return [(m.start(), m.start() + len(norm)) for m in re.finditer(pattern, normalised_text)]
 
 
 def _holds_amount(line: str) -> bool:
@@ -359,26 +571,30 @@ def near_label(value: str, kind: str, lines: list[str], *, ocr: bool = False) ->
     def kinds(i: int) -> frozenset[str]:
         return _ocr_label_kinds(folded[i]) if ocr else label_kinds(folded[i])
 
-    def on(i: int) -> bool:
-        if grounded(value, folded[i]):
-            return True
-        if not ocr:
-            return False
+    def line_numbers(i: int) -> _OcrNumbers:
         if i not in numbers:
             numbers[i] = _ocr_numbers([lines[i]])
-        return numbers[i].amount(value)
+        return numbers[i]
+
+    def on(i: int) -> bool:
+        return grounded(value, folded[i]) or (ocr and line_numbers(i).amount(value))
 
     def holds_amount(i: int) -> bool:
-        if _holds_amount(folded[i]):
-            return True
-        if not ocr:
-            return False
-        if i not in numbers:
-            numbers[i] = _ocr_numbers([lines[i]])
-        return bool(numbers[i].amounts)
+        return _holds_amount(folded[i]) or (ocr and bool(line_numbers(i).amounts))
 
     for i in range(len(lines)):
-        if kind not in kinds(i):
+        line_kinds = kinds(i)
+        if kind not in line_kinds:
+            continue
+        if len(line_kinds) > 1:
+            # v8 (610, 701): on a line naming several kinds, only the text after a label of
+            # this kind places the value, never the rest of the line or the next line. OCR
+            # numbers read the line with its case; a casefold that changed the line's length
+            # ("\u00df" to "ss") leaves the line to exact reading.
+            reads = _label_reads(folded[i]) if ocr else [folded[i]]
+            ocr_line = lines[i] if ocr and len(lines[i]) == len(folded[i]) else None
+            if _placed_by_own_label(value, kind, folded[i], reads, ocr_line):
+                return True
             continue
         if on(i):
             return True
@@ -527,15 +743,23 @@ def _ocr_numbers(lines: Iterable[str]) -> _OcrNumbers:
 def _ocr_label_kinds(line: str) -> frozenset[str]:
     """`label_kinds` of a casefolded OCR line, also reading digits in a word that holds a letter
     as the letters OCR mistakes them for ("t0tal", "subt0ta1"); a label read either way counts."""
-    kinds = set(label_kinds(line))
-    words = _WORD_WITH_LETTER_AND_DIGIT.findall(line)
-    if words:
+    return frozenset().union(*(label_kinds(read) for read in _label_reads(line)))
+
+
+def _label_reads(line: str) -> list[str]:
+    """A casefolded OCR line, then (when a word holds a letter and a digit) its two readings with
+    such digits as letters; every reading has the line's length (one character for one)."""
+    reads = [line]
+    if _WORD_WITH_LETTER_AND_DIGIT.search(line):
+        # one pass per table (wave 19 review: a substitution per word was quadratic on a long
+        # line); every such word is one of the pattern's matches, so the readings are the same
         for table in (_OCR_LETTERS_L, _OCR_LETTERS_I):
-            read = line
-            for word in words:
-                read = re.sub(rf"\b{re.escape(word)}\b", word.translate(table), read)
-            kinds |= label_kinds(read)
-    return frozenset(kinds)
+            reads.append(_WORD_WITH_LETTER_AND_DIGIT.sub(partial(_translated, table), line))
+    return reads
+
+
+def _translated(table: dict[int, str], match: re.Match[str]) -> str:
+    return match.group(0).translate(table)
 
 
 def _fold_words(text: str) -> list[str]:
@@ -650,7 +874,7 @@ def grounded(value: str, normalised_text: str) -> bool:
     norm = _norm(value)
     if not norm:
         return False
-    pattern = r"(?<![0-9a-z])(?<![0-9][.,])" + re.escape(norm) + r"(?![0-9a-z])(?![.,][0-9])"
+    pattern = _GROUND_BEFORE + re.escape(norm) + _GROUND_AFTER
     return re.search(pattern, normalised_text) is not None
 
 
