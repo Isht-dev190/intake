@@ -20,7 +20,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 import psycopg
@@ -204,16 +204,29 @@ async def _authenticate(request: Request) -> UUID:
     return tenant_id
 
 
+# Headers a reverse proxy adds to name the client it forwards (follow-up 543, review M2).
+FORWARDING_HEADERS: Final = ("x-forwarded-for", "forwarded", "x-real-ip")
+
+
 def dev_tenant(request: Request) -> UUID:
     """The configured local dev tenant, served only to loopback clients and never to another
     web page's cross-origin request: a form on any site can POST to 127.0.0.1 without a CORS
     preflight, but the browser names its Origin. (A bearer key isn't ambient, so the Origin
-    check guards this path only.)"""
+    check guards this path only.)
+
+    Never through a proxy: a request carrying a forwarding header (`FORWARDING_HEADERS`) is
+    refused whoever its peer is. A reverse proxy on the API's loopback that isn't listed in
+    `INTAKE_FORWARDED_ALLOW_IPS` would otherwise make every client it forwards look local, and
+    once uvicorn has rewritten the client from a listed proxy's header the app can no longer
+    tell the proxy's own address from the client's, so the header alone decides (fails
+    closed). Behind any proxy, use an API key or a signed-in session."""
     settings: Settings = request.app.state.settings
     if settings.dev_tenant_id is None:
         raise _unauthenticated()
     client = request.client.host if request.client else ""
     if not is_loopback(client):
+        raise _unauthenticated()
+    if any(name in request.headers for name in FORWARDING_HEADERS):
         raise _unauthenticated()
     origin = request.headers.get("origin")
     if origin is not None and origin not in settings.allowed_origins:

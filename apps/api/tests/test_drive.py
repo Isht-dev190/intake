@@ -35,6 +35,7 @@ from intake_api.drive import (
     file_key,
     parse_oauth_client,
 )
+from intake_api.maintenance import SWEPT_WINDOW_S
 from tests.conftest import SessionsFor, api_settings
 from tests.test_queue import _jobs
 
@@ -1399,3 +1400,55 @@ async def test_an_unexpected_error_dead_letters_the_connection_and_the_poller_go
     )
     async with _poller(sessions_for, store_for("api"), good_google) as poller:
         assert (await poller.poll(healthy, good)).created == 1
+
+
+async def test_a_file_the_sweep_guard_refuses_waits_out_the_window_without_a_failure(
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    store_for: Callable[[str], S3BlobStore],
+) -> None:
+    """Follow-up 315: the orphan sweep removed this file's stored copy 100 s ago, so migration
+    0026's guard refuses its row (`documents.SweptObjectError`). The poll is no failure: the
+    connection stays active with no failure counted and no error class, the file is not
+    recorded as refused, and the next poll is due when the guard's window ends. Once it has,
+    the file goes in. Negative: a store that refuses a file still records it as refused
+    (`test_a_file_the_store_refuses_is_recorded_and_the_scan_goes_on`)."""
+    tenant, google = new_tenant(), FakeGoogle()
+    data = PNG + b"swept drive file"
+    google.add("fileSwept", data, "image/png")
+    key = f"{tenant}/{sha256_hex(data)}"
+    admin_sql.execute(
+        "INSERT INTO swept_objects (tenant_id, bucket, blob_key, swept_at)"
+        " VALUES (%s, %s, %s, now() - interval '100 seconds')",
+        (tenant, UPLOADS, key),
+    )
+    async with _api(tenant, google) as client:
+        connection_id = await _connected_with_folder(client, google)
+    async with _poller(sessions_for, store_for("api"), google) as poller:
+        report = await poller.poll(tenant, connection_id)
+        assert (report.outcome, report.created, report.error_class) == ("swept_wait", 0, None)
+        state = _connection(admin_sql, connection_id)
+        assert (state["status"], state["consecutive_failures"], state["last_error_class"]) == (
+            "active",
+            0,
+            None,
+        )
+        assert state["later"] and state["poll_lease"] is None
+        waits = admin_sql.execute(
+            "SELECT extract(epoch FROM next_poll_at - now()) FROM drive_connections WHERE id = %s",
+            (connection_id,),
+        ).fetchone()
+        assert waits is not None
+        assert SWEPT_WINDOW_S - 100 - 15 <= float(waits[0]) <= SWEPT_WINDOW_S - 100
+        assert _refused_files(admin_sql, tenant) == []
+        assert _drive_documents(admin_sql, tenant) == []
+
+        admin_sql.execute(
+            "UPDATE swept_objects SET swept_at = now() - make_interval(secs => %s)"
+            " WHERE blob_key = %s",
+            (SWEPT_WINDOW_S + 1, key),
+        )
+        _due_now(admin_sql, connection_id)
+        again = await poller.poll(tenant, connection_id)
+    assert (again.outcome, again.created) == ("ok", 1)

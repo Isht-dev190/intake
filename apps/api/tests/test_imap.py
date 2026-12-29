@@ -13,7 +13,7 @@ import psycopg
 import pytest
 from pydantic import ValidationError
 
-from intake_api.blobstore import BlobUnavailableError, S3BlobStore
+from intake_api.blobstore import UPLOADS, BlobUnavailableError, S3BlobStore, sha256_hex
 from intake_api.imap import (
     FolderState,
     ImapError,
@@ -27,6 +27,7 @@ from intake_api.imap import (
     retry_mailbox,
     sender_allowed,
 )
+from intake_api.maintenance import SWEPT_WINDOW_S
 from tests.conftest import SessionsFor, api_settings
 from tests.test_email_intake import PDF, PNG, _attachment, _message
 
@@ -728,9 +729,16 @@ async def test_the_tenant_write_limit_stops_the_pass_before_anything_is_created(
     make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
 ) -> None:
     tenant = new_tenant()
+    # The tenant's counter already holds 9 of its 10 (a window start later than the current one
+    # keeps the count, `ratelimit._HIT`); a limit below 10 is refused by the settings (281).
+    admin_sql.execute(
+        "INSERT INTO rate_limits (tenant_id, scope, window_start, hits)"
+        " VALUES (%s, 'tenant', now() + interval '1 hour', 9)",
+        (tenant,),
+    )
     server = FakeServer()
     server.add(_message(_attachment(PNG + b"a"), _attachment(PDF, "application/pdf")))
-    poller = make_poller(server, rate_limit_tenant_writes=1)
+    poller = make_poller(server, rate_limit_tenant_writes=10)
 
     report = await poller.poll(_mailbox(tenant))
 
@@ -739,10 +747,8 @@ async def test_the_tenant_write_limit_stops_the_pass_before_anything_is_created(
     row = _row(admin_sql, tenant)
     assert (row["last_uid"], row["due"], row["consecutive_failures"]) == (0, False, 0)
     assert _messages(admin_sql, tenant) == []
-    hits = admin_sql.execute(
-        "SELECT hits FROM rate_limits WHERE tenant_id = %s AND scope = 'tenant'", (tenant,)
-    ).fetchone()
-    assert hits in (None, (0,))  # all or nothing: the refused charge of two was rolled back
+    # All or nothing: the refused charge of two was rolled back.
+    assert _hits(admin_sql, tenant, "tenant") == 9
 
 
 async def test_a_store_outage_backs_off_and_leaves_the_message_for_the_next_pass(
@@ -1158,3 +1164,46 @@ def test_the_rate_limit_scope_check_admits_a_mailbox_slug_only(
     for bad in ("imap:", "imap:Receipts", "imap:-x", "imap:a b", "imap:" + "a" * 64):
         with pytest.raises(psycopg.errors.CheckViolation), admin_sql.transaction():
             admin_sql.execute(insert, (tenant, bad))
+
+
+async def test_an_attachment_the_sweep_guard_refuses_waits_out_the_window_without_a_failure(
+    make_poller: Make, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Follow-up 315: the orphan sweep removed this attachment's stored copy 100 s ago, so
+    migration 0026's guard refuses its row (`documents.SweptObjectError`). The pass is no
+    failure: no failure counted, no error class, the cursor stays, and the next poll is due when
+    the guard's window ends. Once it has, the message goes in. (A store outage is still a
+    counted failure: `test_a_store_outage_backs_off_and_leaves_the_message_for_the_next_pass`.)"""
+    tenant = new_tenant()
+    data = PNG + b"swept imap attachment"
+    key = f"{tenant}/{sha256_hex(data)}"
+    admin_sql.execute(
+        "INSERT INTO swept_objects (tenant_id, bucket, blob_key, swept_at)"
+        " VALUES (%s, %s, %s, now() - interval '100 seconds')",
+        (tenant, UPLOADS, key),
+    )
+    server = FakeServer()
+    server.add(_message(_attachment(data)))
+
+    report = await make_poller(server).poll(_mailbox(tenant))
+
+    assert (report.outcome, report.created, report.error_class) == ("swept_wait", 0, None)
+    row = _row(admin_sql, tenant)
+    assert (row["last_uid"], row["consecutive_failures"], row["last_error_class"]) == (0, 0, None)
+    assert (row["due"], row["poll_lease"], row["status"]) == (False, None, "active")
+    waits = admin_sql.execute(
+        "SELECT extract(epoch FROM next_poll_at - now()) FROM imap_mailboxes WHERE tenant_id = %s",
+        (tenant,),
+    ).fetchone()
+    assert waits is not None
+    assert SWEPT_WINDOW_S - 100 - 15 <= float(waits[0]) <= SWEPT_WINDOW_S - 100
+    assert _documents(admin_sql, tenant) == []
+    assert _messages(admin_sql, tenant) == []
+
+    admin_sql.execute(
+        "UPDATE swept_objects SET swept_at = now() - make_interval(secs => %s) WHERE blob_key = %s",
+        (SWEPT_WINDOW_S + 1, key),
+    )
+    _make_due(admin_sql, tenant)
+    again = await make_poller(server).poll(_mailbox(tenant))
+    assert (again.outcome, again.created) == ("ok", 1)

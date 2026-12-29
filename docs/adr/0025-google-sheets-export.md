@@ -193,7 +193,8 @@ Built, as ADR 0024's option (b), and active only with the setting on:
 - The client is `ratelimit.client_address` (the address uvicorn trusts; it was `request.client.host` directly, the
   same value), grouped by IPv6 /64 only with the setting on
   (`::test_the_sheets_client_is_the_address_the_proxy_config_trusts`). Fail-open, row growth, the unkeyed digest and
-  the trusted-proxy caveats are ADR 0024's amendment's (follow-ups 110, 540, 543).
+  the trusted-proxy caveats are ADR 0024's amendment's (follow-ups 110, 540; the proposed
+  `INTAKE_FORWARDED_ALLOW_IPS` default of 2026-12-30, follow-up 543).
 
 For the maintainer: decide together with ADR 0024's amendment; the two settings are separate, so either can be
 turned on alone. Threat model: `docs/security/threat-model.md` §8 D and §9 S.

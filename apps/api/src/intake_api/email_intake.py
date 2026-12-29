@@ -80,7 +80,7 @@ from intake_api.documents import (
     store_document,
 )
 from intake_api.ratelimit import enforce_write_limit
-from intake_api.settings import Settings
+from intake_api.settings import MAX_EMAIL_ATTACHMENTS, Settings
 from intake_api.uploads import clean_filename, sniff_content_type
 
 log = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ SOURCE: Final = "email"
 MAX_HEADER_BYTES: Final = 64 * 1024  # one part's header block, the top level's included
 MAX_PARTS: Final = 64  # every MIME node, containers included
 MAX_DEPTH: Final = 8  # containers between the message and its deepest part
-MAX_ATTACHMENTS: Final = 10
+MAX_ATTACHMENTS: Final = MAX_EMAIL_ATTACHMENTS  # the write limits are checked against it
 _MAX_BOUNDARY_LINES: Final = 2 * MAX_PARTS  # an opening line per part, a closing per multipart
 # Lines (follow-up 101): the stdlib parser keeps every line as its own string, so its memory and
 # time grow with the line count, not the byte count, and a message of empty lines needs many

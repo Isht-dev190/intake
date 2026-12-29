@@ -4,13 +4,14 @@ names, so a name that index would refuse is refused by the CLI first, writing no
 that skips the CLI is refused by the index, and the CLI reports a violation of it as a used
 name. Against real Postgres as `migrator`. The names are synthetic."""
 
+import inspect
 from pathlib import Path
 from uuid import uuid4
 
 import psycopg
 import pytest
 
-from intake_api import tenants
+from intake_api import dbadmin, tenants
 from intake_api.dbadmin import libpq_dsn
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID
 from intake_api.tenants import (
@@ -161,9 +162,9 @@ def test_the_fixed_names_are_the_ones_the_fixed_tenants_get(admin_sql: psycopg.C
     assert row is not None and row[0] in FIXED_NAMES
     # The local-dev name is only in the code that inserts it (it may not exist in this database).
     migration = next((API / "migrations" / "versions").glob("0001_*.py"))
-    sources = (migration, API / "src" / "intake_api" / "dbadmin.py")
-    for name, source in zip(FIXED_NAMES, sources, strict=True):
-        assert f"'{name}'" in source.read_text(encoding="utf-8")
+    assert f"'{FIXED_NAMES[0]}'" in migration.read_text(encoding="utf-8")
+    dev_tenant = inspect.signature(dbadmin.ensure_dev_tenant).parameters
+    assert dev_tenant["name"].default == FIXED_NAMES[1]
 
 
 @pytest.mark.parametrize(

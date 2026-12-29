@@ -22,6 +22,7 @@ expire, so a re-delivered message still creates nothing new."""
 import base64
 import binascii
 import logging
+import time
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -48,7 +49,7 @@ from intake_api.blobstore import (
     blob_key,
     sha256_hex,
 )
-from intake_api.maintenance import is_swept_refusal, swept_wait_s
+from intake_api.maintenance import SWEPT_WINDOW_S, is_swept_refusal, swept_wait_s
 from intake_api.queue import enqueue, next_utc_midnight
 from intake_api.ratelimit import caller_scope, enforce_write_limit, write_slot
 from intake_api.schema import documents, review_tasks, stage_runs
@@ -329,6 +330,10 @@ REPLAYED = "Idempotent-Replayed"
 # How long a client's key replays its document; the same interval is in migration 0017's
 # `intake_release_idempotency_key`, which is what enforces it.
 IDEMPOTENCY_TTL_S = 24 * 3600
+# A write whose put and insert lie this far apart puts its object again before its commit
+# (`_restore_after_stall`, follow-up 306): half the sweep guard's window, a margin for the
+# database clock the guard reads against this process's own. A first value, not measured.
+RESTORE_AFTER_S: float = SWEPT_WINDOW_S / 2
 # Keys the API derives itself: email intake (`intake_api.email_intake`) and Drive intake
 # (`intake_api.drive.file_key`). A client key with either prefix is refused, so a client can't
 # occupy the slot of an email attachment or a Drive file version; neither kind expires.
@@ -509,6 +514,7 @@ async def store_document(
     # key), and otherwise for the maintenance orphan sweep after its grace period
     # (`maintenance.sweep_orphans`, scheduled every 10 minutes; migration 0026's guard refuses
     # the row for a few minutes after the sweep removed the object, `SweptObjectError`).
+    put_at = time.monotonic()
     try:
         await store.put(UPLOADS, key, data, content_type)
     except BlobUnavailableError as exc:
@@ -548,6 +554,9 @@ async def store_document(
             if row is not None:
                 # Same transaction: the document and its parse job exist together or not at all.
                 await enqueue(session, "parse", row.id, row.generation)
+                # Still before the commit (follow-up 306): a stalled write stores its object
+                # again while the row and its parse job are invisible to every other session.
+                await _restore_after_stall(store, key, data, content_type, source, put_at)
             elif idempotency_key is not None:
                 earlier = await _keyed(session, idempotency_key)
     except DBAPIError as exc:
@@ -562,6 +571,35 @@ async def store_document(
         log.error("%s: the insert returned no row", source)
         raise IntakeError("database", transient=False)
     return DocumentOut.model_validate(row._asdict()), True
+
+
+async def _restore_after_stall(
+    store: BlobStore, key: str, data: bytes, content_type: str, source: str, put_at: float
+) -> None:
+    """Store the object again after a stalled write (follow-up 306), inside the insert's
+    transaction, after the INSERT and its parse job and before the commit.
+
+    Migration 0026's guard refuses a row for `SWEPT_WINDOW_S` after the orphan sweep removed
+    its object, so a writer whose put and insert lie further apart than that could commit a row
+    whose object the sweep deleted meanwhile (its parse would then go dead). The API's keys
+    can't read or HEAD uploads (ADR 0013), so instead of checking, a write that took
+    `RESTORE_AFTER_S` or longer from the put's start to its insert puts the same bytes again.
+    It runs before the commit: the guard's trigger holds the object's advisory lock
+    (`pg_advisory_xact_lock`) until then, the sweep's claim takes the same lock, and the parse
+    job is not visible yet, so no parse can read the object before it is back and no sweep can
+    remove it again. A put that fails raises a transient `IntakeError`: the transaction rolls
+    back (no row, no job) and the caller retries. The ordinary write, far quicker, puts once."""
+    if time.monotonic() - put_at < RESTORE_AFTER_S:
+        return
+    log.warning("%s: the write stalled past half the sweep guard's window; storing again", source)
+    try:
+        await store.put(UPLOADS, key, data, content_type)
+    except BlobUnavailableError as exc:
+        log.warning("%s: could not store the object again: %s", source, exc)
+        raise IntakeError("object store", transient=True) from exc
+    except BlobStoreError as exc:
+        log.error("%s: the object store refused the second put: %s", source, exc)
+        raise IntakeError("object store", transient=False) from exc
 
 
 async def _read_single_file(request: Request, max_bytes: int) -> tuple[bytes, str | None]:

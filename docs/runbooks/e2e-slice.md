@@ -110,7 +110,9 @@ schema, metric and normalisation versions, `dataset` (revision, overlay, `labels
 `matches_commit` is true only when the label names the recorded commit (7 or more hex characters, one a prefix of
 the other). It checks the label, not the image's contents: a label of "unknown" (built without
 `INTAKE_GIT_REVISION`), none, another commit, or `<sha>-dirty` (built with uncommitted tracked changes; untracked
-files are not seen) is not a match, and `note` says which; an `events` line marks it too. A mismatch never fails a
+files are not seen) is not a match, and `note` says which; an `events` line marks it too. The running Compose
+`parser` service's image is recorded the same way, as `stack.parser_image` and `stack.parser_image_revision` (null
+when no `parser` container runs; follow-up 366). A mismatch never fails a
 check: the run still counts, but its parse step may have run other code than the commit's, so rebuild and run
 again before quoting the record.
 

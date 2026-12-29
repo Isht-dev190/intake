@@ -143,7 +143,8 @@ curl -H "Content-Type: message/rfc822" --data-binary @message.eml http://127.0.0
   created (a first value, not measured); after that, the same key creates a new document.
 - Upload, email, retry and reprocess are rate-limited per caller and per tenant
   (`INTAKE_RATE_LIMIT_CALLER_WRITES`, `INTAKE_RATE_LIMIT_TENANT_WRITES` per `INTAKE_RATE_LIMIT_WINDOW_S`; first
-  values, not measured; 0 turns a limit off): over a limit is a 429 with `Retry-After`. Upload and email also hold one
+  values, not measured; 0 turns a limit off; each limit is 0 or at least 10, the most writes one email charges
+  at once): over a limit is a 429 with `Retry-After`. Upload and email also hold one
   of the process's `INTAKE_WRITE_CONCURRENCY` write slots; when all are busy the request is a 503 with
   `Retry-After: 1`, before its body is read. An email counts as one write before it is read, plus one for each further
   attachment that will create a new document (an attachment already stored costs nothing).
@@ -172,6 +173,12 @@ curl -H "Content-Type: message/rfc822" --data-binary @message.eml http://127.0.0
   local development only. It refuses that setting with a non-loopback `INTAKE_HOST`, and serves it only to loopback
   clients that send an allowed `Host` and, if any, an allowed `Origin` (so another web page can't post to it). A key
   or session that is sent and wrong is a 401, never the local tenant.
+- **The client address** (what the local-dev check and the OAuth callback counts see) is the TCP peer.
+  Behind a reverse proxy, list that proxy's address in `INTAKE_FORWARDED_ALLOW_IPS` (comma-separated addresses or
+  networks; empty by default, `*` refused) and make it the only way in: the API then reads `X-Forwarded-For` from it,
+  and from no other peer. (Before 2026-12-30 uvicorn's own default trusted it from loopback; the new default waits for
+  the maintainer's confirmation.) The local-dev tenant is never served to a request carrying `X-Forwarded-For`,
+  `Forwarded` or `X-Real-IP`, so behind any proxy, a loopback one included, use an API key or sign in.
 
 ### Webhooks
 

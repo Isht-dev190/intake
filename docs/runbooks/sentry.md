@@ -165,8 +165,10 @@ Find a trace from a log line: a stage job's span has the `document_id` and `run_
   raises out of itself is reported once per failure streak in its process (`worker.reported_task`, tag `task`): the
   first failure, then nothing until a pass of that task succeeds again. A persistent fault in a task that runs every
   minute therefore costs one event per maintenance process, not 60 an hour; every failure is still logged. Inside
-  `stalled`, a single job the handler could not end or handle is reported each pass it fails
-  (`maintenance._report_task_failure`, not streak-limited; follow-up 830).
+  `stalled`, a single job the handler could not end or handle is reported once per failure streak of its job ID
+  (`maintenance._STALLED_FAILING`, kept per queue app, so per maintenance process): the first failing pass reports
+  it, later ones only after a pass in which it did not fail (handled, gone or no longer stalled); every failure is
+  still logged.
 - Traces: none at rate 0 (the default). Above 0, only API requests and stage jobs start one
   (`observability.traces_sampler`); queries and model calls outside them (a maintenance task, the eval harness) don't.
   Each process stops starting traces after `INTAKE_SENTRY_MAX_TRACES_PER_HOUR` in a clock hour (counted as their

@@ -79,8 +79,13 @@ Waking (follow-up 178)
   only marks the ticket (`answered(..., wake_now=False)`), and `wake_after` runs once the call
   and its repair are over and the slot is back, so a wake over many tenants never holds a slot
   the cap counts. Either way the wake is bounded by `WAKE_TIMEOUT_S` (a first value, not
-  measured): a slow one is logged and the rest of the documents keep their schedule; it still
-  runs within the stage's own timeout.
+  measured): a slow one is logged and the rest of the documents keep their schedule. Since
+  follow-up 472 the extract stage starts `wake_after` as a task of its own and returns, so the
+  wake runs outside the stage's timeout and after its result commits: a timeout during a wake
+  can no longer record a succeeded model call as a timeout and have its retry call again
+  (`ExtractStage.settle` awaits a running wake; the worker does before it exits, up to the
+  wake's bound; a worker killed outright in those seconds cuts the wake short, and the
+  documents it had not reached keep their schedule).
 
 Bulkheads
 - Per stage: one queue and one worker process per stage, each with its own `--concurrency`

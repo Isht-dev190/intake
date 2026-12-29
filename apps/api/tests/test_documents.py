@@ -235,17 +235,19 @@ async def test_retry_and_reprocess_count_against_the_write_limit(
     gets a 429 from them too, and they share the upload's counter (an unknown document still
     counts, as a refused upload does)."""
     tenant = new_tenant()
+    # The lowest caller limit the settings take (0 or at least 10, follow-up 281).
     settings = api_settings(
-        dev_tenant_id=tenant, rate_limit_caller_writes=2, rate_limit_tenant_writes=0
+        dev_tenant_id=tenant, rate_limit_caller_writes=10, rate_limit_tenant_writes=0
     )
     reprocess = {"from_position": "received", "generation": 1}
     async with client_for(settings) as client:
-        assert (
-            await client.post(f"/documents/{uuid4()}/reprocess", json=reprocess)
-        ).status_code == 404
-        assert (
-            await client.post(f"/documents/{uuid4()}/retry", json={"generation": 1})
-        ).status_code == 404
+        for _ in range(5):
+            assert (
+                await client.post(f"/documents/{uuid4()}/reprocess", json=reprocess)
+            ).status_code == 404
+            assert (
+                await client.post(f"/documents/{uuid4()}/retry", json={"generation": 1})
+            ).status_code == 404
         for path, body in (("reprocess", reprocess), ("retry", {"generation": 1})):
             refused = await client.post(f"/documents/{uuid4()}/{path}", json=body)
             assert refused.status_code == 429, refused.text

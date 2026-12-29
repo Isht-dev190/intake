@@ -8,8 +8,10 @@ import asyncio
 import importlib.util
 import re
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import psycopg
@@ -23,6 +25,7 @@ from intake_api.blobstore import (
     BlobAccessDeniedError,
     BlobUnavailableError,
     S3BlobStore,
+    S3ObjectInventory,
     open_inventory,
     open_s3,
     sha256_hex,
@@ -80,6 +83,11 @@ class Inventory:
         self.deleted.append((bucket, key))
 
 
+# The prefix an `OwnPrefixOnly` is deleting under, while it calls its inner inventory: the
+# `permit` fixture lets a real `S3ObjectInventory` delete only then (follow-up 380).
+_OWN_PREFIX: ContextVar[str | None] = ContextVar("own_prefix", default=None)
+
+
 class OwnPrefixOnly:
     """A real inventory that fails the test on any delete outside one tenant's prefix."""
 
@@ -98,7 +106,11 @@ class OwnPrefixOnly:
     async def delete(self, bucket: str, key: str) -> None:
         assert key.startswith(self.prefix), "a delete outside this test's tenant"
         self.deleted.append(key)
-        await self.inner.delete(bucket, key)
+        token = _OWN_PREFIX.set(self.prefix)
+        try:
+            await self.inner.delete(bucket, key)
+        finally:
+            _OWN_PREFIX.reset(token)
 
 
 @pytest.fixture
@@ -107,8 +119,24 @@ def db_admin_url(db: Db) -> str:
 
 
 @pytest.fixture
-def permit(admin_sql: psycopg.Connection) -> SweepPermit:
-    """Delete rights for the test database itself (the sweep refuses any other)."""
+def permit(admin_sql: psycopg.Connection, monkeypatch: pytest.MonkeyPatch) -> SweepPermit:
+    """Delete rights for the test database itself (the sweep refuses any other).
+
+    The object store is shared with the dev database and every other test database, and the
+    fixed tenants exist in all of them (follow-ups 328, 380), so while this permit is in use a
+    real `S3ObjectInventory` deletes only through `OwnPrefixOnly`, inside its tenant prefix:
+    any other delete fails the test before it reaches the store."""
+    real_delete = S3ObjectInventory.delete
+
+    async def guarded(self: S3ObjectInventory, bucket: str, key: str) -> None:
+        prefix = _OWN_PREFIX.get()
+        if prefix is None or not key.startswith(prefix):
+            raise AssertionError(
+                "a real inventory deleted outside OwnPrefixOnly's tenant prefix (follow-up 380)"
+            )
+        await real_delete(self, bucket, key)
+
+    monkeypatch.setattr(S3ObjectInventory, "delete", guarded)
     row = admin_sql.execute("SELECT current_database()").fetchone()
     assert row is not None
     return SweepPermit(enabled=True, database=str(row[0]))
@@ -794,3 +822,39 @@ def test_the_sweep_settings_default_to_on_for_the_dev_database_and_are_validated
     monkeypatch.setenv("INTAKE_ORPHAN_SWEEP_DATABASE", "")
     with pytest.raises(ValidationError):
         Settings()
+
+
+# -- the permit fixture refuses a real inventory that isn't wrapped (follow-up 380) -------------
+
+
+class _RecordingClient:
+    """Stands in for the S3 client: records deletes, never reaches the store."""
+
+    def __init__(self) -> None:
+        self.deleted: list[str] = []
+
+    async def delete_object(self, *, Bucket: str, Key: str) -> None:  # boto3 argument names
+        self.deleted.append(Key)
+
+
+async def test_with_the_permit_a_real_inventory_deletes_only_through_its_own_prefix(
+    permit: SweepPermit,
+) -> None:
+    """Negative: with the `permit` fixture in use, a real inventory's delete outside
+    `OwnPrefixOnly` fails before it reaches the client, and so does one whose key lies outside
+    the wrapper's prefix (the wrapper's own check). Positive: inside the prefix the delete goes
+    through to the client."""
+    tenant = uuid4()
+    client = _RecordingClient()
+    real = S3ObjectInventory(cast(Any, client))
+    with pytest.raises(AssertionError, match="follow-up 380"):
+        await real.delete(UPLOADS, f"{tenant}/{'a' * 64}")
+    wrapped = OwnPrefixOnly(real, f"{tenant}/")
+    with pytest.raises(AssertionError, match="outside this test's tenant"):
+        await wrapped.delete(UPLOADS, f"{uuid4()}/{'b' * 64}")
+    assert client.deleted == []
+    await wrapped.delete(UPLOADS, f"{tenant}/{'c' * 64}")
+    assert client.deleted == [f"{tenant}/{'c' * 64}"]
+    # The wrapper's prefix doesn't outlive its own call.
+    with pytest.raises(AssertionError, match="follow-up 380"):
+        await real.delete(UPLOADS, f"{tenant}/{'d' * 64}")

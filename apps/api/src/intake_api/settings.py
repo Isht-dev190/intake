@@ -9,7 +9,7 @@ import ipaddress
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Final, Literal, Self
 from uuid import UUID
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -21,6 +21,9 @@ from intake_api.tenancy import LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID
 
 # Local default: the `api` role on the Compose Postgres (compose.yaml, ADR 0017).
 DEFAULT_DATABASE_URL = "postgresql+psycopg://api@127.0.0.1:5432/intake"
+# The most attachments one email may hold (`email_intake.MAX_ATTACHMENTS`), and so the most
+# writes it charges at once; here so the write limits can be checked against it.
+MAX_EMAIL_ATTACHMENTS: Final = 10
 
 
 class Settings(BaseSettings):
@@ -32,6 +35,12 @@ class Settings(BaseSettings):
     database_password: SecretStr | None = None
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
+    # The proxies whose `X-Forwarded-For` the API trusts for the client address (follow-up 543;
+    # `ratelimit.client_address`): IP addresses or networks, comma-separated. Empty, the default:
+    # none, so the client is the TCP peer and no process on the API's loopback can name another
+    # address (uvicorn's own default trusts 127.0.0.1 and ::1). Behind a reverse proxy, list that
+    # proxy's address only, and make it the only way in. `*` is refused.
+    forwarded_allow_ips: str = Field(default="", max_length=4096)
     ready_timeout_s: float = Field(default=2.0, gt=0, le=30)
 
     # Object store (ADR 0013).
@@ -101,6 +110,10 @@ class Settings(BaseSettings):
     # of `rate_limit_window_s`; over a limit is a 429 with Retry-After. 0 turns a limit off.
     # First values, not measured.
     rate_limit_window_s: int = Field(default=60, ge=1, le=3600)
+    # Each is 0 (off) or at least `MAX_EMAIL_ATTACHMENTS`: an email (IMAP or `POST /emails`)
+    # charges up to that many writes at once, all or nothing, so a lower limit would refuse such
+    # a message every window: a caller's 429 that no retry clears, or an IMAP cursor that never
+    # passes it (follow-up 281).
     rate_limit_caller_writes: int = Field(default=60, ge=0, le=100_000)
     rate_limit_tenant_writes: int = Field(default=300, ge=0, le=1_000_000)
     # Reads of stored page data (follow-up 461): each answer of `GET /documents/{id}/layout` or
@@ -123,6 +136,38 @@ class Settings(BaseSettings):
     orphan_sweep_database: str = Field(
         default=make_url(DEFAULT_DATABASE_URL).database or "intake", min_length=1, max_length=63
     )
+
+    @field_validator("forwarded_allow_ips")
+    @classmethod
+    def _proxy_addresses_only(cls, value: str) -> str:
+        entries = [e.strip() for e in value.split(",")] if value.strip() else []
+        for entry in entries:
+            if not entry or entry == "*":
+                raise ValueError("list each trusted proxy's address or network; no empty or '*'")
+            try:
+                # As uvicorn reads them: a network when it has a "/" (strict), else an address.
+                if "/" in entry:
+                    ipaddress.ip_network(entry)
+                else:
+                    ipaddress.ip_address(entry)
+            except ValueError:
+                raise ValueError(f"not an IP address or network: {entry!r}") from None
+        return ",".join(entries)
+
+    @property
+    def trusted_proxies(self) -> list[str]:
+        """`forwarded_allow_ips` as a list; empty means no proxy is trusted."""
+        return self.forwarded_allow_ips.split(",") if self.forwarded_allow_ips else []
+
+    @field_validator("rate_limit_caller_writes", "rate_limit_tenant_writes")
+    @classmethod
+    def _fits_one_email(cls, value: int) -> int:
+        if 0 < value < MAX_EMAIL_ATTACHMENTS:
+            raise ValueError(
+                f"must be 0 (off) or at least {MAX_EMAIL_ATTACHMENTS}, the most writes one email"
+                " charges at once"
+            )
+        return value
 
     @field_validator("database_url")
     @classmethod

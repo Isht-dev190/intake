@@ -54,11 +54,12 @@ async def test_a_caller_over_its_limit_gets_429_with_retry_after_on_every_write_
     client_for: ClientFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
 ) -> None:
     tenant = new_tenant()
+    # The lowest caller limit the settings take (0 or at least 10, follow-up 281).
     settings = api_settings(
-        dev_tenant_id=tenant, rate_limit_caller_writes=2, rate_limit_tenant_writes=0
+        dev_tenant_id=tenant, rate_limit_caller_writes=10, rate_limit_tenant_writes=0
     )
     async with client_for(settings) as client:
-        assert [(await _write(client)).status_code for _ in range(2)] == [415, 415]
+        assert [(await _write(client)).status_code for _ in range(10)] == [415] * 10
         refused = await _write(client)
         assert refused.status_code == 429, refused.text
         retry_after = int(refused.headers["retry-after"])
@@ -73,7 +74,7 @@ async def test_a_caller_over_its_limit_gets_429_with_retry_after_on_every_write_
         # Reads are not limited.
         assert (await client.get("/documents")).status_code == 200
     # Refused requests count too; the tenant counter is off and never written.
-    assert _hits(admin_sql, tenant, DEV_SCOPE) == 4
+    assert _hits(admin_sql, tenant, DEV_SCOPE) == 12
     assert _hits(admin_sql, tenant, TENANT_SCOPE) is None
 
 
@@ -85,10 +86,10 @@ async def test_keys_and_tenants_are_counted_apart(
     second, _ = create_key(migrator, mine)
     other, _ = create_key(migrator, theirs)
     settings = api_settings(
-        dev_tenant_id=None, rate_limit_caller_writes=1, rate_limit_tenant_writes=0
+        dev_tenant_id=None, rate_limit_caller_writes=10, rate_limit_tenant_writes=0
     )
     async with client_for(settings, client=REMOTE) as client:
-        assert (await _write(client, first)).status_code == 415
+        assert [(await _write(client, first)).status_code for _ in range(10)] == [415] * 10
         assert (await _write(client, first)).status_code == 429
         # Another key of the same tenant, and a key of another tenant, have their own counters.
         assert (await _write(client, second)).status_code == 415
@@ -107,7 +108,7 @@ async def test_a_signed_in_person_is_counted_under_their_account(
     email, password = f"r-{uuid4().hex[:10]}@example.test", secrets.token_urlsafe(18)
     user_id = create_user(migrator, tenant, email, password)
     settings = api_settings(
-        dev_tenant_id=None, rate_limit_caller_writes=1, rate_limit_tenant_writes=0
+        dev_tenant_id=None, rate_limit_caller_writes=10, rate_limit_tenant_writes=0
     )
     async with client_for(settings, client=REMOTE) as client:
         signed_in = await client.post(
@@ -121,10 +122,10 @@ async def test_a_signed_in_person_is_counted_under_their_account(
         )
         assert signed_in.status_code == 201, signed_in.text
         token = signed_in.json()["token"]
-        assert (await _write(client, token)).status_code == 415
+        assert [(await _write(client, token)).status_code for _ in range(10)] == [415] * 10
         refused = await _write(client, token)
     assert refused.status_code == 429 and "retry-after" in refused.headers
-    assert _hits(admin_sql, tenant, f"user:{user_id}") == 2
+    assert _hits(admin_sql, tenant, f"user:{user_id}") == 11
 
 
 async def test_the_tenant_limit_spans_its_callers_and_a_refused_caller_spends_none_of_it(
@@ -135,19 +136,25 @@ async def test_the_tenant_limit_spans_its_callers_and_a_refused_caller_spends_no
 ) -> None:
     tenant = new_tenant()
     noisy, _ = create_key(migrator, tenant)
+    busy, _ = create_key(migrator, tenant)
     quiet, quiet_info = create_key(migrator, tenant)
+    # Each limit is 0 or at least one email's charge (10, follow-up 281).
     settings = api_settings(
-        dev_tenant_id=None, rate_limit_caller_writes=2, rate_limit_tenant_writes=3
+        dev_tenant_id=None, rate_limit_caller_writes=10, rate_limit_tenant_writes=25
     )
     async with client_for(settings, client=REMOTE) as client:
-        noisy_codes = [(await _write(client, noisy)).status_code for _ in range(6)]
-        assert noisy_codes == [415, 415, 429, 429, 429, 429]
-        assert _hits(admin_sql, tenant, TENANT_SCOPE) == 2
-        assert (await _write(client, quiet)).status_code == 415
+        noisy_codes = [(await _write(client, noisy)).status_code for _ in range(14)]
+        assert noisy_codes == [415] * 10 + [429] * 4
+        assert _hits(admin_sql, tenant, TENANT_SCOPE) == 10
+        busy_codes = [(await _write(client, busy)).status_code for _ in range(10)]
+        assert busy_codes == [415] * 10
+        assert _hits(admin_sql, tenant, TENANT_SCOPE) == 20
+        quiet_codes = [(await _write(client, quiet)).status_code for _ in range(5)]
+        assert quiet_codes == [415] * 5
         refused = await _write(client, quiet)
         assert refused.status_code == 429
         assert "this tenant" in refused.json()["detail"]
-    assert _hits(admin_sql, tenant, f"key:{quiet_info.prefix}") == 2
+    assert _hits(admin_sql, tenant, f"key:{quiet_info.prefix}") == 6  # the refused one counts
 
 
 async def test_the_window_rolls_over_and_a_late_request_never_resets_a_newer_one(

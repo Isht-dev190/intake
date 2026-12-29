@@ -50,7 +50,13 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   `api/test_apikeys.py::test_every_bad_key_gets_the_same_401`, `::test_a_bad_key_never_falls_back_to_the_dev_tenant`,
   `::test_the_stored_hash_is_not_the_key`, `::test_a_revoked_key_is_refused`). The dev tenant needs the setting, a
   loopback bind and a loopback client, and an allowed `Origin` (`::test_dev_tenant_needs_the_setting_and_a_loopback_client`,
-  `api/test_documents.py::test_dev_tenant_only_for_local_same_origin_callers`).
+  `api/test_documents.py::test_dev_tenant_only_for_local_same_origin_callers`), and it is never served to a request
+  carrying `X-Forwarded-For`, `Forwarded` or `X-Real-IP`, whoever its peer is, so a reverse proxy on the API's loopback
+  can't make the clients it forwards look local (`api/test_trusted_proxies.py::test_a_loopback_request_with_a_forwarding_header_gets_no_dev_tenant`,
+  `::test_a_listed_proxy_does_not_make_the_dev_tenant_reachable`). The trade-off: behind any proxy the dev workspace is
+  unreachable, and callers use an API key or a signed-in session. The client address is the TCP peer unless
+  `INTAKE_FORWARDED_ALLOW_IPS` lists a proxy; before 2026-12-30 uvicorn's own default trusted `X-Forwarded-For` from
+  loopback (default changed 2026-12-30, waiting for the maintainer's confirmation).
 - **E**: the API minting or re-scoping keys. `api` has `SELECT` and `UPDATE (last_used_at)` only
   (`api/test_apikeys.py::test_api_cannot_create_or_revoke_keys`, `api/test_catalog.py::test_grants_match_the_committed_list`).
 - **T**: a file lying about its type. The type comes from the bytes, never the client (`intake_api/uploads.py`;
@@ -75,9 +81,13 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   created (`IDEMPOTENCY_TTL_S`, a first value, not measured;
   `api/test_idempotency_expiry.py::test_an_expired_key_creates_a_new_document`) and is scoped to the tenant, not the
   client; an orphan object after a failed insert, the losing upload of an idempotency race included, stays until the
-  scheduled orphan sweep removes it after its grace period (`maintenance.sweep_orphans`, migration 0026); a writer
-  that stalls longer than the guard's 5-minute window between its put and its insert can still leave a row whose
-  object was swept (follow-up 306).
+  scheduled orphan sweep removes it after its grace period (`maintenance.sweep_orphans`, migration 0026); an upload,
+  email or Drive or IMAP file whose put and insert lie 150 s (half the guard's 5-minute window) or more apart puts its
+  object again inside the insert's transaction, before the commit, while the guard's advisory lock on the key is held
+  and the row and its parse job are not yet visible; if that put fails the insert rolls back and the client retries
+  (`documents.RESTORE_AFTER_S`, a first value; `api/test_store_after_sweep.py`); a parse artefact written that late,
+  or a sweep that stalls that long between its claim and its delete, can still leave a row whose object was swept
+  (follow-up 306).
   `intake-db setup` creates the dev tenant only for a database on a loopback host unless `--dev-tenant` says otherwise
   (`api/test_dbadmin_dev_tenant.py::test_the_dev_tenant_is_wanted_only_for_a_loopback_database`).
 
@@ -609,16 +619,18 @@ This section adds to §3.13; where they differ, this one is newer.
   the tenant the state names, written before the state is looked up
   (`api/test_read_and_callback_limits.py::test_the_callback_count_is_shared_by_api_processes`); a callback without a
   binding cookie writes no row (`::test_a_callback_without_a_binding_cookie_writes_no_counter`). The client is the
-  address uvicorn trusts (`X-Forwarded-For` only from a peer in `FORWARDED_ALLOW_IPS`, default loopback), an IPv6
-  address counted by its /64 (`::test_the_client_is_the_address_the_proxy_config_trusts`,
+  address uvicorn trusts (`X-Forwarded-For` only from a peer `INTAKE_FORWARDED_ALLOW_IPS` lists, none by default,
+  so a process on the API's loopback can't name another address: `api/test_trusted_proxies.py`; default changed
+  2026-12-30, waiting for the maintainer's confirmation), an IPv6 address counted by its /64
+  (`api/test_read_and_callback_limits.py::test_the_client_is_the_address_the_proxy_config_trusts`,
   `::test_clients_are_counted_apart_and_an_ipv6_host_by_its_64`). **Residual:** a forged, well-formed state with any
   cookie value costs one counter write and adds a row, deleted by the maintenance worker once its window started over
   3600 s + 600 s ago (`maintenance.prune_rate_limits`, hourly, migration 0031; `api/test_rate_limit_prune.py`,
   `api/test_sweeper_attempts.py::test_the_maintenance_worker_schedules_the_backlog_ages_and_per_stage_caps`), and
   the digest is unkeyed, so an IPv4 address can be recovered from a row until then (follow-up 540); the shared count fails open on a database error
-  (`::test_the_shared_callback_count_fails_open`), leaving the per-process count as the bound; no launch config sets
-  the trusted proxy list, so any process on the API's loopback can name any address and behind an unlisted proxy all
-  clients share one count (follow-ups 110, 543); the per-process table is bounded and refuses new addresses while
+  (`::test_the_shared_callback_count_fails_open`), leaving the per-process count as the bound; behind a proxy that
+  `INTAKE_FORWARDED_ALLOW_IPS` does not list, all clients share one count, and a listed proxy must be the only way in
+  (follow-up 110); the per-process table is bounded and refuses new addresses while
   full, so a flood from many addresses can delay a real callback by up to one window; the Sheets callback has the same
   two layers behind its own setting, off by default (§9 S; ADR 0025 amendment of 2026-12-29, proposed).
 - **S (connecting the wrong workspace; follow-up 149).** The connect link is opened by the browser on the API's

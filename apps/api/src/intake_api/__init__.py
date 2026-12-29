@@ -25,6 +25,11 @@ def main() -> None:
             factory=True,
             host=settings.host,
             port=settings.port,
+            # The client address is the TCP peer unless a proxy is listed, and then only that
+            # proxy's `X-Forwarded-For` is read (follow-up 543; `ratelimit.client_address`).
+            # Passed explicitly: uvicorn's `FORWARDED_ALLOW_IPS` and loopback default don't apply.
+            proxy_headers=bool(settings.trusted_proxies),
+            forwarded_allow_ips=settings.trusted_proxies or None,
             # No logging config of uvicorn's own: its loggers reach the root handler `logs` set.
             # Its access line loses the query string there (`logs.AccessQueryFilter`).
             log_config=None,

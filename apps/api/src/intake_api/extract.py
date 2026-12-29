@@ -296,6 +296,12 @@ class ExtractStage:
     # The provider pause (shared state in Postgres); None turns it off (tests that don't test it).
     pauses: ProviderPauses | None = None
     bulkhead: ProviderBulkhead = field(default_factory=ProviderBulkhead, compare=False, repr=False)
+    # The wakes a success that cleared a pause started (follow-up 472): they run after this
+    # stage's work has returned, outside its timeout; kept here so none is collected mid-run, and
+    # awaited by `settle`.
+    _wakes: set[asyncio.Task[None]] = field(
+        default_factory=set, init=False, compare=False, repr=False
+    )
     # Free probes (follow-up 118; proposed, `INTAKE_EXTRACT_FREE_PROBES`): how many of a
     # document's probes that fail transiently (not a 429, which defers anyway) defer it to the
     # next pause's end instead of using an attempt, per generation since its last dead mark. 0
@@ -355,9 +361,10 @@ class ExtractStage:
                 # bug): the next caller probes. Shielded, and never replaces the real error.
                 await self._contain(ticket, lambda p: p.release(ticket))
             if ticket is not None and ticket.wake:
-                # A success cleared a pause: the documents waiting on it are woken now, with
-                # the provider slot released (follow-up 440), within the wake's own bound.
-                await self._contain(ticket, lambda p: p.wake_after(ticket))
+                # A success cleared a pause: the documents waiting on it are woken with the
+                # provider slot released (follow-up 440), within the wake's own bound, in a task
+                # of its own (follow-up 472), so the stage result commits without waiting for it.
+                self._wake_later(ticket)
 
     async def _rules(self, job: StageJob) -> StageResult:
         """The rules baseline: no router, no spend guard, no provider. Recorded like a call."""
@@ -533,6 +540,31 @@ class ExtractStage:
             raise
         except Exception as error:
             log.warning("spend reservation settle failed (%s); it expires", type(error).__name__)
+
+    def _wake_later(self, ticket: Ticket) -> None:
+        """Start the wake `ticket` holds, as a task that outlives this stage's work (follow-up
+        472). Run inside the work, the wake counted against the stage's timeout: a timeout while
+        it ran recorded the extraction, whose model call had succeeded (and may have been paid),
+        as a timeout, and the retry called the model again. Now the work returns at once and the
+        result commits; the wake is still bounded by `WAKE_TIMEOUT_S` and best effort (a failure
+        is logged, the documents keep their schedule)."""
+        if self.pauses is None:
+            return
+
+        async def wake() -> None:
+            await self._contain(ticket, lambda p: p.wake_after(ticket))
+
+        task = asyncio.get_running_loop().create_task(wake())
+        self._wakes.add(task)
+        task.add_done_callback(self._wakes.discard)
+
+    async def settle(self) -> None:
+        """Wait for the wakes still running (each within `WAKE_TIMEOUT_S`): for a worker before
+        it exits (`worker.stage_work`), and for tests. A worker killed outright (SIGKILL, an OOM
+        kill, a container stop past its grace period) during these seconds cuts a wake short;
+        the documents it had not reached keep their schedule, as after a failed wake."""
+        while self._wakes:
+            await asyncio.gather(*list(self._wakes), return_exceptions=True)
 
     async def _contain[T](
         self, ticket: Ticket, report: Callable[[ProviderPauses], Awaitable[T]]

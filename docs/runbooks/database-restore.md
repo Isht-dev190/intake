@@ -77,3 +77,18 @@ Not run while writing this runbook. Only with the maintainer's go-ahead (CLAUDE.
 
 `docker compose exec -T db rm /tmp/intake.dump`, delete any copy taken out of the container, and
 `docker compose exec -T db dropdb -U intake intake_restore`.
+
+## After a Postgres major upgrade, a restore onto another server, or a collation change
+
+The unique index on tenant names (`tenants_name_key_unique`, migration 0032) is an expression index over
+`normalize(name, NFKC)` and `lower(...)`: its keys depend on the server's Unicode tables and on the database's
+collation (with `C` or `POSIX`, `lower()` folds ASCII only). After a Postgres major upgrade, a restore onto a server
+with another collation or ICU version, or a collation change, rebuild it; a clash it then reports means two tenants'
+names now share a key (list them as migration 0032's refusal message says):
+
+```sh
+docker compose exec -T db psql -U intake -d intake -c "REINDEX INDEX tenants_name_key_unique"
+```
+
+Not run while writing this section (no upgrade has happened); the index needs a `UTF8` server encoding, which the
+Compose `db` has.

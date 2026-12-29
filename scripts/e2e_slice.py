@@ -528,10 +528,10 @@ NOT_COVERED: Final = (
     "sweep (it would judge the shared object store by this scratch database's rows).",
     "No review action: a `needs_review` document is final here; the review queue is not used.",
     "The webhook receiver is this script's, on loopback; no third-party delivery.",
-    "The parse-driver image's revision label is recorded beside its image ID and compared with "
-    "the commit (`stack.parse_driver_image_revision`); a mismatch is marked, never a failed "
-    "check. Only the label is compared: an image built with a wrong INTAKE_GIT_REVISION is not "
-    "detected.",
+    "The parse-driver and parser images' revision labels are recorded beside their image IDs and "
+    "compared with the commit (`stack.parse_driver_image_revision`, "
+    "`stack.parser_image_revision`); a mismatch is marked, never a failed check. Only the label "
+    "is compared: an image built with a wrong INTAKE_GIT_REVISION is not detected.",
 )
 NOT_DELIVERED: Final = (
     "No document reached `delivered`: deliver and the signed webhook were not exercised in this "
@@ -887,6 +887,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if revision is not None and not revision["matches_commit"]:
         run.note("parse-driver image revision differs from the commit", note=revision["note"])
+    # The Compose `parser` service's image, which every parse went through (follow-up 366).
+    parser_image = getattr(run, "parser_image", None)
+    parser_revision = (
+        None
+        if parser_image is None
+        else fd.revision_record(getattr(run, "parser_revision", None), commit, image="parser")
+    )
+    if parser_revision is not None and not parser_revision["matches_commit"]:
+        run.note("parser image revision differs from the commit", note=parser_revision["note"])
     record: dict[str, Any] = {
         "record_format": RECORD_FORMAT,
         "run_id": run_id,
@@ -905,6 +914,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "parse_driver_image": run.container_image,
             # Its revision label beside the commit (follow-up 331): marked, never failed.
             "parse_driver_image_revision": revision,
+            "parser_image": parser_image,
+            "parser_image_revision": parser_revision,
         },
         "provider": {"name": args.provider, "fake": args.fake_model, "ollama": ollama},
         "extract_mode": args.mode,

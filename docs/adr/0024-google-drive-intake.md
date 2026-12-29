@@ -260,10 +260,12 @@ Built, as (b), and active only with the setting on:
   A request with a well-formed but forged state and any cookie value costs one counter write.
 - **The client key.** An IPv4 address as it is; an IPv6 address by its /64, which one host usually holds whole; an
   IPv4-mapped address as its IPv4 address (`ratelimit.client_key`).
-- **The client identity.** uvicorn's client (`ratelimit.client_address`), which uvicorn rewrites from
-  `X-Forwarded-For` only for a peer in `FORWARDED_ALLOW_IPS` (default 127.0.0.1 and ::1). No launch config sets it
-  yet, so any process on the API's loopback can name any address, and behind an unlisted proxy every client shares
-  one count (follow-ups 110, 543).
+- **The client identity.** uvicorn's client (`ratelimit.client_address`). Proposed (2026-12-30, follow-up 543,
+  waiting for the maintainer's confirmation): `intake-api` passes uvicorn the proxies `INTAKE_FORWARDED_ALLOW_IPS`
+  lists, none by default, so the client is the TCP peer and uvicorn rewrites it from `X-Forwarded-For` only for a
+  listed peer; no process on the API's loopback can name another address. (Before, uvicorn's own default trusted
+  127.0.0.1 and ::1.) Behind a proxy that isn't listed every client shares one count, and a listed proxy must be the
+  only way in (follow-up 110).
 - **Fails open.** A database error in the shared count lets the request through with a log line; the per-process
   count is then the only bound. A state naming a tenant that doesn't exist, or the public-samples tenant, is not
   counted in the table (no row to count it under) and is refused at the state lookup.

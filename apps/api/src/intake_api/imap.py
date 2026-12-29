@@ -94,7 +94,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from intake_api import logs, observability
 from intake_api.authresults import dmarc_pass_domain
 from intake_api.blobstore import BlobStore, sha256_hex
-from intake_api.documents import IntakeError, Tenant, _db_error, held_keys
+from intake_api.documents import IntakeError, SweptObjectError, Tenant, _db_error, held_keys
 from intake_api.email_intake import (
     MAX_ATTACHMENTS,
     SOURCE,
@@ -947,7 +947,15 @@ def refusal_reason(exc: EmailRefused) -> RefusedReason:
 # -- the poller -------------------------------------------------------------------------------
 
 PassOutcome = Literal[
-    "ok", "partial", "not_due", "retrying", "failed", "rate_limited", "lease_lost", "no_tenant"
+    "ok",
+    "partial",
+    "not_due",
+    "retrying",
+    "failed",
+    "rate_limited",
+    "swept_wait",  # the orphan sweep's guard refused an attachment's row (follow-up 315)
+    "lease_lost",
+    "no_tenant",
 ]
 
 
@@ -1108,6 +1116,25 @@ class MailboxPoller:
                 return await self._failed(
                     mailbox, mailbox_id, claim, report, exc.error_class, exc.transient
                 )
+            except SweptObjectError as exc:
+                # The orphan sweep removed an attachment's stored copy moments before (migration
+                # 0026's guard, follow-up 315): not the mailbox's fault, so no failure is counted;
+                # the cursor stays and the message is read again once the guard's window is over
+                # (the attachments stored before it replay by their keys).
+                report.outcome = "swept_wait"
+                await self._fenced(
+                    mailbox.tenant_id,
+                    mailbox_id,
+                    claim.lease,
+                    poll_lease=None,
+                    next_poll_at=func.now() + timedelta(seconds=exc.retry_after_s),
+                )
+                log.info(
+                    "imap poll (%s): an attachment's stored copy was just swept; next in %d s",
+                    mailbox.name,
+                    exc.retry_after_s,
+                )
+                return report
             except IntakeError as exc:
                 what = "Database" if exc.what == "database" else "Store"
                 name = what + ("Unavailable" if exc.transient else "Refused")

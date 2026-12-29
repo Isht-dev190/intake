@@ -255,6 +255,9 @@ async def test_a_probe_success_wakes_the_documents_waiting_on_it(
     before = {doc: _scheduled(admin_sql, doc) for doc in docs[1:]}
     gated.gate.set()
     assert await probe is Outcome.SUCCEEDED
+    # The wake runs after the stage's work returned (follow-up 472).
+    assert isinstance(runner.work, ExtractStage)
+    await runner.work.settle()
     now = _db_now(admin_sql)
     for doc in docs[1:]:
         woken = _scheduled(admin_sql, doc)

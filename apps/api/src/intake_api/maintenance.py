@@ -55,12 +55,27 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Final, Literal, Protocol, cast
 from uuid import UUID
 
 import procrastinate
-from sqlalchemy import column, exists, func, literal_column, not_, select, table, text, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import (
+    Delete,
+    Select,
+    column,
+    delete,
+    exists,
+    extract,
+    func,
+    literal_column,
+    not_,
+    select,
+    table,
+    text,
+    update,
+)
+from sqlalchemy.dialects.postgresql import Insert, insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.expression import Exists
@@ -68,7 +83,7 @@ from sqlalchemy.sql.expression import Exists
 from intake_api import containment, logs, observability, queue
 from intake_api.blobstore import ARTEFACTS, UPLOADS, BlobStoreError, StoredObject
 from intake_api.ratelimit import MAX_WINDOW_S
-from intake_api.schema import artefacts, documents, stage_runs, tenants
+from intake_api.schema import artefacts, documents, stage_runs, swept_objects, tenants
 from intake_api.settings import Settings
 from intake_api.stages import ACTIVE_STAGES, STAGE_AT, TRANSITIONS, attempts_used
 from intake_api.tenancy import tenant_session
@@ -873,20 +888,39 @@ async def _delete_if_still_orphan(
 # The advisory lock migration 0026's `intake_guard_swept_object` takes before each insert: the
 # same text, `<bucket>:<object key>`, hashed the same way.
 _LOCK_OBJECT = text("SELECT pg_advisory_xact_lock(hashtextextended(:lock, 0))")
-_RECORD_SWEPT = text("""
-    INSERT INTO swept_objects (tenant_id, bucket, blob_key)
-    VALUES (:tenant_id, :bucket, :key)
-    ON CONFLICT (tenant_id, bucket, blob_key) DO UPDATE SET swept_at = now()
-""")
-_PRUNE_SWEPT = text(
-    "DELETE FROM swept_objects WHERE swept_at < now() - make_interval(secs => :keep_s)"
-)
 
 
-_SWEPT_WAIT = text("""
-    SELECT ceil(extract(epoch FROM max(swept_at) + make_interval(secs => :window_s) - now()))
-    FROM swept_objects WHERE bucket = :bucket AND blob_key = :key
-""")
+# The tombstone queries, built on `schema.swept_objects` (which mirrors migration 0026's table,
+# `tests/test_schema_swept.py`; follow-up 305). Every one runs in a tenant session, so RLS keeps
+# each to the tenant's own records.
+def _record_swept(tenant_id: UUID, bucket: str, key: str) -> Insert:
+    """Record `key` as swept now (a second sweep of the same key restarts its window)."""
+    stmt = insert(swept_objects).values(tenant_id=tenant_id, bucket=bucket, blob_key=key)
+    return stmt.on_conflict_do_update(
+        index_elements=[
+            swept_objects.c.tenant_id,
+            swept_objects.c.bucket,
+            swept_objects.c.blob_key,
+        ],
+        set_={"swept_at": func.now()},
+    )
+
+
+def _prune_swept(keep_s: int) -> Delete:
+    """Delete the records older than `keep_s` seconds."""
+    return delete(swept_objects).where(
+        swept_objects.c.swept_at < func.now() - timedelta(seconds=keep_s)
+    )
+
+
+def _swept_wait(bucket: str, key: str) -> Select[Decimal | None]:
+    """Whole seconds left of the latest record's window for `key` (None without a record)."""
+    left = func.max(swept_objects.c.swept_at) + timedelta(seconds=SWEPT_WINDOW_S) - func.now()
+    return select(func.ceil(extract("epoch", left))).where(
+        swept_objects.c.bucket == bucket, swept_objects.c.blob_key == key
+    )
+
+
 _TENANT_IDS = select(tenants.c.id)
 
 
@@ -910,9 +944,7 @@ async def swept_wait_s(
     can't be read. At least 1."""
     try:
         async with tenant_session(sessions, tenant_id) as session:
-            left = await session.scalar(
-                _SWEPT_WAIT, {"window_s": SWEPT_WINDOW_S, "bucket": bucket, "key": key}
-            )
+            left = await session.scalar(_swept_wait(bucket, key))
     except DBAPIError:
         return SWEPT_WINDOW_S
     if left is None:
@@ -930,7 +962,7 @@ async def prune_swept_objects(sessions: async_sessionmaker[AsyncSession]) -> int
     pruned = 0
     for tenant_id in tenant_ids:
         async with tenant_session(sessions, tenant_id) as session, session.begin():
-            result = await session.execute(_PRUNE_SWEPT, {"keep_s": 2 * SWEPT_WINDOW_S})
+            result = await session.execute(_prune_swept(2 * SWEPT_WINDOW_S))
             pruned += max(getattr(result, "rowcount", 0) or 0, 0)
     return pruned
 
@@ -949,8 +981,8 @@ async def _claim_for_delete(
         )
         if held.first() is not None:
             return False
-        await session.execute(_RECORD_SWEPT, {"tenant_id": tenant_id, "bucket": bucket, "key": key})
-        await session.execute(_PRUNE_SWEPT, {"keep_s": 2 * SWEPT_WINDOW_S})
+        await session.execute(_record_swept(tenant_id, bucket, key))
+        await session.execute(_prune_swept(2 * SWEPT_WINDOW_S))
     return True
 
 

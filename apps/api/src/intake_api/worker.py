@@ -115,7 +115,7 @@ async def stage_work(
             # A typo would otherwise send every document dead (review 1.5, L7).
             raise SystemExit(f"INTAKE_EXTRACT_PROVIDER names no configured provider: {names}")
         async with open_s3(settings) as store:
-            yield ExtractStage(
+            extract = ExtractStage(
                 store,
                 ProviderRouter(providers),
                 spend_guard(provider_settings, spent_today(sessions)),
@@ -130,6 +130,12 @@ async def stage_work(
                 ),
                 free_probes=settings.extract_free_probes,
             )
+            try:
+                yield extract
+            finally:
+                # A wake still running after the last job (follow-up 472), within its own bound;
+                # a SIGKILL meanwhile cuts it short and the rest keep their schedule.
+                await extract.settle()
         return
     if stage == "validate":
         # Read-only artefact keys: validate grounds each value in the parsed text (D36).

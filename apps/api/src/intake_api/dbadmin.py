@@ -13,9 +13,11 @@ import hashlib
 import hmac
 import logging
 import secrets
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Self
+from uuid import UUID
 
 import psycopg
 from alembic import command
@@ -170,14 +172,46 @@ def wants_dev_tenant(migrator_url: str, choice: str = "auto") -> bool:
     return is_loopback(make_url(migrator_url).host or "")
 
 
-def ensure_dev_tenant(migrator_url: str) -> None:
-    """The tenant the API acts for until API keys land (S5.4). Local development only."""
+class DevTenantClash(RuntimeError):
+    """Another tenant holds the local-dev tenant's slug or name (follow-up 720)."""
+
+
+def ensure_dev_tenant(
+    migrator_url: str,
+    *,
+    tenant_id: UUID = LOCAL_DEV_TENANT_ID,
+    slug: str = "local-dev",
+    name: str = "Local development",
+) -> None:
+    """The tenant the API acts for until API keys land (S5.4). Local development only.
+
+    Created if missing, else left as it is. A tenant that already holds its slug, or its name
+    under the name key (migration 0032; a writer other than `intake-tenants`, which refuses the
+    fixed names), is a `DevTenantClash` naming which, not a raw unique violation; nothing is
+    written then. The keyword arguments exist for the tests."""
+    # The name check of `intake-tenants` (migration 0032's key); tenants imports this module.
+    from intake_api.tenants import _SAME_NAME
+
     with psycopg.connect(libpq_dsn(migrator_url)) as conn:
         conn.execute(
-            "INSERT INTO tenants (id, slug, name) VALUES (%s, 'local-dev', 'Local development')"
-            " ON CONFLICT (id) DO NOTHING",
-            (LOCAL_DEV_TENANT_ID,),
+            "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+            (tenant_id, slug, name),
         )
+        if conn.execute("SELECT 1 FROM tenants WHERE id = %s", (tenant_id,)).fetchone():
+            return
+        held = [
+            what
+            for what, query, value in (
+                ("slug", "SELECT slug FROM tenants WHERE slug = %s", slug),
+                ("name", _SAME_NAME, name),
+            )
+            if conn.execute(query, (value,)).fetchone()
+        ]
+    raise DevTenantClash(
+        f"the local-dev tenant can't be created: another tenant holds its"
+        f" {' and '.join(held) or 'slug or name'} ({slug!r}, {name!r}); free them"
+        " (`intake-tenants list` shows the tenants), then run setup again"
+    )
 
 
 def main() -> None:
@@ -210,6 +244,9 @@ def main() -> None:
         if missing:
             print(f"no password set for: {', '.join(missing)} (run `intake-dev credentials`)")
         if wants_dev_tenant(settings.migrator_database_url, args.dev_tenant):
-            ensure_dev_tenant(settings.migrator_database_url)
+            try:
+                ensure_dev_tenant(settings.migrator_database_url)
+            except DevTenantClash as exc:
+                sys.exit(str(exc))
         else:
             print("no local-dev tenant created (not a loopback database; --dev-tenant yes forces)")

@@ -18,6 +18,7 @@ import pytest
 from intake_api.blobstore import UPLOADS, S3BlobStore, sha256_hex
 from intake_api.email_intake import MAX_ATTACHMENTS, MAX_DEPTH, MAX_PARTS, plan_message
 from intake_api.email_intake import idempotency_key as email_key
+from intake_api.maintenance import SWEPT_WINDOW_S
 from intake_api.ratelimit import DEV_SCOPE, TENANT_SCOPE
 from tests.conftest import ClientFor, api_settings
 from tests.test_queue import _jobs
@@ -453,3 +454,35 @@ def test_derived_keys_fit_the_idempotency_key_column() -> None:
     plan = plan_message(_fixture("receipt_jpeg_pdf.eml"), 1024 * 1024)
     for attachment in plan.attachments:
         assert re.fullmatch(r"[\x20-\x7e]{1,255}", email_key(plan, attachment))
+
+
+async def test_an_attachment_the_sweep_guard_refuses_is_a_503_with_retry_after(
+    client_for: ClientFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Follow-up 315: `POST /emails` answers the orphan sweep's guard as an upload does: a 503
+    that says why, with `Retry-After` the rest of the guard's window, and no document. Once the
+    window is over the same email goes in."""
+    tenant = new_tenant()
+    data = PNG + b"swept email attachment"
+    key = f"{tenant}/{sha256_hex(data)}"
+    admin_sql.execute(
+        "INSERT INTO swept_objects (tenant_id, bucket, blob_key, swept_at)"
+        " VALUES (%s, %s, %s, now() - interval '100 seconds')",
+        (tenant, UPLOADS, key),
+    )
+    email = _message(_attachment(data), message_id="<swept@example.com>")
+    async with client_for(api_settings(dev_tenant_id=tenant)) as client:
+        refused = await _send(client, email)
+        assert refused.status_code == 503, refused.text
+        assert "orphan sweep" in refused.json()["detail"]
+        wait = int(refused.headers["retry-after"])
+        assert SWEPT_WINDOW_S - 100 - 15 <= wait <= SWEPT_WINDOW_S - 100
+        assert _documents(admin_sql, tenant) == []
+        admin_sql.execute(
+            "UPDATE swept_objects SET swept_at = now() - make_interval(secs => %s)"
+            " WHERE blob_key = %s",
+            (SWEPT_WINDOW_S + 1, key),
+        )
+        stored = await _send(client, email)
+    assert stored.status_code == 201, stored.text
+    assert len(_documents(admin_sql, tenant)) == 1

@@ -7,6 +7,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from decimal import Decimal
 from typing import Any
 
 import psycopg
@@ -20,8 +21,10 @@ from intake_api.containment import (
     ProviderPauses,
     Ticket,
 )
-from intake_api.providers import FakeProvider, fake_config
+from intake_api.extract import ExtractStage
+from intake_api.providers import FakeProvider, SpendGuard, fake_config
 from intake_api.stages import Outcome, StageRunner
+from tests.conftest import service_settings
 from tests.test_containment import (  # noqa: F401 (fixtures)
     _name,
     _pause,
@@ -43,6 +46,11 @@ def _paused_until(admin: psycopg.Connection, provider: str) -> Any:
     ).fetchone()
     assert row is not None
     return row[0]
+
+
+async def _settle(runner: StageRunner) -> None:
+    assert isinstance(runner.work, ExtractStage)
+    await runner.work.settle()
 
 
 def test_the_wake_bound_is_a_short_part_of_the_stage_timeout() -> None:
@@ -77,6 +85,7 @@ async def test_the_wake_runs_with_the_provider_slot_released(
     monkeypatch.setattr(p, "wake_waiters", spy)
     runner = stage_for(FakeProvider(config, [GOOD]), pauses=p, bulkhead=bulkhead)
     assert await _run(runner, doc) is Outcome.SUCCEEDED
+    await _settle(runner)  # the wake runs after the stage's work (follow-up 472)
     assert seen == [(config.name, 1, False, (None,))]
     assert _paused_until(admin_sql, config.name) is None
 
@@ -99,6 +108,7 @@ async def test_a_success_that_clears_no_pause_wakes_nothing(
     monkeypatch.setattr(p, "wake_waiters", spy)
     runner = stage_for(FakeProvider(config, [GOOD]), pauses=p)
     assert await _run(runner, await parsed()) is Outcome.SUCCEEDED
+    await _settle(runner)
     assert calls == []
 
 
@@ -148,3 +158,121 @@ async def test_a_slow_wake_is_cut_off_and_changes_nothing_else(
     assert time.monotonic() - started < 5
     assert "waking the documents waiting on the provider failed (TimeoutError)" in caplog.text
     assert _paused_until(admin_sql, name) is None
+
+
+async def test_a_stage_timeout_during_the_wake_never_repeats_the_model_call(
+    parsed: Parsed,  # noqa: F811
+    stage_for: Callable[..., StageRunner],  # noqa: F811
+    pauses: Callable[[], ProviderPauses],  # noqa: F811
+    admin_sql: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Follow-up 472: a wake that outlasts the stage's own timeout (here a 1 s timeout and a
+    wake that takes 3 s, within its own 5 s bound). Before, the wake ran inside the stage's
+    work: the timeout fired, the extraction whose model call had succeeded was recorded as a
+    timeout, and its retry would call the model again. Now the stage succeeds with one model
+    call, and the wake still finishes, after it."""
+    config = replace(fake_config(_name()), max_concurrency=1)
+    doc = await parsed()
+    _pause(admin_sql, config.name, -1)  # over: the next call probes, and its success wakes
+    p = replace(pauses(), wake_timeout_s=5.0)
+    woke: list[str] = []
+
+    async def slow(provider: str, cap: int | None = None) -> int:
+        await asyncio.sleep(3)
+        woke.append(provider)
+        return 0
+
+    monkeypatch.setattr(p, "wake_waiters", slow)
+    provider = FakeProvider(config, [GOOD, GOOD])
+    runner = replace(stage_for(provider, pauses=p), timeout_s=1.0)
+    started = time.monotonic()
+    assert await _run(runner, doc) is Outcome.SUCCEEDED
+    assert time.monotonic() - started < 3  # it didn't wait for the wake
+    assert len(provider.requests) == 1
+    outcomes = admin_sql.execute(
+        "SELECT outcome FROM stage_runs WHERE document_id = %s AND stage = 'extract'", (doc,)
+    ).fetchall()
+    assert outcomes == [("succeeded",)]
+    assert woke == []
+    await _settle(runner)
+    assert woke == [config.name]
+
+
+async def test_settle_with_no_wake_running_returns_at_once(
+    stage_for: Callable[..., StageRunner],  # noqa: F811
+) -> None:
+    """Negative: nothing started, nothing to wait for."""
+    runner = stage_for(FakeProvider(fake_config(_name()), []))
+    started = time.monotonic()
+    await _settle(runner)
+    assert time.monotonic() - started < 1
+
+
+# -- leaving the extract stage's work waits for a running wake (review L3) -------------------
+
+
+@pytest.fixture
+def extract_work(
+    monkeypatch: pytest.MonkeyPatch,
+    extract_sessions: async_sessionmaker[AsyncSession],  # noqa: F811
+) -> Callable[[], Any]:
+    """`worker.stage_work("extract", ...)` with one scripted provider: no model key is read and
+    no model is called."""
+    from intake_api import worker
+
+    config = fake_config(_name())
+    monkeypatch.setattr(worker, "load_provider_settings", lambda service: object())
+    monkeypatch.setattr(worker, "load_providers", lambda found: [FakeProvider(config, [])])
+    monkeypatch.setattr(
+        worker,
+        "spend_guard",
+        lambda found, spent: SpendGuard(
+            per_run_cap_usd=Decimal(0), per_day_cap_usd=Decimal(0), spent_today=spent
+        ),
+    )
+
+    def make() -> Any:
+        settings = service_settings("extract", extract_mode="text", extract_provider=None)
+        return worker.stage_work("extract", settings, extract_sessions)
+
+    return make
+
+
+async def test_leaving_the_extract_stage_work_awaits_a_running_wake(
+    extract_work: Callable[[], Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker's `stage_work` context waits for a wake still running after the last job
+    (`ExtractStage.settle`), so a clean shutdown doesn't cut it short."""
+    finished: list[str] = []
+
+    async def slow(provider: str, cap: int | None = None) -> int:
+        await asyncio.sleep(0.5)
+        finished.append(provider)
+        return 0
+
+    async with extract_work() as work:
+        assert isinstance(work, ExtractStage) and work.pauses is not None
+        monkeypatch.setattr(work.pauses, "wake_waiters", slow)
+        work._wake_later(Ticket("fake-provider", wake=True))
+        assert finished == []
+    assert finished == ["fake-provider"]
+
+
+async def test_leaving_the_extract_stage_work_waits_no_longer_than_the_wake_s_bound(
+    extract_work: Callable[[], Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Negative: a wake that hangs ends at its own bound (`wake_timeout_s`), so leaving the
+    stage's work is never held for longer."""
+
+    async def hang(provider: str, cap: int | None = None) -> int:
+        await asyncio.sleep(30)
+        return 0
+
+    started = time.monotonic()
+    async with extract_work() as work:
+        assert isinstance(work, ExtractStage) and work.pauses is not None
+        monkeypatch.setattr(work.pauses, "wake_timeout_s", 0.3)
+        monkeypatch.setattr(work.pauses, "wake_waiters", hang)
+        work._wake_later(Ticket("fake-provider", wake=True))
+    assert time.monotonic() - started < 5

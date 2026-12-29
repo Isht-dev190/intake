@@ -119,7 +119,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import logs, observability
 from intake_api.blobstore import BlobStore, sha256_hex
-from intake_api.documents import IntakeError, RunTenant, Tenant, store_document
+from intake_api.documents import (
+    IntakeError,
+    RunTenant,
+    SweptObjectError,
+    Tenant,
+    store_document,
+)
 from intake_api.queue import RetryPolicy
 from intake_api.ratelimit import caller_scope, check_callback, client_address, client_key
 from intake_api.schema import (
@@ -294,10 +300,10 @@ class CallbackLimiter:
       the tenant the state names, so it holds across API processes.
 
     The client is the address the deployment trusts (`ratelimit.client_address`: uvicorn's
-    client, rewritten from `X-Forwarded-For` only for a peer in `FORWARDED_ALLOW_IPS`, default
-    loopback), an IPv6 address counted by its /64 (`ratelimit.client_key`). Behind a proxy that
-    isn't listed there, every client shares the proxy's count; a listed proxy must be the only
-    way in, or a client can name any address (follow-ups 110, 543)."""
+    client, rewritten from `X-Forwarded-For` only for a peer `INTAKE_FORWARDED_ALLOW_IPS` lists,
+    none by default), an IPv6 address counted by its /64 (`ratelimit.client_key`). Behind a
+    proxy that isn't listed there, every client shares the proxy's count; a listed proxy must be
+    the only way in, or a client can name any address (follow-up 110)."""
 
     limit: int
     window_s: float
@@ -1778,6 +1784,7 @@ PollOutcome = Literal[
     "retrying",
     "failed",
     "reconnect_needed",
+    "swept_wait",  # the orphan sweep's guard refused a file's row (follow-up 315)
     # A disconnected connection's queued revoke (follow-up 148).
     "revoked",
     "revoke_retrying",
@@ -1927,6 +1934,10 @@ class Poller:
             except DriveError as exc:
                 return await self._failed(
                     tenant_id, connection_id, claim, report, exc.error_class, exc.transient
+                )
+            except SweptObjectError as exc:
+                return await self._swept_wait(
+                    tenant_id, connection_id, claim, report, exc.retry_after_s
                 )
             except IntakeError as exc:
                 name = "StoreUnavailable" if exc.transient else "StoreRefused"
@@ -2105,6 +2116,30 @@ class Poller:
             documents_created=drive_connections.c.documents_created + report.created,
         )
         log.warning("google drive poll: Google refused the refresh token; reconnect needed")
+        return report
+
+    async def _swept_wait(
+        self,
+        tenant_id: UUID,
+        connection_id: UUID,
+        claim: _Claim,
+        report: PollReport,
+        wait_s: int,
+    ) -> PollReport:
+        """The orphan sweep removed a file's stored copy moments before its row (migration
+        0026's guard, follow-up 315): not the connection's fault, so no failure is counted and
+        the next poll comes once the guard's window is over; the page token stays, so the file
+        is listed again (the files stored before it replay by their keys)."""
+        report.outcome = "swept_wait"
+        await self._fenced(
+            tenant_id,
+            connection_id,
+            claim.lease,
+            poll_lease=None,
+            documents_created=drive_connections.c.documents_created + report.created,
+            next_poll_at=func.now() + timedelta(seconds=wait_s),
+        )
+        log.info("google drive poll: a file's stored copy was just swept; next in %d s", wait_s)
         return report
 
     async def _failed(

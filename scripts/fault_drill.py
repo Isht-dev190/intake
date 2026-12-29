@@ -854,6 +854,10 @@ class Drill:
         self.container_image: str | None = None
         # The image's `org.opencontainers.image.revision` label (follow-up 331).
         self.container_revision: str | None = None
+        # The running Compose `parser` service's image and its label (follow-up 366): every
+        # parse of the run goes through it, so it is recorded beside the commit too.
+        self.parser_image: str | None = None
+        self.parser_revision: str | None = None
         self.sampler = ReadSampler(self.api_url)
         self.uploaded = 0
         self.events: list[dict[str, Any]] = []
@@ -1060,6 +1064,7 @@ class Drill:
         )
         self.container_image = _docker("inspect", "--format", "{{.Image}}", self.container)
         self.container_revision = image_revision(_docker, self.container)
+        self.parser_image, self.parser_revision = service_image(_docker, "parser")
 
         def started() -> bool:
             return "worker starting" in _docker("logs", self.container, stderr=True)
@@ -1437,8 +1442,29 @@ def image_revision(docker: Callable[..., str], container: str) -> str | None:
     return None if label in ("", "<no value>") else label
 
 
-def revision_record(label: str | None, commit: str | None) -> dict[str, Any]:
-    """The parse-driver image's revision label beside the recorded commit. `matches_commit` is
+def service_image(docker: Callable[..., str], service: str) -> tuple[str | None, str | None]:
+    """A running Compose service's image ID and revision label (`image_revision`; follow-up
+    366: the `parser` service, which every parse of a run goes through). (None, None) when the
+    service has no running container or docker can't say. Never raises."""
+    try:
+        containers = docker("compose", "ps", "-q", service).split()
+    except (OSError, subprocess.CalledProcessError):
+        return None, None
+    if not containers:
+        return None, None
+    container = containers[0]
+    try:
+        image = docker("inspect", "--format", "{{.Image}}", container).strip() or None
+    except (OSError, subprocess.CalledProcessError):
+        return None, None
+    return image, image_revision(docker, container)
+
+
+def revision_record(
+    label: str | None, commit: str | None, *, image: str = "parse-driver"
+) -> dict[str, Any]:
+    """An image's revision label (the parse-driver's, or the `image` named) beside the recorded
+    commit. `matches_commit` is
     true only when both name the same commit (one a prefix of the other, at least 7 hex
     characters); an absent or "unknown" label, or no commit, is not a match. A mismatch marks
     the record; it never fails the run (a stale image runs old parse code under a new commit).
@@ -1459,22 +1485,22 @@ def revision_record(label: str | None, commit: str | None) -> dict[str, Any]:
     note: str | None = None
     if not matches:
         if label is None:
-            note = "the parse-driver image has no revision label: rebuild it from this commit"
+            note = f"the {image} image has no revision label: rebuild it from this commit"
         elif label == "unknown":
             note = (
-                "the parse-driver image was built without INTAKE_GIT_REVISION: whether it is"
+                f"the {image} image was built without INTAKE_GIT_REVISION: whether it is"
                 " this commit's code is not known"
             )
         elif commit is None:
-            note = "no commit recorded to compare the parse-driver image's revision with"
+            note = f"no commit recorded to compare the {image} image's revision with"
         elif label.lower().endswith("-dirty"):
             note = (
-                f"the parse-driver image was built from {label}: uncommitted changes on top of"
+                f"the {image} image was built from {label}: uncommitted changes on top of"
                 " that commit, so it may run parse code no commit holds; rebuild from a clean tree"
             )
         else:
             note = (
-                f"the parse-driver image was built from {label}, not the recorded commit"
+                f"the {image} image was built from {label}, not the recorded commit"
                 f" {commit}: it may run other parse code"
             )
     return {"label": label, "commit": commit, "matches_commit": matches, "note": note}
@@ -2571,6 +2597,12 @@ def render_markdown(record: Mapping[str, Any]) -> str:
             and not revision.get("matches_commit")
             else []
         ),
+        *(
+            [f"- Parser image: {parser['note']}"]
+            if isinstance(parser := record.get("parser_image_revision"), Mapping)
+            and not parser.get("matches_commit")
+            else []
+        ),
         "",
         "| Fault | Result | Injected | Failed checks |",
         "|---|---|---|---|",
@@ -2710,6 +2742,13 @@ def main() -> int:
             None
             if drill.container_image is None
             else revision_record(drill.container_revision, commit)
+        ),
+        # The Compose `parser` service's (follow-up 366), the same way.
+        "parser_image": drill.parser_image,
+        "parser_image_revision": (
+            None
+            if drill.parser_image is None
+            else revision_record(drill.parser_revision, commit, image="parser")
         ),
         "scratch_database": args.database,
         "database_dropped": drill.database_dropped,

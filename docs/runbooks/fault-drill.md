@@ -81,7 +81,9 @@ spread per phase.
    checks the label, not the image's contents: "unknown" (built without `INTAKE_GIT_REVISION`), no label, another
    commit or `<sha>-dirty` (uncommitted tracked changes; untracked files are not seen) is not a match, `note` says
    which, and the `<run id>.md` summary gets a "Parse-driver image: ..." line. A mismatch never fails a fault, but
-   the parse step may have run other code than the commit's: rebuild and drill again before quoting it.
+   the parse step may have run other code than the commit's: rebuild and drill again before quoting it. The running
+   Compose `parser` service's image is recorded the same way, as `parser_image` and `parser_image_revision` (null
+   when no `parser` container runs), with a "Parser image: ..." summary line on a mismatch (follow-up 366).
 
 4. Kills every process it started, removes the container, deletes the drill tenant's objects from the `uploads`
    and `artefacts` buckets with the maintenance keys (listing from the tenant's prefix only; `store_cleanup` in the

@@ -44,15 +44,16 @@ is limited.
 **OAuth callbacks** (follow-up 163): Google's redirect back to the Drive callback is
 unauthenticated, so it is counted per client (`check_callback`), in the same table under the
 tenant its state names (`cb:<integration>:<digest>`, migration 0030), so the count holds
-across API processes. The client is `client_address`: the ASGI server's client, which uvicorn
-(`intake-api` runs it with its proxy headers on) takes from `X-Forwarded-For` only for a peer in
-its `forwarded_allow_ips` (the `FORWARDED_ALLOW_IPS` environment variable; default 127.0.0.1
-and ::1), so it is the address the deployment is configured to trust. An IPv6 address is counted
-by its /64 (`client_key`), which one host usually holds whole. Caveats (follow-ups 110, 543):
-behind a proxy that is not listed, every client shares the proxy's count; a listed proxy must be
-the only way in; and any process on the API's loopback can name any address. The row names the
-client by an unkeyed SHA-256 prefix of its key, not the address in plain text; that is no privacy
-property, as an IPv4 address can be recovered from it by trying every address (follow-up 540).
+across API processes. The client is `client_address`: the ASGI server's client. `intake-api`
+turns uvicorn's proxy headers on only for the proxies `Settings.forwarded_allow_ips` lists
+(`INTAKE_FORWARDED_ALLOW_IPS`, empty by default; follow-up 543), and then takes the client from
+`X-Forwarded-For` only for a peer among them; with none listed the client is the TCP peer, so no
+process on the API's loopback can name another address. An IPv6 address is counted by its /64
+(`client_key`), which one host usually holds whole. Caveats (follow-up 110): behind a proxy that
+is not listed, every client shares the proxy's count; a listed proxy must be the only way in.
+The row names the client by an unkeyed SHA-256 prefix of its key, not the address in plain
+text; that is no privacy property, as an IPv4 address can be recovered from it by trying every
+address (follow-up 540).
 The shared count runs after the binding cookie's presence check, so a callback without one
 costs no database work. A forged state naming a tenant that doesn't exist (or the
 public-samples tenant) is not counted in the table, as there is no row to count it under; the
@@ -161,8 +162,8 @@ def read_scope(scope: str) -> str:
 
 def client_address(request: Request) -> str:
     """The client address the deployment trusts: the ASGI server's client (uvicorn rewrites it
-    from `X-Forwarded-For` only for a peer in `FORWARDED_ALLOW_IPS`; module docstring), or ""
-    when the server gives none."""
+    from `X-Forwarded-For` only for a peer `INTAKE_FORWARDED_ALLOW_IPS` lists, none by default;
+    module docstring), or "" when the server gives none."""
     return request.client.host if request.client else ""
 
 

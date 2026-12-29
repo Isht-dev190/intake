@@ -284,3 +284,94 @@ def test_the_drill_summary_names_a_stale_image_only() -> None:
     assert "Parse-driver image: " + stale["note"] in md
     for fine in (fd.revision_record(FULL, FULL[:7]), None):
         assert "Parse-driver image:" not in fd.render_markdown(_drill_record(fine))
+
+
+# -- the parser service's image (follow-up 366) ---------------------------------------------
+
+
+class ComposeDocker:
+    """`docker compose ps -q <service>` answers `containers`; `inspect` the image or label."""
+
+    def __init__(self, containers: str, image: str = "sha256:parser", label: str = FULL) -> None:
+        self.containers, self.image, self.label = containers, image, label
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, *args: str, stderr: bool = False) -> str:
+        self.calls.append(args)
+        if args[:3] == ("compose", "ps", "-q"):
+            return self.containers
+        if args[:2] == ("inspect", "--format") and args[2] == "{{.Image}}":
+            return self.image + "\n"
+        return self.label + "\n"
+
+
+def test_the_parser_service_s_image_and_label_are_read_from_its_container() -> None:
+    docker = ComposeDocker("abc123\n")
+    assert fd.service_image(docker, "parser") == ("sha256:parser", FULL)
+    assert docker.calls[0] == ("compose", "ps", "-q", "parser")
+    assert all(call[-1] == "abc123" for call in docker.calls[1:])
+
+
+@pytest.mark.parametrize(
+    "docker",
+    [
+        pytest.param(ComposeDocker(""), id="not-running"),
+        pytest.param(FakeDocker(subprocess.CalledProcessError(1, "docker")), id="docker-fails"),
+        pytest.param(FakeDocker(FileNotFoundError("docker")), id="no-docker"),
+    ],
+)
+def test_no_parser_container_or_no_docker_is_none_and_never_raises(docker: Any) -> None:
+    assert fd.service_image(docker, "parser") == (None, None)
+
+
+def test_a_stale_parser_image_is_named_as_the_parser() -> None:
+    found = fd.revision_record("fedcba9876543210", FULL[:7], image="parser")
+    assert found["matches_commit"] is False
+    assert found["note"].startswith("the parser image was built from fedcba9876543210")
+    assert "parse-driver" not in found["note"]
+
+
+def _stub_with_parser(e2e: ModuleType, parser: str | None) -> type:
+    base = _stub(e2e, FULL)
+
+    class WithParser(base):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.parser_image = None if parser is None else "sha256:parser"
+            self.parser_revision = parser
+
+    return WithParser
+
+
+def test_the_slice_records_the_parser_image_and_marks_a_stale_one(
+    e2e: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, fresh = _main(e2e, monkeypatch, tmp_path / "a", _stub_with_parser(e2e, FULL))
+    assert fresh["stack"]["parser_image"] == "sha256:parser"
+    assert fresh["stack"]["parser_image_revision"]["matches_commit"] is True
+    assert not any(e["event"].startswith("parser image") for e in fresh["events"])
+
+    _, stale = _main(e2e, monkeypatch, tmp_path / "b", _stub_with_parser(e2e, "unknown"))
+    revision = stale["stack"]["parser_image_revision"]
+    assert revision["matches_commit"] is False and "parser image" in revision["note"]
+    assert any(e["event"].startswith("parser image revision") for e in stale["events"])
+    assert [(c["name"], c["ok"]) for c in stale["checks"]] == [
+        (c["name"], c["ok"]) for c in fresh["checks"]
+    ]
+
+
+def test_the_slice_records_no_parser_revision_without_a_parser_container(
+    e2e: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, record = _main(e2e, monkeypatch, tmp_path, _stub_with_parser(e2e, None))
+    assert record["stack"]["parser_image"] is None
+    assert record["stack"]["parser_image_revision"] is None
+
+
+def test_the_drill_summary_names_a_stale_parser_image_only() -> None:
+    stale = fd.revision_record("unknown", FULL[:7], image="parser")
+    md = fd.render_markdown({**_drill_record(None), "parser_image_revision": stale})
+    assert "Parser image: " + stale["note"] in md
+    for fine in (fd.revision_record(FULL, FULL[:7], image="parser"), None):
+        record = {**_drill_record(None), "parser_image_revision": fine}
+        assert "Parser image:" not in fd.render_markdown(record)

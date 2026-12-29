@@ -351,8 +351,10 @@ async def test_clients_are_counted_apart_and_an_ipv6_host_by_its_64(
 async def test_the_client_is_the_address_the_proxy_config_trusts(
     new_tenant: NewTenant, admin_sql: psycopg.Connection
 ) -> None:
-    """uvicorn's proxy middleware (what `FORWARDED_ALLOW_IPS` configures) rewrites the client
-    from X-Forwarded-For only for a trusted peer; an untrusted peer can't name another address."""
+    """uvicorn's proxy middleware (what `INTAKE_FORWARDED_ALLOW_IPS` configures; `intake-api`
+    turns it on only when that lists a proxy, `tests/test_trusted_proxies.py`) rewrites the
+    client from X-Forwarded-For only for a trusted peer; an untrusted peer can't name another
+    address."""
     tenant = new_tenant()
     async with (
         _process(tenant, limit=5, peer="127.0.0.1", proxy=True) as trusted,
