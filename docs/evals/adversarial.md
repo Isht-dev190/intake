@@ -2,8 +2,8 @@
 
 No number in this file is a result; a count becomes a result only from a recorded run with an ID in the PROJECT.md §12
 registry. The 15 image cases were run on Ollama in three modes on 2026-12-28 (rules v7) and 2026-12-29 (rules v8); see
-the registry rows `eval-adversarial-*`. The PDF path (below) is built and tested with a fake parser and a scripted
-model only: it has not been run on a model.
+the registry rows `eval-adversarial-*`. The 3 PDF cases (below) were run through the running parser on Ollama in
+text-first and hybrid modes on 2026-12-29 (clean 7175691); see the same rows.
 
 ## The set
 `evals/fixtures/adversarial/`, written by `scripts/make_adversarial.py` (seed 87, version `adversarial-v1`). Every
