@@ -340,10 +340,15 @@ class FixedTexts:
     """Committed texts by sample id, read by the text modes in place of a parse (the adversarial
     set's `<id>.txt`, `intake_evals.adversarial.texts()`): no pipeline, no parser version. Each
     entry's `artefact_sha256` is the sha256 of the text's UTF-8 bytes, so the call cache key
-    changes with the text. `source` says where the texts come from, for the notes."""
+    changes with the text. `source` says where the texts come from, for the notes.
+
+    `parser_version`: set when the texts are a parser's replies read directly, with no pipeline
+    database (the adversarial PDF cases, `intake_evals.pdf_parse`): the entries carry it and the
+    extractor reports it as the run's `parser_version`. None: committed files, no parser."""
 
     texts: Mapping[str, str]
     source: str
+    parser_version: str | None = None
 
     def entry(self, sample: Sample) -> ParsedText:
         text = self.texts.get(sample.id)
@@ -353,7 +358,7 @@ class FixedTexts:
             sample_id=sample.id,
             image_sha256=_sha256(sample.image_path.read_bytes()),
             document_id="",
-            parser_version=FIXED_TEXT_PRODUCER,
+            parser_version=self.parser_version or FIXED_TEXT_PRODUCER,
             text_export="",
             ocr=None,
             artefact_sha256=_sha256(text.encode("utf-8")),
@@ -959,6 +964,10 @@ class CallKey:
     # made with another context or on another machine class is a miss, not a reused latency.
     context_tokens: int | None = None
     host_class: str | None = None
+    # The sha256 over the images sent when they are not the sample's own file (the adversarial
+    # PDF cases' page images from the parse, `ModelExtractor.page_images`), so a call made with
+    # another parse's images is a miss. None otherwise: earlier keys are unchanged.
+    images_sha256: str | None = None
 
     def as_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -971,7 +980,23 @@ class CallKey:
         return _sha256(json.dumps(self.as_json(), sort_keys=True).encode("utf-8"))
 
 
-_OPTIONAL_KEY_FIELDS: Final = ("text_sha256", "model_digest", "context_tokens", "host_class")
+_OPTIONAL_KEY_FIELDS: Final = (
+    "text_sha256",
+    "model_digest",
+    "context_tokens",
+    "host_class",
+    "images_sha256",
+)
+
+
+def images_sha256(images: Sequence[bytes]) -> str:
+    """sha256 over images in order, each with its length, so two lists hash alike only if they
+    hold the same images in the same order."""
+    digest = hashlib.sha256()
+    for image in images:
+        digest.update(f"{len(image)}:".encode())
+        digest.update(image)
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -1316,7 +1341,11 @@ class ModelExtractor:
       modes share the PNG, so they differ only by the text. A document dead at parse is a
       failed prediction `DocumentDeadError` in the text modes (no call), as for the rules.
       With `fixed_texts` (the adversarial set) the text modes read each sample's committed text
-      instead of a parse: no pipeline, no parser version recorded.
+      instead of a parse: no pipeline, no parser version recorded (for its PDF cases, the
+      running parser's text with its parser version, `intake_evals.pdf_parse`). With
+      `page_images` (those PDF cases) the image modes send the parse's page images, as the
+      extract worker does, in place of the sample's file; the data guard still checks the file,
+      and the call cache key carries the images' sha256 (`CallKey.images_sha256`).
     - The data guard (ADR 0004): every sample goes through `ProviderRouter.choose` before
       anything else. With `public_sha256` (sample id -> sha256), a sample is public only if
       `is_public_sample` is set AND its image bytes hash to the listed value; anything else is
@@ -1389,6 +1418,14 @@ class ModelExtractor:
     parse_cache: ParseCache | None = None  # text-first and hybrid need this or `fixed_texts`
     # The text modes' text from committed files instead of a parse (the adversarial set).
     fixed_texts: FixedTexts | None = None
+    # The image modes' images by sample id, in place of the sample's own file: the parse's page
+    # images, as the extract worker sends them (the adversarial PDF cases). The data guard still
+    # checks the sample's own file (`public_sha256`); the images sent are in the call cache key.
+    page_images: Mapping[str, tuple[bytes, ...]] | None = None
+    # The sample ids this extractor is built for (one of the adversarial set's two sample sets):
+    # `prepare` refuses any other sample before any call, and a call for one is a failed
+    # prediction `NotInSampleSet`, so the image set and the PDF set never mix. None: any sample.
+    sample_ids: frozenset[str] | None = None
     # How the notes name the samples' dataset and images.
     dataset_label: str = DATASET_LABEL
     image_label: str = "CORD PNG"
@@ -1427,6 +1464,17 @@ class ModelExtractor:
                 f"{self.input_mode} reads a text: it needs a parse cache or committed texts"
                 " (one of them)"
             )
+        if self.page_images is not None:
+            # ADR 0004: the data guard hashes the sample's own file, not these images, so they
+            # may go only to a provider that allows no human review of content (Ollama).
+            reviewed = sorted(
+                p.config.name for p in self.router.providers if p.config.allows_human_review
+            )
+            if reviewed:
+                raise ValueError(
+                    "page images in place of the sample's file go only to providers that allow"
+                    f" no human review of content; this router has {', '.join(reviewed)}"
+                )
 
     @property
     def _mode(self) -> InputMode:
@@ -1446,6 +1494,46 @@ class ModelExtractor:
         if self.public_sha256 is None:
             return True
         return self.public_sha256.get(sample.id) == hashlib.sha256(image).hexdigest()
+
+    def check_sample_fields(self, fields: Mapping[str, Mapping[str, Any]]) -> None:
+        """Before any call (`harness.run_eval`): for a sample whose record fields store its parse
+        (a `parser_version`: the adversarial PDF cases), the text this extractor sends must be
+        the recorded `text` of that parser version, and the page images it sends must hash to the
+        recorded `page_images_sha256`. Raises ValueError otherwise."""
+        for sample_id, recorded in fields.items():
+            if "parser_version" not in recorded:
+                continue
+            if self._uses_text and (
+                self.fixed_texts is None
+                or self.fixed_texts.parser_version != recorded["parser_version"]
+                or self.fixed_texts.texts.get(sample_id) != recorded.get("text")
+            ):
+                raise ValueError(
+                    f"{sample_id}: the text this extractor sends is not the parse the record"
+                    " stores (an edited or replaced parse cache entry?)"
+                )
+            if self._uses_image:
+                sent = [_sha256(i) for i in (self.page_images or {}).get(sample_id, ())]
+                if self.page_images is None or sent != list(recorded.get("page_images_sha256", ())):
+                    raise ValueError(
+                        f"{sample_id}: the page images this extractor sends are not the ones the"
+                        " record stores (an edited or replaced parse cache entry?)"
+                    )
+
+    def _images(self, sample: Sample, image: bytes) -> tuple[bytes, ...]:
+        """What the request carries as images: none in text mode; the sample's file, or its
+        page images when `page_images` is set (none listed: none sent, a failed prediction)."""
+        if not self._uses_image:
+            return ()
+        if self.page_images is None:
+            return (image,)
+        return self.page_images.get(sample.id, ())
+
+    def _png_only(self, images: tuple[bytes, ...]) -> bool:
+        """The image modes send PNGs (the providers say `image/png`), at least one."""
+        return not self._uses_image or (
+            bool(images) and all(i.startswith(_PNG_MAGIC) for i in images)
+        )
 
     def _provider(self, sample: Sample | None = None, image: bytes = b"") -> Provider:
         """The data guard (ADR 0004): per sample, on its bytes, before anything is sent. Without
@@ -1520,10 +1608,18 @@ class ModelExtractor:
         """(parser version, notes) for the text the run read; one parser version only."""
         entries = [self._texts[s.id] for s in samples if s.id in self._texts]
         if self.fixed_texts is not None:
-            hashes = {e.sample_id: e.artefact_sha256 for e in entries}
-            return None, [
-                f"text: {self.fixed_texts.source}, as committed; no parse step, no parser"
-                f" version; text sha256 by sample: {json.dumps(hashes, sort_keys=True)}"
+            by_sample = json.dumps(
+                {e.sample_id: e.artefact_sha256 for e in entries}, sort_keys=True
+            )
+            parser = self.fixed_texts.parser_version
+            if parser is None:
+                return None, [
+                    f"text: {self.fixed_texts.source}, as committed; no parse step, no parser"
+                    f" version; text sha256 by sample: {by_sample}"
+                ]
+            return parser, [
+                f"text: {self.fixed_texts.source}; parser version {parser}; text sha256 by"
+                f" sample: {by_sample}"
             ]
         versions = sorted({e.parser_version for e in entries})
         if len(versions) > 1:
@@ -1554,6 +1650,13 @@ class ModelExtractor:
     # --- prepare ---
 
     def prepare(self, samples: Sequence[Sample]) -> dict[str, Any]:
+        if self.sample_ids is not None:
+            other = sorted(s.id for s in samples if s.id not in self.sample_ids)
+            if other:
+                raise SystemExit(
+                    f"this extractor is built for other samples ({self.dataset_label}); not its"
+                    f" own: {', '.join(other)}"
+                )
         provider = self._provider()
         cfg = provider.config
         digest = self._pinned_digest(provider)
@@ -1567,7 +1670,8 @@ class ModelExtractor:
                     # never parsed, never sent, its cache entries never read.
                     unlisted.append(sample.id)
                     continue
-                if self._uses_image and not image.startswith(_PNG_MAGIC):
+                images = self._images(sample, image)
+                if not self._png_only(images):
                     unsupported.append(sample.id)
                     continue
                 entry = None
@@ -1575,13 +1679,14 @@ class ModelExtractor:
                     entry = self._text(sample)
                     if entry is None:
                         continue  # dead at parse
-                request = self._request(image, entry)
+                request = self._request(images, entry)
                 if self.max_request_bytes is not None and (
                     request_bytes(request) > self.max_request_bytes
                 ):
                     too_large.append(sample.id)
                 elif self.cache is not None:
-                    cached += self.cache.find(self._key(sample.id, 1, cfg, image, entry, digest))
+                    key = self._key(sample.id, 1, cfg, image, entry, digest, images)
+                    cached += self.cache.find(key)
         finally:
             if self.parse_cache is not None:
                 self.parse_cache.close()
@@ -1646,7 +1751,8 @@ class ModelExtractor:
             notes.append(f"image bytes not on the public list ({refused}): {', '.join(unlisted)}")
         if unsupported:
             notes.append(
-                f"not PNG (failed predictions UnsupportedImageType): {', '.join(unsupported)}"
+                "not PNG, or no page image to send (failed predictions UnsupportedImageType):"
+                f" {', '.join(unsupported)}"
             )
         fields: dict[str, Any] = {
             "provider": cfg.name,
@@ -1656,7 +1762,7 @@ class ModelExtractor:
             "prompt_sha256": prompt_hash(self._mode),
             "notes": "; ".join(notes),
         }
-        if self._uses_text and self.fixed_texts is None:
+        if self._uses_text and (self.fixed_texts is None or self.fixed_texts.parser_version):
             fields["parser_version"] = parser_version
             if self.parse_cache is not None:
                 fields["text_export_sha256"] = self.parse_cache.text_export
@@ -1666,16 +1772,28 @@ class ModelExtractor:
         return fields
 
     def _mode_note(self, name: str) -> str:
-        text = (
-            "our parse stage's parsed_text (the artefact the rules baseline reads)"
-            if self.fixed_texts is None
-            else "each sample's committed text"
-        )
+        if self.fixed_texts is None:
+            text = "our parse stage's parsed_text (the artefact the rules baseline reads)"
+        elif self.fixed_texts.parser_version is None:
+            text = "each sample's committed text"
+        else:
+            text = "each sample's parsed text (the parser's reply, read directly)"
+        if self.page_images is None:
+            image = (
+                f"each {self.image_label} as stored (not the parse stage's page images, which"
+                " the extract worker sends)"
+            )
+        else:
+            image = (
+                f"each sample's {self.image_label}s (the parse's page images, as the extract"
+                " worker sends them)"
+            )
         inputs = {
-            "image": f"each {self.image_label} sent as stored, no parse step",
+            "image": f"{image}, no text"
+            if self.page_images is not None
+            else f"each {self.image_label} sent as stored, no parse step",
             "text": f"{text}, no image",
-            "hybrid": f"each {self.image_label} as stored (not the parse stage's page images,"
-            f" which the extract worker sends) plus {text}",
+            "hybrid": f"{image} plus {text}",
         }[self._mode]
         return (
             f"{name} {self._mode} mode, called in-process from the eval (not through the extract"
@@ -1695,8 +1813,7 @@ class ModelExtractor:
             " thought tokens count as output tokens"
         )
 
-    def _request(self, image: bytes, entry: ParsedText | None = None) -> ModelRequest:
-        images = (image,) if self._uses_image else ()
+    def _request(self, images: tuple[bytes, ...], entry: ParsedText | None = None) -> ModelRequest:
         text = entry.text if entry is not None else ""
         return model_request(self._mode, text, images, thinking=self.thinking)
 
@@ -1708,6 +1825,7 @@ class ModelExtractor:
         image: bytes,
         entry: ParsedText | None = None,
         digest: str | None = None,
+        images: tuple[bytes, ...] = (),
     ) -> CallKey:
         return CallKey(
             sample_id=sample_id,
@@ -1726,6 +1844,7 @@ class ModelExtractor:
             model_digest=digest,
             context_tokens=cfg.context_tokens if cfg.kind == "ollama" else None,
             host_class=host_class(cfg.base_url) if cfg.kind == "ollama" else None,
+            images_sha256=images_sha256(images) if self.page_images is not None else None,
         )
 
     def _cache_note(self, cached: Sequence[CachedCall]) -> str:
@@ -1762,6 +1881,8 @@ class ModelExtractor:
         )
 
     def __call__(self, sample: Sample) -> Prediction:
+        if self.sample_ids is not None and sample.id not in self.sample_ids:
+            return _Calls().prediction(sample.id, None, "NotInSampleSet")
         repeat = self._repeats[sample.id] = self._repeats.get(sample.id, 0) + 1
         image = sample.image_path.read_bytes()
         provider = self._provider(sample, image)  # the data guard, before anything else
@@ -1772,20 +1893,21 @@ class ModelExtractor:
             # file), so there is no truth to score them against. Never parsed (the importer
             # files every image as a public sample), never sent, no cache read.
             return calls.prediction(sample.id, None, "NotPublicSample")
-        if self._uses_image and not image.startswith(_PNG_MAGIC):
+        images = self._images(sample, image)
+        if not self._png_only(images):
             return calls.prediction(sample.id, None, "UnsupportedImageType")
         entry = None
         if self._uses_text:
             entry = self._text(sample)
             if entry is None:
                 return calls.prediction(sample.id, None, self._parse_failures[sample.id])
-        request = self._request(image, entry)
+        request = self._request(images, entry)
         if self.max_request_bytes is not None and request_bytes(request) > self.max_request_bytes:
             error = "ImageTooLarge" if request.images else "RequestTooLarge"
             return calls.prediction(sample.id, None, error)
         key, cached = None, None
         if self.cache is not None:
-            key = self._key(sample.id, repeat, provider.config, image, entry, digest)
+            key = self._key(sample.id, repeat, provider.config, image, entry, digest, images)
             cached = self.cache.get(key)
         where = f"{sample.id} repeat {repeat}"
         prediction, final, live = self._extract(
@@ -2042,6 +2164,8 @@ def model_extractor(
     cache_dir: Path = CALL_CACHE_DIR,
     dataset_label: str = DATASET_LABEL,
     image_label: str = "CORD PNG",
+    page_images: Mapping[str, tuple[bytes, ...]] | None = None,
+    sample_ids: frozenset[str] | None = None,
 ) -> ModelExtractor:
     """One Eval 0 model configuration from the extract service's provider settings
     (`load_provider_settings("extract")`: secrets from the gitignored credentials folder or the
@@ -2061,7 +2185,8 @@ def model_extractor(
 
     Another sample set (the adversarial set, `intake_evals.adversarial`) passes its own public
     list (`public`), committed texts for the text modes (`texts`, instead of the parse cache),
-    call cache folder and labels for the notes."""
+    call cache folder and labels for the notes; its PDF cases also pass the parse's page images
+    for the image modes (`page_images`) and each set its own sample ids (`sample_ids`)."""
     from intake_api.providers import load_provider_settings, load_providers, spend_guard
 
     settings = load_provider_settings("extract")
@@ -2110,6 +2235,8 @@ def model_extractor(
             parse_cache() if MODEL_INPUT_MODES[input_mode] != "image" and texts is None else None
         ),
         fixed_texts=texts if MODEL_INPUT_MODES[input_mode] != "image" else None,
+        page_images=page_images if MODEL_INPUT_MODES[input_mode] != "text" else None,
+        sample_ids=sample_ids,
         dataset_label=dataset_label,
         image_label=image_label,
         min_interval_s=min_call_interval_s(

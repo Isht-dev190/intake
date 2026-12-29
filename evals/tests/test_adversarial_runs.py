@@ -53,6 +53,11 @@ MODES = {
     "adversarial-ollama-text.json": "text-first",
     "adversarial-ollama-hybrid.json": "hybrid",
 }
+# The PDF cases' configurations (test_adversarial_pdf.py).
+PDF_MODES = {
+    "adversarial-ollama-pdf-text.json": "text-first",
+    "adversarial-ollama-pdf-hybrid.json": "hybrid",
+}
 MODES_IMAGE = "adversarial-ollama-image.json"
 GIT = ("abc1234", False)
 NOW = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
@@ -306,8 +311,8 @@ def test_an_adversarial_record_is_not_the_new_run_for_an_extraction_change() -> 
 
 def test_one_config_per_ollama_mode_pins_the_set() -> None:
     revision, _ = adversarial.load()
-    assert sorted(p.name for p in CONFIGS.glob("adversarial-*.json")) == sorted(MODES)
-    for name, mode in MODES.items():
+    assert sorted(p.name for p in CONFIGS.glob("adversarial-*.json")) == sorted(MODES | PDF_MODES)
+    for name, mode in (MODES | PDF_MODES).items():
         config = _config(name)
         assert (config.provider, config.input_mode, config.thinking) == ("ollama", mode, False)
         assert (config.dataset, config.dataset_revision, config.split) == (

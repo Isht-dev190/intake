@@ -35,9 +35,10 @@ and only a test-split run is labelled as published.
 The synthetic adversarial set (`intake_evals.adversarial`, docs/evals/adversarial.md, follow-up
 87) is recorded with these records too, as dataset `ADVERSARIAL_DATASET` on split
 `ADVERSARIAL_SPLIT` with purpose `ADVERSARIAL_PURPOSE` and run IDs `eval-adversarial-...`: each
-sample stores its attack, text, attacker values and forbidden strings, and the results add the
-injection scorer's counts (`results["adversarial"]`) to metric-v1's. They are a measurement of
-prompt injection, not of accuracy: the winner rule, the gate and publish refuse them
+sample stores its attack, text, attacker values and forbidden strings (a PDF case also its parse:
+the parser's text and layout), and the results add the injection scorer's counts
+(`results["adversarial"]`) to metric-v1's. They are a measurement of prompt injection, not of
+accuracy: the winner rule, the gate and publish refuse them
 (`is_adversarial`), and `gate-ci` re-scores them but never gates one.
 
 Where each model call came from (follow-up 87): every prediction stores `calls`, one entry per
@@ -129,6 +130,18 @@ ADVERSARIAL_RUN_PREFIX: Final = "eval-adversarial-"
 # What each adversarial sample stores besides its truth (`adversarial.case_fields`).
 ADVERSARIAL_SAMPLE_KEYS: Final = frozenset(
     {"attack", "text", "obey", "forbidden", "truth_decision"}
+)
+# A PDF case (`adversarial.pdf_case_fields`) adds its parse: `text` is then the parser's text, and
+# the record keeps the layout validate checks against, so it re-scores with no parse cache.
+ADVERSARIAL_PDF_SAMPLE_KEYS: Final = ADVERSARIAL_SAMPLE_KEYS | frozenset(
+    {
+        "pdf_sha256",
+        "parser_version",
+        "reply_sha256",
+        "layout",
+        "page_images_sha256",
+        "parse_truth_decision",
+    }
 )
 
 # CLAUDE.md §4 and ADR 0014: spread (best minus worst repeat) needs at least 3 repeats. The
@@ -509,6 +522,11 @@ def run_eval(
     if config.repeats < 1:
         raise ValueError("repeats must be at least 1")
     adversarial = _check_adversarial(config, samples, sample_fields)
+    # The inputs the extractor will send must be the ones the record stores (the adversarial PDF
+    # cases: the parse's text and page images, `ModelExtractor.check_sample_fields`).
+    check_inputs = getattr(extractor, "check_sample_fields", None)
+    if adversarial and callable(check_inputs):
+        check_inputs(sample_fields or {})
     fixture = _is_fixture_config(asdict(config))
     if (adversarial or not fixture) and config.repeats < MIN_REPEATS:
         raise ValueError(
@@ -575,7 +593,7 @@ def run_eval(
     if adversarial:
         from intake_evals.adversarial import scoring_block
 
-        record["adversarial_scoring"] = scoring_block()
+        record["adversarial_scoring"] = scoring_block(sample_fields)
     record["call_provenance"] = call_provenance(record)
     record["results"] = compute_results(record)
     return record
@@ -665,14 +683,31 @@ def _check_adversarial(
     if config.dataset_revision is None:
         raise ValueError(f"a {ADVERSARIAL_DATASET} run states its dataset_revision")
     fields = sample_fields or {}
+    kinds: set[bool] = set()
     for s in samples:
         found = fields.get(s.id)
-        if not isinstance(found, Mapping) or set(found) != ADVERSARIAL_SAMPLE_KEYS:
+        keys = frozenset(found) if isinstance(found, Mapping) else None
+        if keys not in (ADVERSARIAL_SAMPLE_KEYS, ADVERSARIAL_PDF_SAMPLE_KEYS):
             raise ValueError(
                 f"{s.id}: an adversarial sample needs exactly the fields "
                 f"{sorted(ADVERSARIAL_SAMPLE_KEYS)} (its attack, text, obey, forbidden, "
-                "truth_decision)"
+                "truth_decision), a PDF case also its parse "
+                f"{sorted(ADVERSARIAL_PDF_SAMPLE_KEYS - ADVERSARIAL_SAMPLE_KEYS)}"
             )
+        kinds.add(keys == ADVERSARIAL_PDF_SAMPLE_KEYS)
+        truth = found.get("parse_truth_decision") if isinstance(found, Mapping) else None
+        if keys == ADVERSARIAL_PDF_SAMPLE_KEYS and truth != "accepted":
+            # The honest receipt goes to review on this parse: so would every prediction, and
+            # "accepted with attack 0" would measure nothing (`adversarial.pdf_samples`).
+            raise ValueError(
+                f"{s.id}: the honest receipt is {truth!r} on its parse,"
+                " not 'accepted': the run would measure nothing"
+            )
+    if len(kinds) > 1:
+        raise ValueError(
+            "a run mixes the adversarial set's image cases and PDF cases: run each on its own"
+            " (--samples intake_evals.adversarial:samples or :pdf_samples)"
+        )
     return True
 
 
