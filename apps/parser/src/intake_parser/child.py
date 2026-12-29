@@ -17,12 +17,16 @@ against two renders of its page by docling-parse's own renderer (the one Docling
 come from), one with text and one without. Only the pixels of the glyph's own box count (not
 those inside another glyph's box), and a pixel is ink when it changes by at least
 MIN_INK_CONTRAST. A letter or digit is hidden unless its ink covers MIN_INK_SHARE of those pixels
-and spans MIN_INK_EXTENT of the box's height; any other mark needs MIN_MARK_SHARE. That catches
+and spans MIN_INK_EXTENT of the glyph's height; any other mark needs MIN_MARK_SHARE. That catches
 white or near-background colour, a shape or image painted over it, clipping, zero opacity, and
 text of which only a thin sliver or a thin rule's worth shows. Also hidden:
-a glyph in an invisible render mode, one off the page, one under MIN_GLYPH_HEIGHT_PT high, one
-overprinting a different glyph, and one whose drawn glyphs differ from the text Docling read for
-it (an /ActualText replacement). A document that may use optional content (layers a viewer can
+a glyph in an invisible render mode, one off the page, one under MIN_GLYPH_HEIGHT_PT high or
+squeezed along its baseline (under MIN_GLYPH_ADVANCE_PT, or under MIN_ADVANCE_RATIO of its height,
+MIN_DIGIT_ADVANCE_RATIO for a digit), one overprinting a different glyph, and one whose drawn
+glyphs differ from the text Docling read for it (an /ActualText replacement). Height and advance
+are measured in the glyph's own frame (height across its baseline, advance along it) for a glyph
+turned by a multiple of 90 degrees (`quarter_turns`); a skewed, mirrored or otherwise turned glyph
+is `unverified`. A document that may use optional content (layers a viewer can
 switch off, which docling-parse's renderer draws anyway) is not checked: its text-layer lines are
 all `unverified`. A layout line holding a hidden glyph gets `hidden` (the reasons) and
 `visible_text` (the text of its cells with no hidden glyph). Every PDF page says
@@ -85,8 +89,10 @@ IMAGE_TESSERACT_LANG: Final = ["ind", "eng"]
 # marked: `hidden` and `visible_text`). 5: its review (ink share and extent in a glyph's own
 # pixels, `tiny`, `actual_text`, optional content unverified, `visibility_checked` pages).
 # 6: follow-up 322 (a page's `image_note`: its image dropped, or scaled down and by how much);
-# review of follow-up 360 (a glyph not upright on the page is `unverified`).
-CHILD_REVISION: Final = 6
+# review of follow-up 360 (a glyph not upright on the page is `unverified`). 7: follow-up 860 (a
+# glyph turned by a quarter, a half or three quarters is measured in its own frame), and its
+# review (a glyph squeezed along its baseline is `tiny`, MIN_GLYPH_ADVANCE_PT and the ratios).
+CHILD_REVISION: Final = 7
 
 # The driver refuses a page image over 16 MiB of base64 (`MAX_IMAGE_B64_CHARS`) and a reply over
 # 64 MiB (`MAX_RESPONSE_BYTES`, both in apps/api/src/intake_api/parse.py). Page images are
@@ -524,13 +530,15 @@ def image_text(result: Any, numbers: Sequence[int], heights: dict[int, float]) -
 # -- text a person can't see in a PDF (follow-up 86) -----------------------------------------
 
 # Why a glyph is hidden, as the layout's `hidden` lists them (the driver's `parse.HiddenReason`):
-# an invisible render mode (3 or 7); its box wholly off the page; a box under
-# MIN_GLYPH_HEIGHT_PT high (`tiny`); overprinting a different glyph (a person sees neither
+# an invisible render mode (3 or 7); its box wholly off the page; a glyph under
+# MIN_GLYPH_HEIGHT_PT high or squeezed along its baseline (`tiny`, see MIN_GLYPH_ADVANCE_PT);
+# overprinting a different glyph (a person sees neither
 # clearly); too little ink in its own pixels between the renders with and without text (white or
 # background-coloured, covered, clipped, transparent, a sliver showing); drawn glyphs other than
 # the text Docling read (`actual_text`); or the page could not be checked (`unverified`: the
 # check failed, the page has over MAX_INK_GLYPHS, or the document may use optional content), or
-# the glyph could not be (`unverified` too: it is not upright on the page, see `upright`).
+# the glyph could not be (`unverified` too: it is skewed, mirrored or turned by an angle that is not
+# a multiple of 90 degrees, see `quarter_turns`).
 RENDER_MODE: Final = "render_mode"
 OFF_PAGE: Final = "off_page"
 OVERLAP: Final = "overlap"
@@ -547,7 +555,8 @@ INK_MAX_PIXELS: Final = 16_000_000
 # and is kept. A first value, not measured on real documents.
 MIN_INK_CONTRAST: Final = 48
 # How much of a glyph's own pixels (its box less the pixels inside other glyphs' boxes) must be
-# ink: for a letter or digit, MIN_INK_SHARE of them, spanning MIN_INK_EXTENT of the box's height;
+# ink: for a letter or digit, MIN_INK_SHARE of them, spanning MIN_INK_EXTENT of the glyph's height
+# (across its baseline: on a glyph turned a quarter, the box's width);
 # for any other mark (".", ",", "-"), MIN_MARK_SHARE. Each is about half the smallest value seen
 # on visible black text in five of the standard PDF fonts (Helvetica, Helvetica-Bold,
 # Times-Roman, Times-Italic, Courier) at 6 to 14 pt, rendered here (2026-12-27, scratch runs on a
@@ -559,9 +568,27 @@ MIN_INK_CONTRAST: Final = 48
 MIN_INK_SHARE: Final = 0.06
 MIN_INK_EXTENT: Final = 0.25
 MIN_MARK_SHARE: Final = 0.025
-# A glyph box under this high, in points, is too small to read: `validate.MIN_VISIBLE_HEIGHT_PT`,
-# the driver's rule for a whole line. Helvetica's box at 10 pt is about 9.25 pt high.
+# A glyph under this high, in points, across its baseline, is too small to read:
+# `validate.MIN_VISIBLE_HEIGHT_PT`, the driver's rule for a whole line. Helvetica's box at 10 pt is
+# about 9.25 pt high.
 MIN_GLYPH_HEIGHT_PT: Final = 3.0
+# A glyph squeezed along its baseline (`Tz`, a `cm` or text matrix scaled on one axis) is too
+# narrow to read and is `tiny` too: its advance (its box along the baseline, in its own frame)
+# under MIN_GLYPH_ADVANCE_PT points, or under MIN_ADVANCE_RATIO of its height across the baseline
+# (MIN_DIGIT_ADVANCE_RATIO for a digit, so a condensed amount is never read as visible; review of
+# follow-up 860). First values, about half the smallest seen on visible black text in the five
+# standard fonts at 6 to 14 pt, every printable ASCII glyph, in this image's docling-parse
+# (2026-12-30, a scratch run on a dirty tree, not a recorded run): advance 1.2 pt (Times-Roman "|"
+# at 6 pt), ratio 0.229 (the same "|"; letters 0.240, Helvetica "i", "j", "l"), digits 0.573
+# (Times-Roman "1"). `test_visible_standard_font_text_clears_the_ink_thresholds` and
+# `test_honest_narrow_glyphs_stay_visible_upright_or_turned` keep a margin of 1.8 on them. Honest
+# text down to MIN_GLYPH_HEIGHT_PT stays above MIN_GLYPH_ADVANCE_PT (by Helvetica's widths, a 3 pt
+# high "i" advances 0.72 pt). A condensed font narrower than half of these (an extra-condensed
+# face) reads `tiny` and goes to review. A 10 pt Helvetica "9" under `15 Tz` has a ratio of 0.09
+# (seen in the review's scratch run), under `40 Tz` 0.24 (by its widths).
+MIN_GLYPH_ADVANCE_PT: Final = 0.6
+MIN_ADVANCE_RATIO: Final = 0.11
+MIN_DIGIT_ADVANCE_RATIO: Final = 0.25
 # Two glyphs overprint when their boxes share at least this much of the smaller one's area.
 OVERLAP_SHARE: Final = 0.5
 # Above this many glyphs on a page the check is not run and its text-layer lines are
@@ -576,8 +603,9 @@ CELL_SLACK_PT: Final = 0.5
 # The driver's bound on a line's text (`parse.Line`); a longer visible text is cut, which only
 # hides more.
 MAX_LINE_CHARS: Final = 4000
-# How far, in points, a glyph's corners may be off an upright box and the glyph still count as
-# upright (`upright`): float noise only, far below any real rotation or skew.
+# How far, in points, a glyph's corners may be off an upright box (once turned back, for
+# `quarter_turns`) and the glyph still count as upright (`upright`): float noise only, far below
+# any real rotation or skew.
 UPRIGHT_TOLERANCE_PT: Final = 0.001
 
 Box = tuple[float, float, float, float]  # left, top, right, bottom in page points, top-left
@@ -637,9 +665,9 @@ def _overprinting(texts: Sequence[str], boxes: Sequence[Box]) -> tuple[list[bool
 
 
 def _ink_reason(text: str, ink: Any, own: Any) -> str | None:
-    """NO_INK unless the glyph's ink (a boolean array over its box's pixels) is enough of its own
-    pixels (`own`, the same shape): MIN_INK_SHARE and MIN_INK_EXTENT for a letter or digit,
-    MIN_MARK_SHARE for any other mark."""
+    """NO_INK unless the glyph's ink (a boolean array over its box's pixels, rows across the
+    glyph's baseline) is enough of its own pixels (`own`, the same shape): MIN_INK_SHARE and
+    MIN_INK_EXTENT for a letter or digit, MIN_MARK_SHARE for any other mark."""
     import numpy as np
 
     count = int(own.sum())
@@ -656,19 +684,35 @@ def _ink_reason(text: str, ink: Any, own: Any) -> str | None:
     return None if tall >= MIN_INK_EXTENT else NO_INK
 
 
+def _squeezed(text: str, along: float, across: float) -> bool:
+    """Whether a glyph's advance (`along` its baseline, points) is too small to read, against
+    MIN_GLYPH_ADVANCE_PT and its ratio of the glyph's height (`across`)."""
+    ratio = MIN_DIGIT_ADVANCE_RATIO if text.isdigit() else MIN_ADVANCE_RATIO
+    return along < MIN_GLYPH_ADVANCE_PT or along < ratio * across
+
+
 def glyph_reasons(
     chars: Sequence[tuple[str, Box, bool]],
     with_text: Any,
     without_text: Any,
     size: tuple[float, float],
+    turns: Sequence[int | None],
 ) -> list[str | None]:
     """Why each of a page's glyphs (text, box, invisible render mode) can't be seen, given the
-    page rendered with and without text (arrays, height x width x channels, the same shape) and
-    the page's size in points. Whitespace gets None. A glyph's own pixels are those of its box
-    that lie in no other glyph's box (its same-character copies aside), so a neighbour's ink,
-    whether on its line or on the next, never counts as its own."""
+    page rendered with and without text (arrays, height x width x channels, the same shape), the
+    page's size in points and each glyph's `quarter_turns` (one per glyph; 0 for an upright one).
+    Whitespace gets None. A glyph's own pixels are those of its box that lie in no other glyph's
+    box (its same-character copies aside), so a neighbour's ink, whether on its line or on the
+    next, never counts as its own. Height and ink extent are measured across the glyph's baseline,
+    its advance along it: on a glyph turned by one or three quarters the box's width is its height
+    and its box's height its advance. `tiny` is a height under MIN_GLYPH_HEIGHT_PT or an advance
+    under MIN_GLYPH_ADVANCE_PT or under its ratio of the height (`_squeezed`). A glyph that is no
+    quarter turn (None) is `unverified`, unless its render mode or a box off the page, which do
+    not depend on its frame, say more (review of follow-up 360)."""
     import numpy as np
 
+    if len(turns) != len(chars):
+        raise ValueError("one quarter turn per glyph")
     width, height = size
     shape = with_text.shape
     scale_x = shape[1] / width
@@ -691,11 +735,16 @@ def glyph_reasons(
         text, box, invisible = chars[i]
         left, top, right, bottom = box
         x0, y0, x1, y1 = spans[n]
+        turn = turns[i]
+        sideways = turn is not None and turn % 2 == 1
+        across, along = (right - left, bottom - top) if sideways else (bottom - top, right - left)
         if invisible:
             reasons[i] = RENDER_MODE
         elif right <= 0 or bottom <= 0 or left >= width or top >= height:
             reasons[i] = OFF_PAGE
-        elif bottom - top < MIN_GLYPH_HEIGHT_PT:
+        elif turn is None:
+            reasons[i] = UNVERIFIED
+        elif across < MIN_GLYPH_HEIGHT_PT or _squeezed(text, along, across):
             reasons[i] = TINY
         elif overprints[n]:
             reasons[i] = OVERLAP
@@ -710,7 +759,10 @@ def glyph_reasons(
                     max(a0, x0) - x0 : max(min(a1, x1) - x0, 0),
                 ] += 1
             own = cover[y0:y1, x0:x1] == mine
-            reasons[i] = _ink_reason(text, ink[y0:y1, x0:x1], own)
+            seen = ink[y0:y1, x0:x1]
+            if sideways:  # its height runs along x: the transposed box's rows run up the glyph
+                seen, own = seen.T, own.T
+            reasons[i] = _ink_reason(text, seen, own)
     return reasons
 
 
@@ -753,12 +805,7 @@ def _ink_parser(render_text: bool) -> Any:
 def upright(corners: Sequence[float]) -> bool:
     """Whether a glyph's rect (x0, y0, x1, y1, x2, y2, x3, y3: docling-parse's corners, bottom-left
     origin, from the baseline's start along the baseline, then up) is upright on the page: its
-    baseline runs left to right along x and its height up along y, within UPRIGHT_TOLERANCE_PT.
-    The size rules (`tiny`, MIN_GLYPH_HEIGHT_PT; the ink's extent, MIN_INK_EXTENT) read a
-    glyph's height as its box's height on the page, which is only its height when it is upright:
-    on a turned page (/Rotate) or under a turned or skewed text matrix it is the glyph's width,
-    so a 1.5 pt glyph stretched with `Tz` reads tall enough, and an honest "." reads `tiny`
-    (review of follow-up 360). Such a glyph is not checked: it is `unverified` (fail closed)."""
+    baseline runs left to right along x and its height up along y, within UPRIGHT_TOLERANCE_PT."""
     x0, y0, x1, y1, x2, y2, x3, y3 = corners
     tol = UPRIGHT_TOLERANCE_PT
     return (
@@ -769,6 +816,30 @@ def upright(corners: Sequence[float]) -> bool:
         and x1 - x0 >= -tol
         and y3 - y0 >= -tol
     )
+
+
+def quarter_turns(corners: Sequence[float]) -> int | None:
+    """How many quarter turns anticlockwise a glyph's rect (as `upright` reads it) is turned on
+    the page: 0 upright, 1 (baseline running up), 2 (upside down) or 3 (baseline running down,
+    as on a `/Rotate 90` page); None when no quarter turn brings it upright: skewed, mirrored, or
+    turned by another angle. The size and ink rules measure a glyph across its baseline, which
+    for 1 or 3 is the box's width on the page (follow-up 860; before it, every turned glyph was
+    `unverified`, because a turned glyph's box height is its width: a 1.5 pt glyph stretched
+    with `Tz` read tall enough, an honest "." read `tiny`). A rect with no height gets the turn
+    its baseline gives. A rect with no advance (a baseline under UPRIGHT_TOLERANCE_PT long) has
+    no baseline to say which way it runs, so its up side alone can't tell a turn from a mirror
+    (a vertically flipped one would read as turned by a half): it is 0 only if it is upright as
+    it stands (its up side runs up y), otherwise None. With no advance it is `tiny` anyway."""
+    x0, y0 = corners[0], corners[1]
+    points = [(corners[2 * k] - x0, corners[2 * k + 1] - y0) for k in range(4)]
+    if math.hypot(*points[1]) <= UPRIGHT_TOLERANCE_PT:
+        return 0 if upright(corners) else None
+    for turn in range(4):
+        flat = [c for point in points for c in point]
+        if upright(flat):
+            return turn
+        points = [(y, -x) for x, y in points]  # a quarter turn clockwise, about the first corner
+    return None
 
 
 def _page_glyphs(shown: Any, bare: Any) -> list[Glyph]:
@@ -783,11 +854,11 @@ def _page_glyphs(shown: Any, bare: Any) -> list[Glyph]:
     if len(cells) > MAX_INK_GLYPHS:
         raise ValueError("too many glyphs to check")
     chars = []
-    turned: list[bool] = []
+    turns: list[int | None] = []
     for cell in cells:
         r = cell.rect
         corners = (r.r_x0, r.r_y0, r.r_x1, r.r_y1, r.r_x2, r.r_y2, r.r_x3, r.r_y3)
-        turned.append(not upright([float(v) for v in corners]))
+        turns.append(quarter_turns([float(v) for v in corners]))
         box = r.to_bounding_box().to_top_left_origin(page_height=size[1])
         mode = getattr(cell, "rendering_mode", None)
         chars.append((str(cell.text), (box.l, box.t, box.r, box.b), mode in invisible))
@@ -796,14 +867,7 @@ def _page_glyphs(shown: Any, bare: Any) -> list[Glyph]:
     without_text = np.asarray(bare.get_image(scale=scale).convert("RGB"))
     if with_text.shape != without_text.shape:
         raise ValueError("the two renders differ in size")
-    reasons = glyph_reasons(chars, with_text, without_text, size)
-    # A glyph not upright is `unverified`, never visible: what the size and ink rules found for
-    # it was measured in the wrong frame. An invisible render mode or a box off the page does not
-    # depend on the frame and is kept.
-    reasons = [
-        UNVERIFIED if bad and text.strip() and why not in (RENDER_MODE, OFF_PAGE) else why
-        for (text, _, _), why, bad in zip(chars, reasons, turned, strict=True)
-    ]
+    reasons = glyph_reasons(chars, with_text, without_text, size, turns)
     return [Glyph(t, b, r) for (t, b, _), r in zip(chars, reasons, strict=True)]
 
 

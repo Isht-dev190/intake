@@ -165,14 +165,21 @@ The settings above are first values, chosen on hypotheses from that unrecorded s
 results, and none of them is measured until the recorded rules eval of follow-up 144 runs on the same 30 dev ids (already imported: the eval's
 `ParseCache` re-parses them as new `public-samples` documents, `docs/evals/running.md`, follow-up 327).
 
-## Text a person can't see in a PDF (since `+child.4`, follow-up 86; `+child.5` after its review)
+## Text a person can't see in a PDF (since `+child.4`, follow-up 86; `+child.5` after its review; turned text since `+child.7`)
 
 The child checks every text-layer glyph of a PDF against two renders of its page by docling-parse's own renderer
 (the one Docling's page images come from), one with text and one without (`child.pdf_glyphs`). A pixel is ink when it
 changes by at least `MIN_INK_CONTRAST` (48 of 255), and only the glyph's own pixels count (its box less those inside
 another glyph's box, its same-character copies aside): a letter or digit needs ink over `MIN_INK_SHARE` (0.06) of them
-spanning `MIN_INK_EXTENT` (0.25) of the box's height, any other mark `MIN_MARK_SHARE` (0.025). A layout line holding a
-cell with a hidden glyph gets `hidden` (the reasons) and `visible_text` (the text of its cells without one; empty when
+spanning `MIN_INK_EXTENT` (0.25) of the glyph's height, any other mark `MIN_MARK_SHARE` (0.025). Height is measured in
+the glyph's own frame, across its baseline (since `+child.7`, follow-up 860): docling-parse gives each glyph's four
+corners, and a glyph turned by a multiple of 90 degrees (a `/Rotate 90`, `180` or `270` page, a quarter-turned text
+matrix, or both) is measured with its height along the page's x or y as its corners say (`child.quarter_turns`), so an
+honest turned receipt reads as visible. A glyph squeezed along its baseline (`Tz`, or a matrix scaled on one axis) is
+`tiny` when its advance (its box along the baseline, in the same frame) is under `MIN_GLYPH_ADVANCE_PT` (0.6 pt) or
+under `MIN_ADVANCE_RATIO` (0.11) of its height, `MIN_DIGIT_ADVANCE_RATIO` (0.25) for a digit, upright or turned; a glyph
+rect with no advance counts as a quarter turn only when it is upright as it stands (otherwise `unverified`). A layout
+line holding a cell with a hidden glyph gets `hidden` (the reasons) and `visible_text` (the text of its cells without one; empty when
 none); an unmarked line has neither field. Every PDF page carries `visibility_checked: true`, and validate then trusts a
 value only if it is found in visible text (rules `receipt-rules-v5`; `validate.layout_of`, `rules.Layout.checked`), so
 text the parsed text holds but no layout line does fails closed. A `visible_text` that isn't drawn from its line's own
@@ -182,19 +189,21 @@ text counts as empty. Image uploads are never marked: their text is OCR of the r
 |---|---|
 | `no_ink` | too little ink of its own: white or near-background colour, under a shape or an image painted after it, clipped away, zero opacity, only a thin sliver or a thin rule's worth showing, or ink that is a neighbour's |
 | `render_mode` | text render mode 3 or 7 (paints nothing) |
-| `tiny` | a glyph box under `MIN_GLYPH_HEIGHT_PT` (3 pt) high, also inside a normal line |
+| `tiny` | a glyph under `MIN_GLYPH_HEIGHT_PT` (3 pt) high across its baseline (in its own frame: text stretched wide with `Tz` stays tiny when turned), or squeezed along it (advance under 0.6 pt, or under 0.11 of its height, 0.25 for a digit: a `15 Tz` or `40 Tz` amount), also inside a normal line |
 | `overlap` | overprints a glyph of another character (white text laid on other text); same-character overprints (fake bold) are not marked |
 | `actual_text` | the glyphs drawn spell other text than the one Docling read for the cell (an `/ActualText` replacement; the ink pass decodes with `apply_actual_text=False`) |
 | `off_page` | a glyph box wholly off the page (docling-parse drops most of these itself; the driver's line-box rule stays) |
-| `unverified` | the page could not be checked: the check failed on these bytes, the page has over `MAX_INK_GLYPHS` (10000) glyphs, a cell matched no glyph, a glyph is not upright on the page (since `+child.6`: a `/Rotate` page, or a turned, skewed or mirrored text matrix; `child.upright`, because the size and ink rules measure height in the page's frame), or the document may use optional content (`child.may_use_optional_content`: a byte scan of the file and its content, form and object streams; a layer a viewer switches off is still drawn by docling-parse). Fails closed: the line's values go to review |
+| `unverified` | the page could not be checked: the check failed on these bytes, the page has over `MAX_INK_GLYPHS` (10000) glyphs, a cell matched no glyph, a glyph is skewed, mirrored or turned by an angle that is not a multiple of 90 degrees (`child.quarter_turns` finds no quarter turn that brings its corners upright; the size and ink rules have no frame to measure it in. From `+child.6` to `+child.7` every glyph not upright on the page was `unverified`, quarter turns and `/Rotate` pages included), or the document may use optional content (`child.may_use_optional_content`: a byte scan of the file and its content, form and object streams; a layer a viewer switches off is still drawn by docling-parse). Fails closed: the line's values go to review |
 
 To see the marks of a document, read its `layout` artefact and look for lines with `hidden`. The thresholds are first
-values: the ink ones are about half of what black text in five standard PDF fonts at 6 to 14 pt gives (a scratch
-measurement, kept by `test_visible_standard_font_text_clears_the_ink_thresholds`), not measured on real PDFs; a wrong
-mark sends a receipt to review, never trusts a value. Known misses and false marks are in follow-ups 352 and 360-366:
+values: the ink and advance ones are about half of what black text in five standard PDF fonts at 6 to 14 pt gives (scratch
+measurements, the advance ones over every printable ASCII glyph: narrowest advance 1.2 pt, ratio 0.229, digits 0.573; kept
+by `test_visible_standard_font_text_clears_the_ink_thresholds`), not measured on real PDFs, so an extra-condensed face
+may read `tiny`; a wrong mark sends a receipt to review, never trusts a value. Known misses and false marks are in follow-ups 352 and 360-366:
 stroke-only text (render mode 1) is not painted by docling-parse's renderer, so it is marked `no_ink` although a viewer
-shows it; a vertical sliver of a glyph a pixel or more wide still counts as visible; every PDF with turned text goes to
-review (`unverified`, above), honest ones included; Docling may join a visible and a
+shows it; a sliver of a glyph a pixel or more wide along its baseline still counts as visible; every PDF with skewed,
+mirrored or obliquely turned text goes to review (`unverified`, above), honest ones included, and how often real receipts
+are turned at all is not measured (860); Docling may join a visible and a
 hidden value into one text cell, and then both are hidden. The check adds two docling-parse passes per PDF; their time
 is not measured (362).
 
