@@ -6,10 +6,14 @@ and 4xx/5xx responses, takes a full-page screenshot in light and dark mode, and 
 markup checks; then it runs the interactions the follow-ups ask for (inbox j/k, Ctrl+K, g u, ?,
 the upload zone, the review image). It writes one record, `docs/runs/browser-check-*.json`.
 
-It never starts the API or the web app, never types a credential, never downloads a browser
-(Playwright drives Chrome through `channel="chrome"`), and writes nothing to the app unless
-`--allow-writes` is given (then: one CORD v2 dev PNG upload whose bytes match the committed
-sha256 list, and one review-task claim as the reviewer name `browser-check`).
+It never starts the API or the web app, never downloads a browser (Playwright drives Chrome
+through `channel="chrome"`), and writes nothing to the app unless `--allow-writes` is given
+(then: one CORD v2 dev PNG upload whose bytes match the committed sha256 list, and one
+review-task claim as the reviewer name `browser-check`). It types no credential unless
+`--sign-in` is given: then it writes one tenant, two accounts and their sessions to the database
+the API uses (with the operator CLIs; passwords generated in-process, never printed or
+recorded; the accounts disabled at the end, the tenant left), reads the app's screens signed in
+and runs the sign-in checks (`sign_in.py`).
 
 Exit code: 0 when every screen was checked and passed; 1 when any screen has a console error, a
 page error, a 5xx response or a failed check; 2 on a setup error (Chrome missing, bad arguments,
@@ -37,10 +41,15 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 from urllib.parse import urljoin, urlparse
+from uuid import UUID
 
 from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+# `sign_in.py` imports this module by name; run as a script, this module is `__main__`, so it is
+# registered under its own name too (one copy of its classes, not two).
+sys.modules.setdefault("check_screens", sys.modules[__name__])
 
 TOOL_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOL_DIR.parents[1]
@@ -53,7 +62,9 @@ LABEL = "browser smoke, not an accessibility audit"
 # 2: dirty split into dirty_tracked and untracked counts (follow-up 523). 3: the shared
 # `intake_evals.tree_state` rule (a record is a recorder-named file directly in docs/runs/ or
 # docs/incidents/), `untracked_run_records` renamed `untracked_records` (follow-up 612).
-RECORD_VERSION = 3
+# 4: the sign-in mode (`--sign-in`): a `sign_in` block (null when off) and screens of build
+# `sign-in`, which a version 3 reader would count as app screens; version 3's fields unchanged.
+RECORD_VERSION = 4
 VIEWPORT = {"width": 1280, "height": 800}
 NAV_TIMEOUT_MS = 30_000
 IDLE_TIMEOUT_MS = 6_000
@@ -344,7 +355,7 @@ class Screen:
 
     def add(self, name: str, ok: bool | None, detail: str = "") -> Check:
         status = "skip" if ok is None else "pass" if ok else "fail"
-        check = Check(name, status, detail[: MAX_TEXT * 2])
+        check = Check(name, status, _scrub(detail)[: MAX_TEXT * 2])
         self.checks.append(check)
         return check
 
@@ -392,8 +403,19 @@ class Screen:
         }
 
 
+# Applied to every result text before it is clipped (sign-in mode registers its secrets'
+# scrubber here), so a secret is never cut into a piece no redaction would match (L2).
+SCRUBBERS: list[Any] = []
+
+
+def _scrub(text: str) -> str:
+    for scrub in SCRUBBERS:
+        text = scrub(text)
+    return text
+
+
 def _clip(text: str) -> str:
-    text = " ".join(text.split())
+    text = " ".join(_scrub(text).split())
     return text if len(text) <= MAX_TEXT else text[: MAX_TEXT - 1] + "…"
 
 
@@ -608,8 +630,15 @@ def _shown(path: Path) -> str:
     return path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else str(path)
 
 
+HeaderCheck = Any  # Callable[[Page, Screen], None]: a check of the header (sign-in mode)
+
+
 def check_screen(
-    light: BrowserContext, dark: BrowserContext | None, screen: Screen, shots: Path | None
+    light: BrowserContext,
+    dark: BrowserContext | None,
+    screen: Screen,
+    shots: Path | None,
+    header_check: HeaderCheck | None = None,
 ) -> Page | None:
     """Every per-screen check. Returns the light page (open) for the caller to read links from,
     or None when it couldn't be checked."""
@@ -622,6 +651,8 @@ def check_screen(
         if shots is not None:
             screenshot(page, screen, "light", shots)
         light_facts = static_checks(page, screen)
+        if header_check is not None:
+            guarded(screen, "header", header_check, page, screen)
         focus_checks(page, screen)
     except PlaywrightError as err:  # one screen breaking never loses the others (M3)
         screen.add("screen checks completed", False, _error_text(err))
@@ -1153,15 +1184,46 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--screenshot-dir", type=Path, default=DEFAULT_SCREENSHOT_DIR)
     p.add_argument("--no-screenshots", action="store_true")
     p.add_argument("--headed", action="store_true", help="show the browser window (debugging)")
+    p.add_argument(
+        "--sign-in",
+        action="store_true",
+        help="make two accounts for the run (intake-tenants, intake-users), read the app's"
+        " screens signed in and run the sign-in checks (sign_in.py)",
+    )
+    p.add_argument(
+        "--web-requires-sign-in",
+        action="store_true",
+        help="with --sign-in: the web server runs with INTAKE_WEB_REQUIRE_SIGN_IN=1 (checked)",
+    )
+    p.add_argument(
+        "--first-tenant",
+        type=UUID,
+        default=None,
+        help="with --sign-in: the first account's tenant, whose documents the cross-tenant"
+        " check reads (default: the local-dev tenant)",
+    )
+    p.add_argument(
+        "--api-dir",
+        type=Path,
+        default=REPO_ROOT / "apps" / "api",
+        help="with --sign-in: where the operator CLIs run (`uv run --no-sync`)",
+    )
     args = p.parse_args(argv)
     if args.showcase_only and not args.showcase_url:
         p.error("--showcase-only needs --showcase-url")  # exits 2
+    import sign_in  # imports this module: loaded late
+
+    sign_in.check_args(p, args)
     return args
 
 
-def new_context(browser: Browser, theme: str) -> BrowserContext:
+def new_context(
+    browser: Browser, theme: str, cookies: list[dict[str, Any]] | None = None
+) -> BrowserContext:
     context = browser.new_context(viewport=VIEWPORT, color_scheme=theme, reduced_motion="reduce")
     context.add_init_script(theme_script(theme))
+    if cookies:
+        context.add_cookies(cookies)  # type: ignore[arg-type]
     return context
 
 
@@ -1176,12 +1238,15 @@ def check_build(
     data_note: dict[str, Any],
     screens: list[Screen] | None = None,
     first_run: bool = False,
+    cookies: list[dict[str, Any]] | None = None,
+    header_check: HeaderCheck | None = None,
 ) -> list[Screen]:
     """Checks each path, appending to `screens` as it goes (a run that breaks part way keeps
     the screens done). With `first_run`, a connection error on the first navigation is a
     `SetupError`: the web app isn't there, so nothing would be checked (review L7)."""
     screens = [] if screens is None else screens
-    light, dark = new_context(browser, "light"), new_context(browser, "dark")
+    light = new_context(browser, "light", cookies)
+    dark = new_context(browser, "dark", cookies)
     queue = list(paths)
     index_paths = {"/documents", "/documents/"}
     first = first_run
@@ -1191,7 +1256,7 @@ def check_build(
             screen = Screen(path, urljoin(base, path), build)
             page = None
             try:
-                page = check_screen(light, dark, screen, shots)
+                page = check_screen(light, dark, screen, shots, header_check)
                 if page is not None and add_documents and path in index_paths:
                     links = document_links(page, max_documents)
                     queue[0:0] = links
@@ -1226,9 +1291,36 @@ def main(argv: list[str] | None = None) -> int:
     app_paths = args.screens if custom else APP_SCREENS
     data_note: dict[str, Any] = {}
     screens: list[Screen] = []
+    withheld: Any = None  # sign_in.Withheld with --sign-in
+    if args.sign_in:
+        import sign_in  # imports this module: loaded late
+
+        withheld = sign_in.Withheld()
+        SCRUBBERS.append(withheld.scrub)  # every result text, before it is clipped
+    try:
+        return _main(
+            args, run_id, started, shots, web, custom, app_paths, data_note, screens, withheld
+        )
+    finally:
+        if withheld is not None:
+            SCRUBBERS.remove(withheld.scrub)
+
+
+def _main(
+    args: argparse.Namespace,
+    run_id: str,
+    started: datetime,
+    shots: Path | None,
+    web: str,
+    custom: bool,
+    app_paths: list[str],
+    data_note: dict[str, Any],
+    screens: list[Screen],
+    withheld: Any,
+) -> int:
     version: str | None = None
     error: str | None = None
-
+    run: Any = None  # sign_in.SignInRun with --sign-in
     try:
         with sync_playwright() as p:
             try:
@@ -1241,6 +1333,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             try:
                 version = browser.version
+                if args.sign_in:
+                    run = _prepare_sign_in(browser, web, run_id, args, withheld)
                 if args.showcase_only:
                     check_build(
                         browser,
@@ -1255,26 +1349,42 @@ def main(argv: list[str] | None = None) -> int:
                         first_run=True,
                     )
                 else:
-                    check_build(
-                        browser,
-                        web,
-                        "app",
-                        app_paths,
-                        not custom,
-                        args.max_documents,
-                        shots,
-                        data_note,
-                        screens,
-                        first_run=True,
-                    )
-                if not args.no_interactions and not args.showcase_only:
-                    context = new_context(browser, "light")
-                    try:
-                        screens.append(
-                            run_interactions(context, web, args.allow_writes, args.write_timeout)
+                    cookies = None
+                    header = None
+                    if run is not None:
+                        screens.append(run.first_sign_in(browser, web, shots))
+                        cookies = run.first_cookies or None
+                        header = run.header_check(run.accounts["first"])
+                    if run is None or cookies:
+                        check_build(
+                            browser,
+                            web,
+                            "app",
+                            app_paths,
+                            not custom,
+                            args.max_documents,
+                            shots,
+                            data_note,
+                            screens,
+                            first_run=run is None,
+                            cookies=cookies,
+                            header_check=header,
                         )
-                    finally:
-                        context.close()
+                    signed_in_ok = run is None or bool(cookies)
+                    if not args.no_interactions and signed_in_ok:
+                        context = new_context(browser, "light", cookies)
+                        try:
+                            screens.append(
+                                run_interactions(
+                                    context, web, args.allow_writes, args.write_timeout
+                                )
+                            )
+                        finally:
+                            context.close()
+                    if run is not None and cookies:
+                        screens += run.run(browser, web, shots)
+                    elif run is not None:
+                        run.notes.append("the first sign-in failed, so no other check ran")
                 if args.showcase_url and not args.showcase_only:
                     showcase = args.showcase_url.rstrip("/") + "/"
                     check_build(
@@ -1289,14 +1399,44 @@ def main(argv: list[str] | None = None) -> int:
                         screens,
                     )
             finally:
-                browser.close()
+                try:
+                    browser.close()
+                finally:
+                    if run is not None:
+                        run.cleanup()  # every account tried is disabled whatever happened
     except SetupError as err:
-        print(f"setup error, nothing checked, no record: {err}", file=sys.stderr)
+        print(
+            f"setup error, nothing checked, no record: {_say(withheld, str(err))}", file=sys.stderr
+        )
         return 2
     except Exception as err:  # the run broke: what was checked is still recorded (M3)
         error = _error_text(err)
 
-    record = build_record(args, run_id, started, version, screens, data_note, shots, error)
+    withheld_count = 0
+    if withheld is not None:
+        import sign_in  # imports this module: loaded late
+
+        leak = sign_in.leak_screen(withheld, screens)
+        if leak is not None:
+            screens.append(leak)
+    record = build_record(
+        args,
+        run_id,
+        started,
+        version,
+        screens,
+        data_note,
+        shots,
+        error,
+        run.block() if run is not None else None,
+    )
+    if withheld is not None:
+        # A backstop: anything left is a secret the scrubbing missed; it fails the run (L1).
+        record, withheld_count = withheld.redact(record)
+        if record.get("sign_in") is not None:
+            record["sign_in"]["secrets_withheld_from_record"] = withheld_count
+        if withheld_count:
+            record["ok"] = False
     args.record_dir.mkdir(parents=True, exist_ok=True)
     out = args.record_dir / f"{run_id}.json"
     with out.open("w", encoding="utf-8", newline="\n") as fh:
@@ -1310,29 +1450,64 @@ def main(argv: list[str] | None = None) -> int:
             if s.sign_in_required
             else (" (only skipped checks, not checked)" if s.not_checked else "")
         )
-        print(f"{mark} {s.build:<11} {s.path}{extra}")
+        print(_say(withheld, f"{mark} {s.build:<11} {s.path}{extra}"))
         for f in s.failures():
-            print(f"       - {f}")
+            print(_say(withheld, f"       - {f}"))
         for k in s.skipped():
-            print(f"       ~ skipped {k}")
+            print(_say(withheld, f"       ~ skipped {k}"))
+    for note in run.notes if run is not None else []:
+        print(_say(withheld, f"note: {note}"))
+    if withheld_count:
+        print(f"{withheld_count} secret(s) withheld from the record: a failure", file=sys.stderr)
     summary = record["summary"]
     print(
         f"{summary['passed']} passed, {summary['failed']} failed, {summary['not_checked']} not"
         f" checked, {summary['skipped_checks']} checks skipped"
     )
     if error:
-        print(f"run stopped: {error} (partial record)", file=sys.stderr)
+        print(_say(withheld, f"run stopped: {error} (partial record)"), file=sys.stderr)
     print(f"record: {out}")
     if shots:
         print(f"screenshots: {shots}")
     return exit_code(record)
 
 
+def _say(withheld: Any, text: str) -> str:
+    """Console text with every secret of the run replaced (sign-in mode)."""
+    return withheld.redact_text(text) if withheld is not None else text
+
+
+def _prepare_sign_in(
+    browser: Browser, web: str, run_id: str, args: argparse.Namespace, withheld: Any
+) -> Any:
+    """The sign-in run with its accounts made, after the web app answered. On any failure the
+    accounts tried are disabled first; a CLI failure or an unreachable web app is a SetupError
+    (exit 2, no record)."""
+    import sign_in  # imports this module: loaded late
+
+    problem = sign_in.probe_web(browser, web)
+    if problem is not None:
+        raise SetupError(problem)
+    run = sign_in.SignInRun(run_id, args, sign_in.Admin(withheld, args.api_dir), withheld)
+    try:
+        run.prepare()
+    except BaseException as err:
+        run.cleanup()
+        if isinstance(err, sign_in.AdminError):
+            left = "".join(f"; {note}" for note in run.notes)
+            raise SetupError(f"the run's accounts could not be made: {err}{left}") from None
+        raise
+    return run
+
+
 def exit_code(record: dict[str, Any]) -> int:
-    """2 the run broke (partial record), 1 a failure, 3 a screen not checked, 0 all passed."""
+    """2 the run broke (partial record), 1 a failure (a secret withheld from the record counts),
+    3 a screen not checked, 0 all passed."""
     if record.get("error"):
         return 2
     if record["summary"]["failed"]:
+        return 1
+    if (record.get("sign_in") or {}).get("secrets_withheld_from_record"):
         return 1
     if record["summary"]["not_checked"]:
         return 3
@@ -1348,6 +1523,7 @@ def build_record(
     data_note: dict[str, Any],
     shots: Path | None,
     error: str | None,
+    sign_in: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     failed = [s for s in screens if not s.ok]
     not_checked = [s for s in screens if s.ok and s.not_checked]
@@ -1369,8 +1545,10 @@ def build_record(
         "showcase_only": args.showcase_only,
         "allow_writes": args.allow_writes,
         "screens_checked": [
-            s.path if s.build != "showcase" else "showcase:" + s.path for s in screens
+            s.path if s.build in ("app", "interaction") else f"{s.build}:{s.path}" for s in screens
         ],
+        # The sign-in mode: accounts by role and tenant, outcomes; never a credential.
+        "sign_in": sign_in,
         "dev_data": data_note
         | {
             "note": "screenshots are not committed (gitignored folder); this record holds no"

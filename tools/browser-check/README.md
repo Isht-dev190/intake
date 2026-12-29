@@ -4,8 +4,8 @@ A browser smoke of every screen of `apps/web`, in the locally installed Chrome (
 Playwright's `channel="chrome"`). **A browser smoke, not an accessibility audit**: the checks are cheap
 heuristics, listed below with what they miss. Dev only; not part of CI.
 
-It never starts the API or the web app, never types a credential, and never downloads a browser (do not run
-`playwright install`; if Chrome is missing it exits 2). Playwright uses a fresh temporary profile, so nothing
+It never starts the API or the web app and never downloads a browser (do not run `playwright install`; if
+Chrome is missing it exits 2). It types no credential unless `--sign-in` is given (below). Playwright uses a fresh temporary profile, so nothing
 touches your own Chrome profile.
 
 ## Run it
@@ -46,6 +46,53 @@ Exit codes:
 
 A failure outranks "not checked": a run with both exits 1. `summary` counts `passed`, `failed`, `not_checked`
 (disjoint, over `screens`) and `skipped_checks`; the console names every skipped check (`~ skipped ...`).
+
+## Sign-in mode (`--sign-in`; 5.2, ADR 0021)
+
+`sign_in.py`. **It writes to the database the API uses.** After the web app answers `/sign-in`, it makes with the
+operator CLIs (`uv run --no-sync intake-tenants` and `intake-users` in `apps/api`, as `migrator` by their own
+settings; no SQL by hand) a second tenant `Browser check <run stamp>`, an account in the first tenant
+(`--first-tenant`, default local-dev, whose documents the probes read; it needs at least one document on the inbox's
+first page, and `--max-documents` 1 or more) and one in the second. Emails are
+`browser-check-<stamp>-first|second@example.test`. Each password is generated in-process, sent on stdin and typed
+into the form, never printed or recorded; session tokens are only copied between browser contexts. **Each run
+leaves one tenant and two disabled accounts behind**: every account tried is disabled at the end, whatever happened
+(its sessions die with it); `intake-tenants` has no delete. If the web app or the CLIs fail first it exits 2 with no
+record.
+
+Checks: sign in through `/sign-in` (fields, button, landing on `/documents`, HttpOnly cookie, `/sign-in` showing
+the session); every app screen and the interactions read signed in, each with "header shows the account and
+workspace" (email and `tenant_name`); a wrong password shows the error, sets no cookie, empties the field; signed in
+to the second tenant, the first tenant's documents are "Document not found" and not in its inbox (none to try: that
+screen is not checked, exit 3); sign-out from `/sign-in` forgets the cookie and the old token is refused after; with
+that ended session Next task shows "Your session ended" with Sign in (any other alert fails); the first account
+signed in again, signed out, and its token probed on every screen, its document pages and their page images
+(`/review/page-image/<id>/1`): no rows, no document, no task, no PNG. The web cookie expires with the session, so
+only an idle timeout or a revocation reaches the API's 401; a revocation stands in for the idle timeout. Skipped:
+sign-out failed and sign-in with the API down (need the API stopped mid-run). Screenshots are taken only with every
+password field empty. Result text is scrubbed of secrets before it is clipped; any secret found fails the run.
+
+The web server's `INTAKE_WEB_REQUIRE_SIGN_IN` decides some cases, so run twice. Unset: the dev tenant under the
+`localhost` Host, signed out, listing the first tenant's documents. With `=1` and `--web-requires-sign-in`: no cookie
+and a junk cookie redirect every screen, document page and page image to `/sign-in`; a review page whose cookie
+turns to junk is sent to `/sign-in` by Next task; and a refused upload (a 1x1 PNG made in memory, as the second
+tenant) offers Sign in, which forgets the cookie and opens the form with its note, and signing in again keeps the row
+with Retry (not pressed; an upload accepted by mistake is a failure with its document id recorded). The record keeps
+the flag as declared and as seen (`/documents` without a cookie), and fails when they differ.
+
+The record's `sign_in.rows` names the follow-up rows a fully passing run can close (108, 298, 850, and 320 with
+`--web-requires-sign-in`) and those it only narrows, with what is left (112, 114, 132, 334); the lead closes rows,
+not the tool.
+
+```sh
+# apps/api (clean worktree; stack up, database migrated):  INTAKE_PORT=8010 uv run --no-sync intake-api
+# apps/web, after pnpm.cmd build:  INTAKE_API_URL=http://127.0.0.1:8010 pnpm.cmd start -p 3010
+uv run --no-sync python check_screens.py --web-url http://127.0.0.1:3010 --sign-in
+# the web server restarted with INTAKE_WEB_REQUIRE_SIGN_IN=1 as well:
+uv run --no-sync python check_screens.py --web-url http://127.0.0.1:3010 --sign-in --web-requires-sign-in
+```
+
+`--headed` shows typed passwords in the window: don't record the screen.
 
 ## What it checks
 
@@ -105,7 +152,8 @@ screenshots looked at.
 
 ## Output
 
-- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 3): commit and the working tree
+- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 4; 4 added the `sign_in`
+  block, null without `--sign-in`, and screens of build `sign-in`): commit and the working tree
   beside it (`git --no-optional-locks status`, by the recorders' shared rule `intake_evals.tree_state`, loaded by
   path; follow-ups 523, 612): `dirty_tracked` (a tracked file changed), `untracked_count` and
   `untracked_other_count` (counts only: no untracked path that is not a record is named, as records are
@@ -138,4 +186,11 @@ fail; the record's tree state is
 tested on porcelain samples against the shared rule (a leftover `docs/runs/` record alone is not dirty; a stray
 file there is); a sign-in redirect
 is recorded, not failed, and exits 3; a Playwright error in one check or on one screen fails only that check or
-screen; an unexpected error writes a partial record (exit 2); an unreachable web app exits 2 with no record. pytest is in the `dev` dependency group (installed from the local uv cache).
+screen; an unexpected error writes a partial record (exit 2); an unreachable web app exits 2 with no record.
+`tests/test_sign_in*.py` test the sign-in mode without a database or the app (the CLIs faked, the app a
+stand-in served by Playwright routes): its arguments (each refused combination exits 2), the accounts' names against
+the API's rules, passwords only on stdin, CLI errors cut to their last line without paths, the rows block, the
+record holding no secret, a scrubbed or leftover secret failing the run, setup failures (web app down, CLI failed,
+an interrupt, a break after the accounts) disabling what was tried, the outcome rules with their negatives (an
+"unreachable" review alert, a document shown, a sign-out that leaves the session live), and the app copy and markup
+the checks read, tied to `apps/web/src`. pytest is in the `dev` dependency group (installed from the local uv cache).
