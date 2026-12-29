@@ -236,8 +236,22 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   (`::test_concurrent_creates_never_pass_the_endpoint_cap`). The dev-only loopback switch admits only the ports
   listed in `INTAKE_WEBHOOK_LOOPBACK_PORTS` (`::test_an_unlisted_loopback_port_is_refused`,
   `::test_endpoints_api_refuses_an_unlisted_loopback_port`).
-- **Residual**: secrets are plaintext at rest (follow-up 72, D34); no network egress limit on the deliver worker
-  (follow-up 78). The loopback switch without a port list stops the API at start-up
+- **Residual**: secrets are plaintext at rest (follow-up 72, D34). Egress (follow-up 78, narrowed, not closed): run
+  natively (the default), the deliver worker has no network limit beyond the SSRF check. The Compose service
+  `deliver` is opt-in (profile `deliver`; run it or the native worker, not both). It is on `deliver-db` (internal,
+  with `db` and the Sheets exporter only) and `deliver-egress` (an ordinary bridge with the Sheets exporter only),
+  so it has no Compose-network route to the object store, the parse driver, the parser or the pollers
+  (`api/test_compose_config.py::test_the_deliver_service_is_on_its_own_two_networks_only` and its negatives,
+  `::test_compose_resolves_the_networks_and_members_exactly_as_designed`; the reach is recorded by
+  `scripts/probe_deliver_network.py`, not yet run on a clean commit). It is not egress to the internet only:
+  `deliver-egress` NATs to whatever the Docker host reaches. On Docker Desktop, a dirty-tree run of that probe on
+  2026-12-30 (not a record) connected, with no credential, through `host.docker.internal` to port 8000, where the
+  native API listens on 127.0.0.1 and serves the `local-dev` tenant without a key to a loopback caller (whether
+  Docker Desktop's forwarding makes the container's connection look like one was not checked), to 3000 (the web
+  app), and to 5432 and 8333 (the dev stack's published database and object store, which still need a password or
+  a key). Ollama on the tailnet was not probed (`--ollama-url`); the LAN and the tailnet are routed as the host
+  routes them. Only the SSRF check (`deliver.check_url`: no private, loopback, link-local, CGNAT or tailnet address)
+  keeps deliver from those. The loopback switch without a port list stops the API at start-up
   (`::test_the_api_refuses_to_start_without_the_loopback_port_list`); an IDN host is sent by its ASCII name
   (`::test_an_idn_endpoint_is_sent_with_its_ascii_name_and_the_others_still_receive`).
 

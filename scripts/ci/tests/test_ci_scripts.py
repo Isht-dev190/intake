@@ -79,7 +79,11 @@ def test_a_compose_change_runs_the_parser_job(repo: Path) -> None:
 
 @pytest.mark.parametrize(
     ("path", "backend"),
-    [("scripts/probe_ollama.py", True), ("infra/tailscale/policy.hujson", False)],
+    [
+        ("scripts/probe_ollama.py", True),
+        ("scripts/probe_deliver_network.py", True),
+        ("infra/tailscale/policy.hujson", False),
+    ],
 )
 def test_the_ollama_probe_and_tailscale_policy_run_the_ci_scripts_job(
     repo: Path, path: str, backend: bool

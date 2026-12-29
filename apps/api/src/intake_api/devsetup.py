@@ -137,6 +137,9 @@ DATABASE_PASSWORD_FILE = "intake_database_password"  # noqa: S105 (a file name)
 # written by `generate` and `generate_database_passwords`, so no copy of them is needed.
 IMAP_POLLER_FILES = (DATABASE_PASSWORD_FILE, *KEY_FILES)
 DRIVE_POLLER_FILES = (*IMAP_POLLER_FILES, "google_oauth_client.json")
+# The deliver worker's Compose service (follow-up 78) mounts its database password alone: it has
+# no object-store keys, and the deliver folder's OAuth client file is the Sheets exporter's.
+DELIVER_WORKER_FILES = (DATABASE_PASSWORD_FILE,)
 
 # Container reads of the credential files on a Linux host (follow-up 562). Docker enforces file
 # ownership on bind mounts there: the files above are 0600 and owned by the host user, and every
@@ -150,6 +153,7 @@ DRIVE_POLLER_FILES = (*IMAP_POLLER_FILES, "google_oauth_client.json")
 CONTAINER_UID = 10002
 CONTAINER_MOUNTS: dict[str, tuple[str, ...]] = {
     "parse-driver": ("parse_driver",),
+    "deliver": tuple(f"deliver/{name}" for name in DELIVER_WORKER_FILES),
     "drive-poller": tuple(f"api/{name}" for name in DRIVE_POLLER_FILES),
     "sheets-exporter": ("deliver",),
     "imap-poller": (*(f"api/{name}" for name in IMAP_POLLER_FILES), "imap"),

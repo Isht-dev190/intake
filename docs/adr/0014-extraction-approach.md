@@ -95,6 +95,14 @@ Option 2 is the default, and the input mode is a configuration setting:
   different commits; the maintainer took the rule as written. Hybrid and the rules baseline now run on the CORD v2
   test split (`evals/configs/eval0-test-*.json`, which name this note as their `winner_decision`). Gemini has no
   winner yet (its dev screening stops at the free-tier quota).
+- **Evidence (2026-12-30, the assistant): the image-use check.** The check "Model provenance" above asks for has run
+  once: `image-check-20261227-121924-927-5165` (clean c9f004f, `qwen3.5:9b` at digest `56671c2ab938…`,
+  `result: pass`; `python -m intake_evals.image_check`): three synthetic one-colour PNGs (green, red, white), one call
+  each with the same prompt, each colour named correctly out of six offered. Both dev runs above and the hybrid
+  test-split run `eval-20261229-185722-031-075b` name it, and an Eval 0 run in Ollama image-first or hybrid mode
+  refuses to start without a passing record for the pinned digest (`intake_evals.adapters`, `image_check_runs`). It
+  shows the image reaches the model, not that receipt reading uses it well (follow-up 219). For the maintainer: the
+  check gates Ollama only; should Gemini's image-first and hybrid runs be gated by it too?
 
 ## Cost
 $0 at 1x, 10x and 100x: local GPU time (electricity only) and the Gemini free tier on public samples. At 100x the

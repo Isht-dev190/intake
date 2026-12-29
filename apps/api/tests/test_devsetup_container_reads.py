@@ -12,6 +12,7 @@ from intake_api import devsetup
 from intake_api.devsetup import (
     CONTAINER_MOUNTS,
     CONTAINER_UID,
+    DELIVER_WORKER_FILES,
     DRIVE_POLLER_FILES,
     container_read_commands,
     generate,
@@ -79,6 +80,8 @@ def test_commands_grant_the_uid_read_only_and_never_widen(tmp_path: Path) -> Non
     assert sorted(targets) == sorted(
         [creds / "parse_driver", creds / "deliver", creds / "imap"]
         + [creds / "api" / name for name in DRIVE_POLLER_FILES]
+        # The deliver worker's one file (follow-up 78), beside the Sheets exporter's folder.
+        + [creds / "deliver" / name for name in DELIVER_WORKER_FILES]
     )
     for command in commands:
         assert command[0] == "setfacl"

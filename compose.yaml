@@ -32,6 +32,9 @@ services:
         required: true
     ports:
       - "127.0.0.1:5432:5432"
+    # `default` for the parse driver and the API's pollers (native processes use the published
+    # port); `deliver-db` for the deliver service's two processes alone (follow-up 78).
+    networks: [default, deliver-db]
     volumes:
       - db-data:/var/lib/postgresql/data
       - type: bind
@@ -205,6 +208,54 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  # The deliver worker (ADR 0018; follow-up 78): the only process that connects to addresses a
+  # tenant chooses, so it sits on two networks of its own and not on the default one. Postgres,
+  # as the `deliver` role, is reached on `deliver-db` (internal: no route out, no gateway); the
+  # receivers are reached on `deliver-egress` (an ordinary bridge: internet egress, no other
+  # Compose service on it but the Sheets exporter). It needs no object store, parser, provider
+  # or other service, and mounts only its database password (no OAuth client file, no
+  # object-store keys). The SSRF check (`deliver.check_url`) still refuses every address that is
+  # not global, including the bridge's gateway, the host, the LAN and the tailnet, which the
+  # bridge itself can still route to (docs/runbooks/workers.md "Deliver worker network
+  # egress"). Opt-in: `docker compose --profile deliver up -d deliver`; run it or the native
+  # `uv run intake-worker deliver`, not both. A loopback receiver (`INTAKE_WEBHOOK_ALLOW_LOOPBACK`)
+  # is the container itself here, so local plain-http receivers need the native worker.
+  deliver:
+    profiles: [deliver]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        GIT_REVISION: ${INTAKE_GIT_REVISION:-unknown}
+    image: intake-api:dev
+    command: ["intake-worker", "deliver"]
+    networks: [deliver-db, deliver-egress]
+    environment:
+      INTAKE_DATABASE_URL: postgresql+psycopg://deliver@db:5432/intake
+      INTAKE_CREDENTIALS_DIR: /run/intake/credentials
+      INTAKE_SENTRY_DSN_WORKER: ${INTAKE_SENTRY_DSN_WORKER:-}
+      INTAKE_RELEASE: ${INTAKE_RELEASE:-unknown}
+    volumes:
+      - type: bind
+        source: ./infra/local/credentials/deliver/intake_database_password
+        target: /run/intake/credentials/intake_database_password
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Up to 10 endpoints per run, a reply's body never read (`deliver.WebhookSender` closes the
+    # stream once the status and headers are in): a first value, not measured.
+    mem_limit: 256m
+    pids_limit: 64
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
   # The Google Drive poller (S6.2, ADR 0024 P4; follow-up 146): the API service's second
   # process, so it holds the API's credentials it uses (database role `api`, the API's
   # object-store keys and its OAuth client file, google_oauth_client.json), mounted file by
@@ -272,7 +323,8 @@ services:
   # deliver folder's copy of the OAuth client file) and no object-store keys: it reads the
   # outbox rows and calls Google. Opt-in: `docker compose --profile sheets up -d
   # sheets-exporter` (docs/runbooks/google-sheets.md); a plain `docker compose up` doesn't
-  # start it. On the default network only: it calls Google.
+  # start it. On the deliver worker's two networks (follow-up 78): Postgres on `deliver-db`,
+  # Google on `deliver-egress`; it reaches no other Compose service.
   sheets-exporter:
     profiles: [sheets]
     build:
@@ -282,7 +334,7 @@ services:
         GIT_REVISION: ${INTAKE_GIT_REVISION:-unknown}
     image: intake-api:dev
     command: ["intake-worker", "sheets"]
-    networks: [default]
+    networks: [deliver-db, deliver-egress]
     environment:
       INTAKE_DATABASE_URL: postgresql+psycopg://deliver@db:5432/intake
       INTAKE_CREDENTIALS_DIR: /run/intake/credentials
@@ -381,6 +433,15 @@ networks:
     # its driver talk directly on the bridge.
     driver_opts:
       com.docker.network.bridge.inhibit_ipv4: "true"
+  # Follow-up 78. Internal, members db, deliver and sheets-exporter only: the deliver service's
+  # database link, which no receiver can reach. No bridge address either, as on `parse`.
+  deliver-db:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+  # Follow-up 78. An ordinary bridge (outbound NAT to the internet), members deliver and
+  # sheets-exporter only: no other Compose service is on it, so neither reaches one.
+  deliver-egress: {}
 
 volumes:
   db-data:

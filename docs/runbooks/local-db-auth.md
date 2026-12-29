@@ -56,6 +56,10 @@ Every step can be re-run safely; role passwords that are already set are set aga
    before the next step can run.
 4. `(cd apps/api && uv run intake-db setup)`, then `docker compose up -d --force-recreate parse-driver` and restart any
    API or worker on the host.
+5. Recreate the opt-in services you run, so each reads its new password file: of `deliver`, `sheets-exporter`,
+   `drive-poller` and `imap-poller`, name the running ones (naming one that is not running would start it), for
+   example `docker compose --profile deliver --profile sheets --profile drive --profile imap up -d --force-recreate
+   --no-deps deliver sheets-exporter`. `docker compose ps` lists what runs.
 
 ## When a login fails
 

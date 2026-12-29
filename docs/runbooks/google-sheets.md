@@ -37,13 +37,24 @@ uv run intake-worker sheets                            # the exporter (role `del
 ```
 
 The exporter exits with code 2, logging why, when the deliver folder has no usable client file.
-`uv run intake-worker sheets --once` runs one round and exits. Or run the exporter in Compose (follow-up 170;
-profile `sheets`, so a plain `docker compose up` leaves it out; it mounts only the deliver credentials folder):
+`uv run intake-worker sheets --once` runs one round and exits.
+
+Or run the deliver worker and the exporter in Compose instead of the two `uv run intake-worker` lines (follow-ups 78,
+170). Both are opt-in: behind the profiles `deliver` and `sheets`, so a plain `docker compose up` starts neither.
+They run on the deliver service's own networks, Postgres on one and the internet on the other, with no route to the
+object store, the parser or the pollers (`workers.md` "Deliver worker network egress", which also lists what they
+still reach on the host). The exporter mounts only the deliver credentials folder, the deliver worker only its
+database password:
 
 ```sh
-docker compose --profile sheets up -d --build sheets-exporter
-docker compose logs -f sheets-exporter
+docker compose --profile deliver --profile sheets up -d --build deliver sheets-exporter
+docker compose logs -f deliver sheets-exporter
 ```
+
+Run each one native or in Compose, not both at once: two deliver workers share the `deliver` queue, so a document's
+delivery goes to whichever claims it, the network limit holds only for the container's share, and the two read
+their settings and code separately (`workers.md`). Two exporters take turns through the target's lease; still, keep
+one.
 
 Connect, in the browser you use for Intake (the binding cookie must come back with Google's redirect):
 

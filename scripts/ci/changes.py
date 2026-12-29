@@ -25,6 +25,7 @@ FILTERS: dict[str, list[str]] = {
         "scripts/runbook_drill.py",
         "docs/runbooks",
         "scripts/probe_ollama.py",
+        "scripts/probe_deliver_network.py",
         # Tested by apps/api/tests/test_sessions_scrypt_timing.py (follow-up 111).
         "scripts/time_scrypt.py",
         # Read by apps/api/tests/test_n8n_example.py.
@@ -63,12 +64,13 @@ FILTERS: dict[str, list[str]] = {
     ],
     # The probe's tests and the Tailscale policy's callers live under scripts/ci (follow-up 225).
     # The probe loads the recorders' tree-state helper by path (follow-up 591), so a change to
-    # the helper runs the probe's tests too.
+    # the helper runs the probe's tests too. The deliver network probe's tests too (follow-up 78).
     "ci": [
         ".github",
         "scripts/ci",
         "scripts/probe_ollama.py",
         "evals/src/intake_evals/tree_state.py",
+        "scripts/probe_deliver_network.py",
         "infra/tailscale",
     ],
 }

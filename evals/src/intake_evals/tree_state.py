@@ -43,6 +43,7 @@ RECORD_DIRS: Final = ("docs/runs/", "docs/incidents/")
 # record) or `.md` (a drill's postmortem); a stopped eval's failure record is `stopped-eval-...`.
 RECORD_PREFIXES: Final = (
     "browser-check",
+    "deliver-network",
     "e2e",
     "eval",
     "eval-adversarial",

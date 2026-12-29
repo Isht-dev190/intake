@@ -17,7 +17,7 @@ Each pipeline stage has its own queue and its own worker process, connected as t
 | parse | runs in Compose: `docker compose up -d parse-driver` (repo root) | `parse_driver` | `compose.yaml` runs `intake-worker parse` in the `intake-api:dev` image. The parser is only on the internal `parse` network and publishes no port, so a parse worker on the host cannot reach it |
 | extract | `uv run intake-worker extract` | `extract` | `INTAKE_EXTRACT_MODE` is `text` (default), `image`, `hybrid` or `rules` (`settings.py`); `rules` needs no provider. The model modes need `INTAKE_OLLAMA_URL`/`INTAKE_OLLAMA_MODEL` or the Gemini key (`providers.ProviderSettings`); the worker refuses to start on an `INTAKE_OLLAMA_URL` that is not a Tailscale IPv4 (100.64.0.0/10) or loopback address (ADR 0004, follow-up 218; a LAN or public address, a MagicDNS name and Tailscale IPv6 are refused, the error naming the setting, never its value; `ollama.md` step 11). The provider pause reads `INTAKE_EXTRACT_PAUSE_ON_QUOTA` (default `true`) and `INTAKE_EXTRACT_FREE_PROBES` (default 0, ADR 0015 as accepted; above 0, the proposed amendment of 2026-12-29, a failed probe defers its document as `ProviderProbeFailed` instead of using an attempt) at start (`provider-pause.md`) |
 | validate | `uv run intake-worker validate` | `validate` | |
-| deliver | `uv run intake-worker deliver` | `deliver` | Webhooks must be `https`; local plain-http receivers need `INTAKE_WEBHOOK_ALLOW_LOOPBACK=true` and `INTAKE_WEBHOOK_LOOPBACK_PORTS` (`deliver.WebhookSettings`) |
+| deliver | `uv run intake-worker deliver`, or in Compose `docker compose --profile deliver up -d deliver` (repo root; one or the other, not both) | `deliver` | Webhooks must be `https`; local plain-http receivers need `INTAKE_WEBHOOK_ALLOW_LOOPBACK=true` and `INTAKE_WEBHOOK_LOOPBACK_PORTS` (`deliver.WebhookSettings`) and the native worker: in the container, loopback is the container itself. The Compose service's networks are below |
 | maintenance | `uv run intake-worker maintenance` | `maintenance` | Every minute: `sweep`, `stalled`, `queue_age`; hourly at :17 `cleanup` and at :41 the ended rate-limit counters (below); every 10 min the orphan sweep, in delete mode, only as below (`worker.register_maintenance`) |
 
 ### The orphan sweep and the shared object store
@@ -97,15 +97,72 @@ no parser network, no tailnet and no model provider: it reads only its tables an
 In code, every attempt resolves the host, refuses any address that is not global unicast (private, loopback unless
 the dev switch allows it, link-local and cloud metadata, CGNAT and Tailscale's 100.64/10, multicast, and IPv4 carried
 in IPv6), connects only to the addresses it checked, and never follows a redirect (`deliver.check_url`,
-`address_allowed`; tests in `apps/api/tests/test_deliver.py`, threat model §3.8). That check is the only egress
-limit today: run natively, the worker shares the host's network, so a bug in it would reach everything the host
-reaches. When workers are containerised (S7/S8), give deliver its own network with internet egress and no route to
-the Compose networks (`parse`, the database's and the object store's), and keep the database connection on a
-network the receivers can't reach (follow-up 78).
+`address_allowed`; tests in `apps/api/tests/test_deliver.py`, threat model §3.8). Run natively, that check is the
+only egress limit: the worker shares the host's network, so a bug in it would reach everything the host reaches.
+
+### The opt-in Compose service
+
+The native worker above is the default. The Compose service `deliver` (follow-up 78) is **opt-in**: it is behind the
+profile `deliver`, so a plain `docker compose up` never starts it; start it with
+`docker compose --profile deliver up -d deliver` (repo root, after building `intake-api:dev`). It puts a network
+limit under the SSRF check. It is on two networks of its own and not on `default`:
+
+| Network | Kind | Members | What deliver uses it for |
+|---|---|---|---|
+| `deliver-db` | `internal: true`, no bridge address (`inhibit_ipv4`, as `parse`) | `db`, `deliver`, `sheets-exporter` | Postgres as `deliver` |
+| `deliver-egress` | an ordinary bridge (outbound NAT) | `deliver`, `sheets-exporter` | DNS (Docker's resolver) and the receivers |
+
+The Sheets exporter is the deliver service's second process (ADR 0025) and needs the same two things (Postgres and
+Google), so it moved off `default` onto the same pair. `db` is on `default` too, for the parse driver and the API's
+pollers. The service mounts only `credentials/deliver/intake_database_password` (`devsetup.DELIVER_WORKER_FILES`):
+no object-store keys, not the deliver folder's OAuth client file. Tests read the layout from `compose.yaml` and from
+`docker compose config` (`apps/api/tests/test_compose_config.py`: every network's members, `parse` kept to the parser
+and its driver, `db` on `default` and `deliver-db` only, with negatives).
+
+**Run one deliver worker, native or container, not both.** Both take jobs from the same `deliver` queue, so each
+document's delivery goes to whichever worker claims it first:
+
+- the network limit holds only for the jobs the container takes; the native worker's share has the SSRF check alone;
+- the two read their settings separately: a loopback receiver (`INTAKE_WEBHOOK_ALLOW_LOOPBACK` on the host) is the
+  container itself inside it, so the same endpoint is delivered or refused depending on which worker took the job;
+- the container runs the code the `intake-api:dev` image was built from, the native worker the checkout's code.
+
+Stop the native worker before starting the container (and the other way round).
+
+### What the networks stop, and what they don't
+
+`deliver` has no Compose-network route to any other service: the object store, the parse driver, the parser and the
+pollers are not on its networks, their names don't resolve there, and their addresses don't answer.
+`scripts/probe_deliver_network.py` checks that and records it (`docs/runs/deliver-network-*.json`): it starts the
+stack in a project of its own (`intake-deliver-netprobe`, never `intake`) with the published ports removed and the
+parse driver and deliver running a sleep, probes from inside `deliver` (TCP connects closed at once, name lookups; no
+byte sent), and removes everything it started. Checks: the networks' members, `db:5432` connects, `objects`, `s3`,
+`parser` and `parse-driver` don't resolve, the others' `default`- and `parse`-network addresses don't connect,
+exactly one default route via `deliver-egress`, and a public address connects. Run it from the repo root once
+`intake-api:dev` and `intake-parser:dev` are built: `python scripts/probe_deliver_network.py` (add
+`--ollama-url`, or set `INTAKE_OLLAMA_URL`, to record whether Ollama answers; only the address's class is recorded).
+No record from a clean commit exists yet.
+
+It is not "egress to the internet only". `deliver-egress` NATs to whatever the Docker host can route to: the host
+itself, the LAN and the tailnet. What deliver reaches outside Compose is recorded as facts, never as a pass. A run of
+the probe on a dirty tree on Docker Desktop (2026-12-30; not a record) connected, with no credential, through
+`host.docker.internal` (a private address) to:
+
+| Port | Whose port (what listened was not looked at) | What stands between deliver and it |
+|---|---|---|
+| 8000 | the native API's, on 127.0.0.1; the API serves the `local-dev` tenant without a key to a loopback caller (whether Docker Desktop's forwarding makes the container's connection look like one was not checked) | the SSRF check alone |
+| 3000 | the web app's | the SSRF check alone |
+| 5432, 8333 | the dev stack's published database and object store | the SSRF check, then a role's password or a key pair (deliver holds only its own role's password) |
+
+The egress network's gateway address answered all four ports with a refusal (no listener there). Ollama on the tailnet was not probed in that run. Only the SSRF
+check keeps deliver from those addresses (all private, loopback or CGNAT). Closing the gap at the network layer
+needs host firewall rules (Docker's `DOCKER-USER` chain on a Linux host) or the egress proxy ADR 0018 plans for a
+deployed backend.
 
 ## Not covered
 
-- No stage worker runs as a Compose service except the parse driver (follow-up 78): on this machine the others run
-  on the host and stop with the terminal. The Drive poller (`drive-poller`, profile `drive`) and the Sheets exporter
-  (`sheets-exporter`, profile `sheets`) are opt-in Compose services (`google-drive.md`, `google-sheets.md`).
+- Only the parse driver and, opt-in, the deliver worker run as Compose services: on this machine the other stage
+  workers run on the host and stop with the terminal. The Drive poller (`drive-poller`, profile `drive`) and the
+  Sheets exporter (`sheets-exporter`, profile `sheets`) are opt-in Compose services (`google-drive.md`,
+  `google-sheets.md`).
 - No supervisor restarts a crashed host worker.
