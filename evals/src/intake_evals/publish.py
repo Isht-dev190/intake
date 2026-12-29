@@ -58,6 +58,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from intake_evals import winners
 from intake_evals.harness import (
     MIN_REPEATS,
     PURPOSE_FOR_SPLIT,
@@ -246,6 +247,12 @@ def published_row(
         split, purpose = config["split"], record["purpose"]
         if PURPOSE_FOR_SPLIT.get(split) != purpose or config.get("purpose") != purpose:
             raise PublishRefused(f"{run_id}: purpose {purpose!r} is not the {split!r} split's")
+        if split == "test":
+            # ADR 0014: a published test-split row is a recorded winner's (or the rules
+            # baseline's) run, as `harness.check_run_config` required before it ran.
+            problem = winners.winner_problem(config)
+            if problem is not None:
+                raise PublishRefused(f"{run_id}: not a recorded winner's test-split run: {problem}")
         _versions(record, historical)
         if not historical:
             _rescored(record)

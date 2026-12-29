@@ -45,6 +45,7 @@ PRODUCER = f"docling-{VERSION}"
 TEXT_CONFIG = "adversarial-ollama-pdf-text.json"
 HYBRID_CONFIG = "adversarial-ollama-pdf-hybrid.json"
 PDF_IDS = {"pdf-white-text", "pdf-tiny-text", "pdf-off-page-text"}
+TEST_GPU = "synthetic test GPU"  # follow-up 660: an Ollama run states one; not a real name
 
 
 def _cases() -> dict[str, adversarial.Case]:
@@ -553,7 +554,9 @@ def _pdf_extractor(
 def _run(tmp_path: Path, extractor: adapters.ModelExtractor, name: str) -> dict[str, Any]:
     found = adversarial.pdf_samples(cache=_cache(tmp_path, FakeParser()))
     samples = list(found)
-    config = fill_config(_config(name), found.run_fields, extractor.prepare(samples))
+    config = fill_config(
+        _config(name), found.run_fields, extractor.prepare(samples), {"gpu": TEST_GPU}
+    )
     return run_eval(
         config, samples, extractor, sample_fields=found.sample_fields, now=NOW, git=lambda: GIT
     )

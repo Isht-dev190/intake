@@ -38,11 +38,14 @@ class ModelCall:
     `kind` is "first" or "repair"; `cached` is True when the call's output was replayed from the
     local call cache instead of being made in this run; `called_on` is the UTC date (YYYY-MM-DD)
     the call was made: the original call's for a replay (the cache stores the date, not a
-    time), or None when not known."""
+    time), or None when not known; `gpu` is the GPU the call was made on as the operator stated
+    it (follow-up 660): the cache entry's for a replay, None when not known (a Gemini call, or an
+    entry written before entries kept it)."""
 
     kind: str
     cached: bool
     called_on: str | None = None
+    gpu: str | None = None
 
 
 @dataclass(frozen=True)

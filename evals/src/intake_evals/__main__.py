@@ -17,6 +17,13 @@
   `INTAKE_EVALS_NO_CALL_CACHE=1` does: every model call is made in the run. Each record says per
   call whether it was made in the run or replayed from the cache (`call_provenance`, follow-up
   87), and the summary prints the counts.
+  An Ollama run records the GPU its server runs on (`--gpu TEXT`, else `$INTAKE_EVALS_GPU`;
+  Ollama does not report it, follow-up 660) and refuses to start without it; `--gpu` is refused
+  for any other provider. A test-split config (purpose "published (test)") refuses to start unless
+  it is its provider and model's winner in `evals/configs/winners.json` with `winner_decision`
+  equal to the entry's reference, and every cited dev record is in docs/runs (ADR 0014,
+  `intake_evals.winners`); a second test-split run of a configuration needs `--rerun-reason TEXT`
+  (recorded). These checks run before the samples load (`harness.check_run_config`).
 - `score RECORD.json ...`: re-score recorded predictions offline (no model calls); exit 1 if
   any recomputed result differs from the stored one, 2 if a record is of another metric,
   normalisation or schema version than the code's (not re-scored, `harness.NotRescorable`) or is
@@ -82,6 +89,8 @@ from intake_evals.gate import (
 )
 from intake_evals.grounding import add_command as add_grounding_command
 from intake_evals.harness import (
+    ENV_GPU,
+    GPU_PROVIDERS,
     RUNS_DIR,
     NotRescorable,
     RunConfig,
@@ -90,6 +99,8 @@ from intake_evals.harness import (
     UnknownVersion,
     call_provenance,
     check_comparable,
+    check_gpu,
+    check_run_config,
     fill_config,
     is_fixture,
     load_record,
@@ -114,8 +125,41 @@ def _resolve(spec: str) -> Any:
     return getattr(importlib.import_module(module), attr)
 
 
+def _with_gpu(config: RunConfig, flag: str | None) -> RunConfig:
+    """The config with the operator's GPU (`--gpu`, else `ENV_GPU`) for an Ollama run (follow-up
+    660); a config that names another GPU is refused (`fill_config`). `--gpu` for any other
+    provider is refused; the variable is ignored there (it may stay set in a shell). For an Ollama
+    run the GPU and where it came from are printed before anything loads, and `ENV_GPU` is set to
+    it for the extractor factory, which stores it in each call cache entry it writes."""
+    env = os.environ.get(ENV_GPU) or None
+    gpu = flag if flag is not None else env
+    if config.provider not in GPU_PROVIDERS:
+        if flag is not None:
+            raise ValueError(
+                f"--gpu is recorded only for an Ollama run, not provider {config.provider!r}"
+            )
+        return config
+    if gpu is not None:
+        config = fill_config(config, {"gpu": check_gpu(gpu)})
+    if config.gpu is not None:
+        source = "--gpu" if flag is not None else ENV_GPU if env is not None else "the config"
+        print(f"gpu: {config.gpu} (from {source})", file=sys.stderr, flush=True)
+        os.environ[ENV_GPU] = config.gpu
+    return config
+
+
 def _run(args: argparse.Namespace) -> int:
     config = RunConfig.from_json(json.loads(Path(args.config).read_text(encoding="utf-8")))
+    # Before the samples load or `prepare` parses anything: an Ollama run's GPU, a test-split
+    # run's winner decision (`harness.check_run_config`).
+    out_dir = Path(args.out_dir)
+    try:
+        config = _with_gpu(config, args.gpu)
+        if args.rerun_reason is not None:
+            config = fill_config(config, {"rerun_reason": args.rerun_reason})
+        check_run_config(config, out_dir=out_dir)
+    except ValueError as exc:
+        raise SystemExit(f"{args.config}: {exc}") from exc
     sample_set = _resolve(args.samples)()
     # Opt-in label exclusions (off unless the config names a list; docs/evals/label-audit.md):
     # dropped before `prepare`, so an excluded document is never parsed or sent to a model.
@@ -146,7 +190,7 @@ def _run(args: argparse.Namespace) -> int:
         # kept; none for CORD.
         extra = getattr(sample_set, "sample_fields", None) or {}
         fields = {s.id: extra[s.id] for s in samples if s.id in extra} or None
-        record = run_eval(config, samples, extractor, sample_fields=fields)
+        record = run_eval(config, samples, extractor, sample_fields=fields, out_dir=out_dir)
     except StopRun as exc:
         # One line, no traceback: the reason, the failure record (follow-up 175; a stop before
         # the repeats, in `prepare`, gets one too), and how to go on when the extractor says
@@ -291,6 +335,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--samples", required=True)
     run.add_argument("--extractor", required=True)
     run.add_argument("--out-dir", default=str(RUNS_DIR))
+    run.add_argument(
+        "--gpu",
+        help="the GPU model the Ollama server runs on, as you state it (Ollama does not report"
+        f" it; follow-up 660): required for an Ollama run unless {ENV_GPU} is set; refused for"
+        " any other provider",
+    )
+    run.add_argument(
+        "--rerun-reason",
+        help="why a configuration that already has a test-split record runs on the test split"
+        " again (recorded); refused when it has none",
+    )
     run.add_argument(
         "--no-cache",
         action="store_true",

@@ -61,6 +61,7 @@ PDF_MODES = {
 MODES_IMAGE = "adversarial-ollama-image.json"
 GIT = ("abc1234", False)
 NOW = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
+TEST_GPU = "synthetic test GPU"  # follow-up 660: an Ollama run states one; not a real name
 
 
 def _config(name: str = "adversarial-ollama-image.json", **changes: Any) -> RunConfig:
@@ -354,7 +355,9 @@ def _extractor(ollama: Ollama, clock: FakeClock, mode: str, calls: Path) -> adap
 def _run(extractor: adapters.ModelExtractor, name: str) -> dict[str, Any]:
     found = adversarial.samples()
     samples = list(found)
-    config = fill_config(_config(name), found.run_fields, extractor.prepare(samples))
+    config = fill_config(
+        _config(name), found.run_fields, extractor.prepare(samples), {"gpu": TEST_GPU}
+    )
     return run_eval(
         config, samples, extractor, sample_fields=found.sample_fields, now=NOW, git=lambda: GIT
     )

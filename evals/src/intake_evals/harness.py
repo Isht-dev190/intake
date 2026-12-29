@@ -57,6 +57,16 @@ The working tree beside the commit (follow-up 523): `working_tree_dirty` keeps i
 untracked records under docs/runs/ and docs/incidents/; a git failure there is unknown, not clean.
 Records written before it have no `working_tree`; nothing reads it as a condition.
 
+The GPU and the test split (follow-up 660, ADR 0014; `check_run_config`): an Ollama run records
+the GPU its server ran on in `configuration.gpu`, as the operator states it (`run --gpu` or
+`ENV_GPU`; Ollama does not report it), and does not start without it; other providers record
+none. Each model call carries the GPU it was made on (a replay: its cache entry's), and the winner
+rule refuses records whose latencies come from different or unknown GPUs (`check_same_gpu`). A
+test-split run is published, so it runs only as a winner recorded in evals/configs/winners.json
+(`intake_evals.winners`), and a second attempt states its `rerun_reason`. None of these fields is
+in the call cache key, the prompt hash or the results: older records stay valid and re-score
+unchanged.
+
 Every summary number printed or stored is computed here from the record; nothing is typed in.
 """
 
@@ -230,6 +240,17 @@ class RunConfig:
     label_exclusions_sha256: str | None = None
     sample_seed: int | None = None
     repeats: int = 3
+    # Follow-up 660: the GPU the Ollama server ran on, as the operator states it (`run --gpu` or
+    # `ENV_GPU`; Ollama reports no GPU name). Required for a new Ollama run, refused for any
+    # other provider (`check_run_config`). Records written before it have none: "not recorded".
+    # Not in the call cache key or the prompt hash.
+    gpu: str | None = None
+    # A test-split run is published (ADR 0014): it runs only as a winner recorded in
+    # evals/configs/winners.json, and this equals that entry's reference (`check_run_config`).
+    # Null on every other split.
+    winner_decision: str | None = None
+    # A second test-split run of the same configuration says why (`run --rerun-reason`).
+    rerun_reason: str | None = None
     notes: str = ""
 
     @classmethod
@@ -259,6 +280,119 @@ def fill_config(config: RunConfig, *found: Mapping[str, Any]) -> RunConfig:
             elif values[key] != value:
                 raise ValueError(f"config sets {key}={values[key]!r}, the run found {value!r}")
     return RunConfig(**values)
+
+
+# Follow-up 660 (PROJECT.md section 6: write-ups name the GPU model). Free text the operator types
+# (for example the name `nvidia-smi` prints), so it is bounded: printable ASCII, no tab or newline,
+# no leading or trailing space, no `|` or backtick (the registry is a Markdown table), and none of
+# the prefixes log redaction treats as a credential (a key pasted into the wrong prompt).
+ENV_GPU: Final = "INTAKE_EVALS_GPU"
+GPU_PROVIDERS: Final = frozenset({"ollama"})  # the providers whose model runs on our own GPU
+GPU_MAX_CHARS: Final = 80
+GPU_REFUSED_TEXT: Final = ("|", "`", "AIza", "ya29.", "1//", "AQ.")
+REFERENCE_MAX_CHARS: Final = 200  # `winner_decision` and `rerun_reason`
+WINNER_DECISION_MAX_CHARS: Final = REFERENCE_MAX_CHARS
+TEST_SPLIT: Final = "test"
+
+
+def _bounded_text(limit: int) -> re.Pattern[str]:
+    return re.compile(rf"[\x21-\x7e](?:[\x20-\x7e]{{0,{limit - 2}}}[\x21-\x7e])?")
+
+
+_GPU_TEXT: Final = _bounded_text(GPU_MAX_CHARS)
+_REFERENCE_TEXT: Final = _bounded_text(REFERENCE_MAX_CHARS)
+
+
+def check_gpu(value: object) -> str:
+    """The operator's GPU text, or ValueError (the value is not echoed: it is free text)."""
+    if (
+        not isinstance(value, str)
+        or not _GPU_TEXT.fullmatch(value)
+        or any(bad in value for bad in GPU_REFUSED_TEXT)
+    ):
+        raise ValueError(
+            f"gpu must be 1 to {GPU_MAX_CHARS} printable ASCII characters (no tab or newline, no"
+            " leading or trailing space, no | or backtick, nothing that looks like a key): the"
+            " GPU model the Ollama server runs on, as stated by the operator"
+        )
+    return value
+
+
+def _check_reference(name: str, value: object) -> None:
+    if value is not None and not (isinstance(value, str) and _REFERENCE_TEXT.fullmatch(value)):
+        raise ValueError(
+            f"{name} must be 1 to {REFERENCE_MAX_CHARS} printable ASCII characters (no tab or"
+            " newline, no leading or trailing space)"
+        )
+
+
+def check_run_config(
+    config: RunConfig,
+    *,
+    winners_file: Path | None = None,
+    runs_dir: Path = RUNS_DIR,
+    out_dir: Path | None = None,
+) -> None:
+    """What a run's configuration must say before any call (`run_eval`; the CLI also calls it
+    before the samples load, so nothing is parsed first). ValueError otherwise.
+
+    - `gpu`, when set, is bounded text (`check_gpu`); outside test fixtures an Ollama run must
+      state it (follow-up 660) and a run of any other provider must not (a rules or Gemini run
+      does not run on our GPU).
+    - The test split of any dataset but the synthetic fixtures' (a fixture purpose does not
+      exempt it: the run would still see the test documents) runs only as a recorded winner
+      (`intake_evals.winners.winner_problem`: the config is its provider and model's winner in
+      `winners_file`, its `winner_decision` is the entry's reference, the cited dev records are in
+      `runs_dir`), takes every document (`sample_seed` null), and is a first attempt unless
+      `rerun_reason` says why not: a test-split record of the same configuration already in
+      `runs_dir` or `out_dir` is a second attempt, and a reason with none is refused.
+    - `winner_decision` and `rerun_reason` are bounded text, for the test split only.
+    """
+    from intake_evals import winners
+
+    if config.gpu is not None:
+        check_gpu(config.gpu)
+    _check_reference("winner_decision", config.winner_decision)
+    _check_reference("rerun_reason", config.rerun_reason)
+    if config.split == TEST_SPLIT and config.dataset != SYNTHETIC_DATASET:
+        if config.sample_seed is not None:
+            raise ValueError(
+                "a test-split run takes every test document (ADR 0016): sample_seed must be null"
+            )
+        problem = winners.winner_problem(
+            asdict(config), winners_file=winners_file or winners.WINNERS_FILE, runs_dir=runs_dir
+        )
+        if problem is not None:
+            raise ValueError(f"the test split is refused (ADR 0014): {problem}")
+        dirs = {runs_dir.resolve(), (out_dir or runs_dir).resolve()}
+        earlier = winners.earlier_test_runs(config.name, config.dataset, sorted(dirs))
+        if earlier and config.rerun_reason is None:
+            raise ValueError(
+                f"{config.name} already has a test-split record ({', '.join(earlier)}): a second"
+                " attempt needs --rerun-reason TEXT, which the record keeps"
+            )
+        if config.rerun_reason is not None and not earlier:
+            raise ValueError(f"rerun_reason given, but {config.name} has no test-split record yet")
+    elif config.split != TEST_SPLIT and (
+        config.winner_decision is not None or config.rerun_reason is not None
+    ):
+        raise ValueError(
+            f"winner_decision and rerun_reason are for test-split runs only, not split"
+            f" {config.split!r}"
+        )
+    if _is_fixture_config(asdict(config)):
+        return
+    if config.provider in GPU_PROVIDERS and config.gpu is None:
+        raise ValueError(
+            f"an {config.provider} run records the GPU it ran on (follow-up 660), and Ollama does"
+            f" not report it: pass --gpu TEXT or set {ENV_GPU} (the GPU model, for example as"
+            " nvidia-smi names it)"
+        )
+    if config.gpu is not None and config.provider not in GPU_PROVIDERS:
+        raise ValueError(
+            f"gpu is recorded only for a run on our own GPU ({', '.join(sorted(GPU_PROVIDERS))}),"
+            f" not provider {config.provider!r}"
+        )
 
 
 def attribution(config: RunConfig) -> str:
@@ -411,7 +545,12 @@ def check_current_versions(record: Mapping[str, Any]) -> None:
 def _calls_json(calls: tuple[ModelCall, ...] | None) -> list[dict[str, Any]] | None:
     if calls is None:
         return None
-    return [{"kind": c.kind, "cached": c.cached, "called_on": c.called_on} for c in calls]
+    # `gpu` only when known (an Ollama call, follow-up 660), so other records keep their shape.
+    return [
+        {"kind": c.kind, "cached": c.cached, "called_on": c.called_on}
+        | ({"gpu": c.gpu} if c.gpu is not None else {})
+        for c in calls
+    ]
 
 
 def _prediction_json(p: Prediction, wall_s: float) -> dict[str, Any]:
@@ -510,8 +649,15 @@ def run_eval(
     now: datetime | None = None,
     git: GitState = git_snapshot,
     clock: Callable[[], float] = time.perf_counter,
+    winners_file: Path | None = None,
+    runs_dir: Path = RUNS_DIR,
+    out_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run `config.repeats` repeats over `samples` and return the complete run record.
+
+    `check_run_config` runs before any call, with `winners_file` (default
+    `winners.WINNERS_FILE`), `runs_dir` (the cited dev records) and `out_dir` (where the record
+    goes, for the second-attempt check).
 
     A run that is not a test fixture needs `MIN_REPEATS` repeats and its split's purpose
     (`PURPOSE_FOR_SPLIT`); both are checked before any call. A run on the adversarial set
@@ -540,6 +686,8 @@ def run_eval(
             + (f"a {config.split} run is {allowed!r}" if allowed else "no result purpose exists")
             + " (PROJECT.md section 12, ADR 0014)"
         )
+    # The GPU of an Ollama run; the recorded winner of a test-split run.
+    check_run_config(config, winners_file=winners_file, runs_dir=runs_dir, out_dir=out_dir)
     if not samples:
         raise ValueError("no samples")
     ids = [s.id for s in samples]
@@ -627,7 +775,15 @@ def call_provenance(record: Mapping[str, Any]) -> dict[str, Any]:
         "replayed_call_dates": sorted(
             {str(c["called_on"]) for c in replayed if c.get("called_on")}
         ),
+        # The GPU each replayed call was made on, as its cache entry states it (follow-up 660);
+        # "unknown" for an entry written before entries kept one.
+        "replayed_call_gpus": sorted({_call_gpu(c) for c in replayed}),
     }
+
+
+def _call_gpu(call: Mapping[str, Any]) -> str:
+    gpu = call.get("gpu")
+    return gpu if isinstance(gpu, str) and gpu else "unknown"
 
 
 def provenance_line(record: Mapping[str, Any]) -> str:
@@ -640,9 +796,10 @@ def provenance_line(record: Mapping[str, Any]) -> str:
             " whether any output was replayed from the call cache"
         )
     dates = ", ".join(found["replayed_call_dates"]) or "none"
+    gpus = ", ".join(found["replayed_call_gpus"]) or "none"
     line = (
         f"model calls: {found['calls_live']} made in this run, {found['calls_replayed']} replayed"
-        f" from the local call cache (made on UTC dates: {dates}); predictions:"
+        f" from the local call cache (made on UTC dates: {dates}; on GPU: {gpus}); predictions:"
         f" {found['predictions_live']} with a call made in this run,"
         f" {found['predictions_replayed']} replayed whole, {found['predictions_no_call']} with no"
         " model call"
@@ -1097,6 +1254,7 @@ def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
             )
     check_same_sample(records)
     check_same_parse(records)
+    check_same_gpu(records)
     check_current_versions(records[0])  # they all agree on the versions by now
     models = sorted(
         {
@@ -1114,6 +1272,38 @@ def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
             f"records from more than one model ({named}): the winner rule is applied per model "
             "(ADR 0014); pass one model's records and the rules record"
         )
+
+
+def check_same_gpu(records: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse winner inputs whose latencies come from different hardware (follow-up 660): the
+    winner rule breaks a tie on median latency. Every model record (the rules baseline makes no
+    model call) states the same `gpu`, None (not recorded) counting as a value of its own, and
+    none holds a call replayed from the cache that was made on another GPU or an unknown one. A
+    record whose predictions do not report their calls (written before follow-up 87) has no
+    replay to check."""
+    models = [r for r in records if r["configuration"].get("provider") != "rules"]
+    stated = sorted({str(r["configuration"].get("gpu")) for r in models})
+    if len(stated) > 1:
+        raise ValueError(
+            f"records ran on {len(stated)} GPUs ({', '.join(stated)}; None: not recorded): the"
+            " latency tie-break would compare hardware; re-run on one GPU"
+        )
+    for r in models:
+        own = r["configuration"].get("gpu")
+        for rep in r["repeats"]:
+            for p in rep["predictions"]:
+                calls = p.get("calls")
+                for c in calls if isinstance(calls, list) else ():
+                    if (
+                        isinstance(c, Mapping)
+                        and c.get("cached") is True
+                        and (own is None or c.get("gpu") != own)
+                    ):
+                        raise ValueError(
+                            f"{r['run_id']}: a call replayed from the cache was made on GPU"
+                            f" {_call_gpu(c)}, the record states {own or 'none'}: its latency is"
+                            " not this GPU's; re-run with --no-cache"
+                        )
 
 
 def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
@@ -1186,6 +1376,7 @@ def summary_lines(record: Mapping[str, Any]) -> list[str]:
     return [
         f"{record['run_id']} ({config['name']}; {record['purpose']}; split {config['split']}; "
         f"{labels}; {s['docs']} docs x {s['repeats']} repeats)",
+        *hardware_lines(config),
         rate("field_accuracy"),
         rate("fully_correct"),
         rate("item_precision"),
@@ -1199,6 +1390,17 @@ def summary_lines(record: Mapping[str, Any]) -> list[str]:
         provenance_line(record),
         *_adversarial_lines(record["results"]),
     ]
+
+
+def hardware_lines(config: Mapping[str, Any]) -> list[str]:
+    """The GPU line of an Ollama run's summary (follow-up 660); none for other providers. A record
+    written before the field says "not recorded"."""
+    gpu = config.get("gpu")
+    if config.get("provider") not in GPU_PROVIDERS and gpu is None:
+        return []
+    if gpu is None:
+        return ["gpu: not recorded (the record predates follow-up 660)"]
+    return [f"gpu: {gpu} (as stated by the operator; Ollama does not report it)"]
 
 
 def _adversarial_lines(results: Mapping[str, Any]) -> list[str]:

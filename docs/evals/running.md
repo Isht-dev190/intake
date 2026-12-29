@@ -313,6 +313,18 @@ retries, the spend check and the data guard work as described there.
 - **Winner rule**: each model's records and the rules record go to `winner` together; `check_comparable` takes one
   model (provider, `model_requested`, `model_source`, `model_digest_requested`), so the Ollama records must share one
   digest: a re-pull between them makes them incomparable, and the runs are made again.
+- **GPU (follow-up 660)**: Ollama does not report which GPU served a call, so the operator states it:
+  `run --gpu "<GPU model>"`, or `INTAKE_EVALS_GPU`, for example the name `nvidia-smi` prints (1 to 80 printable ASCII
+  characters, no tab or newline, no leading or trailing space, no `|` or backtick, none of the prefixes log redaction
+  treats as a credential). The run prints the GPU and where it came from before anything loads. It goes in the record
+  as `configuration.gpu` and on every model call, and the summary prints it. An Ollama run (the adversarial set's
+  too) refuses to start without it, before the samples load; `--gpu` on a rules or Gemini run is refused, and the
+  variable is ignored there. It is not in the call cache key or the prompt hash, so the same calls on another GPU are
+  replayed from the cache; each cache entry keeps the GPU it was made on (entries written before this say nothing:
+  "unknown"), each replayed call in the record names it, and the model-calls summary line lists them. `winner`
+  (`check_comparable`) refuses records that ran on different GPUs or replay calls made on another or an unknown GPU,
+  since it breaks ties on latency: run with `--no-cache` when the latency is to be the named GPU's. Records written
+  before it have no `gpu` (the summary says "not recorded").
 
 From `apps/api`, for example:
 ```sh
@@ -320,7 +332,42 @@ INTAKE_OLLAMA_URL=http://<tailscale address>:11434 INTAKE_OLLAMA_MODEL=qwen3.5:9
   uv run --no-sync python -m intake_evals run \
   --config ../../evals/configs/eval0-dev-ollama-text.json \
   --samples intake_evals.adapters:dev_sample \
-  --extractor intake_evals.adapters:ollama_text_extractor
+  --extractor intake_evals.adapters:ollama_text_extractor --gpu "<GPU model>"
+```
+
+## The published test-split runs (3.3, ADR 0014)
+Each model's winning mode and the rules baseline run on the whole CORD v2 test split (100 documents, no seed;
+`--samples intake_evals.adapters:test_split`), 3 repeats. The winners are recorded in `evals/configs/winners.json`
+(`intake_evals.winners`): per provider and model, the configuration that runs on the test split, the decision's
+reference and the dev records it rests on. For Ollama `qwen3.5:9b` the maintainer chose **hybrid** (ADR 0014 note
+of 2026-12-29), citing `eval-20261227-161641-598-2228` (hybrid) with the runner-up `eval-20261227-121951-199-9ee0`
+(image-first) and the modes it ruled out, `eval-20261227-161223-738-1dd0` (text-first) and
+`eval-20261227-162646-554-c2af` (text-first with thinking on); the rules baseline has its own entry citing
+`eval-20261229-072454-623-6508`. The configs are `evals/configs/eval0-test-ollama-hybrid.json` and
+`eval0-test-rules.json` (same names, modes and prompts as their dev configs; purpose "published (test)"). Gemini has
+no winner and no test config: they wait for its dev screening, which stops at the free-tier daily quota.
+
+**The guards**, checked before the samples load (`harness.check_run_config`), on the test split of every dataset but
+the synthetic fixtures' (a fixture purpose does not exempt real test documents):
+- the config must be its provider and model's winner in `winners.json`, its `winner_decision` must equal the entry's
+  reference, and every cited record must be in `docs/runs/` as that model's dev screening (the winner's under the
+  winner's name); anything else, the runner-up's config included, is refused;
+- `sample_seed` must be null (every document);
+- a configuration that already has a test-split record in `docs/runs/` or the out dir (failure records aside) is a
+  second attempt: refused unless `--rerun-reason TEXT` says why, and the record keeps the reason (a reason with no
+  earlier record is refused);
+- `winner_decision` and `rerun_reason` on any other split are refused; label exclusions stay refused on the test
+  split (follow-up 188). `publish` refuses a test-split record that is not a recorded winner's too.
+
+From `apps/api`:
+```sh
+INTAKE_OLLAMA_URL=http://<tailscale address>:11434 INTAKE_OLLAMA_MODEL=qwen3.5:9b \
+  uv run --no-sync python -m intake_evals run --no-cache \
+  --config ../../evals/configs/eval0-test-ollama-hybrid.json \
+  --samples intake_evals.adapters:test_split \
+  --extractor intake_evals.adapters:ollama_hybrid_extractor --gpu "<GPU model>"
+uv run --no-sync python -m intake_evals run --config ../../evals/configs/eval0-test-rules.json \
+  --samples intake_evals.adapters:test_split --extractor intake_evals.adapters:rules_extractor
 ```
 
 ## The synthetic adversarial set (follow-up 87)

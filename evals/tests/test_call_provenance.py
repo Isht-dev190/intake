@@ -82,6 +82,7 @@ def test_a_replayed_run_says_so_per_call_and_in_its_counts(tmp_path: Path) -> No
         "calls_live": 6,
         "calls_replayed": 0,
         "replayed_call_dates": [],
+        "replayed_call_gpus": [],
     }
 
     replay, gemini = _run(tmp_path, calls_dir, 27, [])
@@ -97,6 +98,7 @@ def test_a_replayed_run_says_so_per_call_and_in_its_counts(tmp_path: Path) -> No
         6,
     )
     assert found["replayed_call_dates"] == ["2026-12-26"]
+    assert found["replayed_call_gpus"] == ["unknown"]  # a Gemini call states no GPU
     line = next(x for x in summary_lines(replay) if x.startswith("model calls:"))
     assert line.startswith("model calls: 0 made in this run, 6 replayed from the local call cache")
     assert "2026-12-26" in line
@@ -196,7 +198,8 @@ def test_a_record_without_the_marker_is_unknown_never_live() -> None:
         record = load_record(path)
         found = call_provenance(record)
         if "call_provenance" in record:  # written after the marker
-            assert record["call_provenance"] == found
+            stored = record["call_provenance"]  # older blocks lack later keys (row 690)
+            assert {k: found[k] for k in stored} == stored
             continue
         assert found["predictions_unknown"] == found["predictions"] > 0, path.name
         assert (found["calls_live"], found["calls_replayed"]) == (None, None)

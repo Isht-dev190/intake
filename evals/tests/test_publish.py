@@ -465,3 +465,36 @@ def test_cli_unpublish_needs_a_reason(capsys: pytest.CaptureFixture[str]) -> Non
         main(["unpublish", RUN_ID])
     assert exited.value.code == 2
     assert "--reason" in capsys.readouterr().err
+
+
+# -- the test split: a recorded winner's run only (ADR 0014, intake_evals.winners) -------------
+
+
+def _as_test_split(**config: Any) -> dict[str, Any]:
+    record = _shaped_like_a_result(model_calls=())
+    purpose = PURPOSE_FOR_SPLIT["test"]
+    record["purpose"] = purpose
+    record["configuration"] = {
+        **record["configuration"],
+        "split": "test",
+        "purpose": purpose,
+        "sample_seed": None,
+        **config,
+    }
+    return record
+
+
+def test_a_test_split_row_needs_the_recorded_winner_and_its_decision() -> None:
+    reference = "ADR 0014 note: Eval 0 winner for Ollama (2026-12-29, the maintainer)"
+    rules = {"name": "rules", "provider": "rules", "model_requested": "rules-baseline-v1"}
+    row = published_row(_as_test_split(**rules, winner_decision=reference), SHA, historical=False)
+    assert row["run_id"] == RUN_ID
+    # Negative: no decision, another decision, or a configuration that is not the winner.
+    for changes in (
+        {**rules},
+        {**rules, "winner_decision": "another decision"},
+        {**rules, "name": "rules-2", "winner_decision": reference},
+        {"winner_decision": reference},
+    ):
+        with pytest.raises(PublishRefused, match="not a recorded winner's test-split run"):
+            published_row(_as_test_split(**changes), SHA, historical=False)

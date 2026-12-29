@@ -532,9 +532,25 @@ def test_a_purpose_its_split_does_not_allow_is_refused_before_any_call(
 
 
 @pytest.mark.parametrize(("split", "purpose"), sorted(harness.PURPOSE_FOR_SPLIT.items()))
-def test_each_split_runs_with_its_own_purpose(split: str, purpose: str) -> None:
+def test_each_split_runs_with_its_own_purpose(split: str, purpose: str, tmp_path: Path) -> None:
+    from test_gpu_and_test_split import DECISION, write_winner
+
     _, extract = _counting()
-    config = RunConfig(**{**RESULT_RUN, "split": split, "purpose": purpose})
+    # A test-split run is a recorded winner's, names its decision and takes no seed
+    # (`check_run_config`, intake_evals.winners).
+    published = {"winner_decision": DECISION, "sample_seed": None}
+    extra = published if split == "test" else {}
+    config = RunConfig(**{**RESULT_RUN, "split": split, "purpose": purpose, **extra})
+    winners_file, runs = write_winner(tmp_path, config.name, "fake", "fake-model")
     samples = [Sample(s.id, split, s.image_path, s.truth) for s in SAMPLES]
-    rec = run_eval(config, samples, extract, now=NOW, git=lambda: ("abc1234", False))
+    rec = run_eval(
+        config,
+        samples,
+        extract,
+        now=NOW,
+        git=lambda: ("abc1234", False),
+        winners_file=winners_file,
+        runs_dir=runs,
+        out_dir=tmp_path / "out",
+    )
     assert rec["purpose"] == purpose

@@ -118,7 +118,7 @@ from intake_evals.cord import (
     dev_sample_ids,
     load_split,
 )
-from intake_evals.harness import RUNS_DIR, StopRun
+from intake_evals.harness import ENV_GPU, RUNS_DIR, StopRun, check_gpu
 from intake_evals.types import ModelCall, Prediction, Sample
 from intake_schemas.receipt import SCHEMA_VERSION, Receipt
 
@@ -1017,10 +1017,20 @@ class CachedOutput:
     input_tokens: int | None
     output_tokens: int | None
     cost_usd: str  # a Decimal, as text
+    # The GPU the call ran on, as the operator stated it for the run that made it (follow-up 660;
+    # Ollama only). Not in the key: a replay on another GPU is a hit, and the record says so per
+    # call. None in entries written before it ("unknown").
+    gpu: str | None = None
 
     @classmethod
     def answered(
-        cls, kind: str, request_sha256: str, day: str, latency_s: float, c: Completion
+        cls,
+        kind: str,
+        request_sha256: str,
+        day: str,
+        latency_s: float,
+        c: Completion,
+        gpu: str | None = None,
     ) -> CachedOutput:
         return cls(
             kind,
@@ -1035,14 +1045,33 @@ class CachedOutput:
             c.input_tokens,
             c.output_tokens,
             str(c.cost_usd),
+            gpu,
         )
 
     @classmethod
     def failed(
-        cls, kind: str, request_sha256: str, day: str, latency_s: float, error: str
+        cls,
+        kind: str,
+        request_sha256: str,
+        day: str,
+        latency_s: float,
+        error: str,
+        gpu: str | None = None,
     ) -> CachedOutput:
         return cls(
-            kind, request_sha256, day, latency_s, None, None, error, None, None, None, None, "0"
+            kind,
+            request_sha256,
+            day,
+            latency_s,
+            None,
+            None,
+            error,
+            None,
+            None,
+            None,
+            None,
+            "0",
+            gpu,
         )
 
     def completion(self, model_requested: str) -> Completion:
@@ -1092,7 +1121,10 @@ def _output_from_json(d: Mapping[str, Any]) -> CachedOutput:
         input_tokens=_optional(d["input_tokens"], int),
         output_tokens=_optional(d["output_tokens"], int),
         cost_usd=str(Decimal(str(d["cost_usd"]))),
+        gpu=_optional(d.get("gpu"), str),  # absent in entries written before follow-up 660
     )
+    if out.gpu is not None:
+        check_gpu(out.gpu)
     if out.kind not in (FIRST, REPAIR) or len(out.called_on) != 10:
         raise ValueError("bad kind or call date")
     if isinstance(d["latency_s"], bool) or not math.isfinite(out.latency_s) or out.latency_s < 0:
@@ -1437,6 +1469,10 @@ class ModelExtractor:
     # Ollama image-first and hybrid: where a passing image-use check for the pinned digest must
     # be recorded before the run may start (`intake_evals.image_check`, ADR 0014). None: no gate.
     image_check_runs: Path | None = None
+    # Ollama: the GPU the operator states for this run (follow-up 660; `ENV_GPU`, which `run
+    # --gpu` sets). Stored in each cache entry it writes and on each call it makes, never in the
+    # key; `prepare` reports it, so the record's `gpu` must agree.
+    gpu: str | None = None
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.perf_counter
     rng: random.Random = field(default_factory=random.Random)
@@ -1769,6 +1805,8 @@ class ModelExtractor:
         if digest is not None:
             fields["model_source"] = cfg.model  # the Ollama library tag (or hf.co/... path)
             fields["model_digest_requested"] = digest
+        if isinstance(provider, OllamaProvider) and self.gpu is not None:
+            fields["gpu"] = self.gpu  # must agree with the record's (`harness.fill_config`)
         return fields
 
     def _mode_note(self, name: str) -> str:
@@ -1986,7 +2024,9 @@ class ModelExtractor:
                 # The key carries the digest: an answer from other weights was edited in.
                 raise CallCacheError(f"{where}: a cached {kind} call names another model digest")
             calls.latency_s += found.latency_s
-            calls.sources.append(ModelCall(kind, cached=True, called_on=found.called_on))
+            calls.sources.append(
+                ModelCall(kind, cached=True, called_on=found.called_on, gpu=found.gpu)
+            )
             made = False
         else:
             made = True
@@ -1996,21 +2036,30 @@ class ModelExtractor:
                 completion = self._attempt(where, provider, request, calls)
             except (ProviderRefusedError, ProviderBadResponseError) as exc:
                 found = CachedOutput.failed(
-                    kind, request_sha, self._today(), calls.latency_s - before, _error_class(exc)
+                    kind,
+                    request_sha,
+                    self._today(),
+                    calls.latency_s - before,
+                    _error_class(exc),
+                    self.gpu,
                 )
             except BaseException:
                 # A transient error left after the retries, a spend cap: the prediction fails,
                 # and the record still says a call was made in this run, when one was.
                 if self._calls_attempted > attempted:
-                    calls.sources.append(ModelCall(kind, cached=False, called_on=self._today()))
+                    calls.sources.append(
+                        ModelCall(kind, cached=False, called_on=self._today(), gpu=self.gpu)
+                    )
                 raise
             else:
                 completion = self._check_served_digest(where, completion, provider)
                 found = CachedOutput.answered(
-                    kind, request_sha, self._today(), calls.latency_s - before, completion
+                    kind, request_sha, self._today(), calls.latency_s - before, completion, self.gpu
                 )
             outputs[kind] = found
-            calls.sources.append(ModelCall(kind, cached=False, called_on=found.called_on))
+            calls.sources.append(
+                ModelCall(kind, cached=False, called_on=found.called_on, gpu=self.gpu)
+            )
             if kind == FIRST:
                 outputs.pop(REPAIR, None)  # a repair of another first output is not this one's
         if found.text is not None:
@@ -2247,7 +2296,19 @@ def model_extractor(
             None if os.environ.get(ENV_NO_CALL_CACHE, "") not in ("", "0") else CallCache(cache_dir)
         ),
         image_check_runs=RUNS_DIR if local else None,
+        gpu=_operator_gpu() if local else None,
     )
+
+
+def _operator_gpu() -> str | None:
+    """`ENV_GPU` (which `run --gpu` sets) for an Ollama extractor, checked; None if unset."""
+    value = os.environ.get(ENV_GPU) or None
+    if value is None:
+        return None
+    try:
+        return check_gpu(value)
+    except ValueError as exc:
+        raise SystemExit(f"{ENV_GPU}: {exc}") from None
 
 
 def gemini_image_extractor() -> ModelExtractor:

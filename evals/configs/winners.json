@@ -1,0 +1,28 @@
+{
+  "_note": "Eval 0 winners recorded by the maintainer (ADR 0014): per provider and model, the configuration that runs on the CORD v2 test split, the decision it follows and the dev screening records it rests on. A test-split run is refused unless its config is the named winner of its provider and model (the rules baseline has its own entry), its winner_decision equals the reference, and every cited record is in docs/runs (intake_evals.winners). Gemini has no entry: its dev screening stops at the free-tier quota.",
+  "format": "eval0-winners-v1",
+  "winners": [
+    {
+      "provider": "ollama",
+      "model_requested": "qwen3.5:9b",
+      "winner": "ollama/hybrid",
+      "reference": "ADR 0014 note: Eval 0 winner for Ollama (2026-12-29, the maintainer)",
+      "decided_on": "2026-12-29",
+      "winner_runs": ["eval-20261227-161641-598-2228"],
+      "other_runs": [
+        "eval-20261227-121951-199-9ee0",
+        "eval-20261227-161223-738-1dd0",
+        "eval-20261227-162646-554-c2af"
+      ]
+    },
+    {
+      "provider": "rules",
+      "model_requested": "rules-baseline-v1",
+      "winner": "rules",
+      "reference": "ADR 0014 note: Eval 0 winner for Ollama (2026-12-29, the maintainer)",
+      "decided_on": "2026-12-29",
+      "winner_runs": ["eval-20261229-072454-623-6508"],
+      "other_runs": []
+    }
+  ]
+}
