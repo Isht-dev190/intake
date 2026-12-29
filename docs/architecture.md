@@ -51,10 +51,17 @@ flowchart LR
   api --> data
   api -->|"enqueue in the same transaction"| queue
   api -->|"write uploads"| store
-  queue --> driver & extract & validate & deliver
-  driver & extract & validate & deliver -->|"own role, tenant set per transaction"| data
+  queue --> driver
+  queue --> extract
+  queue --> validate
+  queue --> deliver
+  driver -->|"own role, tenant set per transaction"| data
+  extract -->|"own role, tenant set per transaction"| data
+  validate -->|"own role, tenant set per transaction"| data
+  deliver -->|"own role, tenant set per transaction"| data
   driver -->|"read uploads, write artefacts"| store
-  driver <-->|"document bytes and parse result only"| parser
+  driver -->|"document bytes only"| parser
+  parser -->|"parse result only"| driver
   extract -->|"read artefacts"| store
   extract -->|"text (and page images)"| gemini
   extract -->|"text (and page images)"| ollama
