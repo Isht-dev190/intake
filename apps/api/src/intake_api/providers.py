@@ -37,14 +37,12 @@ import email.utils
 import json
 import logging
 import math
-import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
 from typing import Any, Final, Literal, Protocol, runtime_checkable
 from uuid import UUID
 
@@ -53,8 +51,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, f
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from intake_api import observability
-from intake_api.devsetup import credentials_dir
 from intake_api.queue import PermanentError
+from intake_api.settings import secrets_dir_for
 
 log = logging.getLogger(__name__)
 
@@ -179,6 +177,14 @@ class Completion:
     latency_ms: int
     cost_usd: Decimal
     finish_reason: str | None = None
+    # Why an Ollama reply has no `model_digest` (follow-up 36; ADR 0004 asks every Ollama run
+    # to record one): `not_listed` (`/api/tags` doesn't name the served model),
+    # `tags_unavailable` (the tags call failed or its reply was malformed) or `deadline_spent`.
+    # None when the digest was read, and for providers that publish none (Gemini).
+    model_digest_missing: str | None = None
+
+
+DigestMissing = Literal["not_listed", "tags_unavailable", "deadline_spent"]
 
 
 class Provider(Protocol):
@@ -508,17 +514,19 @@ class OllamaProvider:
             )
         chat = _validated(_OllamaChat, cfg.name, reply.body)
         text = chat.message.content
+        digest, missing = await self._digest_or_reason(chat.model, deadline)
         return Completion(
             text=text,
             data=parse_json_object(text),
             model_requested=cfg.model,
             model_served=chat.model,
-            model_digest=await self._digest(chat.model, deadline),
+            model_digest=digest,
             input_tokens=chat.prompt_eval_count,
             output_tokens=chat.eval_count,
             latency_ms=reply.latency_ms,
             cost_usd=cost_usd(cfg, chat.prompt_eval_count, chat.eval_count),
             finish_reason=chat.done_reason,
+            model_digest_missing=missing,
         )
 
     async def model_digest(self, timeout_s: float | None = None) -> str | None:
@@ -531,17 +539,22 @@ class OllamaProvider:
         return await self._digest(self.config.model, deadline)
 
     async def _digest(self, model: str, deadline: float) -> str | None:
+        return (await self._digest_or_reason(model, deadline))[0]
+
+    async def _digest_or_reason(
+        self, model: str, deadline: float
+    ) -> tuple[str | None, DigestMissing | None]:
         """The local digest of `model` from `/api/tags`, fetched after every chat and never
         cached: a tag re-pulled while the worker runs points at new weights, and a cached digest
         would record the old ones against them. It is read after the chat, so a re-pull between
         the two calls can still go unnoticed (a narrow window, on a machine we run).
 
-        None when the model isn't listed, or when tags fail or the deadline is spent: a
-        completion is never lost for its digest. The warning names the provider only."""
+        None, with the reason, when the model isn't listed, or when tags fail or the deadline is
+        spent: a completion is never lost for its digest. The warning names the provider only."""
         name = self.config.name
         if asyncio.get_running_loop().time() >= deadline:
             log.warning("model digest skipped: deadline spent", extra={"provider": name})
-            return None
+            return None, "deadline_spent"
         try:
             reply = await _request(
                 self.config,
@@ -553,11 +566,12 @@ class OllamaProvider:
             tags = _validated(_OllamaTags, name, reply.body)
         except (ProviderUnavailableError, ProviderRefusedError, ProviderBadResponseError):
             log.warning("model digest unavailable", extra={"provider": name})
-            return None
+            return None, "tags_unavailable"
         found = next((t.digest for t in tags.models if model in (t.name, t.model)), None)
         if found is None:
             log.warning("model digest not found", extra={"provider": name})
-        return found
+            return None, "not_listed"
+        return found, None
 
 
 # --- Gemini -----------------------------------------------------------------------------------
@@ -1057,8 +1071,8 @@ class ProviderSettings(BaseSettings):
 
 def load_provider_settings(service: str = "extract") -> ProviderSettings:
     """Settings for one service, with its local secret files if they exist (as `settings.py`)."""
-    secrets_dir = Path(os.environ.get("INTAKE_CREDENTIALS_DIR") or credentials_dir(service))
-    if secrets_dir.is_dir():
+    secrets_dir = secrets_dir_for(service)
+    if secrets_dir is not None:
         return ProviderSettings(_secrets_dir=secrets_dir)
     return ProviderSettings()
 

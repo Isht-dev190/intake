@@ -11,7 +11,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, status
-from pydantic import BaseModel, computed_field
+from pydantic import BaseModel, Field, computed_field
 from sqlalchemy import select, true
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,6 +52,9 @@ class ResultOut(BaseModel):
     # Why a waiting document waits (the deferred stage run's error class) and since when.
     waiting_reason: str | None
     waiting_since: datetime | None
+    # The latest deferred run's `started_at`, which a spend cap's midnight counts from (not
+    # sent; follow-up 770).
+    waiting_from: datetime | None = Field(default=None, exclude=True)
     # While waiting: when the current streak of deferrals began, which the limit counts from
     # (`waiting_since` is the latest deferral; follow-up 58).
     waiting_streak_since: datetime | None = None
@@ -61,7 +64,7 @@ class ResultOut(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def resumes_after(self) -> datetime | None:
-        return resumes_after(self.waiting_reason, self.waiting_since)
+        return resumes_after(self.waiting_reason, self.waiting_from)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -108,6 +111,7 @@ async def load_result(session: AsyncSession, document_id: UUID) -> ResultOut | N
                 documents.c.failed_stage,
                 _LATEST_DEFERRAL.c.error_class.label("waiting_reason"),
                 _LATEST_DEFERRAL.c.finished_at.label("waiting_since"),
+                _LATEST_DEFERRAL.c.started_at.label("waiting_from"),
                 deferral_streak_start(
                     documents.c.id, documents.c.generation, documents.c.failed_stage
                 ).label("waiting_streak_since"),
@@ -174,6 +178,7 @@ async def load_result(session: AsyncSession, document_id: UUID) -> ResultOut | N
         failed_stage=doc.failed_stage,
         waiting_reason=doc.waiting_reason,
         waiting_since=doc.waiting_since,
+        waiting_from=doc.waiting_from,
         waiting_streak_since=doc.waiting_streak_since if doc.stage_status == "waiting" else None,
         extraction=ExtractionOut.model_validate(extraction._asdict()) if extraction else None,
         validation=ValidationOut.model_validate(validation._asdict()) if validation else None,

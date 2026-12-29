@@ -470,11 +470,15 @@ async def test_the_maintenance_worker_schedules_the_backlog_ages_and_per_stage_c
 ) -> None:
     """Follow-up 257: the `queue_age` periodic task runs `maintenance.queue_age` (the stage alert
     and the IMAP and Sheets backlogs), and `sweep` and `stalled` run with no override, so each
-    stage is capped by its own policy."""
+    stage is capped by its own policy. Follow-up 540: `rate_limits` prunes ended rate-limit
+    counters on `maintenance.RATE_LIMIT_CRON` (the runbook's "hourly at :41")."""
     tasks: dict[str, Callable[[], Awaitable[object]]] = {}
+    crons: dict[str, str] = {}
     calls: list[tuple[str, object]] = []
     monkeypatch.setattr(
-        worker.queue, "register_periodic", lambda app, name, cron, run: tasks.__setitem__(name, run)
+        worker.queue,
+        "register_periodic",
+        lambda app, name, cron, run: (tasks.__setitem__(name, run), crons.__setitem__(name, cron)),
     )
 
     async def fake_queue_age(sessions: object) -> list[object]:
@@ -488,12 +492,23 @@ async def test_the_maintenance_worker_schedules_the_backlog_ages_and_per_stage_c
         calls.append(("stalled", policy))
         return 0
 
+    async def fake_prune(sessions: object) -> int:
+        calls.append(("rate_limits", sessions))
+        return 0
+
     monkeypatch.setattr(worker.maintenance, "queue_age", fake_queue_age)
+    monkeypatch.setattr(worker.maintenance, "prune_rate_limits", fake_prune)
     monkeypatch.setattr(worker.maintenance, "sweep", fake_sweep)
     monkeypatch.setattr(worker.maintenance, "handle_stalled", fake_stalled)
     sessions = object()
     worker.register_maintenance(object(), sessions)  # type: ignore[arg-type]
-    assert set(tasks) == {"sweep", "stalled", "cleanup", "queue_age"}
-    for name in ("queue_age", "sweep", "stalled"):
+    assert set(tasks) == {"sweep", "stalled", "cleanup", "queue_age", "rate_limits"}
+    assert crons["rate_limits"] == worker.maintenance.RATE_LIMIT_CRON == "41 * * * *"
+    for name in ("queue_age", "sweep", "stalled", "rate_limits"):
         await tasks[name]()
-    assert calls == [("queue_age", sessions), ("sweep", None), ("stalled", None)]
+    assert calls == [
+        ("queue_age", sessions),
+        ("sweep", None),
+        ("stalled", None),
+        ("rate_limits", sessions),
+    ]

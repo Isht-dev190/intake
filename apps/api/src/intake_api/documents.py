@@ -31,7 +31,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, computed_field
+from pydantic import BaseModel, Field, computed_field
 from sqlalchemy import Select, func, select, text, true, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
@@ -85,6 +85,9 @@ class DocumentOut(BaseModel):
     # (`SpendCapReached`, `ProviderUnavailableError` for HTTP 429) and when it was deferred.
     waiting_reason: str | None = None
     waiting_since: datetime | None = None
+    # The latest deferred run's `started_at`, which a spend cap's midnight counts from (not
+    # sent; follow-up 770).
+    waiting_from: datetime | None = Field(default=None, exclude=True)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -98,7 +101,7 @@ class DocumentOut(BaseModel):
         """The earliest time a waiting document runs again, when it is known: a spend cap
         resumes after the next UTC midnight (plus up to 15 minutes of jitter). A quota's
         Retry-After is not stored, so null for it."""
-        return resumes_after(self.waiting_reason, self.waiting_since)
+        return resumes_after(self.waiting_reason, self.waiting_from)
 
 
 Position = Literal[
@@ -125,9 +128,12 @@ _LABELS = {
 }
 
 
-def resumes_after(waiting_reason: str | None, waiting_since: datetime | None) -> datetime | None:
-    if waiting_reason == "SpendCapReached" and waiting_since is not None:
-        return next_utc_midnight(waiting_since)
+def resumes_after(waiting_reason: str | None, waiting_from: datetime | None) -> datetime | None:
+    """The midnight the job was scheduled after: the stage runner schedules a spend cap's
+    deferral from the deferred run's `started_at` (`waiting_from`) by the database clock, so the
+    two agree across a midnight (`queue.Deferred.until_on`, follow-ups 59, 770)."""
+    if waiting_reason == "SpendCapReached" and waiting_from is not None:
+        return next_utc_midnight(waiting_from)
     return None
 
 
@@ -165,13 +171,13 @@ def _parse_cursor(cursor: str) -> tuple[datetime, UUID]:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid cursor") from exc
 
 
-_WAITING_FIELDS = ("waiting_reason", "waiting_since")
+_WAITING_FIELDS = ("waiting_reason", "waiting_since", "waiting_from")
 _COLUMNS = [documents.c[name] for name in DocumentOut.model_fields if name not in _WAITING_FIELDS]
 
 # The latest deferred stage run of a waiting document's current stage and generation; no row
 # for a document that isn't waiting. A lateral join, so a list page costs one query.
 _LATEST_DEFERRAL = (
-    select(stage_runs.c.error_class, stage_runs.c.finished_at)
+    select(stage_runs.c.error_class, stage_runs.c.finished_at, stage_runs.c.started_at)
     .where(
         documents.c.stage_status == "waiting",
         stage_runs.c.tenant_id == documents.c.tenant_id,
@@ -192,6 +198,7 @@ def _read_documents() -> Select[Any]:
         *_COLUMNS,
         _LATEST_DEFERRAL.c.error_class.label("waiting_reason"),
         _LATEST_DEFERRAL.c.finished_at.label("waiting_since"),
+        _LATEST_DEFERRAL.c.started_at.label("waiting_from"),
     ).select_from(documents.outerjoin(_LATEST_DEFERRAL, true()))
 
 

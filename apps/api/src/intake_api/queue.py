@@ -102,14 +102,34 @@ class Deferred(Exception):
     schedules the same job at `until`. Not an attempt: deferrals never use up a stage's attempts
     (ADR 0015, amendment 2026-12-24); only waiting longer than `MAX_DEFERRED_WAIT` makes the
     stage dead. `reason` is a class name such as "SpendCapReached", stored as the run's error
-    class; never a provider message."""
+    class; never a provider message.
 
-    def __init__(self, until: datetime, reason: str) -> None:
+    A deferral to a UTC midnight (a spend cap) gives `midnight_jitter`: the API shows its time
+    (`documents.resumes_after`, from the run's `finished_at`), so its `until` is only the
+    caller's estimate, and the stage runner sets the time on the database's clock when it
+    records the deferral (`until_on`): the schedule and the shown time agree (follow-up 59)."""
+
+    def __init__(
+        self, until: datetime, reason: str, *, midnight_jitter: timedelta | None = None
+    ) -> None:
         if until.tzinfo is None:
             raise ValueError("Deferred needs a timezone-aware time")
+        if midnight_jitter is not None and not timedelta(0) <= midnight_jitter < timedelta(days=1):
+            raise ValueError("a midnight jitter must be at least 0 and under a day")
         super().__init__(f"deferred until {until.isoformat()}: {reason}")
         self.until = until
         self.reason = reason
+        self.midnight_jitter = midnight_jitter
+
+    def until_on(self, database_now: datetime) -> datetime:
+        """When the deferred job runs, given the database's clock at the deferred run's start
+        (its `started_at`, which is never after the refusal; follow-up 770): the first
+        UTC midnight after it plus the jitter for a midnight deferral (the per-day spend total
+        and its holds roll over at the database's UTC midnight, migrations 0003 and 0027), else
+        `until` unchanged."""
+        if self.midnight_jitter is None:
+            return self.until
+        return next_utc_midnight(database_now) + self.midnight_jitter
 
 
 class PermanentError(Exception):
@@ -155,6 +175,26 @@ def is_transient(exc: BaseException) -> bool:
     """Unknown errors count as transient: a few wasted attempts beat dropping a document on an
     error nobody classified. Stages raise PermanentError for what is known to be permanent."""
     return not isinstance(exc, _PERMANENT)
+
+
+# Set on a failure's exception by `mark_retry`: whether the stage runner recorded it as final.
+_FINAL_ATTR: Final = "_intake_stage_final"
+
+
+def mark_retry(exc: BaseException, *, retry: bool) -> None:
+    """Hand the stage runner's decision on a failure to the queue, on the exception itself (the
+    one thing the retry strategy sees with the job). The runner counts a stage's attempts in
+    stage runs, across jobs, while Procrastinate counts them per job, and a deferral's new job
+    starts again at attempt 1: so a stage the runner records dead could still get a
+    Procrastinate retry, which found it dead and ended SKIPPED (follow-up 52). With
+    `retry=False` the job ends failed, with no further retry. Set both ways, so an exception
+    object raised again (a shared instance) carries this failure's decision, not an old one."""
+    setattr(exc, _FINAL_ATTR, not retry)
+
+
+def is_final(exc: BaseException) -> bool:
+    """Whether the stage runner recorded this failure as the stage going dead (`mark_retry`)."""
+    return getattr(exc, _FINAL_ATTR, False) is True
 
 
 @dataclass(frozen=True)
@@ -227,7 +267,7 @@ class _JitterRetry(BaseRetryStrategy):
 
     def get_retry_decision(self, *, exception: BaseException, job: Job) -> RetryDecision | None:
         attempt = job.attempts + 1
-        if not self.policy.will_retry(exception, attempt):
+        if is_final(exception) or not self.policy.will_retry(exception, attempt):
             return None
         return RetryDecision(
             retry_at=datetime.now(UTC) + timedelta(seconds=self.policy.wait_s(attempt))

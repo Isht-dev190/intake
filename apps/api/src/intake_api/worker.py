@@ -128,6 +128,7 @@ async def stage_work(
                 pauses=containment.ProviderPauses(
                     sessions, pause_on_quota=settings.extract_pause_on_quota
                 ),
+                free_probes=settings.extract_free_probes,
             )
         return
     if stage == "validate":
@@ -181,6 +182,13 @@ def register_maintenance(
     # ADR 0015 §2.3: alert on the age of each stage's oldest due job, not only on queue length;
     # then the IMAP and Sheets backlogs outside the job queue (follow-ups 197, 173, 257).
     queue.register_periodic(app, "queue_age", "* * * * *", lambda: maintenance.queue_age(sessions))
+    # Follow-up 540: ended rate-limit counters (write, `imap:`, `read:`, `cb:`), migration 0031.
+    queue.register_periodic(
+        app,
+        "rate_limits",
+        maintenance.RATE_LIMIT_CRON,
+        lambda: maintenance.prune_rate_limits(sessions),
+    )
     if inventory is not None:
         cursors = maintenance.OrphanCursors()
         queue.register_periodic(

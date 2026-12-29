@@ -94,7 +94,7 @@ from intake_api.drive import (
     parse_state,
 )
 from intake_api.queue import RetryPolicy
-from intake_api.ratelimit import caller_scope
+from intake_api.ratelimit import caller_scope, client_address
 from intake_api.schema import sheet_exports, sheets_oauth_states, sheets_targets, sheets_tokens
 from intake_api.settings import Settings
 from intake_api.stages import Document, StageJob, StageResult
@@ -191,6 +191,12 @@ class SheetsSettings(BaseSettings):
     # (follow-ups 154, 167); 0 is off. First values, not measured.
     callback_limit: int = Field(default=20, ge=0, le=10_000)
     callback_window_s: int = Field(default=60, ge=1, le=3600)
+    # The ADR 0025 amendment of 2026-12-29 (proposed; follow-up 163, its Sheets part), which
+    # points to ADR 0024's of 2026-12-28: also count callbacks in Postgres across API processes
+    # (`cb:sheets:...`, migration 0030) and group an IPv6 client by its /64. Off by default
+    # until the maintainer accepts it: the accepted ADR counts per process, by the TCP peer,
+    # before any database work.
+    callback_shared: bool = False
 
     @property
     def run_deadline_s(self) -> float:
@@ -225,7 +231,10 @@ class SheetsRuntime:
 
     def __post_init__(self) -> None:
         self.callbacks = CallbackLimiter(
-            self.settings.callback_limit, self.settings.callback_window_s
+            self.settings.callback_limit,
+            self.settings.callback_window_s,
+            integration="sheets",
+            shared=self.settings.callback_shared,
         )
 
     def http(self) -> httpx.AsyncClient:
@@ -830,6 +839,15 @@ def _refused(detail: str) -> HTTPException:
     return HTTPException(status.HTTP_400_BAD_REQUEST, detail)
 
 
+def _rate_limited(wait: int) -> HTTPException:
+    log.info("google sheets callback refused: rate limit")
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        f"too many callback requests; retry after {wait} s",
+        headers={"Retry-After": str(wait)},
+    )
+
+
 def grant_refusal(scopes: set[str]) -> str | None:
     """Why a grant can't be stored, or None: it must carry `drive.file` and nothing broader."""
     if SCOPE not in scopes:
@@ -853,15 +871,14 @@ async def callback(
 ) -> Response:
     """Google's redirect back. Authenticated by the state and the binding cookie, not by a
     session (the session cookie is SameSite=Strict, which a cross-site redirect doesn't send).
-    Counted per client address first, before any database work (follow-up 167)."""
-    wait = sheets.callbacks.check(request.client.host if request.client else "")
+    Counted per client address first, before any database work (follow-up 167); with
+    `callback_shared` on, also across API processes once the binding cookie is present
+    (follow-up 163, the proposed ADR 0025 amendment)."""
+    client = client_address(request)
+    sessions: async_sessionmaker[AsyncSession] = request.app.state.sessions
+    wait = sheets.callbacks.check(client)
     if wait is not None:
-        log.info("google sheets callback refused: rate limit")
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            f"too many callback requests; retry after {wait} s",
-            headers={"Retry-After": str(wait)},
-        )
+        raise _rate_limited(wait)
     if sheets.oauth is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Google Sheets is not configured")
     tenant_id = parse_state(state)
@@ -871,7 +888,12 @@ async def callback(
     binding = request.cookies.get(BINDING_COOKIE)
     if binding is None:
         raise _refused("this browser did not start the connection; connect again from it")
-    sessions: async_sessionmaker[AsyncSession] = request.app.state.sessions
+    # Counted across API processes before the state is looked up (follow-up 163; proposed ADR
+    # 0025 amendment, off by default). After the cookie's presence check, so a callback refused
+    # on that costs no database work.
+    wait = await sheets.callbacks.check_shared(sessions, tenant_id, client)
+    if wait is not None:
+        raise _rate_limited(wait)
     try:
         async with tenant_session(sessions, tenant_id) as session, session.begin():
             # Used first, whatever follows: a state works once, even when the rest fails.

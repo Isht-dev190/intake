@@ -47,6 +47,12 @@ Provider pause
   defers it (`extract.deferral_for`); a 5xx or a timeout is a retry that uses an attempt, so a
   document that brings the provider down every time still runs out of attempts. Its retry then
   finds the pause and waits.
+- A failed probe is, by default, an attempt of the probing document too (ADR 0015 as
+  accepted), so a long outage sends probing documents dead (follow-up 118). Proposed, off by
+  default (`INTAKE_EXTRACT_FREE_PROBES`, `ExtractStage.free_probes`): `failed` returns the new
+  pause's end for a failed probe, and the extract stage defers the document to it
+  (`PROBE_FAILED`) instead of using an attempt, at most that many times per document
+  generation (counted again after a dead mark, so a manual retry gives a fresh set).
 - Per provider: a paused Gemini doesn't stop Ollama or the rules baseline. There is no failover
   to another provider: the configured model stays the one that extracts (ADR 0014), and the
   data guard (ADR 0004) is untouched.
@@ -56,12 +62,13 @@ Waking (follow-up 178)
   jobs of the documents waiting on it, so they don't wait out the probe's lease (about 3.5 min
   with Ollama's 120 s timeout) or the rest of the pause. A waiting document is one whose
   scheduled extract job is `todo` and whose latest extract stage run is `deferred` with error
-  class `ProviderPaused`. At most `WAKE_MAX` of them, soonest first, from the `WAKE_SCAN` extract
-  jobs due soonest. They are staggered, not woken at once: the i-th (from 0) is rescheduled to
-  now + (i // cap) x `WAKE_STEP_S` plus a random 0 to `WAKE_JITTER_S`, where cap is the
-  provider's `max_concurrency` (`WAKE_PER_STEP` when it has none), and never later than its own
-  schedule. The bulkhead still caps the calls: a woken document that finds no slot defers
-  (`ProviderBusy`) as before. Documents past `WAKE_MAX` keep their schedule.
+  class `ProviderPaused` (or `ProviderProbeFailed`, a free probe's; follow-up 118). At most
+  `WAKE_MAX` of them, soonest first, from the `WAKE_SCAN` extract jobs due soonest. They are
+  staggered, not woken at once: the i-th (from 0) is rescheduled to now + (i // cap) x
+  `WAKE_STEP_S` plus a random 0 to `WAKE_JITTER_S`, where cap is the provider's
+  `max_concurrency` (`WAKE_PER_STEP` when it has none), and never later than its own schedule.
+  The bulkhead still caps the calls: a woken document that finds no slot defers (`ProviderBusy`)
+  as before. Documents past `WAKE_MAX` keep their schedule.
 - A deferral doesn't record which provider it waited on, so a document waiting on another
   provider's pause can be woken too; it then finds that pause and defers again (one more
   deferred stage run). With one configured provider, the usual extract worker, it is exact.
@@ -155,6 +162,11 @@ WAKE_PER_STEP: Final = 4
 WAKE_STEP_S: Final = 20.0
 WAKE_JITTER_S: Final = 5.0
 WAKE_TIMEOUT_S: Final = 10.0
+# The deferral of a free probe (follow-up 118; `ExtractStage.free_probes`): a probe whose call
+# failed transiently, deferred to the next pause's end instead of using an attempt. Woken like
+# `ProviderPaused` when a success clears the pause.
+PROBE_FAILED: Final = "ProviderProbeFailed"
+WAITING_ON_PAUSE: Final = frozenset({"ProviderPaused", PROBE_FAILED})
 QUEUE_AGE_ALERT: Final = timedelta(minutes=15)
 
 # How long a quota or rate limit (HTTP 429) holds things up: the provider's Retry-After, kept
@@ -417,7 +429,7 @@ class ProviderPauses:
             paused = {
                 (r.document_id, r.generation)
                 for r in latest
-                if r.outcome == "deferred" and r.error_class == "ProviderPaused"
+                if r.outcome == "deferred" and r.error_class in WAITING_ON_PAUSE
             }
             waiting += [job for job, doc, generation in rows if (doc, generation) in paused]
         waiting.sort(key=lambda j: (j.scheduled_at, j.id))
@@ -441,9 +453,11 @@ class ProviderPauses:
         )
         return woken
 
-    async def failed(self, ticket: Ticket, exc: ProviderUnavailableError) -> None:
+    async def failed(self, ticket: Ticket, exc: ProviderUnavailableError) -> datetime | None:
         """A transient failure: counted, and it may start or extend the pause. A failure from a
-        call admitted under an earlier pause epoch is not counted (see the module docstring)."""
+        call admitted under an earlier pause epoch is not counted (see the module docstring).
+        Returns the new pause's end when this ticket was the probe (its failure always pauses
+        again), None otherwise: the extract stage's free probes defer to it (follow-up 118)."""
         probe, ticket.probe = ticket.probe, None
         provider = ticket.provider
         async with self.sessions() as session, session.begin():
@@ -499,6 +513,7 @@ class ProviderPauses:
                 pauses,
                 extra={"provider": provider},
             )
+        return until if is_probe else None
 
     async def release(self, ticket: Ticket) -> None:
         """End a probe that produced no outcome, so the next caller probes."""

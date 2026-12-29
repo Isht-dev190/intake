@@ -45,6 +45,13 @@ image-first and hybrid modes) to a validated receipt, through the provider route
   440). The bulkhead caps calls in
   flight per provider across every extract process (slot leases in Postgres; `ProviderBusy`
   defers). Neither applies to the rules mode.
+- Free probes (follow-up 118; proposed, ADR 0015 amendment of 2026-12-29, off by default): with
+  `free_probes` > 0 (`INTAKE_EXTRACT_FREE_PROBES`), a probe whose call fails transiently (not a
+  429) defers its document to the new pause's end (`ProviderProbeFailed`) instead of using an
+  attempt, at most `free_probes` times per generation since its last dead mark
+  (`free_probes_used`); past that a failed probe is an attempt again. The call is still made
+  and recorded, and the pause still backs off. With 0 a failed probe is an attempt, as ADR 0015
+  decides.
 """
 
 import asyncio
@@ -63,15 +70,14 @@ from typing import Any, Final, Literal
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import insert, select, text
+from sqlalchemy import func, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import baseline
 from intake_api.blobstore import ARTEFACTS, BlobStore, key_matches, sha256_hex
-from intake_api.containment import QUOTA_WAIT_DEFAULT_S as QUOTA_WAIT_DEFAULT_S
-from intake_api.containment import QUOTA_WAIT_MAX_S as QUOTA_WAIT_MAX_S
-from intake_api.containment import QUOTA_WAIT_MIN_S as QUOTA_WAIT_MIN_S
 from intake_api.containment import (
+    PROBE_FAILED,
+    RESUME_JITTER_S,
     ProviderBulkhead,
     ProviderPauses,
     Ticket,
@@ -79,6 +85,9 @@ from intake_api.containment import (
     probe_lease_s,
     quota_wait_s,
 )
+from intake_api.containment import QUOTA_WAIT_DEFAULT_S as QUOTA_WAIT_DEFAULT_S
+from intake_api.containment import QUOTA_WAIT_MAX_S as QUOTA_WAIT_MAX_S
+from intake_api.containment import QUOTA_WAIT_MIN_S as QUOTA_WAIT_MIN_S
 from intake_api.providers import (
     MAX_REPAIR_ERROR_CHARS,
     MAX_REPAIR_QUOTE_CHARS,
@@ -97,7 +106,7 @@ from intake_api.providers import (
     repair_prompt,
 )
 from intake_api.queue import Deferred, PermanentError, next_utc_midnight
-from intake_api.schema import artefacts, extraction_runs
+from intake_api.schema import artefacts, extraction_runs, stage_runs
 from intake_api.stages import StageJob, StageResult, current_artefact
 from intake_api.tenancy import tenant_session
 from intake_schemas.receipt import SCHEMA_VERSION, LineItem, Receipt, receipt_json_schema
@@ -287,6 +296,15 @@ class ExtractStage:
     # The provider pause (shared state in Postgres); None turns it off (tests that don't test it).
     pauses: ProviderPauses | None = None
     bulkhead: ProviderBulkhead = field(default_factory=ProviderBulkhead, compare=False, repr=False)
+    # Free probes (follow-up 118; proposed, `INTAKE_EXTRACT_FREE_PROBES`): how many of a
+    # document's probes that fail transiently (not a 429, which defers anyway) defer it to the
+    # next pause's end instead of using an attempt, per generation since its last dead mark. 0
+    # (the default) is ADR 0015 as accepted: a failed probe is an attempt.
+    free_probes: int = 0
+
+    def __post_init__(self) -> None:
+        if self.free_probes < 0:
+            raise ValueError("free_probes must be 0 or more")
 
     async def __call__(self, job: StageJob) -> StageResult:
         try:
@@ -457,7 +475,11 @@ class ExtractStage:
             cost.recorded = True
             if ticket is not None and isinstance(exc, ProviderUnavailableError):
                 unavailable = exc
-                await self._contain(ticket, lambda p: p.failed(ticket, unavailable))
+                paused_until = await self._contain(ticket, lambda p: p.failed(ticket, unavailable))
+                if paused_until is not None and exc.status != 429:
+                    free = await self._free_probe(job, paused_until)
+                    if free is not None:
+                        raise free from exc
             elif ticket is not None and isinstance(exc, ProviderRefusedError):
                 await self._contain(
                     ticket, lambda p: p.answered(ticket, cfg.max_concurrency, wake_now=False)
@@ -469,6 +491,7 @@ class ExtractStage:
             )
         cost.actual = completion.cost_usd
         record |= _provenance(completion)
+        _note_unpinned(job, cfg, completion)
         if context_full(completion, cfg.context_tokens):
             # Checked before validation: a receipt from a cut prompt is not used (follow-up 249).
             await self._record(job, record | {"outcome": "invalid", "error_class": "ContextLimit"})
@@ -511,15 +534,16 @@ class ExtractStage:
         except Exception as error:
             log.warning("spend reservation settle failed (%s); it expires", type(error).__name__)
 
-    async def _contain(
-        self, ticket: Ticket, report: Callable[[ProviderPauses], Awaitable[object]]
-    ) -> None:
+    async def _contain[T](
+        self, ticket: Ticket, report: Callable[[ProviderPauses], Awaitable[T]]
+    ) -> T | None:
         """Pause bookkeeping, best effort: shielded from a cancel, and a failure is logged,
-        never raised, so it can't change the document's outcome or hide the call's error."""
+        never raised, so it can't change the document's outcome or hide the call's error.
+        Returns the report's result, None when it failed."""
         if self.pauses is None:
-            return
+            return None
         try:
-            await asyncio.shield(report(self.pauses))
+            return await asyncio.shield(report(self.pauses))
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -528,6 +552,40 @@ class ExtractStage:
                 type(error).__name__,
                 extra={"provider": ticket.provider},
             )
+            return None
+
+    async def _free_probe(self, job: StageJob, paused_until: datetime) -> Deferred | None:
+        """A failed probe's deferral to the new pause's end (plus 0 to `RESUME_JITTER_S`), while
+        the document has free probes left (`free_probes`, follow-up 118); None (the probe is an
+        attempt, as ADR 0015 decides) when they are off or used up, or when they can't be
+        counted. Counted in the stage runs: the generation's extract runs deferred as
+        `PROBE_FAILED` after its last dead mark, so the bound holds across jobs and worker
+        restarts, and a manual retry of a dead stage gives a fresh set. The stage runner's
+        `MAX_DEFERRED_WAIT` still bounds the whole wait."""
+        if self.free_probes == 0:
+            return None
+        doc = job.document
+        try:
+            async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
+                used = await free_probes_used(session, doc.id, doc.generation)
+        except Exception as error:
+            log.warning(
+                "free probes could not be counted (%s); the probe is an attempt",
+                type(error).__name__,
+                extra={"document_id": str(doc.id)},
+            )
+            return None
+        ctx = {"document_id": str(doc.id)}
+        if used >= self.free_probes:
+            log.warning(
+                "probe failed and the document's %d free probe(s) are used up: an attempt",
+                self.free_probes,
+                extra=ctx,
+            )
+            return None
+        log.info("probe failed: free probe %d of %d", used + 1, self.free_probes, extra=ctx)
+        jitter = timedelta(seconds=self.rng.uniform(0, RESUME_JITTER_S))
+        return Deferred(paused_until + jitter, PROBE_FAILED)
 
     async def _inputs(self, job: StageJob) -> _Inputs:
         doc = job.document
@@ -536,6 +594,8 @@ class ExtractStage:
             # written at g (ADR 0012, follow-up 5; review 1.5, H1). Page images come from the
             # same parse as the text.
             text_row = await current_artefact(session, doc.id, "parsed_text")
+            if text_row is not None:
+                await _one_producer(session, text_row)
             image_rows = (
                 await _pages(session, doc.id, text_row["generation"])
                 if text_row is not None and self.mode in ("image", "hybrid")
@@ -628,6 +688,25 @@ def validate_completion(completion: Completion) -> tuple[Receipt | None, str]:
         return None, summary or "schema validation failed"
 
 
+def _note_unpinned(job: StageJob, cfg: ProviderConfig, completion: Completion) -> None:
+    """ADR 0004 asks every Ollama run to record its model digest. A reply that came back without
+    one is still used, as before (the provider reads it best effort), but not silently: one
+    WARNING per call, with the document and the reason, says its `extraction_runs` row is
+    unpinned (`model_digest` NULL). Whether such a call should be refused, or the reason kept in
+    a column, is the maintainer's open decision (follow-up 36); ADR 0004 doesn't settle it."""
+    if cfg.kind != "ollama" or completion.model_digest is not None:
+        return
+    log.warning(
+        "model call recorded without a model digest (%s): the run is unpinned",
+        completion.model_digest_missing or "unknown",
+        extra={
+            "document_id": str(job.document.id),
+            "provider": cfg.name,
+            "digest_missing": completion.model_digest_missing or "unknown",
+        },
+    )
+
+
 def _provenance(c: Completion) -> dict[str, Any]:
     return {
         "model_served": c.model_served,
@@ -660,7 +739,9 @@ def deferral_for(exc: Exception, now: datetime, rng: random.Random) -> Deferred 
     if isinstance(exc, SpendCapReached):
         jitter = rng.uniform(0, MIDNIGHT_JITTER_MAX_S)
         until = next_utc_midnight(now) + timedelta(seconds=jitter)
-        return Deferred(until, type(exc).__name__)
+        # `until` is this clock's estimate; the stage runner sets the time on the database's
+        # clock, which the per-day total and `resumes_after` follow (follow-up 59).
+        return Deferred(until, type(exc).__name__, midnight_jitter=timedelta(seconds=jitter))
     if isinstance(exc, ProviderUnavailableError) and exc.status == 429:
         wait = quota_wait_s(exc.retry_after_s)
         return Deferred(now + timedelta(seconds=wait), type(exc).__name__)
@@ -675,6 +756,28 @@ def estimate_usd(cfg: ProviderConfig, request: ModelRequest) -> Decimal:
     output_k = Decimal(cfg.max_output_tokens) / 1000
     estimate: Decimal = input_k * cfg.cost_per_1k_input_usd + output_k * cfg.cost_per_1k_output_usd
     return 2 * estimate
+
+
+async def _one_producer(session: AsyncSession, text_row: dict[str, Any]) -> None:
+    """Refuse a parse generation that more than one producer wrote text or page images for
+    (follow-up 43). One parse stage run writes a generation's artefacts, so today there is only
+    ever one; if a second producer ever writes one, extract stops instead of picking the newest
+    text and mixing in the other's pages. Producers of other generations don't matter: the
+    newest generation is read, whatever its producer."""
+    other = (
+        await session.execute(
+            select(artefacts.c.id)
+            .where(
+                artefacts.c.document_id == text_row["document_id"],
+                artefacts.c.generation == text_row["generation"],
+                artefacts.c.kind.in_(("parsed_text", "page_image")),
+                artefacts.c.producer != text_row["producer"],
+            )
+            .limit(1)
+        )
+    ).one_or_none()
+    if other is not None:
+        raise PermanentError("more than one parse producer wrote this generation's parse output")
 
 
 async def _pages(session: AsyncSession, document_id: UUID, generation: int) -> list[dict[str, Any]]:
@@ -738,3 +841,33 @@ def spent_today(sessions: async_sessionmaker[AsyncSession]) -> DatabaseSpend:
     """Today's recorded model spend, with holds (`DatabaseSpend`): the extract worker's spend
     guard gets this, so its per-day cap is reserved atomically."""
     return DatabaseSpend(sessions)
+
+
+async def free_probes_used(session: AsyncSession, document_id: UUID, generation: int) -> int:
+    """The free probes a document has used at a generation (follow-up 118): its extract runs
+    deferred as `PROBE_FAILED` after its last dead mark (as `stages.attempts_used` counts from
+    there), so a manual retry of a dead stage gives a fresh set."""
+    dead = stage_runs.alias("dead_run")
+    last_dead = (
+        select(func.coalesce(func.max(dead.c.attempt), 0))
+        .where(
+            dead.c.document_id == document_id,
+            dead.c.generation == generation,
+            dead.c.stage == "extract",
+            dead.c.outcome == "dead",
+        )
+        .scalar_subquery()
+    )
+    used: int = (
+        await session.execute(
+            select(func.count()).where(
+                stage_runs.c.document_id == document_id,
+                stage_runs.c.generation == generation,
+                stage_runs.c.stage == "extract",
+                stage_runs.c.outcome == "deferred",
+                stage_runs.c.error_class == PROBE_FAILED,
+                stage_runs.c.attempt > last_dead,
+            )
+        )
+    ).scalar_one()
+    return used

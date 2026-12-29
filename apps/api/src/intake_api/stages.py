@@ -23,7 +23,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Final
 from uuid import UUID
@@ -41,6 +41,7 @@ from intake_api.queue import (
     RetryPolicy,
     enqueue,
     held_at_parsed,
+    mark_retry,
 )
 from intake_api.schema import artefacts, documents, stage_runs
 from intake_api.tenancy import tenant_session
@@ -147,6 +148,17 @@ class StageStateError(PermanentError):
     """The document is in a state this job can't explain: a bug, never retried."""
 
 
+# The clock a deferral is recorded by: given the recording transaction's session, its time.
+Clock = Callable[[AsyncSession], Awaitable[datetime]]
+
+
+async def database_now(session: AsyncSession) -> datetime:
+    """The database's clock: the transaction's `now()`, the value `func.now()` writes in the
+    same transaction."""
+    value: datetime = (await session.execute(select(func.now()))).scalar_one()
+    return value
+
+
 def deferral_streak_start(
     document_id: Any, generation: Any, stage: Any, *, exclude_run: UUID | None = None
 ) -> ScalarSelect[Any]:
@@ -198,6 +210,9 @@ class StageRunner:
     # nor for a superseded, duplicate or fenced job (follow-up 151; the worker reports it to
     # Sentry). A hook that raises is logged and never changes the job's outcome.
     on_dead: Callable[[BaseException], None] | None = field(default=None, compare=False, repr=False)
+    # The clock a deferral is scheduled and stamped by (follow-up 59): the database's, the clock
+    # the API's `resumes_after` reads through the run's `finished_at`. Tests inject another.
+    clock: Clock = field(default=database_now, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.stage not in TRANSITIONS:
@@ -396,6 +411,8 @@ class StageRunner:
         job turns out to be superseded or a duplicate."""
         doc = job.document
         retrying = self.job_will_retry(job, exc)
+        # The queue follows this decision, not its own per-job count (follow-up 52).
+        mark_retry(exc, retry=retrying)
         status = "retrying" if retrying else "dead"
         error_class = type(exc).__name__
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
@@ -435,8 +452,8 @@ class StageRunner:
         # The stage's attempts are counted in stage runs, across jobs: a deferral's new job
         # starts again at Procrastinate attempt 1 and must not get a fresh set of attempts.
         # Procrastinate's own count is never higher for the same job, so the queue always
-        # retries when this says `retrying`; when this says `dead` and the queue retries anyway,
-        # the retry finds a dead stage and ends as SKIPPED.
+        # retries when this says `retrying`; when this says `dead`, `mark_retry` stops the
+        # queue's own retry (follow-up 52), which would only find a dead stage and end SKIPPED.
         return self.policy.will_retry(exc, max(job.job.attempt, job.run_attempt))
 
     async def _defer(self, job: StageJob, run_id: UUID, deferred: Deferred) -> Outcome:
@@ -473,7 +490,17 @@ class StageRunner:
                 )
             ).one_or_none()
             if changed is not None:
-                await self._close_run(session, run_id, "deferred", deferred.reason)
+                # One clock for the schedule and what the API shows (follow-ups 59, 770): the
+                # database's. A midnight deferral counts from this run's `started_at`, which is
+                # never after the refusal, so a run refused just before midnight and recorded
+                # just after it is not scheduled a day late; one that started before midnight
+                # and was refused after it runs at once and defers again. `resumes_after`
+                # reads the same `started_at`.
+                recorded_at = await self.clock(session)
+                until = deferred.until_on(await self._run_started_at(session, run_id))
+                await self._close_run(
+                    session, run_id, "deferred", deferred.reason, finished_at=recorded_at
+                )
                 ctx = {"document_id": str(doc.id), "stage": self.stage}
                 if held:
                     log.warning(
@@ -482,15 +509,21 @@ class StageRunner:
                         extra=ctx,
                     )
                     return Outcome.DEFERRED
-                await enqueue(session, self.stage, doc.id, doc.generation, at=deferred.until)
+                await enqueue(session, self.stage, doc.id, doc.generation, at=until)
                 log.warning(
                     "stage deferred until %s: %s",
-                    deferred.until.isoformat(),
+                    until.isoformat(),
                     deferred.reason,
                     extra=ctx,
                 )
                 return Outcome.DEFERRED
         return await self._explain_no_change(job, run_id, error_class=deferred.reason)
+
+    async def _run_started_at(self, session: AsyncSession, run_id: UUID) -> datetime:
+        started: datetime = (
+            await session.execute(select(stage_runs.c.started_at).where(stage_runs.c.id == run_id))
+        ).scalar_one()
+        return started
 
     async def _waited(self, session: AsyncSession, doc: Document, run_id: UUID) -> timedelta | None:
         """How long this stage has been deferring, by the database clock: from the start of the
@@ -565,12 +598,22 @@ class StageRunner:
         return False
 
     async def _close_run(
-        self, session: AsyncSession, run_id: UUID, outcome: str, error_class: str | None = None
+        self,
+        session: AsyncSession,
+        run_id: UUID,
+        outcome: str,
+        error_class: str | None = None,
+        *,
+        finished_at: datetime | None = None,
     ) -> None:
         await session.execute(
             update(stage_runs)
             .where(stage_runs.c.id == run_id, stage_runs.c.outcome == "running")
-            .values(outcome=outcome, error_class=error_class, finished_at=func.now())
+            .values(
+                outcome=outcome,
+                error_class=error_class,
+                finished_at=func.now() if finished_at is None else finished_at,
+            )
         )
 
 

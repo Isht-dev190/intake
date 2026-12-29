@@ -16,7 +16,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
-from intake_api.devsetup import credentials_dir
+from intake_api.devsetup import REPO_ROOT, credentials_dir
 from intake_api.tenancy import LOCAL_DEV_TENANT_ID, PUBLIC_SAMPLES_TENANT_ID
 
 # Local default: the `api` role on the Compose Postgres (compose.yaml, ADR 0017).
@@ -81,6 +81,10 @@ class Settings(BaseSettings):
     # decision A10 of 2026-12-27, ADR 0015 amendment); any other 429 still counts towards the
     # N-consecutive-failures pause. Off: every 429 counts as one failure.
     extract_pause_on_quota: bool = True
+    # Free probes (follow-up 118; proposed ADR 0015 amendment of 2026-12-29, awaiting the
+    # maintainer): how many failed probes of a paused provider a document may make without
+    # using an attempt (`ExtractStage.free_probes`). 0, the default, is ADR 0015 as accepted.
+    extract_free_probes: int = Field(default=0, ge=0, le=50)
 
     # The validate stage (`intake_api.validate`): whether an image upload read in image or hybrid
     # mode is grounded with OCR tolerance (`rules.check(..., ocr_image=True)`, `receipt-rules-v7`,
@@ -165,17 +169,55 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+def local_credentials_dir(
+    service: str, *, module_dir: Path | None = None, repo_root: Path = REPO_ROOT
+) -> Path | None:
+    """`infra/local/credentials/<service>` of the repo checkout this package runs from, or None
+    when it runs from anywhere else (follow-up 19): in an installed copy `devsetup.REPO_ROOT`
+    (`parents[4]` of the module) is a folder under the interpreter, never the repo, and no
+    credentials are looked for there. A deployed service sets `INTAKE_CREDENTIALS_DIR` or its
+    variables instead."""
+    here = (module_dir or Path(__file__).resolve().parent).resolve()
+    if here != (repo_root / "apps" / "api" / "src" / "intake_api").resolve():
+        return None
+    return credentials_dir(service, repo_root / "infra" / "local")
+
+
+def secrets_dir_for(service: str) -> Path | None:
+    """`INTAKE_CREDENTIALS_DIR` if set, else the repo's local credentials for `service`; None
+    when there is neither or the folder doesn't exist."""
+    named = os.environ.get("INTAKE_CREDENTIALS_DIR")
+    path = Path(named) if named else local_credentials_dir(service)
+    return path if path is not None and path.is_dir() else None
+
+
+# The name pydantic-settings reads `database_url` from, as a variable or a secrets file (case
+# ignored: `Settings` is not case sensitive).
+DATABASE_URL_SOURCE = "intake_database_url"
+
+
+def _source_sets_database_url(secrets_dir: Path | None) -> bool:
+    if any(name.lower() == DATABASE_URL_SOURCE for name in os.environ):
+        return True
+    if secrets_dir is None:
+        return False
+    return any(p.name.lower() == DATABASE_URL_SOURCE and p.is_file() for p in secrets_dir.iterdir())
+
+
 def load_settings(service: str = "api") -> Settings:
-    """Settings for one service: its local credential files if they exist, and, unless
-    INTAKE_DATABASE_URL is set, the local database as the service's own role (ADR 0017)."""
+    """Settings for one service: its local credential files if they exist, and, unless the
+    environment or a credential file (`intake_database_url`) names a database URL, the local
+    database as the service's own role (ADR 0017). The role default is passed as an init value,
+    which pydantic-settings ranks above every source, so it is only passed when no source sets
+    the URL (follow-up 23)."""
+    secrets_dir = secrets_dir_for(service)
     overrides: dict[str, Any] = {}
-    if "INTAKE_DATABASE_URL" not in os.environ:
+    if not _source_sets_database_url(secrets_dir):
         default = Settings.model_fields["database_url"].default
         overrides["database_url"] = (
             make_url(default).set(username=service).render_as_string(hide_password=False)
         )
-    secrets_dir = Path(os.environ.get("INTAKE_CREDENTIALS_DIR") or credentials_dir(service))
-    if secrets_dir.is_dir():
+    if secrets_dir is not None:
         return Settings(_secrets_dir=secrets_dir, **overrides)
     return Settings(**overrides)
 
