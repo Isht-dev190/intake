@@ -482,7 +482,7 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
 - **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees.
   Since §7 (2026-12-26, extended 2026-12-27) a value found only in text the parser or validate marks as unseen, or in
   no line the parser checked, goes to review; the vectors still open are in §7. In image or hybrid mode the model may
-  read a value the OCR text doesn't hold the same way (follow-up 353). `receipt-rules-v7` adds OCR tolerance, off by
+  read a value the OCR text doesn't hold the same way (measured on dev by the grounding reports `grounding-report-20261229-161030-477-2627` and `-161033-976-0636`). `receipt-rules-v7` adds OCR tolerance, off by
   default (`INTAKE_VALIDATE_OCR_TOLERANCE`): it widens D36's grounding, so it waits for the maintainer's D36 amendment
   (follow-up 500). With it on, for an image upload in those modes only (never a PDF, never text mode;
   `validate.ocr_tolerant`), a value grounds with OCR tolerance: an
