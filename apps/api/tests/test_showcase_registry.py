@@ -68,7 +68,8 @@ def test_every_run_the_landing_page_names_is_a_registry_row_and_its_numbers_are_
 
 def test_the_landing_page_quotes_no_figure_from_a_measurement_row() -> None:
     """§12: only rows whose purpose is published (test) may be quoted as results; none exists
-    yet, so the page carries no figure field (labelled figures are allowed since 2026-12-29; none added)."""
+    yet, so the page carries no figure field (labelled figures are allowed since 2026-12-29;
+    none added)."""
     rows = _registry_rows()
     assert "figure" not in SHOWCASE_TS.read_text(encoding="utf-8").split("REGISTRY_ENTRIES")[1]
     for run_id, _ in _entries():
