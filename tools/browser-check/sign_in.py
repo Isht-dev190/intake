@@ -1079,7 +1079,17 @@ class SignInRun:
         if not self.sign_in(page, "", screen, account, open_form=False):
             return
         kept = row.count() > 0
-        retry = kept and row.first.get_by_role("button", name=re.compile(r"^Retry")).count() > 0
+        retry = False
+        if kept:
+            # The inbox claims the row for the signed-in account in an effect after the page
+            # renders (`uploadStore.claim`), so the Retry button comes a moment after landing.
+            try:
+                row.first.get_by_role("button", name=re.compile(r"^Retry")).wait_for(
+                    timeout=FORM_TIMEOUT_MS
+                )
+                retry = True
+            except PlaywrightTimeout:
+                retry = False
         screen.add(
             "the upload row is kept for the same account",
             kept and retry,

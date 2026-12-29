@@ -11,6 +11,12 @@
  * the dev-tenant fallback is only for a browser that reached this server under a local hostname
  * (`isLocalHost`): any other Host (a DNS-rebinding page, a LAN or tailnet address) gets a 403.
  * `sessionHeaders()` applies the same rule, for any request this matcher leaves out.
+ *
+ * With sign-in required, a Server Action call (a POST carrying Next.js's `next-action` header) is
+ * not redirected here: a 307 answer to an action's fetch reaches the screen as "the web server
+ * didn't answer" (browser-check-20261229-181855-973d). The action runs instead, and the first API
+ * call it makes goes through `sessionHeaders()`, which redirects to /sign-in the way Next.js
+ * carries an action's redirect to the client, so no API call is made without a token.
  */
 
 import { NextResponse, type NextRequest } from "next/server";
@@ -19,7 +25,10 @@ import { SESSION_COOKIE, isLocalHost, isSessionToken, signInRequired } from "@/l
 
 export function proxy(request: NextRequest) {
   if (isSessionToken(request.cookies.get(SESSION_COOKIE)?.value)) return NextResponse.next();
-  if (signInRequired()) return NextResponse.redirect(new URL("/sign-in", request.url));
+  if (signInRequired()) {
+    if (isServerAction(request)) return NextResponse.next();
+    return NextResponse.redirect(new URL("/sign-in", request.url));
+  }
   if (!isLocalHost(request.headers.get("host"))) {
     return new NextResponse(
       "Forbidden: without a session this server serves only a local hostname. Sign in at /sign-in.",
@@ -27,6 +36,10 @@ export function proxy(request: NextRequest) {
     );
   }
   return NextResponse.next();
+}
+
+function isServerAction(request: NextRequest): boolean {
+  return request.method === "POST" && request.headers.has("next-action");
 }
 
 export const config = {

@@ -218,8 +218,9 @@ describe("sessionHeaders", () => {
   });
 });
 
-function request(path, { host, method = "GET", origin, cookie } = {}) {
+function request(path, { host, method = "GET", origin, cookie, action } = {}) {
   const headers = new Headers({ host });
+  if (action !== undefined) headers.set("next-action", action);
   if (origin !== undefined) headers.set("origin", origin);
   if (cookie !== undefined) headers.set("cookie", `intake_session=${cookie}`);
   return new NextRequest(`http://${host}${path}`, { method, headers });
@@ -273,6 +274,17 @@ describe("proxy", () => {
     const response = proxy(request("/documents", { host: "localhost:3000" }));
     assert.equal(response.status, 307);
     assert.equal(new URL(response.headers.get("location")).pathname, "/sign-in");
+  });
+
+  test("with sign-in required, a Server Action call runs and fails closed in the action", () => {
+    process.env.INTAKE_WEB_REQUIRE_SIGN_IN = "1";
+    const call = { host: "localhost:3000", method: "POST", origin: "http://localhost:3000" };
+    // A junk cookie or none: the action runs; sessionHeaders() then redirects it to /sign-in.
+    assert.equal(passes(proxy(request("/review", { ...call, action: "7f00aa" }))), true);
+    assert.equal(passes(proxy(request("/review", { ...call, action: "7f00aa", cookie: "junk" }))), true);
+    // Negative: a plain POST and a page load without a session are still redirected.
+    assert.equal(proxy(request("/review", call)).status, 307);
+    assert.equal(proxy(request("/review", { host: "localhost:3000", action: "7f00aa" })).status, 307);
   });
 });
 
