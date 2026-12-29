@@ -1543,8 +1543,9 @@ OUTSIDE_POINT_JS = """() => {
   const ys = [bottom - 4, (top + bottom) / 2, top + 4];
   for (const y of ys) for (const x of xs) {
     const el = document.elementFromPoint(x, y);
-    if (el && main.contains(el) && !menu.contains(el)
-        && !el.closest('a, button, input, select, textarea, label, summary, [tabindex]')) return {x, y};
+    const controls = 'a, button, input, select, textarea, label, summary, [tabindex]';
+    const control = el && el.closest(controls);
+    if (el && main.contains(el) && !menu.contains(el) && !control) return {x, y};
   }
   return null;
 }"""
