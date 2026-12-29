@@ -214,7 +214,7 @@ A deploy workflow (8.0) must build with `build:showcase`, never the fixture scri
 ## Open
 
 - The first real snapshot, `showcase-20261229-142124`, is local only (`apps/web/snapshots/` is gitignored) and
-  nothing is hosted yet (8.0). Its banner and landing copy have faults listed in follow-up 840.
+  nothing is hosted yet (8.0).
 - CORD v2 is CC-BY-4.0: every page of a snapshot whose dataset is CORD carries the credit (`DatasetCredit`,
   `apps/web/src/lib/attribution.ts`); the fixture has none. Not yet seen in a browser (follow-up 126).
 - The landing page names registry entries from `apps/web/src/lib/showcase.ts` but quotes no figure: §12 allows only
