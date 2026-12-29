@@ -146,7 +146,9 @@ with its URL and model in the extract worker's credentials folder, a passing pro
    uv run --no-sync intake-worker extract
    ```
 
-   and `uv run --no-sync intake-worker validate`, `deliver` and `maintenance`. `INTAKE_EXTRACT_PROVIDER=ollama` pins
+   and `uv run --no-sync intake-worker validate`, `deliver` and `maintenance`. If a Gemini key is in the extract
+   credentials folder, also set `$env:INTAKE_GEMINI_MODEL` (for example `gemini-3.6-flash`): the worker refuses to
+   start with a key and no model, even with Ollama pinned (seen 2026-12-29). `INTAKE_EXTRACT_PROVIDER=ollama` pins
    the provider (`ProviderRouter.choose`): public samples pass the data guard (ADR 0004), so without it a configured
    Gemini key would also be allowed for them. OCR-tolerant grounding stays off (its default; follow-up 500), so
    most photo receipts are expected to go to review (follow-up 353); `public-samples` has no webhook endpoint, so an
