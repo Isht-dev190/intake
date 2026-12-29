@@ -38,6 +38,13 @@ its import or re-parse queued, and of no other (follow-up 430), as the `extract`
 that is set): `importer` holds no artefact rights in the database or the object store (ADR
 0013), so the read uses the role that reads that text in the pipeline.
 
+Page images (follow-up 220): with `image_source` `parse-page-images`
+(`ollama_image_pages_extractor`, `ollama_hybrid_pages_extractor`) the image modes send the parse
+stage's page images, as the extract worker does, instead of the CORD PNG as stored: the
+`page_image` artefacts of the parse that wrote the cached text, read once as `extract`
+(`ExtractRoleReader.read_pages`) and kept beside the cache entry (`<entry>.pages`,
+`PAGES_FORMAT`, and `<entry>.page<N>.png`).
+
 The text is cached on disk (gitignored `evals/data/cord-v2/parsed/`) per sample id, image
 sha256, parser version and text export (the sha256 of the source that turns Docling's document
 into the stored text: the parser's `child.py` and `intake_api/parse.py`, as checked out), so the
@@ -84,9 +91,15 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from pydantic import ValidationError
+
 from intake_api import baseline
 from intake_api.extract import (
+    CONTEXT_FULL_SHARE,
+    MAX_PAGE_IMAGES,
+    OUTPUT_LIMIT_REASONS,
     InputMode,
+    context_full,
     estimate_usd,
     model_request,
     prompt_hash,
@@ -94,6 +107,7 @@ from intake_api.extract import (
     validate_completion,
 )
 from intake_api.providers import (
+    TAILSCALE_IPV4,
     Completion,
     ModelRequest,
     OllamaProvider,
@@ -104,6 +118,7 @@ from intake_api.providers import (
     ProviderRouter,
     ProviderUnavailableError,
     SpendGuard,
+    ollama_url_problem,
     parse_json_object,
 )
 from intake_evals import image_check
@@ -118,7 +133,15 @@ from intake_evals.cord import (
     dev_sample_ids,
     load_split,
 )
-from intake_evals.harness import ENV_GPU, RUNS_DIR, StopRun, check_gpu
+from intake_evals.harness import (
+    ENV_GPU,
+    IMAGE_SOURCE_FILE,
+    IMAGE_SOURCE_PAGES,
+    IMAGE_SOURCE_RUNNING_PARSER,
+    RUNS_DIR,
+    StopRun,
+    check_gpu,
+)
 from intake_evals.types import ModelCall, Prediction, Sample
 from intake_schemas.receipt import SCHEMA_VERSION, Receipt
 
@@ -130,6 +153,15 @@ ENV_CORD_DIR: Final = "INTAKE_EVALS_CORD_DIR"
 ENV_PARSER_VERSION: Final = "INTAKE_EVALS_PARSER_VERSION"
 PARSE_CACHE_DIR: Final = DATA_DIR / "parsed"
 CACHE_FORMAT: Final = "parse-cache-v2"
+# Follow-up 220: an entry's page images, for the image modes that send the parse's page images
+# (`image_source` `IMAGE_SOURCE_PAGES`), live beside the entry in files of their own, so the
+# entries (and every reader of them, the grounding report's included) are unchanged:
+# `<entry>.pages` (this format: the entry's sample, document, text sha256 and parser version,
+# and the page images' sha256 in page order) and `<entry>.page<N>.png`. Neither matches the
+# entries' `*.json` glob. They are read once from the parse that wrote the entry's text
+# (`ParseCache.get(..., pages=True)`), and the `.pages` file is written last.
+PAGES_FORMAT: Final = "parse-pages-v1"
+_SHA256_HEX: Final = re.compile(r"[0-9a-f]{64}")
 # Earlier formats are a miss, not an error: v1 entries carry no text-export hash and came from
 # local-dev-tenant documents.
 _OLD_CACHE_FORMATS: Final = frozenset({"parse-cache-v1"})
@@ -243,6 +275,14 @@ class StoredText:
 class TextReader(Protocol):
     def __call__(self, document_id: UUID, producer: str | None = None) -> StoredText:
         """The document's newest parsed_text; with `producer`, the newest by that producer."""
+        ...
+
+
+class PageReader(Protocol):
+    def __call__(self, document_id: UUID, text_sha256: str, producer: str) -> tuple[bytes, ...]:
+        """The page images (PNG bytes, in page order) of the parse that wrote the document's
+        parsed_text with this sha256 and producer: that generation's `page_image` artefacts,
+        the ones the extract worker sends (follow-up 220). `()` if that parse stored none."""
         ...
 
 
@@ -459,6 +499,99 @@ class ExtractRoleReader:
             data.decode("utf-8"), row["sha256"], row["producer"], parser, row["generation"]
         )
 
+    def pages(self, document_id: UUID, text_sha256: str, producer: str) -> tuple[bytes, ...]:
+        """`PageReader`: the page images of the parse that wrote this text (follow-up 220)."""
+        return asyncio.run(
+            self.read_pages(document_id, text_sha256, producer), loop_factory=_selector_loop()
+        )
+
+    async def read_pages(
+        self, document_id: UUID, text_sha256: str, producer: str
+    ) -> tuple[bytes, ...]:
+        """As the extract worker reads them (`ExtractStage._inputs`): the `page_image` rows of
+        the generation whose parsed_text has this sha256 and producer, in page order. Should a
+        re-parse have written the same text again, the newest such generation is read: the
+        cache entry names no generation, so the pages are tied to the text, not to one parse.
+        `ParseCache` reads them once and its `.pages` file then pins them by sha256 (no
+        generation stored, nothing compared later): a re-parse that wrote the same text with
+        other page images after that is not seen until the entry is parsed again. The
+        generation is refused if any other producer wrote parse output for it (as `extract`
+        does, follow-up 43); each object is read with extract's keys, only under its row's own
+        tenant-and-hash key, and checked against the row's hash. All pages are returned; the
+        extractor sends the first `MAX_PAGE_IMAGES`, as the worker does."""
+        from sqlalchemy import select
+
+        from intake_api.blobstore import ARTEFACTS, key_matches, open_s3, sha256_hex
+        from intake_api.db import create_engine
+        from intake_api.schema import artefacts
+        from intake_api.settings import load_settings
+        from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, session_factory, tenant_session
+
+        settings = self.settings or load_settings("extract")
+        engine = create_engine(settings.database_url)
+        try:
+            async with (
+                tenant_session(session_factory(engine), PUBLIC_SAMPLES_TENANT_ID) as session,
+                session.begin(),
+            ):
+                generation: int | None = await session.scalar(
+                    select(artefacts.c.generation)
+                    .where(
+                        artefacts.c.document_id == document_id,
+                        artefacts.c.kind == "parsed_text",
+                        artefacts.c.sha256 == text_sha256,
+                        artefacts.c.producer == producer,
+                    )
+                    .order_by(artefacts.c.generation.desc())
+                    .limit(1)
+                )
+                rows = (
+                    []
+                    if generation is None
+                    else [
+                        dict(r._mapping)
+                        for r in (
+                            await session.execute(
+                                select(artefacts)
+                                .where(
+                                    artefacts.c.document_id == document_id,
+                                    artefacts.c.generation == generation,
+                                    artefacts.c.kind.in_(("parsed_text", "page_image")),
+                                )
+                                .order_by(artefacts.c.page)
+                            )
+                        ).all()
+                    ]
+                )
+        finally:
+            await engine.dispose()
+        if generation is None:
+            raise ParseCacheError(
+                f"document {document_id} has no parsed_text {text_sha256[:12]} by {producer}"
+                " in public-samples: the cached parse is not in this database"
+            )
+        if any(r["producer"] != producer for r in rows):
+            raise ParseCacheError(
+                f"document {document_id}: more than one parse producer wrote generation"
+                f" {generation}'s parse output"
+            )
+        pages = [r for r in rows if r["kind"] == "page_image"]
+        images: list[bytes] = []
+        async with open_s3(settings) as store:
+            for row in pages:
+                if not key_matches(row["object_key"], row["tenant_id"], row["sha256"]):
+                    raise ParseCacheError(
+                        f"document {document_id}: a page image's object key is not its tenant's"
+                        " and hash's"
+                    )
+                data = await store.get(ARTEFACTS, row["object_key"])
+                if sha256_hex(data) != row["sha256"]:
+                    raise ParseCacheError(
+                        f"document {document_id}: a page image does not match its hash"
+                    )
+                images.append(data)
+        return tuple(images)
+
 
 class ImporterPipeline:
     """The dataset importer in-process, on one event loop that lives until `close()`: one
@@ -522,6 +655,8 @@ class ParseCache:
     reader: TextReader
     directory: Path = PARSE_CACHE_DIR
     expected_parser_version: str | None = None
+    # Reads a parse's page images (`get(..., pages=True)`); None: this cache serves text only.
+    page_reader: PageReader | None = None
     text_export: str = field(default_factory=text_export_sha256)
     # `child_source_digest()` of this tree: a parse whose producer names another `+src.` is
     # refused, as the image that made it runs other text-export code than the tree hashed.
@@ -535,12 +670,19 @@ class ParseCache:
     # back to `received` at a new generation.
     reparsed: set[str] = field(default_factory=set, init=False)
 
-    def get(self, sample: Sample) -> tuple[ParsedText, bool]:
-        """(entry, from_cache). Raises DocumentDeadError for a document dead at parse."""
+    def get(self, sample: Sample, *, pages: bool = False) -> tuple[ParsedText, bool]:
+        """(entry, from_cache). Raises DocumentDeadError for a document dead at parse.
+
+        With `pages`, the entry's parse's page images are on disk beside it too
+        (`page_images` reads them): if they are not, they are read once from the parse that
+        wrote its text (`page_reader`). `from_cache` says whether the text came from the
+        cache."""
         image = sample.image_path.read_bytes()
         image_sha = _sha256(image)
         cached = self._lookup(sample.id, image_sha)
         if cached is not None:
+            if pages:
+                self._ensure_pages(cached)
             return cached, True
         entry = self._parse(sample, image, image_sha)
         if (
@@ -552,7 +694,94 @@ class ParseCache:
                 f"expected {self.expected_parser_version!r}"
             )
         self._store(entry)
+        if pages:
+            self._ensure_pages(entry)
         return entry, False
+
+    def page_hashes(self, entry: ParsedText) -> tuple[str, ...] | None:
+        """The sha256 of the entry's page images (page order; `()`: the parse stored none), from
+        its `.pages` file; None if it has none, or one for another parse (the entry was written
+        again since: stale). Raises ParseCacheError for a file that does not read."""
+        path = self._pages_path(entry)
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ParseCacheError(f"{path.name}: unreadable ({type(exc).__name__})") from None
+        hashes = data.get("page_images_sha256") if isinstance(data, dict) else None
+        if (
+            not isinstance(data, dict)
+            or data.get("format") != PAGES_FORMAT
+            or not isinstance(hashes, list)
+            or not all(isinstance(h, str) and _SHA256_HEX.fullmatch(h) for h in hashes)
+        ):
+            raise ParseCacheError(f"{path.name}: not a {PAGES_FORMAT} file")
+        own = {
+            "sample_id": entry.sample_id,
+            "document_id": entry.document_id,
+            "artefact_sha256": entry.artefact_sha256,
+            "parser_version": entry.parser_version,
+        }
+        if any(data.get(k) != v for k, v in own.items()):
+            return None
+        return tuple(hashes)
+
+    def page_images(self, entry: ParsedText) -> tuple[bytes, ...]:
+        """The entry's page images from the files beside it, each checked against the hash its
+        `.pages` file lists. Raises ParseCacheError for an entry with none on disk, or a missing
+        or changed file."""
+        hashes = self.page_hashes(entry)
+        if hashes is None:
+            raise ParseCacheError(f"{entry.sample_id}: no page images cached for this entry")
+        images = []
+        for n, expected in enumerate(hashes, start=1):
+            path = self._page_path(entry, n)
+            try:
+                data = path.read_bytes()
+            except OSError as exc:
+                raise ParseCacheError(
+                    f"{path.name}: page image unreadable ({type(exc).__name__})"
+                ) from None
+            if _sha256(data) != expected:
+                raise ParseCacheError(f"{path.name}: page image does not match its listed hash")
+            images.append(data)
+        return tuple(images)
+
+    def _ensure_pages(self, entry: ParsedText) -> None:
+        if self.page_hashes(entry) is not None:
+            return
+        if self.page_reader is None:
+            raise ParseCacheError(
+                f"{entry.sample_id}: page images are needed and this parse cache has no reader"
+            )
+        if not entry.document_id:
+            raise ParseCacheError(f"{entry.sample_id}: the cache entry names no document")
+        images = self.page_reader(
+            UUID(entry.document_id), entry.artefact_sha256, entry.parser_version
+        )
+        if not all(i.startswith(_PNG_MAGIC) for i in images):
+            raise ParseCacheError(f"{entry.sample_id}: a page image of the parse is not a PNG")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        for n, data in enumerate(images, start=1):
+            path = self._page_path(entry, n)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(path)
+        listing = {
+            "format": PAGES_FORMAT,
+            "sample_id": entry.sample_id,
+            "document_id": entry.document_id,
+            "artefact_sha256": entry.artefact_sha256,
+            "parser_version": entry.parser_version,
+            "page_images_sha256": [_sha256(i) for i in images],
+        }
+        path = self._pages_path(entry)
+        tmp = path.with_name(path.name + ".tmp")
+        with tmp.open("w", encoding="utf-8", newline="\n") as f:
+            json.dump(listing, f, indent=1)
+            f.write("\n")
+        tmp.replace(path)  # last: the pages count only once every image is on disk
 
     def close(self) -> None:
         """Release the pipeline's connections; it reopens if another parse is needed."""
@@ -560,6 +789,19 @@ class ParseCache:
 
     def _prefix(self, sample_id: str, image_sha: str) -> str:
         return f"{sample_id}.{image_sha[:16]}."
+
+    def _path(self, entry: ParsedText) -> Path:
+        version_tag = _sha256(f"{entry.parser_version}\0{entry.text_export}".encode())[:12]
+        return (
+            self.directory
+            / f"{self._prefix(entry.sample_id, entry.image_sha256)}{version_tag}.json"
+        )
+
+    def _pages_path(self, entry: ParsedText) -> Path:
+        return self._path(entry).with_suffix(".pages")
+
+    def _page_path(self, entry: ParsedText, page: int) -> Path:
+        return self._path(entry).with_suffix(f".page{page}.png")
 
     def _lookup(self, sample_id: str, image_sha: str) -> ParsedText | None:
         if not self.directory.is_dir():
@@ -598,11 +840,7 @@ class ParseCache:
 
     def _store(self, entry: ParsedText) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
-        version_tag = _sha256(f"{entry.parser_version}\0{entry.text_export}".encode())[:12]
-        path = (
-            self.directory
-            / f"{self._prefix(entry.sample_id, entry.image_sha256)}{version_tag}.json"
-        )
+        path = self._path(entry)
         tmp = path.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8", newline="\n") as f:
             json.dump({"format": CACHE_FORMAT, **asdict(entry)}, f, ensure_ascii=False, indent=1)
@@ -795,11 +1033,14 @@ class RulesExtractor:
 
 
 def parse_cache() -> ParseCache:
-    """The cache against the running local stack, through the in-process importer."""
+    """The cache against the running local stack, through the in-process importer; the text
+    and the page images both read as `extract` (`ExtractRoleReader`)."""
+    reader = ExtractRoleReader()
     return ParseCache(
         ImporterPipeline(),
-        ExtractRoleReader(),
+        reader,
         expected_parser_version=os.environ.get(ENV_PARSER_VERSION) or None,
+        page_reader=reader.pages,
     )
 
 
@@ -1258,8 +1499,7 @@ MODEL_INPUT_MODES: Final[Mapping[str, InputMode]] = {
 # Ollama runs on our own machine (ADR 0004): no pacing unless the environment asks for it.
 DEFAULT_OLLAMA_MIN_CALL_INTERVAL_S: Final = 0.0
 ENV_OLLAMA_URL: Final = "INTAKE_OLLAMA_URL"
-# Tailscale gives each device an IPv4 address in the CGNAT range 100.64.0.0/10.
-TAILSCALE_IPV4: Final = ipaddress.ip_network("100.64.0.0/10")
+# Tailscale's IPv4 range (100.64.0.0/10) is `providers.TAILSCALE_IPV4`, imported above.
 _FULL_DIGEST: Final = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
 
 
@@ -1279,29 +1519,9 @@ def check_ollama_url(url: str | None) -> None:
 
 
 def _ollama_url_problem(url: str | None) -> str | None:
-    if not url:
-        return "is not set"
-    try:
-        parts = urlsplit(url)
-        parts.port  # noqa: B018 - raises ValueError for a port that is not a number in range
-    except ValueError:
-        return "is not a valid URL"
-    if parts.scheme not in ("http", "https"):
-        return "must use http or https"
-    if parts.username is not None or parts.password is not None:
-        return "must not carry credentials"
-    if parts.path not in ("", "/") or parts.query or parts.fragment:
-        return "must be scheme://address[:port] with no path, query or fragment"
-    host = parts.hostname
-    if host == "localhost":
-        return None
-    try:
-        address = ipaddress.ip_address(host or "")
-    except ValueError:
-        return "must name an IP address (Tailscale 100.64.0.0/10 or loopback), not a host name"
-    if address.is_loopback or (address.version == 4 and address in TAILSCALE_IPV4):
-        return None
-    return "must be a Tailscale (100.64.0.0/10) or loopback address"
+    """The extract worker's own rule (`providers.ollama_url_problem`, a `ProviderSettings`
+    validator since follow-up 218), so the eval and the worker accept the same URLs."""
+    return ollama_url_problem(url)
 
 
 def host_class(url: str | None) -> str:
@@ -1320,25 +1540,35 @@ def host_class(url: str | None) -> str:
     return "tailnet" if address.version == 4 and address in TAILSCALE_IPV4 else "other"
 
 
-# A reply whose prompt and output tokens reach this share of the context window (`num_ctx`) is
-# taken as cut: Ollama shortens a prompt that does not fit, and shifts the context when the
-# output fills it, without an error. A first value, not measured. `prompt_eval_count` may leave
-# out a prompt prefix Ollama reused from its cache (not verified, follow-up 221), so the check
-# can miss a cut; it cannot flag a reply that was not near the limit.
-CONTEXT_FULL_SHARE: Final = 0.95
-# Finish reasons that mean the output limit stopped the reply (Ollama `done_reason`, Gemini
-# `finishReason`): a reply that then fails validation is `OutputLimit`, not `SchemaValidation`.
-_OUTPUT_LIMIT_REASONS: Final = frozenset({"length", "MAX_TOKENS"})
+# The cut-reply rule is the extract worker's, imported (follow-up 258), so the eval and the
+# worker flag the same replies: a reply whose prompt and output tokens reach
+# `CONTEXT_FULL_SHARE` of the context window (`num_ctx`) is taken as cut (`extract.context_full`;
+# Ollama shortens a prompt that does not fit, and shifts the context when the output fills it,
+# without an error; a first value, not measured). `prompt_eval_count` may leave out a prompt
+# prefix Ollama reused from its cache (not verified, follow-up 221), so the check can miss a cut;
+# it cannot flag a reply that was not near the limit. Finish reasons in `OUTPUT_LIMIT_REASONS`
+# mean the output limit stopped the reply (`extract.output_cut`): a reply that then fails
+# validation is `OutputLimit`, not `SchemaValidation`.
+_OUTPUT_LIMIT_REASONS: Final = OUTPUT_LIMIT_REASONS
 # After a chat whose own deadline left no time for `/api/tags`, the digest is read once more
 # under this deadline before the run is stopped for it. A first value.
 DIGEST_REREAD_TIMEOUT_S: Final = 10.0
 
 
 def _context_full(output: CachedOutput, context_tokens: int | None) -> bool:
-    if context_tokens is None or output.input_tokens is None:
-        return False
-    used = output.input_tokens + (output.output_tokens or 0)
-    return used >= CONTEXT_FULL_SHARE * context_tokens
+    """`extract.context_full` on a cached or live call's token counts (a failed call has none)."""
+    counts = Completion(
+        text=output.text or "",
+        data=None,
+        model_requested="",
+        model_served="",
+        model_digest=None,
+        input_tokens=output.input_tokens,
+        output_tokens=output.output_tokens,
+        latency_ms=0,
+        cost_usd=Decimal(0),
+    )
+    return context_full(counts, context_tokens)
 
 
 class ModelDigestChanged(StopRun):
@@ -1365,13 +1595,18 @@ class ModelExtractor:
     (`validate_completion`) and its one repair call (`repair_request`, ADR 0015). Nothing is
     written to `extraction_runs`.
 
-    - Inputs by `input_mode` (RunConfig labels): `image-first` sends the CORD PNG as stored
-      (original resolution; not the parse stage's page images) and no text; `text-first` sends
-      our parse stage's `parsed_text` (the artefact the rules baseline reads, from the same
-      `ParseCache`) and no image; `hybrid` sends both. The extract worker's hybrid mode sends
-      the parse stage's page images instead of the source PNG: the eval's image and hybrid
-      modes share the PNG, so they differ only by the text. A document dead at parse is a
-      failed prediction `DocumentDeadError` in the text modes (no call), as for the rules.
+    - Inputs by `input_mode` (RunConfig labels): `image-first` sends an image and no text;
+      `text-first` sends our parse stage's `parsed_text` (the artefact the rules baseline
+      reads, from the same `ParseCache`) and no image; `hybrid` sends both. Which image, by
+      `image_source` (RunConfig `image_source`, follow-up 220): `file` (the default) sends the
+      CORD PNG as stored, original resolution, which is not what the extract worker sends;
+      `parse-page-images` sends the parse stage's page images of the same parse the text came
+      from (`ParseCache.get(..., pages=True)`, read as `extract` from that generation's
+      `page_image` artefacts; the first `MAX_PAGE_IMAGES`), as the worker's image and hybrid
+      modes do; the call cache key then carries their sha256 (`CallKey.images_sha256`), and a
+      parse that stored no page image is a failed prediction `NoPageImages` (the worker fails
+      such a document too). A document dead at parse is a failed prediction
+      `DocumentDeadError` in every mode that reads the parse (no call), as for the rules.
       With `fixed_texts` (the adversarial set) the text modes read each sample's committed text
       instead of a parse: no pipeline, no parser version recorded (for its PDF cases, the
       running parser's text with its parser version, `intake_evals.pdf_parse`). With
@@ -1447,6 +1682,8 @@ class ModelExtractor:
     provider_name: str = "gemini"
     input_mode: str = IMAGE_INPUT_MODE
     thinking: bool = False
+    # IMAGE_SOURCE_FILE or IMAGE_SOURCE_PAGES (the latter needs `parse_cache`; follow-up 220).
+    image_source: str = IMAGE_SOURCE_FILE
     parse_cache: ParseCache | None = None  # text-first and hybrid need this or `fixed_texts`
     # The text modes' text from committed files instead of a parse (the adversarial set).
     fixed_texts: FixedTexts | None = None
@@ -1491,6 +1728,9 @@ class ModelExtractor:
     _texts: dict[str, ParsedText] = field(default_factory=dict, init=False)
     _parse_failures: dict[str, str] = field(default_factory=dict, init=False)
     _parse_cached: set[str] = field(default_factory=set, init=False)
+    # `IMAGE_SOURCE_PAGES`: per sample, the sha256 of the page images sent and how many the
+    # parse made (`sample_inputs`, stored in the record's samples).
+    _sent_pages: dict[str, dict[str, Any]] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
         if self.input_mode not in MODEL_INPUT_MODES:
@@ -1500,7 +1740,22 @@ class ModelExtractor:
                 f"{self.input_mode} reads a text: it needs a parse cache or committed texts"
                 " (one of them)"
             )
-        if self.page_images is not None:
+        # The running parser's pages (`IMAGE_SOURCE_RUNNING_PARSER`) are given as `page_images`,
+        # never chosen here.
+        chosen = (IMAGE_SOURCE_FILE, IMAGE_SOURCE_PAGES)
+        if self.image_source not in chosen:
+            raise ValueError(f"image source {self.image_source!r} is not one of {chosen}")
+        if self.image_source == IMAGE_SOURCE_PAGES and (
+            not self._uses_image
+            or self.parse_cache is None
+            or self.fixed_texts is not None
+            or self.page_images is not None
+        ):
+            raise ValueError(
+                f"image source {IMAGE_SOURCE_PAGES} is for the image modes, and reads the page"
+                " images and any text from one parse cache (no committed texts or images)"
+            )
+        if self.page_images is not None or self.image_source == IMAGE_SOURCE_PAGES:
             # ADR 0004: the data guard hashes the sample's own file, not these images, so they
             # may go only to a provider that allows no human review of content (Ollama).
             reviewed = sorted(
@@ -1523,6 +1778,26 @@ class ModelExtractor:
     @property
     def _uses_image(self) -> bool:
         return self._mode in ("image", "hybrid")
+
+    @property
+    def _parse_pages(self) -> bool:
+        """The image modes send the parse's page images from the parse cache."""
+        return self.image_source == IMAGE_SOURCE_PAGES
+
+    @property
+    def _uses_parse(self) -> bool:
+        """The sample's parse (text, page images or both) is read before any call."""
+        return self._uses_text or self._parse_pages
+
+    def _sent_image_source(self) -> str | None:
+        """RunConfig `image_source`: what the image modes sent; None in text mode."""
+        if not self._uses_image:
+            return None
+        if self._parse_pages:
+            return IMAGE_SOURCE_PAGES
+        if self.page_images is not None:  # the adversarial PDF cases: the running parser's
+            return IMAGE_SOURCE_RUNNING_PARSER
+        return IMAGE_SOURCE_FILE
 
     def _public(self, sample: Sample, image: bytes) -> bool:
         if not self.is_public_sample:
@@ -1556,11 +1831,24 @@ class ModelExtractor:
                         " record stores (an edited or replaced parse cache entry?)"
                     )
 
-    def _images(self, sample: Sample, image: bytes) -> tuple[bytes, ...]:
+    def _images(
+        self, sample: Sample, image: bytes, entry: ParsedText | None = None
+    ) -> tuple[bytes, ...]:
         """What the request carries as images: none in text mode; the sample's file, or its
-        page images when `page_images` is set (none listed: none sent, a failed prediction)."""
+        page images when `page_images` is set (none listed: none sent, a failed prediction), or
+        with `IMAGE_SOURCE_PAGES` the first `MAX_PAGE_IMAGES` page images of `entry`'s parse."""
         if not self._uses_image:
             return ()
+        if self._parse_pages:
+            if entry is None or self.parse_cache is None:  # pragma: no cover - callers pass it
+                raise ValueError("page images need the sample's parse")
+            pages = self.parse_cache.page_images(entry)
+            sent = pages[:MAX_PAGE_IMAGES]
+            self._sent_pages[sample.id] = {
+                "sha256": [_sha256(p) for p in sent],
+                "parse_pages": len(pages),
+            }
+            return sent
         if self.page_images is None:
             return (image,)
         return self.page_images.get(sample.id, ())
@@ -1608,6 +1896,15 @@ class ModelExtractor:
             self._digest = found
         return self._digest
 
+    def sample_inputs(self) -> dict[str, dict[str, Any]]:
+        """What the record stores per sample about its inputs (`harness.run_eval`): with
+        `IMAGE_SOURCE_PAGES`, `page_images` (the sha256 of the page images sent, in page order,
+        and how many the parse made; follow-up 220). Empty otherwise."""
+        return {
+            sid: {"page_images": {"sha256": list(v["sha256"]), "parse_pages": v["parse_pages"]}}
+            for sid, v in self._sent_pages.items()
+        }
+
     def stop_details(self) -> dict[str, Any]:
         """For a stopped run's failure record (`harness.stopped_record`): the model requests this
         run attempted (every retry and repair), the predictions taken whole from the call cache,
@@ -1631,7 +1928,7 @@ class ModelExtractor:
             if self.parse_cache is None:  # pragma: no cover - refused in __post_init__
                 raise ValueError("no parse cache")
             try:
-                entry, from_cache = self.parse_cache.get(sample)
+                entry, from_cache = self.parse_cache.get(sample, pages=self._parse_pages)
             except DocumentDeadError as exc:
                 self._parse_failures[sample.id] = type(exc).__name__  # never document text
                 return None
@@ -1667,8 +1964,9 @@ class ModelExtractor:
         ocr = sorted({e.ocr for e in entries if e.ocr})
         dead = sorted(s.id for s in samples if s.id in self._parse_failures)
         text_export = self.parse_cache.text_export if self.parse_cache is not None else ""
+        sent = "" if self._uses_text else " (not sent: it names the parse the page images are of)"
         notes = [
-            f"parsed_text from our parse stage (public-samples tenant, {DATASET_LABEL}), one"
+            f"parsed_text from our parse stage{sent} (public-samples tenant, {DATASET_LABEL}), one"
             f" parse artefact per document reused across repeats: {cached} from the parse cache,"
             f" {len(entries) - cached} parsed in this run",
             f"text export sha256 {text_export}",
@@ -1696,7 +1994,7 @@ class ModelExtractor:
         provider = self._provider()
         cfg = provider.config
         digest = self._pinned_digest(provider)
-        unsupported, too_large, unlisted = [], [], []
+        unsupported, too_large, unlisted, no_pages = [], [], [], []
         cached: list[CachedCall] = []
         try:
             for sample in samples:
@@ -1706,22 +2004,33 @@ class ModelExtractor:
                     # never parsed, never sent, its cache entries never read.
                     unlisted.append(sample.id)
                     continue
-                images = self._images(sample, image)
-                if not self._png_only(images):
+                # File mode: a non-PNG file is refused before its parse is read (as before
+                # page images); page images come from the parse, so they are checked after it.
+                images = () if self._parse_pages else self._images(sample, image)
+                if not self._parse_pages and not self._png_only(images):
                     unsupported.append(sample.id)
                     continue
                 entry = None
-                if self._uses_text:
+                if self._uses_parse:
                     entry = self._text(sample)
                     if entry is None:
                         continue  # dead at parse
-                request = self._request(images, entry)
+                if self._parse_pages:
+                    images = self._images(sample, image, entry)
+                    if not images:
+                        no_pages.append(sample.id)
+                        continue
+                    if not self._png_only(images):
+                        unsupported.append(sample.id)
+                        continue
+                text_entry = entry if self._uses_text else None
+                request = self._request(images, text_entry)
                 if self.max_request_bytes is not None and (
                     request_bytes(request) > self.max_request_bytes
                 ):
                     too_large.append(sample.id)
                 elif self.cache is not None:
-                    key = self._key(sample.id, 1, cfg, image, entry, digest, images)
+                    key = self._key(sample.id, 1, cfg, image, text_entry, digest, images)
                     cached += self.cache.find(key)
         finally:
             if self.parse_cache is not None:
@@ -1769,9 +2078,16 @@ class ModelExtractor:
             self._cache_note(cached),
         ]
         parser_version = None
-        if self._uses_text:
+        if self._uses_parse:
             parser_version, parse_notes = self._parse_notes(samples)
             notes += parse_notes
+        if self._parse_pages:
+            notes += self._page_notes(samples)
+        if no_pages:
+            notes.append(
+                "the parse stored no page image (failed predictions NoPageImages, never sent; the"
+                f" extract worker fails such a document too): {', '.join(no_pages)}"
+            )
         if too_large:
             notes.append(
                 f"over the {self.max_request_bytes} byte request limit (failed predictions"
@@ -1798,16 +2114,37 @@ class ModelExtractor:
             "prompt_sha256": prompt_hash(self._mode),
             "notes": "; ".join(notes),
         }
-        if self._uses_text and (self.fixed_texts is None or self.fixed_texts.parser_version):
+        if self._uses_parse and (self.fixed_texts is None or self.fixed_texts.parser_version):
             fields["parser_version"] = parser_version
             if self.parse_cache is not None:
                 fields["text_export_sha256"] = self.parse_cache.text_export
+        if self._uses_image:
+            fields["image_source"] = self._sent_image_source()
         if digest is not None:
             fields["model_source"] = cfg.model  # the Ollama library tag (or hf.co/... path)
             fields["model_digest_requested"] = digest
         if isinstance(provider, OllamaProvider) and self.gpu is not None:
             fields["gpu"] = self.gpu  # must agree with the record's (`harness.fill_config`)
         return fields
+
+    def _page_notes(self, samples: Sequence[Sample]) -> list[str]:
+        """Where the page images came from, and the samples whose parse made more than
+        `MAX_PAGE_IMAGES` (only the first are sent). Their sha256 are not notes: each record
+        sample states its own (`sample_inputs`)."""
+        entries = [self._texts[s.id] for s in samples if s.id in self._texts]
+        cache = self.parse_cache
+        found = {e.sample_id: (cache.page_hashes(e) if cache else None) or () for e in entries}
+        notes = [
+            "page images from the same parse as the text (its page_image artefacts, read as"
+            f" extract; the first {MAX_PAGE_IMAGES} sent, as the extract worker does); the"
+            " sha256 of those sent, and how many the parse made, in each sample's page_images"
+        ]
+        over = sorted(sid for sid, h in found.items() if len(h) > MAX_PAGE_IMAGES)
+        if over:
+            notes.append(
+                f"more than {MAX_PAGE_IMAGES} page images, the rest not sent: {', '.join(over)}"
+            )
+        return notes
 
     def _mode_note(self, name: str) -> str:
         if self.fixed_texts is None:
@@ -1816,6 +2153,22 @@ class ModelExtractor:
             text = "each sample's committed text"
         else:
             text = "each sample's parsed text (the parser's reply, read directly)"
+        if self._parse_pages:
+            image = (
+                f"the parse stage's page images of each {self.image_label} (the page_image"
+                " artefacts of the parse the text comes from, as the extract worker sends them)"
+            )
+            inputs = {
+                "image": f"{image}, no text",
+                "text": f"{text}, no image",  # pragma: no cover - refused in __post_init__
+                "hybrid": f"{image} plus {text}",
+            }[self._mode]
+            return (
+                f"{name} {self._mode} mode, called in-process from the eval (not through the"
+                f" extract worker; nothing written to extraction_runs): {inputs}, with"
+                f" intake_api.extract's {self._mode}-mode prompt, schema, validation and one"
+                " repair call"
+            )
         if self.page_images is None:
             image = (
                 f"each {self.image_label} as stored (not the parse stage's page images, which"
@@ -1882,7 +2235,9 @@ class ModelExtractor:
             model_digest=digest,
             context_tokens=cfg.context_tokens if cfg.kind == "ollama" else None,
             host_class=host_class(cfg.base_url) if cfg.kind == "ollama" else None,
-            images_sha256=images_sha256(images) if self.page_images is not None else None,
+            images_sha256=(
+                images_sha256(images) if self.page_images is not None or self._parse_pages else None
+            ),
         )
 
     def _cache_note(self, cached: Sequence[CachedCall]) -> str:
@@ -1931,14 +2286,23 @@ class ModelExtractor:
             # file), so there is no truth to score them against. Never parsed (the importer
             # files every image as a public sample), never sent, no cache read.
             return calls.prediction(sample.id, None, "NotPublicSample")
-        images = self._images(sample, image)
-        if not self._png_only(images):
+        # File mode: a non-PNG file is refused before its parse is read; page images come
+        # from the parse, so they are checked after it.
+        images = () if self._parse_pages else self._images(sample, image)
+        if not self._parse_pages and not self._png_only(images):
             return calls.prediction(sample.id, None, "UnsupportedImageType")
         entry = None
-        if self._uses_text:
+        if self._uses_parse:
             entry = self._text(sample)
             if entry is None:
                 return calls.prediction(sample.id, None, self._parse_failures[sample.id])
+        if self._parse_pages:
+            images = self._images(sample, image, entry)
+            if not images:
+                return calls.prediction(sample.id, None, "NoPageImages")
+            if not self._png_only(images):
+                return calls.prediction(sample.id, None, "UnsupportedImageType")
+        entry = entry if self._uses_text else None
         request = self._request(images, entry)
         if self.max_request_bytes is not None and request_bytes(request) > self.max_request_bytes:
             error = "ImageTooLarge" if request.images else "RequestTooLarge"
@@ -2215,6 +2579,7 @@ def model_extractor(
     image_label: str = "CORD PNG",
     page_images: Mapping[str, tuple[bytes, ...]] | None = None,
     sample_ids: frozenset[str] | None = None,
+    image_source: str = IMAGE_SOURCE_FILE,
 ) -> ModelExtractor:
     """One Eval 0 model configuration from the extract service's provider settings
     (`load_provider_settings("extract")`: secrets from the gitignored credentials folder or the
@@ -2235,10 +2600,19 @@ def model_extractor(
     Another sample set (the adversarial set, `intake_evals.adversarial`) passes its own public
     list (`public`), committed texts for the text modes (`texts`, instead of the parse cache),
     call cache folder and labels for the notes; its PDF cases also pass the parse's page images
-    for the image modes (`page_images`) and each set its own sample ids (`sample_ids`)."""
+    for the image modes (`page_images`) and each set its own sample ids (`sample_ids`).
+
+    `image_source` `IMAGE_SOURCE_PAGES` (the image modes only; follow-up 220): the image modes
+    send the parse stage's page images from the parse cache, as the extract worker does, in
+    place of the CORD PNG as stored."""
     from intake_api.providers import load_provider_settings, load_providers, spend_guard
 
-    settings = load_provider_settings("extract")
+    try:
+        settings = load_provider_settings("extract")
+    except ValidationError as exc:
+        # Inputs are hidden in these errors (`ProviderSettings`); the messages name settings.
+        problems = "; ".join(str(e["msg"]) for e in exc.errors())
+        raise SystemExit(f"the extract provider settings are refused: {problems}") from None
     if provider_name == "ollama":
         try:
             check_ollama_url(settings.ollama_url)
@@ -2280,8 +2654,12 @@ def model_extractor(
         provider_name=provider_name,
         input_mode=input_mode,
         thinking=thinking,
+        image_source=image_source,
         parse_cache=(
-            parse_cache() if MODEL_INPUT_MODES[input_mode] != "image" and texts is None else None
+            parse_cache()
+            if (MODEL_INPUT_MODES[input_mode] != "image" and texts is None)
+            or image_source == IMAGE_SOURCE_PAGES
+            else None
         ),
         fixed_texts=texts if MODEL_INPUT_MODES[input_mode] != "image" else None,
         page_images=page_images if MODEL_INPUT_MODES[input_mode] != "text" else None,
@@ -2339,6 +2717,19 @@ def ollama_image_extractor() -> ModelExtractor:
 def ollama_hybrid_extractor() -> ModelExtractor:
     """`--extractor intake_evals.adapters:ollama_hybrid_extractor`: Ollama, image plus text."""
     return model_extractor("ollama", HYBRID_INPUT_MODE)
+
+
+def ollama_image_pages_extractor() -> ModelExtractor:
+    """`--extractor intake_evals.adapters:ollama_image_pages_extractor`: Ollama, image-first,
+    sending the parse stage's page images as the extract worker does (follow-up 220)."""
+    return model_extractor("ollama", IMAGE_INPUT_MODE, image_source=IMAGE_SOURCE_PAGES)
+
+
+def ollama_hybrid_pages_extractor() -> ModelExtractor:
+    """`--extractor intake_evals.adapters:ollama_hybrid_pages_extractor`: Ollama, hybrid, with
+    the parse stage's page images in place of the CORD PNG, as the extract worker (follow-up
+    220)."""
+    return model_extractor("ollama", HYBRID_INPUT_MODE, image_source=IMAGE_SOURCE_PAGES)
 
 
 def ollama_text_thinking_extractor() -> ModelExtractor:

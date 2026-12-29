@@ -57,7 +57,15 @@ FILTERS: dict[str, list[str]] = {
         "apps/api/src/intake_api/dbadmin.py",
     ],
     # The probe's tests and the Tailscale policy's callers live under scripts/ci (follow-up 225).
-    "ci": [".github", "scripts/ci", "scripts/probe_ollama.py", "infra/tailscale"],
+    # The probe loads the recorders' tree-state helper by path (follow-up 591), so a change to
+    # the helper runs the probe's tests too.
+    "ci": [
+        ".github",
+        "scripts/ci",
+        "scripts/probe_ollama.py",
+        "evals/src/intake_evals/tree_state.py",
+        "infra/tailscale",
+    ],
 }
 
 

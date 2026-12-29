@@ -263,6 +263,8 @@ retries, the spend check and the data guard work as described there.
 | `eval0-dev-ollama-text.json` | `ollama/text-first` | `ollama_text_extractor` | parsed text, `think: false` |
 | `eval0-dev-ollama-image.json` | `ollama/image-first` | `ollama_image_extractor` | CORD PNG, `think: false` |
 | `eval0-dev-ollama-hybrid.json` | `ollama/hybrid` | `ollama_hybrid_extractor` | CORD PNG + parsed text, `think: false` |
+| `eval0-dev-ollama-image-pages.json` | `ollama/image-first/page-images` | `ollama_image_pages_extractor` | the parse's page images, `think: false` |
+| `eval0-dev-ollama-hybrid-pages.json` | `ollama/hybrid/page-images` | `ollama_hybrid_pages_extractor` | the parse's page images + parsed text, `think: false` |
 | `eval0-dev-ollama-text-thinking.json` | `ollama/text-first+thinking` | `ollama_text_thinking_extractor` | parsed text, `think: true` |
 
 - **Text**: the text modes read the same `parsed_text` artefact as the rules baseline, through the same parse cache
@@ -275,7 +277,29 @@ retries, the spend check and the data guard work as described there.
   before anything else; Ollama gives a failed prediction `NotPublicSample`, never parsed, sent or read from the call
   cache, since such bytes are not the pinned revision's and have no truth to be scored against.
 - **Hybrid**: the CORD PNG as stored plus the parsed text. The extract worker's hybrid mode sends the parse stage's page
-  images instead, so the eval's image and hybrid modes share the same image and differ only by the text (follow-up 220).
+  images instead, so the eval's image and hybrid modes share the same image and differ only by the text.
+- **Image source** (`image_source` in the record; follow-up 220): `file` (the configs above without `-pages`) sends the
+  CORD PNG as stored; `parse-page-images` (the `-pages` configs and extractors) sends what the extract worker sends: the
+  `page_image` artefacts of the same parse the text comes from, the first `MAX_PAGE_IMAGES` in page order. They are read
+  once as `extract` (`ExtractRoleReader.read_pages`: the generation whose `parsed_text` has the cached text's sha256 and
+  producer, refused if another producer wrote parse output for it, each object checked against its row) and kept beside
+  the parse cache entry: `<entry>.pages` (format `parse-pages-v1`, the page images' sha256) and `<entry>.page<N>.png`.
+  The entries themselves are unchanged (`parse-cache-v2`), so the rules, the text modes and the grounding report read
+  them as before; an entry cached before the pages were kept gets them from its own parse, with no re-parse (its
+  document must still be in the local database). Image-first with page images reads the parse too, so the record
+  fills `parser_version` and a document dead at parse is `DocumentDeadError`; a parse that stored no page image is a
+  failed prediction `NoPageImages` (the worker fails such a document). The call cache key carries the images' sha256
+  (`images_sha256`), so a call made with other page images is a miss; the file-mode keys are unchanged. Like the
+  adversarial PDF cases' page images, they go only to a provider that allows no human review (Ollama). The committed
+  file-mode image configs, the dev winner `ollama/hybrid` and its test-split config included, pin `image_source: file`,
+  so a `-pages` extractor under them is refused before any call. Each sample of a `parse-page-images` record states
+  the page images sent (`page_images`: their sha256 in page order, and `parse_pages`, how many the parse made); the
+  `.pages` file pins them by sha256 once read, so a later re-parse that wrote the same text with other images is not
+  seen until the entry is parsed again. The winner rule and the gate refuse image-mode records that sent different
+  images (a missing `image_source` in an image mode counts as `file`; the text modes send none). `grounding-report`
+  refuses any record whose images were not the dataset's files: its limits say the eval sent each CORD PNG as stored.
+  The adversarial PDF cases record `running-parser-pages` (the running parser's page images, read directly, not through
+  the stack); their records of 2026-12-29 predate the field.
 - **Cache key**: the input mode, the prompt hash of the mode, and in the text modes the parsed text's sha256 are in
   the key, so modes never share an entry and a new parse is a miss. Keys made by the image-first adapter before these
   fields existed are unchanged (the new fields are left out when empty).
@@ -289,7 +313,8 @@ retries, the spend check and the data guard work as described there.
 - **Ollama URL**: `INTAKE_OLLAMA_URL` must be `http(s)://<address>[:port]` with a Tailscale address (100.64.0.0/10) or
   loopback (`127.0.0.0/8`, `::1`, `localhost`); a LAN or public address, a host name (MagicDNS included: use the
   address), credentials, a path or a query is refused before any request. The error names the setting, never its
-  value. The URL is not recorded. ADR 0004's exposure controls on the Ollama machine are follow-up 88.
+  value. The URL is not recorded. Since follow-up 218 this is the extract worker's own rule (`ProviderSettings`
+  refuses such a URL at load, `providers.ollama_url_problem`), which the eval imports. ADR 0004's exposure controls on the Ollama machine are follow-up 88.
 - **Ollama calls**: one at a time (the harness is sequential), no pacing by default (`INTAKE_EVALS_MIN_CALL_INTERVAL_S`
   still applies when set), the per-call timeout `INTAKE_OLLAMA_TIMEOUT_S` and output limit
   `INTAKE_OLLAMA_MAX_OUTPUT_TOKENS` (`num_predict`, thinking included) from the extract settings, cost $0, tokens as

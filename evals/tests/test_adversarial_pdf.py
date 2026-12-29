@@ -571,6 +571,8 @@ def test_hybrid_sends_the_parses_page_images_and_text(tmp_path: Path) -> None:
     config = record["configuration"]
     assert config["parser_version"] == PRODUCER  # the samples' and the extractor's agree
     assert "page images" in config["notes"]
+    # The running parser's pages, read directly: not the parse stage's from the parse cache.
+    assert config["image_source"] == "running-parser-pages"
     texts = {s["id"]: s["adversarial"]["text"] for s in record["samples"]}
     for chat in ollama.chats[: len(PDF_IDS)]:
         images = [i for m in chat["messages"] for i in m.get("images", [])]
@@ -601,6 +603,7 @@ def test_text_first_sends_the_parsed_text_not_the_committed_one(tmp_path: Path) 
     extractor = replace(extractor, fixed_texts=replace(extractor.fixed_texts, texts=parses))
     fields = extractor.prepare([sample])
     assert fields["parser_version"] == PRODUCER
+    assert "image_source" not in fields  # no image sent
     extractor(sample)
     (chat,) = ollama.chats
     assert not any(m.get("images") for m in chat["messages"])

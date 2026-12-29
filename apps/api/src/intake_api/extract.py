@@ -127,11 +127,12 @@ MAX_PAGE_IMAGES: Final = 4
 
 # A reply whose prompt and output tokens reach this share of the context window sent is taken
 # as cut: Ollama shortens a prompt that does not fit, and shifts the context when the output
-# fills it, without an error. The eval's rule and first value (`intake_evals.adapters`
-# `CONTEXT_FULL_SHARE`), not measured; a reply with no token counts is never flagged.
+# fills it, without an error. A first value, not measured; a reply with no token counts is never
+# flagged. The eval harness imports this rule (`intake_evals.adapters`, follow-up 258), so the
+# worker and the eval flag the same replies.
 CONTEXT_FULL_SHARE: Final = 0.95
 # Stop reasons that mean the output limit ended the reply (Ollama `done_reason`, Gemini
-# `finishReason`), as the eval's `_OUTPUT_LIMIT_REASONS`.
+# `finishReason`); the eval imports these too.
 OUTPUT_LIMIT_REASONS: Final = frozenset({"length", "MAX_TOKENS"})
 
 

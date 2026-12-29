@@ -93,6 +93,24 @@ def test_the_ollama_probe_and_tailscale_policy_run_the_ci_scripts_job(
     assert result["backend"] is backend
 
 
+def test_the_tree_state_helper_the_probe_loads_runs_the_ci_scripts_job(repo: Path) -> None:
+    # Follow-up 591: scripts/probe_ollama.py loads it by path.
+    path = repo / "evals/src/intake_evals/tree_state.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x\n", encoding="utf-8")
+    _commit(repo, "tree state")
+    assert changes.decide("pull_request")["ci"] is True
+
+
+def test_another_eval_module_does_not_run_the_ci_scripts_job(repo: Path) -> None:
+    # Negative: only the helper the probe loads, not the eval package.
+    path = repo / "evals/src/intake_evals/harness.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x\n", encoding="utf-8")
+    _commit(repo, "harness")
+    assert changes.decide("pull_request")["ci"] is False
+
+
 def test_non_ascii_path_still_matches(repo: Path) -> None:
     (repo / "apps/api/reçu.json").write_text("{}\n", encoding="utf-8")
     _commit(repo, "non-ascii")

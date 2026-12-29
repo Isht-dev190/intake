@@ -568,7 +568,7 @@ def test_the_ollama_factories_read_the_extract_settings(
         "text-first",
     ]
     monkeypatch.setenv("INTAKE_OLLAMA_MODEL", "qwen3.5")  # untagged means :latest
-    with pytest.raises(ValueError, match="explicit tag"):
+    with pytest.raises(SystemExit, match="explicit tag"):  # refused settings: a clean exit
         adapters.ollama_text_extractor()
 
 
@@ -792,6 +792,21 @@ EVAL0_CONFIGS = {
     "eval0-dev-ollama-text.json": ("ollama/text-first", "ollama", "text-first", False, QWEN),
     "eval0-dev-ollama-image.json": ("ollama/image-first", "ollama", "image-first", False, QWEN),
     "eval0-dev-ollama-hybrid.json": ("ollama/hybrid", "ollama", "hybrid", False, QWEN),
+    # Follow-up 220: the image modes with the parse stage's page images, as the worker sends.
+    "eval0-dev-ollama-image-pages.json": (
+        "ollama/image-first/page-images",
+        "ollama",
+        "image-first",
+        False,
+        QWEN,
+    ),
+    "eval0-dev-ollama-hybrid-pages.json": (
+        "ollama/hybrid/page-images",
+        "ollama",
+        "hybrid",
+        False,
+        QWEN,
+    ),
     "eval0-dev-ollama-text-thinking.json": (
         "ollama/text-first+thinking",
         "ollama",
@@ -818,6 +833,11 @@ def test_every_eval0_configuration_has_one_config_file() -> None:
         # Filled at run time, never typed in: the prompt hash, the parser, the digest.
         assert (config.prompt_sha256, config.parser_version) == (None, None)
         assert (config.model_source, config.model_digest_requested) == (None, None)
+        # Every image mode says which image it sends (follow-up 220); the text modes none.
+        expected = None
+        if mode != "text-first":
+            expected = "parse-page-images" if name.endswith("/page-images") else "file"
+        assert config.image_source == expected, file_name
 
 
 # --- review fixes of 2026-12-27 ------------------------------------------------------------

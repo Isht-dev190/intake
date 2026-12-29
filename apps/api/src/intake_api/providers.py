@@ -34,6 +34,7 @@
 import asyncio
 import base64
 import email.utils
+import ipaddress
 import json
 import logging
 import math
@@ -44,6 +45,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final, Literal, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -984,6 +986,42 @@ def repair_prompt(original_prompt: str, bad_output: str, error_summary: str) -> 
 
 # --- Settings and loading ---------------------------------------------------------------------
 
+# ADR 0004: the extract worker (and the eval, `intake_evals.adapters.check_ollama_url`) reaches
+# Ollama over Tailscale (its IPv4 range) or on this machine, by address (follow-up 218). Tailscale's
+# IPv6 range (fd7a:115c:a1e0::/48) and MagicDNS names are refused for now: a decision for the
+# maintainer (follow-up 218).
+TAILSCALE_IPV4: Final = ipaddress.ip_network("100.64.0.0/10")
+
+
+def ollama_url_problem(url: str | None) -> str | None:
+    """Why an Ollama base URL is refused, or None if it is a Tailscale (100.64.0.0/10) or
+    loopback (127.0.0.0/8, ::1, `localhost`) address as `scheme://address[:port]`: a LAN or
+    public address, a host name DNS would resolve (MagicDNS included), credentials, a path, query
+    or fragment are refused. The reason never quotes the URL."""
+    if not url:
+        return "is not set"
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - raises ValueError for a port that is not a number in range
+    except ValueError:
+        return "is not a valid URL"
+    if parts.scheme not in ("http", "https"):
+        return "must use http or https"
+    if parts.username is not None or parts.password is not None:
+        return "must not carry credentials"
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return "must be scheme://address[:port] with no path, query or fragment"
+    host = parts.hostname
+    if host == "localhost":
+        return None
+    try:
+        address = ipaddress.ip_address(host or "")
+    except ValueError:
+        return "must name an IP address (Tailscale 100.64.0.0/10 or loopback), not a host name"
+    if address.is_loopback or (address.version == 4 and address in TAILSCALE_IPV4):
+        return None
+    return "must be a Tailscale (100.64.0.0/10) or loopback address"
+
 
 def _pinned(value: str | None, *, ollama: bool) -> str | None:
     """A model ID must name a fixed version: no `latest` alias, and an Ollama name (a library
@@ -1003,9 +1041,14 @@ class ProviderSettings(BaseSettings):
     read like the object-store keys in `settings.py`: from the environment, or a file named
     `intake_gemini_api_key` in the service's secrets directory."""
 
-    model_config = SettingsConfigDict(env_prefix="INTAKE_", extra="ignore")
+    # Inputs are never quoted in a validation error: the Ollama URL names a machine (follow-up
+    # 218), and the error reaches logs.
+    model_config = SettingsConfigDict(
+        env_prefix="INTAKE_", extra="ignore", hide_input_in_errors=True
+    )
 
-    # Ollama: enabled when the URL is set (ADR 0004: the GPU machine over Tailscale).
+    # Ollama: enabled when the URL is set (ADR 0004: the GPU machine over Tailscale, or this
+    # machine; `ollama_url_problem`, follow-up 218).
     ollama_url: str | None = None
     ollama_model: str | None = None
     # Per-call timeouts, first guesses (ADR 0015). Capped at 140 s because a stage makes up to
@@ -1055,6 +1098,16 @@ class ProviderSettings(BaseSettings):
     @classmethod
     def _no_trailing_slash(cls, value: str | None) -> str | None:
         return value.rstrip("/") if value is not None else None
+
+    @field_validator("ollama_url")
+    @classmethod
+    def _tailnet_or_loopback(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        problem = ollama_url_problem(value)
+        if problem is not None:
+            raise ValueError(f"INTAKE_OLLAMA_URL {problem} (ADR 0004)")
+        return value
 
     @field_validator("gemini_base_url")
     @classmethod

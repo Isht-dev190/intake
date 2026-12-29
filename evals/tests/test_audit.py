@@ -20,7 +20,14 @@ from gate_fixtures import scripted_record
 
 from intake_evals import audit, harness, label_exclusions
 from intake_evals.__main__ import main
-from intake_evals.cord import REVISION, load_overlay, load_split, split_dir, write_split
+from intake_evals.cord import (
+    REVISION,
+    Overlay,
+    load_overlay,
+    load_split,
+    split_dir,
+    write_split,
+)
 from intake_evals.gate import SKIP_NO_BASELINE, unrecorded_extraction_changes
 from intake_evals.harness import write_record
 from intake_evals.types import Prediction, Sample
@@ -318,6 +325,152 @@ def test_audit_refuses_without_a_sha_or_on_another_snapshot(tmp_path: Path) -> N
     other.mkdir()
     with pytest.raises(audit.AuditRefused, match="named"):
         audit.run_audit(other, git=lambda: GIT)
+
+
+# --- after the overlay (follow-up 191) ---------------------------------------------------------
+
+
+def _overlay(**changes: Any) -> Overlay:
+    base = load_overlay().model_dump(mode="json")
+    return Overlay.model_validate(
+        {
+            **base,
+            "version": "v-test",
+            "corrections": [
+                {
+                    "id": "cord-v2-dev-0001",
+                    "path": "subtotal",
+                    "was": "16.000",
+                    "value": "15.000",
+                    "reason": "synthetic (test)",
+                },
+                {
+                    "id": "cord-v2-dev-0001",
+                    "path": "total",
+                    "was": "16.000",
+                    "value": "15.000",
+                    "reason": "synthetic (test)",
+                },
+            ],
+            "exclusions": [{"id": "cord-v2-test-0000", "reason": "synthetic (test)"}],
+            **changes,
+        }
+    )
+
+
+def test_the_audit_after_the_overlay_reads_corrected_labels_and_leaves_exclusions_out(
+    tmp_path: Path,
+) -> None:
+    snapshot = _snapshot(tmp_path)
+    overlay = _overlay()
+    record = audit.run_audit(
+        snapshot, now=NOW, git=lambda: GIT, apply_overlay=True, overlay=overlay
+    )
+    assert record["overlay"] == {
+        "version": "v-test",
+        "sha256": overlay.sha256(),
+        "audited": overlay.audited,
+        "applied": True,
+        "excluded": ["cord-v2-test-0000"],
+    }
+    assert "overlay v-test applied" in record["attribution"]
+    # The corrected label is consistent now; the excluded one is not audited at all.
+    corrected = next(d for d in record["documents"] if d["id"] == "cord-v2-dev-0001")
+    assert corrected["findings"] == [] and corrected["overlay_corrections"] == ["subtotal", "total"]
+    assert record["exclusion_candidates"] == []
+    assert record["summary"]["documents"] == {"dev": 3, "test": 1}
+    assert any(
+        "labels after overlay v-test (1 excluded)" in line for line in audit.summary_lines(record)
+    )
+    # The same labels as released still show the finding (the default mode is unchanged).
+    released = _record(snapshot)
+    assert released["overlay"]["applied"] is False
+    assert [c["id"] for c in released["exclusion_candidates"]] == ["cord-v2-dev-0001"]
+    # Verify re-runs each the way it was made.
+    assert audit.verify(record, snapshot, overlay) == []
+    assert audit.verify(released, snapshot) == []
+
+
+def test_verify_refuses_an_overlay_record_when_the_overlay_changed(tmp_path: Path) -> None:
+    """Negative: a record made after one overlay is not re-run after another."""
+    snapshot = _snapshot(tmp_path)
+    record = audit.run_audit(
+        snapshot, now=NOW, git=lambda: GIT, apply_overlay=True, overlay=_overlay()
+    )
+    with pytest.raises(audit.AuditRefused, match="not reproducible here"):
+        audit.verify(record, snapshot, _overlay(exclusions=[]))
+
+
+def test_a_correction_that_does_not_apply_refuses_the_audit(tmp_path: Path) -> None:
+    """Negative: an overlay whose `was` no longer matches is the overlay's error, not a finding."""
+    snapshot = _snapshot(tmp_path)
+    stale = _overlay(
+        corrections=[
+            {
+                "id": "cord-v2-dev-0001",
+                "path": "total",
+                "was": "99.000",
+                "value": "1",
+                "reason": "synthetic (test)",
+            }
+        ]
+    )
+    with pytest.raises(audit.AuditRefused, match="correction does not apply"):
+        audit.run_audit(snapshot, now=NOW, git=lambda: GIT, apply_overlay=True, overlay=stale)
+
+
+@pytest.mark.parametrize(
+    ("changes", "named"),
+    [
+        ({"exclusions": [{"id": "cord-v2-dev-0099", "reason": "synthetic (test)"}]}, "exclusion"),
+        (
+            {
+                "corrections": [
+                    {
+                        "id": "cord-v2-test-0042",
+                        "path": "total",
+                        "was": "1",
+                        "value": "2",
+                        "reason": "synthetic (test)",
+                    }
+                ]
+            },
+            "correction of total",
+        ),
+    ],
+)
+def test_an_overlay_entry_that_matches_no_audited_document_refuses_the_audit(
+    tmp_path: Path, changes: dict[str, Any], named: str
+) -> None:
+    """Negative (follow-up 191): a typo'd or stale id would correct or exclude nothing, unseen."""
+    snapshot = _snapshot(tmp_path)
+    overlay = _overlay(**changes)
+    with pytest.raises(audit.AuditRefused, match=f"match no audited document.*{named}"):
+        audit.run_audit(snapshot, now=NOW, git=lambda: GIT, apply_overlay=True, overlay=overlay)
+    # An entry of a split this audit does not read is outside it, not refused.
+    if "exclusions" in changes:
+        test_only = audit.run_audit(
+            snapshot, ["test"], now=NOW, git=lambda: GIT, apply_overlay=True, overlay=overlay
+        )
+        assert test_only["overlay"]["excluded"] == []
+
+
+def test_cli_overlay_mode_writes_its_record_and_refuses_an_exclusion_list(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snapshot = _snapshot(tmp_path)
+    runs = tmp_path / "runs"
+    base = ["audit-labels", "--snapshot", str(snapshot), "--out-dir", str(runs), "--overlay"]
+    assert main(base) == 0
+    (path,) = runs.glob("label-audit-*.json")
+    record = audit.load_record(path)
+    assert record["overlay"]["applied"] is True  # the committed overlay v0: nothing changes
+    assert record["overlay"]["excluded"] == []
+    assert main(["audit-labels", "--snapshot", str(snapshot), "--verify", str(path)]) == 0
+    out = tmp_path / "list.json"
+    assert main([*base, "--exclusions-out", str(out), "--exclusions-version", "v9"]) == 2
+    assert "not with --overlay" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def test_a_record_is_never_overwritten(tmp_path: Path) -> None:

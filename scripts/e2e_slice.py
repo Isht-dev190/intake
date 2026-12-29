@@ -757,6 +757,21 @@ def _forbidden(plan: OllamaPlan | None) -> list[str]:
     return [plan.url] + ([] if host in ("localhost", "::1") or host.startswith("127.") else [host])
 
 
+def worker_provider_settings(load: Callable[[str], Any]) -> Any:
+    """What the extract worker would load (its environment and credential files), or Refused
+    with the settings' own messages: they never hold the values (`hide_input_in_errors`), so
+    a refused Ollama URL is named, not quoted (follow-up 218)."""
+    from pydantic import ValidationError
+
+    try:
+        return load("extract")
+    except ValidationError as exc:
+        problems = "; ".join(
+            str(e["msg"]) for e in exc.errors(include_url=False, include_input=False)
+        )
+        raise Refused(f"the extract worker's provider settings are refused: {problems}") from None
+
+
 def preflight(args: argparse.Namespace, fake: FakeOllama | None) -> tuple[Any, ...]:
     """Every refusal, before any process, container or database is touched: the provider, the
     stack, the samples and (for Ollama) the URL, model, digest and image-use check."""
@@ -780,8 +795,7 @@ def preflight(args: argparse.Namespace, fake: FakeOllama | None) -> tuple[Any, .
                 ollama_url=fake.url, ollama_model=fd.FAKE_MODEL, gemini_api_key=None
             )
         else:
-            # What the extract worker would load: its environment and credential files.
-            settings = load_provider_settings("extract")
+            settings = worker_provider_settings(load_provider_settings)
         plan = plan_ollama(
             settings, args.mode, fake=fake is not None, expect_digest=args.expect_digest
         )

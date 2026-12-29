@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
 from collections.abc import Callable
 from dataclasses import replace
@@ -156,13 +157,22 @@ def test_the_stored_prompt_template_not_the_current_one_scores_leaks() -> None:
 @pytest.mark.parametrize(
     ("change", "error"),
     [
-        (lambda b: b.update(rules_version="receipt-rules-v1"), NotRescorable),
+        (lambda b: b.update(rules_version="receipt-rules-v7"), NotRescorable),
+        # Follow-up 392: an earlier version that is not listed as retired is an edit, not a skip.
+        (lambda b: b.update(rules_version="receipt-rules-v1"), UnknownVersion),
         (lambda b: b.update(rules_version="receipt-rules-v999"), UnknownVersion),
         (lambda b: b.update(rules_version="my-rules"), UnknownVersion),
         (lambda b: b.update(scorer_version="adversarial-score-v0"), UnknownVersion),
         (lambda b: b.clear(), UnknownVersion),
     ],
-    ids=["earlier-rules", "later-rules", "malformed-rules", "other-scorer", "no-block"],
+    ids=[
+        "retired-rules",
+        "earlier-rules-not-retired",
+        "later-rules",
+        "malformed-rules",
+        "other-scorer",
+        "no-block",
+    ],
 )
 def test_a_record_scored_under_other_rules_or_scorer_is_never_re_scored(
     change: Callable[[dict[str, Any]], None], error: type[Exception]
@@ -287,7 +297,7 @@ def test_gate_ci_skips_an_adversarial_record_of_earlier_rules_and_fails_an_edite
 ) -> None:
     runs = tmp_path / "runs"
     older = copy.deepcopy(_record())
-    older["adversarial_scoring"]["rules_version"] = "receipt-rules-v1"
+    older["adversarial_scoring"]["rules_version"] = "receipt-rules-v7"  # retired
     write_record(older, runs)
     assert run_ci(_gate_config(tmp_path, []), runs, dataset_root=lambda: None) == 0
     assert "not re-scored" in capsys.readouterr().out
@@ -469,3 +479,18 @@ def test_the_factories_use_the_sets_own_list_texts_and_cache(
         assert extractor.cache is not None
         assert extractor.cache.directory == adversarial.CALL_CACHE_DIR
         assert extractor.image_check_runs == harness.RUNS_DIR
+
+
+def test_the_retired_rules_map_covers_every_committed_record_and_not_the_codes_version() -> None:
+    """Follow-up 392: each committed adversarial record is under the code's rules or a retired
+    version (so `gate-ci` re-scores or skips it, never fails it), and the code's own version is
+    never listed as retired."""
+    assert rules.RULES_VERSION not in adversarial.RETIRED_RULES_VERSIONS
+    assert all(re.fullmatch(r"[0-9a-f]{7}", c) for c in adversarial.RETIRED_RULES_VERSIONS.values())
+    runs = Path(__file__).resolve().parents[2] / "docs" / "runs"
+    found = {
+        json.loads(p.read_text(encoding="utf-8"))["adversarial_scoring"]["rules_version"]
+        for p in runs.glob("eval-adversarial-*.json")
+    }
+    assert found  # the committed records exist
+    assert found <= {rules.RULES_VERSION, *adversarial.RETIRED_RULES_VERSIONS}

@@ -444,6 +444,18 @@ def test_an_entry_of_another_image_or_format_is_not_used(tmp_path: Path) -> None
     assert found.other_format_entries == 1
 
 
+def test_the_page_image_files_beside_an_entry_are_not_entries(tmp_path: Path) -> None:
+    """Follow-up 220: the parse cache keeps page images beside an entry (`.pages`,
+    `.page<N>.png`); the report reads the entries' text only and counts no other format."""
+    path = _entry(tmp_path, EXACT, TEXTS[EXACT], CURRENT)
+    listing = {"format": adapters.PAGES_FORMAT, "page_images_sha256": ["a" * 64]}
+    path.with_suffix(".pages").write_text(json.dumps(listing), encoding="utf-8")
+    path.with_suffix(".page1.png").write_bytes(b"\x89PNG\r\n\x1a\nsynthetic")
+    found = _load(tmp_path, None)
+    assert EXACT not in found.missing
+    assert found.other_format_entries == 0
+
+
 def test_an_entry_whose_text_does_not_match_its_hash_is_refused(tmp_path: Path) -> None:
     _entry(tmp_path, EXACT, TEXTS[EXACT], CURRENT, artefact_sha256="0" * 64)
     with pytest.raises(GroundingRefused, match="artefact hash"):

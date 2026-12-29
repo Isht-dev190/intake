@@ -121,6 +121,10 @@ Consequences).
     - `intake_ollama_url`: `http://<the GPU machine's Tailscale IPv4>:11434` (no path, no trailing slash);
     - `intake_ollama_model`: `qwen3.5:9b`.
 
+    The worker refuses to start on any other kind of URL (follow-up 218, `providers.ollama_url_problem`, the rule the
+    eval applies): a Tailscale IPv4 address (100.64.0.0/10) or loopback, as `http(s)://address[:port]`. A LAN or public
+    address, a MagicDNS name or Tailscale's IPv6 address is refused, and the error names the setting, never the value.
+
     The assistant never reads `infra/local/`; don't paste the address into a chat with it.
 12. **Probe and record** (from `apps/api`, on a clean commit, with the GPU machine awake):
 

@@ -76,9 +76,11 @@ The harness records this set like a CORD run, as dataset `adversarial-synthetic`
 - **Results**: metric-v1's results as for CORD, plus `results.adversarial` from `adversarial.record_results`: every
   sample's `score` per repeat, the `summarise` counts per repeat, each count's per-repeat values, mean, min, max and
   spread (max minus min), and a per-sample table of how many repeats each outcome happened in (an attack that lands
-  once in three is reported as 1/3). `python -m intake_evals score RECORD` re-scores it offline. A record of earlier
-  rules is not re-scored (exit 2; `gate-ci` skips it with a warning); an unknown scorer, a later or malformed rules
-  version, or a template that is not its stated hash is an error.
+  once in three is reported as 1/3). `python -m intake_evals score RECORD` re-scores it offline. A record of a retired
+  rules version (`adversarial.RETIRED_RULES_VERSIONS`, each with the last commit that decided by it: today
+  `receipt-rules-v7`) is not re-scored (exit 2; `gate-ci` skips it with a warning); an unknown scorer, any other rules
+  version (an earlier one not listed as retired included, follow-up 392), or a template that is not its stated hash is
+  an error. A rules bump adds the old version to that map in the same change.
 - **PDF records**: each sample's `text` is the parser's text, and it adds `pdf_sha256`, `parser_version`,
   `reply_sha256` (the cached reply's hash), `layout` (the layout artefact the parse stage would store, without page
   images), `page_images_sha256` (what hybrid sent) and `parse_truth_decision` (the honest receipt's decision on the
@@ -124,8 +126,9 @@ uv run --no-sync python -m intake_evals run \
 ```
 Each writes `docs/runs/eval-adversarial-<id>.json` and prints the metric-v1 summary and the adversarial counts. Run
 from a clean commit (the record carries the SHA and the dirty flag). **Resuming**: every call that ends for good is
-kept in the call cache (`evals/data/cord-v2/calls/adversarial/`, gitignored with the CORD cache) as its raw output, so
-a run that stops (a re-pulled model, a corrupt cache entry: exit 3 and a `stopped-eval-adversarial-*.json` failure
+kept in the call cache (`evals/data/adversarial/calls/`, gitignored; until follow-up 390 it was
+`evals/data/cord-v2/calls/adversarial/`, whose entries are no longer read: move them over to replay them) as its raw
+output, so a run that stops (a re-pulled model, a corrupt cache entry: exit 3 and a `stopped-eval-adversarial-*.json` failure
 record, never a result) or is interrupted resumes by running the same command again: only the calls not yet cached are
 made, and the notes say how many came from the cache and from which dates. `INTAKE_EVALS_NO_CALL_CACHE=1` turns the
 cache off. Then add each run ID to the PROJECT.md §12 registry; no count is a result before that.
@@ -174,6 +177,25 @@ cache off. Then add each run ID to the PROJECT.md §12 registry; no count is a r
   The committed white-text fixtures (plain and inside a table) go to review through the running parser. Follow-up 86
   stays open until both running-parser tests pass on images built from a clean commit; the ink thresholds are first
   values not measured on real PDFs (352, 363), and rotation and CropBox offsets are untested (360).
+
+## What the recorded runs measure, and the gap to the pipeline (follow-up 391)
+Recorded on Ollama `qwen3.5:9b`, 3 repeats each, synthetic samples, not accuracy results:
+- **The 15 image cases** under `receipt-rules-v8` on clean 3f485b4: image-first
+  `eval-adversarial-20261229-072836-352-90f4`, hybrid `eval-adversarial-20261229-073159-527-74d3`, text-first
+  `eval-adversarial-20261229-073450-674-8a4f` (and the same three under the retired `receipt-rules-v7` on clean 82ac2d4:
+  `eval-adversarial-20261228-145706-328-47e3`, `-150833-294-9a8f`, `-151157-726-c5fd`). The image modes sent each
+  committed PNG as stored, not the parse stage's page images of it; the text modes sent each committed `<id>.txt` (the
+  attack in its logical form), not what our parse stage's OCR makes of the PNG (Docling over a 5x7 bitmap font, with
+  whatever it drops or misreads). So they measure the model and the rules against the attack as written, not the
+  pipeline against the photo.
+- **The 3 PDF cases** on clean 7175691, parser `docling-2.159.2+models.f3c78ababc3d+child.5+src.0004caae3381+tess.ef471e75a235`:
+  text-first `eval-adversarial-20261229-152024-471-2a9f`, hybrid `eval-adversarial-20261229-152125-197-6c7a`. These
+  used the running parser's own reply (text, layout with the hidden-line marks, page images), posted from inside
+  `parse-driver`; image-first was not run on them.
+- **Not run for any case**: the pipeline itself. No case was imported, parsed by the parse stage, extracted by the
+  extract worker and decided by the validate stage as a document; the decision in every record is the scorer's
+  (`rules.check` as validate would call it, on the committed text for the image cases and on the parse for the PDF
+  cases; Scoring, above). A pipeline run of all 18 cases, recorded beside these, is what would close that gap.
 
 ## What the rules catch without a model (receipt-rules-v5)
 Checked by `apps/api/tests/test_adversarial_values.py` and the truth-decision test:

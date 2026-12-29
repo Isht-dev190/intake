@@ -90,6 +90,16 @@ From `apps/api`: `uv run --no-sync python -m intake_evals audit-labels` (add `--
 `--no-parquet-hash` to skip hashing the parquet files). `uv run --no-sync python -m intake_evals audit-labels
 --verify docs/runs/<record>.json` exits 0 when a re-run gives the same findings, 1 when it differs, and 2 when it
 refuses (another check version, or other label files). Records are written as `docs/runs/label-audit-<id>.json`.
+
+`--overlay` (follow-up 191) audits the labels **after** the label overlay instead: each of its corrections applied to
+the mapped label (a corrected value is read as corrected in the arithmetic, not from the label's boxes; a correction
+whose `was` no longer matches refuses the run), and its excluded documents left out and listed in
+`overlay.excluded`. A correction or exclusion of an audited split that names no document of that split in the
+snapshot refuses the run too (a typo'd or stale id); entries of a split the run does not read are outside it. The record says so with `overlay.applied: true` and the overlay's version and sha256, and its
+attribution names the overlay; `--verify` re-runs such a record after the overlay and refuses (exit 2) if the
+overlay's sha256 is not the record's. It does not write an exclusion list (`--exclusions-out` keys on the labels as
+released). With overlay v0 (no corrections, no exclusions) it finds what the as-released audit finds. No CI job has
+the CORD snapshot, so `--verify` runs by hand only.
 `gate-ci`, `gate-changes`, `score` and `winner` read only `eval-*.json` and ignore these records
 (`tests/test_audit.py`).
 

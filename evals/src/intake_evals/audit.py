@@ -10,6 +10,12 @@ What it is not: the blind audit ADR 0016 asks for (a person comparing labels wit
 finds labels whose numbers disagree, not labels that disagree with the receipt, so it never sets
 an overlay's `audited`.
 
+`audit-labels --overlay` (follow-up 191) audits the labels after the label overlay instead: the
+overlay's corrections applied to the mapped labels (a corrected value wins over the label's own
+boxes in the arithmetic) and its excluded documents left out (listed in the record). The record
+says which (`overlay.applied`), and `--verify` re-runs it the same way, refusing if the overlay
+changed since.
+
 Checks (`CHECK_VERSION`):
 
 - `mapping`: the label maps to the receipt schema (else no other check runs).
@@ -73,6 +79,9 @@ from intake_evals.cord import (
     RAW_DIR,
     REVISION,
     CordFormatError,
+    Correction,
+    Overlay,
+    apply_correction,
     load_overlay,
     map_gt_parse,
 )
@@ -144,6 +153,12 @@ ATTRIBUTION: Final = (
     "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changes: labels mapped to Intake's "
     "receipt schema as released (no overlay applied); the findings and the amounts computed from "
     "the labels are Intake's own checks."
+)
+# The same for an audit after the overlay (`--overlay`).
+OVERLAY_ATTRIBUTION: Final = ATTRIBUTION.replace(
+    "as released (no overlay applied)",
+    "with Intake's label overlay {overlay} applied (its corrections, and its excluded documents"
+    " left out)",
 )
 
 _UNIT_QUANTITY: Final = re.compile(r"[0-9]+(?:[.,][0-9]+)?\s*[^\W\d_]+")
@@ -834,8 +849,38 @@ def _payment_arithmetic(label: _Label) -> tuple[list[dict[str, Any]], str | None
     return ([finding] if finding else []), None
 
 
-def audit_document(row: LabelRow) -> dict[str, Any]:
-    """Every check on one label: its findings and the checks that could not run (with why)."""
+def _set(receipt: Receipt, path: str, value: Any) -> Receipt:
+    """`receipt` with one field (a top-level field or `line_items[i].field`) set, unchecked."""
+    data = receipt.model_dump(mode="json")
+    if match := cord._ITEM_PATH.fullmatch(path):
+        data["line_items"][int(match[1])][match[2]] = value
+    else:
+        data[path] = value
+    return Receipt.model_validate(data)
+
+
+def _corrected(label: _Label, corrections: Sequence[Correction]) -> _Label:
+    """The label after the overlay's corrections (`cord.apply_correction`, which refuses one
+    whose `was` no longer matches). The arithmetic reads a corrected value as corrected, not
+    from the label's boxes; a corrected item list has no boxes or dropped amounts per item."""
+    receipt = label.receipt
+    for correction in corrections:
+        receipt = apply_correction(receipt, correction)
+    whole_list = any(c.path == "line_items" for c in corrections)
+    entries = (
+        tuple(_Entry({}, (), (), ()) for _ in receipt.line_items) if whole_list else label.entries
+    )
+    calc = _calc(receipt, entries, label.gt)
+    for correction in corrections:
+        if correction.path != "line_items":
+            calc = _set(calc, correction.path, correction.value)
+    return _Label(receipt, calc, entries, label.gt, label.unmapped)
+
+
+def audit_document(row: LabelRow, corrections: Sequence[Correction] = ()) -> dict[str, Any]:
+    """Every check on one label: its findings and the checks that could not run (with why).
+    With `corrections` (the overlay's for this document, `--overlay`), the label after them; the
+    document lists the corrected paths."""
     document: dict[str, Any] = {
         "id": row.id,
         "split": row.split,
@@ -843,6 +888,8 @@ def audit_document(row: LabelRow) -> dict[str, Any]:
         "findings": [],
         "skipped": [],
     }
+    if corrections:
+        document["overlay_corrections"] = [c.path for c in corrections]
     try:
         label = _read_label(row)
     except (CordFormatError, ValidationError) as exc:
@@ -856,7 +903,19 @@ def audit_document(row: LabelRow) -> dict[str, Any]:
             _finding("mapping", PARSE_LABEL if conflict else PARSE_OURS, {}, [reason])
         )
         document["skipped"] = [{"check": c, "reason": "mapping_failed"} for c in CHECKS[1:]]
+        if corrections:
+            raise AuditRefused(
+                f"{row.id}: the overlay corrects a label that does not map"
+            ) from None
         return document
+    if corrections:
+        try:
+            label = _corrected(label, corrections)
+        except (CordFormatError, ValidationError) as exc:
+            # An overlay that does not apply is the overlay's error, never a label finding.
+            raise AuditRefused(
+                f"{row.id}: the overlay's correction does not apply: {exc}"
+            ) from None
 
     findings: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
@@ -993,8 +1052,49 @@ def new_run_id(started: datetime) -> str:
     )
 
 
-def audit_documents(snapshot: Path, splits: Sequence[str]) -> list[dict[str, Any]]:
-    return [audit_document(row) for split in splits for row in read_rows(split, snapshot)]
+def audit_documents(
+    snapshot: Path, splits: Sequence[str], overlay: Overlay | None = None
+) -> list[dict[str, Any]]:
+    """Every label of `splits` as released; with `overlay`, after it: its corrections applied
+    and its excluded documents left out. An overlay entry of an audited split that names no
+    document of that split here is refused (follow-up 191: a typo'd or stale id would otherwise
+    correct or exclude nothing, unseen); entries of other splits are outside this audit."""
+    rows = [row for split in splits for row in read_rows(split, snapshot)]
+    if overlay is None:
+        return [audit_document(row) for row in rows]
+    _check_overlay_ids(overlay, splits, {row.id for row in rows})
+    excluded = {e.id for e in overlay.exclusions}
+    corrections: dict[str, list[Correction]] = {}
+    for c in overlay.corrections:
+        corrections.setdefault(c.id, []).append(c)
+    return [
+        audit_document(row, corrections.get(row.id, ())) for row in rows if row.id not in excluded
+    ]
+
+
+def _check_overlay_ids(overlay: Overlay, splits: Sequence[str], ids: set[str]) -> None:
+    """AuditRefused if an exclusion or correction of one of `splits` names no document in
+    `ids` (the labels read from the snapshot)."""
+    prefixes = tuple(f"cord-v2-{split}-" for split in splits)
+    entries = [("exclusion", e.id) for e in overlay.exclusions] + [
+        (f"correction of {c.path}", c.id) for c in overlay.corrections
+    ]
+    unmatched = sorted(
+        f"{kind} for {entry_id}"
+        for kind, entry_id in entries
+        if entry_id.startswith(prefixes) and entry_id not in ids
+    )
+    if unmatched:
+        raise AuditRefused(
+            f"overlay {overlay.version}: entries that match no audited document"
+            f" ({', '.join(splits)} in this snapshot): {'; '.join(unmatched)}"
+        )
+
+
+def _excluded(snapshot: Path, splits: Sequence[str], overlay: Overlay) -> list[str]:
+    """The overlay's excluded documents among these splits' labels."""
+    excluded = {e.id for e in overlay.exclusions}
+    return sorted(r.id for s in splits for r in read_rows(s, snapshot) if r.id in excluded)
 
 
 def parameters() -> dict[str, Any]:
@@ -1017,8 +1117,11 @@ def run_audit(
     now: datetime | None = None,
     git: GitState = git_snapshot,
     hash_parquet: bool = True,
+    apply_overlay: bool = False,
+    overlay: Overlay | None = None,
 ) -> dict[str, Any]:
-    """The complete audit record. Refuses before reading labels when git can't name the commit."""
+    """The complete audit record. Refuses before reading labels when git can't name the commit.
+    With `apply_overlay`, the labels after the overlay (`overlay`, default the committed one)."""
     snapshot = snapshot if snapshot is not None else snapshot_dir()
     if snapshot.name != REVISION:
         raise AuditRefused(f"the snapshot folder must be named {REVISION}, got {snapshot}")
@@ -1029,8 +1132,21 @@ def run_audit(
     if sha == "unknown":
         raise AuditRefused("git could not name the commit: an audit record must carry its SHA")
     started = now or datetime.now(UTC)
-    overlay = load_overlay()
-    documents = audit_documents(snapshot, splits)
+    overlay = overlay or load_overlay()
+    documents = audit_documents(snapshot, splits, overlay if apply_overlay else None)
+    overlay_block: dict[str, Any] = {
+        "version": overlay.version,
+        "sha256": overlay.sha256(),
+        "audited": overlay.audited,
+        "applied": apply_overlay,
+    }
+    if apply_overlay:
+        overlay_block["excluded"] = _excluded(snapshot, splits, overlay)
+    attribution = (
+        OVERLAY_ATTRIBUTION.format(revision=REVISION[:7], overlay=overlay.version)
+        if apply_overlay
+        else ATTRIBUTION.format(revision=REVISION[:7])
+    )
     return {
         "record_format": RECORD_FORMAT,
         "run_id": new_run_id(started),
@@ -1047,12 +1163,7 @@ def run_audit(
         "dataset": DATASET,
         "dataset_revision": REVISION,
         "splits": list(splits),
-        "overlay": {
-            "version": overlay.version,
-            "sha256": overlay.sha256(),
-            "audited": overlay.audited,
-            "applied": False,
-        },
+        "overlay": overlay_block,
         "mapping": {
             "schema_version": SCHEMA_VERSION,
             "normalisation_version": NORMALISATION_VERSION,
@@ -1060,7 +1171,7 @@ def run_audit(
         "parameters": parameters(),
         "inputs": _inputs(snapshot, splits, hash_parquet=hash_parquet),
         "fetch": _fetch_info(snapshot),
-        "attribution": ATTRIBUTION.format(revision=REVISION[:7]),
+        "attribution": attribution,
         "summary": summarise(documents, splits),
         "exclusion_candidates": exclusion_candidates(documents),
         "documents": documents,
@@ -1084,11 +1195,15 @@ def load_record(path: Path) -> dict[str, Any]:
     return record
 
 
-def verify(record: Mapping[str, Any], snapshot: Path | None = None) -> list[str]:
+def verify(
+    record: Mapping[str, Any], snapshot: Path | None = None, overlay: Overlay | None = None
+) -> list[str]:
     """Re-run the record's checks on the snapshot; the parts that differ (empty when the same).
 
     Refuses a record of another check version (this code can't reproduce it) or one read from
-    other label files than the snapshot's (their sha256 differ)."""
+    other label files than the snapshot's (their sha256 differ). A record made after the overlay
+    (`overlay.applied`) is re-run after it (`overlay`, default the committed one), and refused if
+    that overlay is not the record's (its sha256 differs)."""
     snapshot = snapshot if snapshot is not None else snapshot_dir()
     if record.get("check_version") != CHECK_VERSION:
         raise AuditRefused(
@@ -1100,7 +1215,16 @@ def verify(record: Mapping[str, Any], snapshot: Path | None = None) -> list[str]
         recorded = record["inputs"][split]["labels_sha256"]
         if _sha256_file(snapshot / split / LABELS_FILE) != recorded:
             raise AuditRefused(f"{record['run_id']}: the {split} labels differ from the snapshot's")
-    documents = audit_documents(snapshot, splits)
+    applied = record["overlay"].get("applied") is True
+    if applied:
+        overlay = overlay or load_overlay()
+        if overlay.sha256() != record["overlay"]["sha256"]:
+            raise AuditRefused(
+                f"{record['run_id']}: made after overlay {record['overlay']['version']} with"
+                f" sha256 {record['overlay']['sha256'][:12]}, the overlay here is"
+                f" {overlay.version} {overlay.sha256()[:12]}: not reproducible here"
+            )
+    documents = audit_documents(snapshot, splits, overlay if applied else None)
     differ = []
     if documents != record["documents"]:
         differ.append("documents")
@@ -1110,15 +1234,27 @@ def verify(record: Mapping[str, Any], snapshot: Path | None = None) -> list[str]
         differ.append("exclusion_candidates")
     if parameters() != record["parameters"]:
         differ.append("parameters")
+    if (
+        applied
+        and overlay is not None
+        and _excluded(snapshot, splits, overlay) != record["overlay"].get("excluded")
+    ):
+        differ.append("overlay.excluded")
     return differ
 
 
 def summary_lines(record: Mapping[str, Any]) -> list[str]:
     s = record["summary"]
     dirty = ", working tree dirty" if record["working_tree_dirty"] else ""
+    overlay = record["overlay"]
+    labels = (
+        f"labels after overlay {overlay['version']} ({len(overlay.get('excluded', []))} excluded)"
+        if overlay.get("applied") is True
+        else "labels as released"
+    )
     lines = [
         f"{record['run_id']} ({record['check_version']}; CORD v2 {record['dataset_revision'][:7]}, "
-        f"labels as released; commit {record['pipeline_sha']}{dirty})"
+        f"{labels}; commit {record['pipeline_sha']}{dirty})"
     ]
     for split in record["splits"]:
         with_class = s["documents_with_findings"][split]
@@ -1156,7 +1292,15 @@ def _cli(args: argparse.Namespace) -> int:
             return 0
         if bool(args.exclusions_out) != bool(args.exclusions_version):
             raise AuditRefused("--exclusions-out and --exclusions-version go together")
-        record = run_audit(snapshot, args.splits, hash_parquet=not args.no_parquet_hash)
+        if args.overlay and args.exclusions_out:
+            # The list keys on the labels as released (`label_exclusions`).
+            raise AuditRefused("--exclusions-out reads the labels as released: not with --overlay")
+        record = run_audit(
+            snapshot,
+            args.splits,
+            hash_parquet=not args.no_parquet_hash,
+            apply_overlay=args.overlay,
+        )
         path = write_record(record, Path(args.out_dir))
         print(f"wrote {relative(path)}")
         print("\n".join(summary_lines(record)))
@@ -1188,5 +1332,10 @@ def add_command(sub: Any) -> None:
     )
     audit.add_argument("--exclusions-out", help="also write the exclusion list for this record")
     audit.add_argument("--exclusions-version", help='its version, e.g. "v1"')
+    audit.add_argument(
+        "--overlay",
+        action="store_true",
+        help="audit the labels after the label overlay (corrections applied, exclusions left out)",
+    )
     audit.add_argument("--verify", metavar="RECORD", help="re-run a record's checks and compare")
     audit.set_defaults(func=_cli)

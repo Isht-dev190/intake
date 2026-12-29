@@ -51,6 +51,17 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic"
 OLD_OLLAMA_RECORDS = ("eval-20261227-121951-199-9ee0.json", "eval-20261227-161641-598-2228.json")
 
 
+def _cited_runs(directory: Path) -> Path:
+    """A runs folder holding only the dev records the committed winners cite: the guard's view
+    before any test-split run was recorded (docs/runs now holds the rules' first test-split run,
+    so a "first attempt" there is a second one)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for w in winners.load_winners().values():
+        for run_id in (*w.winner_runs, *w.other_runs):
+            (directory / f"{run_id}.json").write_bytes((RUNS / f"{run_id}.json").read_bytes())
+    return directory
+
+
 def _config(file_name: str, **changes: Any) -> RunConfig:
     data = json.loads((CONFIGS / file_name).read_text(encoding="utf-8"))
     return replace(RunConfig.from_json(data), **changes)
@@ -469,9 +480,18 @@ def test_the_committed_winners_file_names_hybrid_and_the_rules_with_records_in_d
         assert winners.winner_problem(asdict(_config(file_name))) is None, file_name
 
 
-def test_the_committed_test_configs_pass_the_guard() -> None:
-    check_run_config(_config("eval0-test-ollama-hybrid.json", gpu=GPU))
-    check_run_config(_config("eval0-test-rules.json"))
+def test_the_committed_test_configs_pass_the_guard(tmp_path: Path) -> None:
+    runs = _cited_runs(tmp_path / "runs")
+    check_run_config(_config("eval0-test-ollama-hybrid.json", gpu=GPU), runs_dir=runs)
+    check_run_config(_config("eval0-test-rules.json"), runs_dir=runs)
+
+
+def test_the_committed_rules_test_run_makes_another_one_a_second_attempt() -> None:
+    """Negative: with the rules' test-split record in docs/runs, its config needs a reason."""
+    assert winners.earlier_test_runs("rules", "cord-v2", [RUNS])
+    with pytest.raises(ValueError, match="--rerun-reason"):
+        check_run_config(_config("eval0-test-rules.json"))
+    check_run_config(_config("eval0-test-rules.json", rerun_reason="synthetic (test)"))
 
 
 @pytest.mark.parametrize(
@@ -554,6 +574,7 @@ def test_cli_runs_the_test_split_only_for_the_winner_and_keeps_the_rerun_reason(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = tmp_path / "runs"
+    monkeypatch.setattr(harness, "RUNS_DIR", _cited_runs(tmp_path / "docs-runs"))
     loaded = _stub_module(monkeypatch, "stub_test_split_winner", "test")
     config = CONFIGS / "eval0-test-rules.json"
     assert main(_args(config, "stub_test_split_winner", out)) == 0

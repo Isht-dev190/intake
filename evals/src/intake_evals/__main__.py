@@ -63,7 +63,9 @@
   validate rules on an image-first or hybrid record's predictions, exact and with OCR tolerance,
   against the cached parsed text (`intake_evals.grounding`, follow-ups 353 and 500): writes
   `docs/runs/grounding-report-<id>.json`; `--verify REPORT [RECORD]` re-runs one: exit 1 if it
-  differs, 2 refused.
+  differs, 2 refused. A record whose images were not the dataset's files (`image_source`
+  `parse-page-images` or `running-parser-pages`) is refused: the report states that the eval sent
+  each CORD PNG as stored (follow-up 220).
 """
 
 from __future__ import annotations
@@ -77,7 +79,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from intake_evals import label_exclusions
+from intake_evals import grounding, label_exclusions
 from intake_evals.audit import add_command as add_audit_command
 from intake_evals.gate import (
     GATE_CONFIG,
@@ -91,6 +93,8 @@ from intake_evals.grounding import add_command as add_grounding_command
 from intake_evals.harness import (
     ENV_GPU,
     GPU_PROVIDERS,
+    IMAGE_SOURCE_FILE,
+    REPO_ROOT,
     RUNS_DIR,
     NotRescorable,
     RunConfig,
@@ -102,6 +106,7 @@ from intake_evals.harness import (
     check_gpu,
     check_run_config,
     fill_config,
+    image_source_of,
     is_fixture,
     load_record,
     mode_result,
@@ -301,6 +306,45 @@ def _gate(args: argparse.Namespace) -> int:
     return 0 if result.passed else 1
 
 
+def _grounding_source(args: argparse.Namespace) -> Path | None:
+    """The record `grounding-report` would read (RECORD, or the source a `--verify` report
+    names); None when it can't be told here (the command itself then refuses)."""
+    if args.record:
+        return Path(args.record)
+    if not args.verify:
+        return None
+    try:
+        report = json.loads(Path(args.verify).read_text(encoding="utf-8"))
+        source = report["source"]["path"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return REPO_ROOT / source if isinstance(source, str) else None
+
+
+def _grounding_report(args: argparse.Namespace) -> int:
+    """`grounding-report`, refusing a record whose images were not the dataset's files: the
+    report's limits state that the eval sent each CORD PNG as stored, and its classification
+    reads the text the record's parse wrote (follow-up 220). Refused here, not in
+    `intake_evals.grounding`, whose source is in the reports' `rules_source_sha256` (an edit
+    would stop the committed reports from verifying)."""
+    path = _grounding_source(args)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8")) if path is not None else None
+    except (OSError, ValueError):
+        record = None  # unreadable: the command's own load refuses it
+    if isinstance(record, dict) and isinstance(record.get("configuration"), dict):
+        source = image_source_of(record)
+        if source not in (None, IMAGE_SOURCE_FILE):
+            print(
+                f"grounding-report: refused: {record.get('run_id')} sent image_source {source},"
+                " not the dataset's files; the report is written for records that sent each"
+                " CORD PNG as stored (follow-up 220)",
+                file=sys.stderr,
+            )
+            return 2
+    return grounding._cli(args)
+
+
 def _gate_ci(args: argparse.Namespace) -> int:
     runs_dir = Path(args.runs_dir)
     # Failure records of stopped runs (follow-up 175) are not results: `run_ci` reads only
@@ -382,6 +426,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     add_unpublish_command(sub)  # `unpublish RUN_ID --reason TEXT` (intake_evals.publish)
     add_audit_command(sub)  # `audit-labels` (intake_evals.audit)
     add_grounding_command(sub)  # `grounding-report` (intake_evals.grounding)
+    # ... refusing records that did not send the dataset's files (`_grounding_report`).
+    sub.choices["grounding-report"].set_defaults(func=_grounding_report)
     args = parser.parse_args(argv)
     result: int = args.func(args)
     return result

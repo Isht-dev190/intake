@@ -262,8 +262,9 @@ _RETRY = text(
 
 async def retry_dead(sessions: async_sessionmaker[AsyncSession], document_id: UUID) -> str | None:
     """Run a public-samples document's dead stage again, at its current generation: the stage
-    enqueued, or None when the document has no dead stage (a `waiting` one resumes by itself)
-    or is not in public-samples."""
+    enqueued, or None when the document has no dead stage (a `waiting` one resumes by itself),
+    is held at `parsed` and dead at extract (migration 0029), or is not in public-samples
+    (`no_retry_reason` says which)."""
     async with tenant_session(sessions, PUBLIC_SAMPLES_TENANT_ID) as session, session.begin():
         generation = await session.scalar(
             select(documents.c.generation).where(documents.c.id == document_id)
@@ -279,6 +280,22 @@ async def retry_dead(sessions: async_sessionmaker[AsyncSession], document_id: UU
             extra={"document_id": str(document_id), "stage": stage, "generation": generation},
         )
     return stage
+
+
+def no_retry_reason(state: DocumentState | None) -> str:
+    """Why `retry_dead` retried nothing, from the document's state read after it (follow-up
+    470): not a public sample; held at `parsed` and dead at extract (migration 0029 leaves such a
+    document dead: the way on is a re-parse with extraction); or no dead stage."""
+    if state is None or not state.is_public_sample:
+        return "not a public-samples document"
+    if state.stage_status != "dead":
+        return f"no dead stage (at {state.position}, {state.stage_status})"
+    if state.position == "parsed" and state.hold_at_parsed:
+        return (
+            "dead at extract and held at parsed (a public sample stops at parsed, so its"
+            " extract is not retried): to extract it, intake-import --reparse --extract <file>"
+        )
+    return f"dead at {state.position}, but its retry was refused (it changed meanwhile?)"
 
 
 @dataclass(frozen=True)
@@ -352,7 +369,8 @@ async def _run(
         for document_id in retry:
             stage = await importer.retry(document_id)
             if stage is None:
-                print(f"no retry  {document_id}: no dead stage (or not a public sample)")
+                reason = no_retry_reason(await importer.state(document_id))
+                print(f"no retry  {document_id}: {reason}")
                 failures += 1
             else:
                 print(f"retried   {document_id}  {stage}")

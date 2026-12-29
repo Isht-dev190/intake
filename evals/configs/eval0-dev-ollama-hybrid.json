@@ -10,6 +10,7 @@
   "model_digest_requested": null,
   "prompt_sha256": null,
   "parser_version": null,
+  "image_source": "file",
   "dataset": "cord-v2",
   "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
   "overlay_version": "v0",

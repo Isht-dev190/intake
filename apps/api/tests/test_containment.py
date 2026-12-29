@@ -744,7 +744,7 @@ async def test_an_uncapped_provider_has_no_bulkhead() -> None:
 
 def test_loaded_providers_carry_their_bulkhead_caps() -> None:
     settings = ProviderSettings(
-        ollama_url="http://gpu.test:11434",
+        ollama_url="http://100.100.1.2:11434",
         ollama_model="qwen3.5:9b",
         ollama_max_concurrency=1,
         gemini_api_key=SecretStr("k"),

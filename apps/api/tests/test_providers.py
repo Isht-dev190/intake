@@ -908,11 +908,11 @@ def test_no_provider_settings_means_no_providers(tmp_path: Path) -> None:
 
 @pytest.mark.usefixtures("clean_env")
 def test_ollama_is_enabled_by_its_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("INTAKE_OLLAMA_URL", "http://gpu.test:11434/")
+    monkeypatch.setenv("INTAKE_OLLAMA_URL", "http://100.100.1.2:11434/")
     monkeypatch.setenv("INTAKE_OLLAMA_MODEL", "qwen3.5:9b")
     (provider,) = load_providers(ProviderSettings())
     assert isinstance(provider, OllamaProvider)
-    assert provider.config.base_url == "http://gpu.test:11434"
+    assert provider.config.base_url == "http://100.100.1.2:11434"
     assert provider.config.model == "qwen3.5:9b"
     assert provider.config.allows_human_review is False
     assert provider.config.context_tokens == 8192  # the default num_ctx, never the server's
@@ -922,7 +922,7 @@ def test_ollama_is_enabled_by_its_url(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_ollama_context_window_is_a_bounded_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     """Follow-up 221: `INTAKE_OLLAMA_NUM_CTX` reaches the provider; a value below the floor is
     refused rather than sent."""
-    monkeypatch.setenv("INTAKE_OLLAMA_URL", "http://gpu.test:11434")
+    monkeypatch.setenv("INTAKE_OLLAMA_URL", "http://100.100.1.2:11434")
     monkeypatch.setenv("INTAKE_OLLAMA_MODEL", "qwen3.5:9b")
     monkeypatch.setenv("INTAKE_OLLAMA_NUM_CTX", "16384")
     (provider,) = load_providers(ProviderSettings())
@@ -949,7 +949,7 @@ def test_gemini_is_enabled_by_a_secret_file_and_flagged(
 
 @pytest.mark.usefixtures("clean_env")
 def test_ollama_comes_first_so_it_is_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("INTAKE_OLLAMA_URL", "http://gpu.test:11434")
+    monkeypatch.setenv("INTAKE_OLLAMA_URL", "http://100.100.1.2:11434")
     monkeypatch.setenv("INTAKE_OLLAMA_MODEL", "qwen3.5:9b")
     monkeypatch.setenv("INTAKE_GEMINI_API_KEY", KEY)
     monkeypatch.setenv("INTAKE_GEMINI_MODEL", "gemini-test-flash-001")
@@ -962,7 +962,7 @@ def test_ollama_comes_first_so_it_is_the_default(monkeypatch: pytest.MonkeyPatch
 def test_a_provider_without_a_model_id_is_a_configuration_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("INTAKE_OLLAMA_URL", "http://gpu.test:11434")
+    monkeypatch.setenv("INTAKE_OLLAMA_URL", "http://100.100.1.2:11434")
     with pytest.raises(ValueError, match="INTAKE_OLLAMA_MODEL"):
         load_providers(ProviderSettings())
     monkeypatch.delenv("INTAKE_OLLAMA_URL")
@@ -1015,3 +1015,56 @@ def test_the_largest_allowed_timeouts_fit_the_stage_timeout(field: str) -> None:
 def test_pinned_hf_path_is_accepted() -> None:
     settings = ProviderSettings(ollama_model="hf.co/someone/model-GGUF:Q4_K_M")
     assert settings.ollama_model == "hf.co/someone/model-GGUF:Q4_K_M"
+
+
+# --- the Ollama URL rule (follow-up 218) -----------------------------------------------------
+
+
+@pytest.mark.usefixtures("clean_env")
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://100.64.0.1:11434",
+        "http://100.127.255.254:11434/",
+        "https://100.100.1.2",
+        "http://127.0.0.1:11434",
+        "http://localhost:11434",
+        "http://[::1]:11434",
+    ],
+)
+def test_the_worker_takes_a_tailscale_or_loopback_ollama_url(url: str) -> None:
+    settings = ProviderSettings(ollama_url=url, ollama_model="qwen3.5:9b")
+    assert settings.ollama_url == url.rstrip("/")
+
+
+@pytest.mark.usefixtures("clean_env")
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("http://192.168.7.7:11434", "Tailscale (100.64.0.0/10) or loopback"),
+        ("http://8.8.8.8:11434", "Tailscale (100.64.0.0/10) or loopback"),
+        ("http://100.128.0.1:11434", "Tailscale (100.64.0.0/10) or loopback"),
+        # Undecided (follow-up 218): Tailscale's IPv6 range and MagicDNS names stay refused.
+        ("http://[fd7a:115c:a1e0::1]:11434", "Tailscale (100.64.0.0/10) or loopback"),
+        ("http://gpu-box.tail1234.ts.net:11434", "not a host name"),
+        ("http://user:pw@100.64.0.1:11434", "credentials"),
+        ("http://100.64.0.1:11434/v1", "no path"),
+        ("ftp://100.64.0.1", "http or https"),
+        ("http://100.64.0.1:99999", "not a valid URL"),
+    ],
+)
+def test_the_worker_refuses_any_other_ollama_url_without_quoting_it(url: str, reason: str) -> None:
+    """Negative (ADR 0004): the extract worker does not start on a URL the eval would refuse,
+    and the error names the setting, never the address."""
+    with pytest.raises(ValidationError) as refused:
+        ProviderSettings(ollama_url=url, ollama_model="qwen3.5:9b")
+    message = str(refused.value)
+    assert "INTAKE_OLLAMA_URL" in message and reason in message
+    host = url.split("//", 1)[1].split("/", 1)[0]
+    assert host not in message and "pw" not in message
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_an_empty_ollama_url_is_still_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INTAKE_OLLAMA_URL", "")
+    assert ProviderSettings().ollama_url is None

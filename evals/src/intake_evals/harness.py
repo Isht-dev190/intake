@@ -229,6 +229,14 @@ class RunConfig:
     # adapters' `ParseCache.text_export`); with `parser_version`, which parsed text a text mode
     # read. Older records state it only in `notes` (`text_export_of`).
     text_export_sha256: str | None = None
+    # What the image modes sent (follow-up 220): `IMAGE_SOURCE_FILE` (the dataset's image file
+    # as stored), `IMAGE_SOURCE_PAGES` (the parse stage's page images from the parse cache, as
+    # the extract worker sends them) or `IMAGE_SOURCE_RUNNING_PARSER` (the page images the
+    # running parser returned for an adversarial PDF case, read directly, not through the
+    # stack). None in the text modes and the rules; records written before the field say it
+    # only in `notes` (every image-mode CORD record before it sent the file; the adversarial
+    # PDF records of 2026-12-29 the running parser's pages).
+    image_source: str | None = None
     dataset: str = "cord-v2"
     dataset_revision: str | None = None
     overlay_version: str | None = None
@@ -287,6 +295,13 @@ def fill_config(config: RunConfig, *found: Mapping[str, Any]) -> RunConfig:
 # no leading or trailing space, no `|` or backtick (the registry is a Markdown table), and none of
 # the prefixes log redaction treats as a credential (a key pasted into the wrong prompt).
 ENV_GPU: Final = "INTAKE_EVALS_GPU"
+IMAGE_SOURCE_FILE: Final = "file"
+IMAGE_SOURCE_PAGES: Final = "parse-page-images"
+IMAGE_SOURCE_RUNNING_PARSER: Final = "running-parser-pages"
+IMAGE_SOURCES: Final = frozenset(
+    {IMAGE_SOURCE_FILE, IMAGE_SOURCE_PAGES, IMAGE_SOURCE_RUNNING_PARSER}
+)
+_IMAGE_MODES: Final = frozenset({"image-first", "hybrid"})
 GPU_PROVIDERS: Final = frozenset({"ollama"})  # the providers whose model runs on our own GPU
 GPU_MAX_CHARS: Final = 80
 GPU_REFUSED_TEXT: Final = ("|", "`", "AIza", "ya29.", "1//", "AQ.")
@@ -330,12 +345,13 @@ def check_run_config(
     config: RunConfig,
     *,
     winners_file: Path | None = None,
-    runs_dir: Path = RUNS_DIR,
+    runs_dir: Path | None = None,
     out_dir: Path | None = None,
 ) -> None:
     """What a run's configuration must say before any call (`run_eval`; the CLI also calls it
     before the samples load, so nothing is parsed first). ValueError otherwise.
 
+    - `image_source`, when set, is one of `IMAGE_SOURCES`, in an image mode (follow-up 220).
     - `gpu`, when set, is bounded text (`check_gpu`); outside test fixtures an Ollama run must
       state it (follow-up 660) and a run of any other provider must not (a rules or Gemini run
       does not run on our GPU).
@@ -350,8 +366,16 @@ def check_run_config(
     """
     from intake_evals import winners
 
+    runs_dir = runs_dir or RUNS_DIR  # read at call time (`RUNS_DIR` by default)
     if config.gpu is not None:
         check_gpu(config.gpu)
+    if config.image_source is not None and (
+        config.image_source not in IMAGE_SOURCES or config.input_mode not in _IMAGE_MODES
+    ):
+        raise ValueError(
+            f"image_source {config.image_source!r}: one of {sorted(IMAGE_SOURCES)}, for the image"
+            f" modes ({', '.join(sorted(_IMAGE_MODES))}) only"
+        )
     _check_reference("winner_decision", config.winner_decision)
     _check_reference("rerun_reason", config.rerun_reason)
     if config.split == TEST_SPLIT and config.dataset != SYNTHETIC_DATASET:
@@ -650,7 +674,7 @@ def run_eval(
     git: GitState = git_snapshot,
     clock: Callable[[], float] = time.perf_counter,
     winners_file: Path | None = None,
-    runs_dir: Path = RUNS_DIR,
+    runs_dir: Path | None = None,
     out_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run `config.repeats` repeats over `samples` and return the complete run record.
@@ -722,6 +746,7 @@ def run_eval(
             extractor=extractor,
         )
         raise
+    inputs = _sample_inputs(extractor, ids)
     record: dict[str, Any] = {
         "record_format": RECORD_FORMAT,
         "run_id": new_run_id(started, adversarial=adversarial),
@@ -735,7 +760,10 @@ def run_eval(
         "metric_version": METRIC_VERSION,
         "normalisation_version": NORMALISATION_VERSION,
         "attribution": attribution(config),
-        "samples": [_sample_json(s, sample_fields if adversarial else None) for s in samples],
+        "samples": [
+            _sample_json(s, sample_fields if adversarial else None, inputs.get(s.id))
+            for s in samples
+        ],
         "repeats": repeats,
     }
     if adversarial:
@@ -809,10 +837,34 @@ def provenance_line(record: Mapping[str, Any]) -> str:
     return line
 
 
-def _sample_json(sample: Sample, fields: Mapping[str, Mapping[str, Any]] | None) -> dict[str, Any]:
+# What an extractor may store per sample about its inputs (`sample_inputs`; follow-up 220:
+# the page images an image mode sent from the parse cache). Not scored, not compared.
+SAMPLE_INPUT_KEYS: Final = frozenset({"page_images"})
+
+
+def _sample_inputs(extractor: Extractor, ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """The extractor's per-sample input facts (its `sample_inputs`, if it has one) for this
+    run's samples; refuses any other key."""
+    method = getattr(extractor, "sample_inputs", None)
+    found: Any = method() if callable(method) else {}
+    if not isinstance(found, Mapping):
+        raise ValueError("an extractor's sample_inputs must map sample ids to fields")
+    for sid, fields in found.items():
+        if not isinstance(fields, Mapping) or not set(fields) <= SAMPLE_INPUT_KEYS:
+            raise ValueError(f"{sid}: sample_inputs may hold only {sorted(SAMPLE_INPUT_KEYS)}")
+    return {str(sid): dict(fields) for sid, fields in found.items() if sid in ids}
+
+
+def _sample_json(
+    sample: Sample,
+    fields: Mapping[str, Mapping[str, Any]] | None,
+    inputs: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     entry: dict[str, Any] = {"id": sample.id, "truth": sample.truth.model_dump(mode="json")}
     if fields is not None:
         entry["adversarial"] = dict(fields[sample.id])
+    if inputs:
+        entry.update(inputs)
     return entry
 
 
@@ -1312,7 +1364,8 @@ def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
     Every record states its split, dataset revision and overlay version and sha256, and a dev
     record its sample seed (a test-split run takes every document and records no seed); all
     agree on those, on the seed, on the metric, normalisation and schema versions, and on the
-    sample ids and their truth. The winner rule (`check_comparable`) and the CI gate
+    sample ids and their truth; the image-mode records also on what they sent as images
+    (`image_source_of`; follow-up 220). The winner rule (`check_comparable`) and the CI gate
     (`intake_evals.gate`) both use it.
     """
     if not records:
@@ -1341,6 +1394,27 @@ def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
             raise ValueError(
                 f"{r['run_id']} and {first['run_id']} differ in {', '.join(differ)}: not comparable"
             )
+    sources: dict[str, list[str]] = {}
+    for r in records:
+        source = image_source_of(r)
+        if source is not None:
+            sources.setdefault(source, []).append(str(r["run_id"]))
+    if len(sources) > 1:
+        named = "; ".join(f"{s}: {', '.join(ids)}" for s, ids in sorted(sources.items()))
+        raise ValueError(
+            f"image-mode records sent different images ({named}): a difference would partly be"
+            " the images'; not comparable"
+        )
+
+
+def image_source_of(record: Mapping[str, Any]) -> str | None:
+    """What an image-mode record sent as images: its `image_source`, else `IMAGE_SOURCE_FILE`
+    (every image-mode CORD record written before the field sent the file); None for a record
+    that sent no image (the text modes, the rules)."""
+    config = record["configuration"]
+    if config.get("input_mode") not in _IMAGE_MODES:
+        return None
+    return str(config.get("image_source") or IMAGE_SOURCE_FILE)
 
 
 def mode_result(record: Mapping[str, Any]) -> ModeResult:

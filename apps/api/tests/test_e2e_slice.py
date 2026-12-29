@@ -12,6 +12,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from intake_api.providers import ProviderSettings
 
@@ -117,10 +118,33 @@ def test_gemini_is_refused_without_its_flag_and_nothing_is_started_or_recorded(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_a_lan_or_named_ollama_url_is_refused_and_the_message_never_holds_it() -> None:
+def test_refused_worker_settings_are_refused_by_name_never_quoted() -> None:
+    """The slice loads the worker's settings: a URL the validator refuses (follow-up 218) is a
+    Refused (exit 2, nothing started) naming the setting, never holding the URL."""
     for url in ("http://192.168.1.20:11434", "http://gpu-box.tail1234.ts.net:11434"):
         with pytest.raises(e2e.Refused) as caught:
-            e2e.plan_ollama(_settings(url), "image", fake=False, digest_of=lambda p: DIGEST)
+            e2e.worker_provider_settings(lambda _service, url=url: _settings(url))
+        message = str(caught.value)
+        assert "INTAKE_OLLAMA_URL" in message and "ADR 0004" in message
+        assert "192.168" not in message and "gpu-box" not in message
+    # Positive: accepted settings come back as loaded, for the worker's own service.
+    asked: list[str] = []
+    loaded = e2e.worker_provider_settings(lambda service: asked.append(service) or _settings())
+    assert asked == ["extract"] and loaded.ollama_url == TAILNET_URL
+
+
+def test_a_lan_or_named_ollama_url_is_refused_and_the_message_never_holds_it() -> None:
+    for url in ("http://192.168.1.20:11434", "http://gpu-box.tail1234.ts.net:11434"):
+        # The extract worker's settings refuse it (follow-up 218), never quoting it ...
+        with pytest.raises(ValidationError) as refused:
+            _settings(url)
+        assert "192.168" not in str(refused.value) and "gpu-box" not in str(refused.value)
+        # ... and the slice's own check still does, for settings built around the validator.
+        settings = ProviderSettings.model_construct(
+            ollama_url=url, ollama_model=MODEL, gemini_api_key=None
+        )
+        with pytest.raises(e2e.Refused) as caught:
+            e2e.plan_ollama(settings, "image", fake=False, digest_of=lambda p: DIGEST)
         assert "192.168" not in str(caught.value) and "gpu-box" not in str(caught.value)
 
 
