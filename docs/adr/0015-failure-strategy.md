@@ -281,3 +281,31 @@ those amendments describes what was accepted, not what runs.
   accepted decision on a hard cost guardrail. Options for the maintainer (follow-up 177): keep the worker's life;
   a run per UTC day (a `SpendGuard.new_run()` called at the first call of each day); a run per deploy; or no
   per-run cap in the worker, the per-day cap alone.
+
+## Amendment 2026-12-29: free probes (proposed, follow-up 118)
+
+**Proposed, not accepted: awaiting the maintainer** (CLAUDE.md §3.3). Built behind a setting that defaults to the
+decision as accepted; scripted providers only (`apps/api/tests/test_free_probes.py`), no drill or real provider has
+met it, and every number is a first value, not measured.
+- **Problem (118):** a probe's failure is an attempt of the probing document. In `fault-drill-20261225-060606` the
+  only document used all 5 attempts in an outage of about 4 min; a longer outage sends each probing document `dead`
+  while the others wait, and every one needs an operator retry (follow-up 93).
+- **Options:** (1) keep it: a failed probe is an attempt (the decision as accepted; the default); (2) free probes:
+  a probe that fails transiently defers its document to the next pause's end instead of using an attempt, a bounded
+  number of times per document; (3) a probe that is not a document: a health call with no document behind it
+  (Ollama's tags list, say), so no document ever probes; more change, and a health call can pass while extraction
+  fails; (4) more attempts for extract only, which delays the dead mark for every failure, not just probes.
+- **Built (option 2):** `INTAKE_EXTRACT_FREE_PROBES` (`ExtractStage.free_probes`), **0 by default**, so a failed
+  probe stays an attempt. With N > 0, a probe whose call fails with a transient error other than a 429 (a 429 already
+  defers) defers its document (`ProviderProbeFailed`, not an attempt) to the end of the pause the failure started,
+  plus 0 to 60 s, at most N times per document generation, counted in its stage runs after its last dead mark (so the
+  bound holds across jobs and restarts, and a manual retry gives a fresh N). The (N+1)-th failed probe is an
+  attempt, so a provider that never returns still ends the document `dead` after its attempts. The call is still made
+  and recorded, the pause still backs off (60 s doubling to 1 h), and the 7-day deferral bound still applies. A
+  success that clears the pause wakes these documents as it wakes `ProviderPaused` ones. If the failure could not be
+  recorded in the pause, the probe is an attempt. Only the probe is free: the failures that trip a pause keep their
+  attempts.
+- **Bound:** with N free probes an outage costs a document at most N deferred runs and N extra calls before its
+  attempts start counting. N = 6 would ride out the first pause and six failed probes, 7380 s of pauses (60 + 120 +
+  240 + 480 + 960 + 1920 + 3600 s, a computation from the backoff rule, not a measurement); no value is chosen.
+- **Revisit when:** a drill on a clean commit runs a provider outage longer than the attempts last (follow-up 118).

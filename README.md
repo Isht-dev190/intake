@@ -9,8 +9,9 @@ data, the job queue and the outbox, with tenant isolation by row-level security.
 accuracy on a public dataset and gates changes in CI. Prior art exists (Unstract, Paperless-ngx, Docling-based
 pipelines); the work here is in the reliability engineering and in measuring what it does.
 
-Status: early development; see [`docs/STATUS.md`](docs/STATUS.md). **No eval number exists yet** (see
-[Evals](#evals-and-the-ci-gate)).
+Status: early development; see [`docs/STATUS.md`](docs/STATUS.md). **No published (test-split) eval number
+yet**: dev screening only, selection only and labels unaudited, each run in the results registry (`docs/PROJECT.md`
+§12; see [Evals](#evals-and-the-ci-gate)).
 
 ## Pipeline
 
@@ -43,11 +44,16 @@ cd apps/api && uv run intake-db setup     # migrator role, migrations (tables, R
 uv run intake-api                         # API on http://127.0.0.1:8000 (OpenAPI docs at /docs)
 ```
 
-On a Linux host, Docker enforces file ownership on bind mounts: the parse driver runs as uid 10002 and its
-credential files are 0600, so before `docker compose up` run
-`setfacl -R -m u:10002:rX -m d:u:10002:rX infra/local/credentials/parse_driver` (as CI does; follow-up 562; it keeps your own access,
-which `intake-db setup` needs). Docker Desktop on
-Windows and macOS doesn't need this.
+On a Linux host, Docker enforces file ownership on bind mounts: the containers built from `apps/api/Dockerfile`
+run as uid 10002 and the credential files are 0600. On Linux only, `uv run intake-dev credentials` grants that uid
+read access, with a POSIX ACL entry for it alone (`setfacl`; no group or other bits), to each credentials folder or
+file a container mounts (`devsetup.CONTAINER_MOUNTS`: the parse driver's folder, the Drive and IMAP pollers' files,
+the Sheets exporter's `deliver` folder, the IMAP folder). It needs the `acl` package: without it the commands are
+printed and it exits 1. It keeps your own access, which `intake-db setup` needs, and skips a mount that is a symlink. A
+mounted file written by hand later (the Google OAuth client file, the IMAP folder) is named as not there yet: run
+`intake-dev credentials` again after writing it. Tested with a fake `setfacl` only, not yet on a Linux host
+(follow-up 562). Docker Desktop on Windows and
+macOS doesn't need this.
 
 Then, each in its own terminal from `apps/api`, the workers (parse already runs in Compose as `parse-driver`):
 
@@ -66,7 +72,7 @@ ADR 0004) and refuses to start without one. The parse worker is `intake-worker p
 The API and the workers log one JSON object per line (`INTAKE_LOG_FORMAT=text` for plain lines): an API line carries
 the request ID and the route's document ID, a stage job's line the tenant, document, stage, job and run IDs; following
 one document: [`docs/runbooks/logs.md`](docs/runbooks/logs.md). The admin CLIs (`intake-import` logs plain text;
-`intake-db`, `intake-keys`, `intake-users`, `intake-dev`) write plain output and are not covered.
+`intake-db`, `intake-keys`, `intake-tenants`, `intake-users`, `intake-dev`) write plain output and are not covered.
 Operating runbooks (workers, dead letters, provider pause, key rotation, sign-in accounts, restore, parse sandbox):
 [`docs/runbooks/README.md`](docs/runbooks/README.md).
 
@@ -123,8 +129,10 @@ curl -H "Content-Type: message/rfc822" --data-binary @message.eml http://127.0.0
 
 - **Machine clients** send `Authorization: Bearer intk_...` (ADR 0019). `uv run intake-keys create --tenant <id>`
   prints a new key once; `intake-keys list --tenant <id>` and `intake-keys revoke --tenant <id> <prefix>` manage
-  them. Only the key's SHA-256 is stored.
-- **People** sign in on `/sign-in` with a workspace (the tenant ID), email and password (ADR 0021, proposed).
+  them. Only the key's SHA-256 is stored. A tenant to hold them: `uv run intake-tenants create --name <label>
+  [--slug <slug>]` prints the new tenant ID; `intake-tenants list` shows them (the fixed `public-samples` and
+  `local-dev` marked).
+- **People** sign in on `/sign-in` with a workspace (the tenant ID), email and password (ADR 0021).
   `uv run intake-users create --tenant <id> --email <email>` reads the password from stdin (never an argument);
   `set-password`, `disable`, `revoke-sessions` and `list` manage accounts. The web app keeps only an opaque session
   token and forwards it to the API, which checks it and sets the tenant on every call. With
@@ -151,7 +159,7 @@ document and is untrusted text for the receiver.
 
 ### Google Drive
 
-A tenant can connect one Google account and watch one folder (S6.2, ADR 0024, proposed): every receipt file in it
+A tenant can connect one Google account and watch one folder (S6.2, ADR 0024): every receipt file in it
 becomes a document with `source = drive`. Create the OAuth client and save its JSON as
 `infra/local/credentials/api/google_oauth_client.json` ([`docs/runbooks/google-drive.md`](docs/runbooks/google-drive.md)),
 open `http://127.0.0.1:8000/integrations/google-drive/connect` in the browser that will consent, then
@@ -199,7 +207,7 @@ normalisation (ADR 0016, metric `metric-v1`), at least 3 repeats per configurati
 record (`docs/runs/eval-*.json`) that stores the truth and every output, so it can be re-scored offline. The winner
 rule between extraction modes is fixed in advance (ADR 0014). How to run it: [`docs/evals/running.md`](docs/evals/running.md).
 
-The CI gate (ADR 0020, proposed; [`docs/evals/gate.md`](docs/evals/gate.md)) re-scores recorded runs without a model
+The CI gate (ADR 0020; [`docs/evals/gate.md`](docs/evals/gate.md)) re-scores recorded runs without a model
 call and fails a change whose accuracy drops by more than the spread of the runs compared:
 
 ```sh
@@ -242,6 +250,7 @@ Results are stated as "no findings under these tests", never as a claim that the
 - `packages/schemas`: the receipt schema (Pydantic). `evals`: the eval harness and gate.
 - `docs/adr`: design decisions. `docs/PROJECT.md`: spec, decision list, roadmap and the results registry.
   `docs/review-followups.md`: deferred review findings.
+- [`docs/writeup.md`](docs/writeup.md): technical write-up of the project as built (draft).
 
 ## Licence
 

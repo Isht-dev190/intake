@@ -72,11 +72,11 @@ flowchart LR
 
 Not drawn: the eval harness (`evals/`), which runs outside the request path, and Sentry (S7.1; errors and sampled traces from the API, the workers and the web app,
 scrubbed; `docs/runbooks/sentry.md`), which nothing in the pipeline waits on. Nor the Google Drive poller (S6.2,
-ADR 0024 proposed; `docs/runbooks/google-drive.md`), which runs as the API and uploads as a client would.
+ADR 0024; `docs/runbooks/google-drive.md`), which runs as the API and uploads as a client would.
 
 ## Components
 
-**Web app** (`apps/web`; D37, ADR 0021 proposed). Next.js App Router pages that read state through the API only, never
+**Web app** (`apps/web`; D37, ADR 0021). Next.js App Router pages that read state through the API only, never
 from the database, so a provider outage degrades processing and never the UI (CLAUDE.md §5). Every API call is made
 server-side (`apps/web/src/lib/api.ts`, `lib/review.ts`, `lib/runs.ts`); the API URL never reaches the browser. The
 web app holds no secret and no database role: after sign-in it keeps the opaque session token in an HttpOnly cookie
@@ -144,7 +144,7 @@ the `deliver` role only; the API can insert a secret but not read one back. The 
 from, not that its values are safe: every receipt value in it was read from a document and is untrusted text for the
 receiver (the `POST /webhooks` description says so).
 
-**Email intake** (`email_intake.py`; D22, ADR 0022 proposed). `POST /emails` takes one raw `.eml` message. Each
+**Email intake** (`email_intake.py`; D22, ADR 0022). `POST /emails` takes one raw `.eml` message. Each
 attachment of an accepted type goes through `documents.store_document` exactly like an upload, with an idempotency key
 built from hashes of the Message-ID and the attachment. The body, sender, recipients and subject are neither stored
 nor logged, and structural limits are checked before the message is decoded. The IMAP poller (`imap.py`,
@@ -168,6 +168,8 @@ request ID and the route's document ID; a stage run binds the tenant, document, 
 IDs, states and error classes, not document contents, keys or webhook URLs; pattern redaction is a backstop for a
 mistake, not a guarantee ([`runbooks/logs.md`](runbooks/logs.md)).
 
-**Eval harness and CI gate** (`evals/src/intake_evals/`, `scripts/ci/`; ADR 0014, ADR 0016, ADR 0020 proposed). Runs
+**Eval harness and CI gate** (`evals/src/intake_evals/`, `scripts/ci/`; ADR 0014, ADR 0016, ADR 0020). Runs
 extraction configurations over CORD v2 samples and writes self-contained run records to `docs/runs/`; `gate.py`
-re-scores recorded runs in CI with no model call. No eval run is recorded yet ([`docs/evals/gate.md`](evals/gate.md)).
+re-scores recorded runs in CI with no model call ([`docs/evals/gate.md`](evals/gate.md)). No published (test-split)
+number yet: dev screening only (selection only, labels unaudited), each run in the results registry
+(`docs/PROJECT.md` §12).

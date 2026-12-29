@@ -37,7 +37,15 @@ PROJECT.md registry.
   `labels_audited: true` prints "labels unaudited". Parse provenance (artefact sha256 per sample, OCR engine,
   client-observed parse wall time, documents dead at parse) goes into the record's `configuration.notes`.
 - The record names its commit (`pipeline_sha`, with the dirty flag): a run that is not a test fixture stops before
-  any call when git cannot give the SHA. A model mode that extracts through the extract worker must start it with
+  any call when git cannot give the SHA. `working_tree_dirty` keeps its old meaning (any change, untracked files
+  included; dirty when git fails); `working_tree` (follow-up 523, `intake_evals.tree_state`) keeps them apart:
+  `dirty_tracked`, `untracked_count`, `untracked_other_count` (paths that are not a record),
+  `untracked_records` (records only: a file directly in `docs/runs/` or `docs/incidents/` with a recorder's name,
+  `tree_state.RECORD_NAME`, such as `eval-<ts>-<hex>.json`; no other untracked path is named, and any other file
+  in those folders counts as other) and `dirty` (a tracked change or an untracked path that is not a record), with `verified: false` and nulls when git did not answer:
+  unknown, not clean. An earlier run's untracked record alone leaves `dirty` false. Records written before it have
+  no `working_tree`; nothing scores or gates on either (the gate prints the old flag, publish stores it). A
+  model mode that extracts through the extract worker must start it with
   `INTAKE_PIPELINE_VERSION=$(git rev-parse --short HEAD)`: a prediction whose `extraction_runs` row carries the
   default `dev`, or another commit's SHA, stops the run at its first call and writes no record (follow-up 41).
 - A run that is not a test fixture needs at least 3 repeats and the purpose its split allows: `"selection only
@@ -198,8 +206,29 @@ PROJECT.md registry.
   Entries of the earlier format `call-cache-v1` (validated predictions) are never read: they are left in place,
   ignored, and counted in the notes; move them aside when you like.
 - **The same command run again after a complete run is wholly cached**: it returns the same predictions, not new
-  repeats. For an independent run, set `INTAKE_EVALS_NO_CALL_CACHE=1` (no cache read or written; a quota stop then
-  means starting over) or move the `calls/` folder aside.
+  repeats. For an independent run, pass `--no-cache` to `run` or set `INTAKE_EVALS_NO_CALL_CACHE=1` (the same: no
+  cache read or written; a quota stop then means starting over), or move the `calls/` folder aside.
+- **The record says which calls were replayed** (follow-up 87): each prediction stores `calls`, one entry per model
+  call (`kind` first or repair, `cached` true when its output was replayed from the call cache, `called_on` the UTC
+  date the call was made, the original call's for a replay; the cache keeps a date, not a time) and `cached` (true
+  when every call behind it was replayed); `[]` when no model call was needed (the rules baseline, a sample refused
+  or dead at parse). The record's `call_provenance` counts them (`calls_live`, `calls_replayed`, predictions live,
+  replayed, with no call, and unknown) and the run summary and `score` print them. A prediction whose extractor
+  does not report (every record written before this) is **unknown, never live**: `calls_live` and
+  `calls_replayed` are null when no prediction reports. The marker sits outside `results`, so re-scoring and the
+  gate are unchanged for old and new records; `score` exits 1 when a stored `call_provenance` disagrees with its
+  predictions.
+- **Provenance counts downstream** (follow-up 611). `score` prints every record's provenance line (one it can't
+  re-score too) and whether the stored `call_provenance` agrees, or that there is none (unknown, not live); it is
+  compared on the keys the harness knows, so a key an older block lacks or a later harness added is not a difference
+  (follow-up 690).
+  `publish` refuses (exit 2) a record whose model calls were not all made in its run: any call replayed from the
+  cache, any prediction that does not say (so every record written before the marker, all of docs/runs/ so far), or
+  a stored `call_provenance` its predictions don't give. A record with no model call (the rules baseline, `calls: []`)
+  is not refused for this. `--allow-replayed` is refused until `eval_results` has a column that can carry call
+  provenance: such a record is refused with or without it, with that reason, and on a live record it changes nothing
+  (follow-up 690). To publish,
+  record a run with `--no-cache`. The gate warns, never fails, on a replayed or unknown baseline (`docs/evals/gate.md`).
 - Latency is the time inside the model calls (every attempt and the repair); pacing and backoff waits are not
   counted. A request over Gemini's 20 MB inline limit (the base64 image plus prompt and schema) is a failed
   prediction `ImageTooLarge` and is never sent; nothing is downscaled. An image that is not PNG is

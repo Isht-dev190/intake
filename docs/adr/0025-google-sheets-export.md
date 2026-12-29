@@ -168,3 +168,27 @@ S1, E3, I2, F2.
   `sheet_exports` row through `intake_sheets_pending_age` (migration 0025: a count and an age only, callable by
   `maintenance` alone) and warns past 15 minutes (a first value); until the maintenance schedule calls it in place of
   `containment.alert_queue_age`, nothing runs it (follow-ups 173, 257).
+
+## Amendment 2026-12-29 (proposed, for the maintainer to confirm before merge): the Sheets callback limit across API processes
+
+Status: proposed. The Sheets half of follow-up 163; it follows ADR 0024's amendment of 2026-12-28 (proposed), whose
+context, options (a)-(d) and caveats apply here unchanged. Built behind `INTAKE_SHEETS_CALLBACK_SHARED`
+(`SheetsSettings.callback_shared`), **off by default**, so the review-fix bullet above ("rate-limited per client
+address as Drive's is", per API process, before any database work) stands until the maintainer confirms
+(`apps/api/tests/test_sheets_callback_limits.py::test_by_default_the_sheets_callback_count_is_per_process_as_adr_0025_says`).
+
+Built, as ADR 0024's option (b), and active only with the setting on:
+- The same `drive.CallbackLimiter` with the integration name `sheets`: the per-process count first, before any
+  database work; then, once the state parses to a tenant and a binding cookie is present, one `cb:sheets:<digest>`
+  row in `rate_limits` under that tenant (migration 0030's CHECK admits it), written before the state is looked up
+  (`::test_the_sheets_callback_count_is_shared_by_api_processes`). A callback with no binding cookie writes no row
+  (`::test_a_sheets_callback_without_a_binding_cookie_writes_no_counter`).
+- Drive and Sheets callbacks are counted apart (`cb:drive:...` and `cb:sheets:...`), so one integration's callbacks
+  don't spend the other's count (`::test_sheets_and_drive_callbacks_are_counted_apart`).
+- The client is `ratelimit.client_address` (the address uvicorn trusts; it was `request.client.host` directly, the
+  same value), grouped by IPv6 /64 only with the setting on
+  (`::test_the_sheets_client_is_the_address_the_proxy_config_trusts`). Fail-open, row growth, the unkeyed digest and
+  the trusted-proxy caveats are ADR 0024's amendment's (follow-ups 110, 540, 543).
+
+For the maintainer: decide together with ADR 0024's amendment; the two settings are separate, so either can be
+turned on alone. Threat model: `docs/security/threat-model.md` §8 D and §9 S.

@@ -72,7 +72,7 @@ connect are not exported.
 | connect answers "Google granted more than this export needs" | the grant carried a broader scope (ADR 0025: possibly the Drive intake's `drive.readonly` merged in) | Remove the app's access (section 5), connect again; if it repeats, tell the lead: ADR 0025 records this as unverified. |
 | retry or new sheet answers 409 "an export run is in progress" | an exporter holds the target's lease: changing the target mid-run could make a second exporter send the same rows again | wait for the run to end (at most `lease_s`, 600 s, a first value), then ask again |
 | `failed`, "export stopped (UnexpectedError)" | a run raised an exception of a class no check expects (a bug, or a Google answer of an unknown shape); the exporter log names the class | report it; `POST /integrations/google-sheets/retry` re-arms the target |
-| callback: 429 "too many callback requests" | more than `callback_limit` (20, a first value) callbacks from one address within `callback_window_s` (60 s) in this API process | wait the `Retry-After` seconds, then connect again |
+| callback: 429 "too many callback requests" | more than `callback_limit` (20, a first value) callbacks from one address within `callback_window_s` (60 s) in this API process; with `INTAKE_SHEETS_CALLBACK_SHARED` on (off by default; ADR 0025 amendment of 2026-12-29, proposed) also across API processes, counted in `rate_limits` under the tenant the state names | wait the `Retry-After` seconds, then connect again |
 
 Logs (`logs.md`) carry the target ID and an error class (`SheetsRateLimited`, `GoogleTimeout`, ...), never a token,
 a cell or a response body.

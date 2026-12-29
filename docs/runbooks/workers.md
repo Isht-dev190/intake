@@ -15,10 +15,10 @@ Each pipeline stage has its own queue and its own worker process, connected as t
 | Stage | Command | Runs as | Notes |
 |---|---|---|---|
 | parse | runs in Compose: `docker compose up -d parse-driver` (repo root) | `parse_driver` | `compose.yaml` runs `intake-worker parse` in the `intake-api:dev` image. The parser is only on the internal `parse` network and publishes no port, so a parse worker on the host cannot reach it |
-| extract | `uv run intake-worker extract` | `extract` | `INTAKE_EXTRACT_MODE` is `text` (default), `image`, `hybrid` or `rules` (`settings.py`); `rules` needs no provider. The model modes need `INTAKE_OLLAMA_URL`/`INTAKE_OLLAMA_MODEL` or the Gemini key (`providers.ProviderSettings`) |
+| extract | `uv run intake-worker extract` | `extract` | `INTAKE_EXTRACT_MODE` is `text` (default), `image`, `hybrid` or `rules` (`settings.py`); `rules` needs no provider. The model modes need `INTAKE_OLLAMA_URL`/`INTAKE_OLLAMA_MODEL` or the Gemini key (`providers.ProviderSettings`). The provider pause reads `INTAKE_EXTRACT_PAUSE_ON_QUOTA` (default `true`) and `INTAKE_EXTRACT_FREE_PROBES` (default 0, ADR 0015 as accepted; above 0, the proposed amendment of 2026-12-29, a failed probe defers its document as `ProviderProbeFailed` instead of using an attempt) at start (`provider-pause.md`) |
 | validate | `uv run intake-worker validate` | `validate` | |
 | deliver | `uv run intake-worker deliver` | `deliver` | Webhooks must be `https`; local plain-http receivers need `INTAKE_WEBHOOK_ALLOW_LOOPBACK=true` and `INTAKE_WEBHOOK_LOOPBACK_PORTS` (`deliver.WebhookSettings`) |
-| maintenance | `uv run intake-worker maintenance` | `maintenance` | Every minute: `sweep`, `stalled`, `queue_age`; hourly at :17 `cleanup`; every 10 min the orphan sweep, in delete mode, only as below (`worker.register_maintenance`) |
+| maintenance | `uv run intake-worker maintenance` | `maintenance` | Every minute: `sweep`, `stalled`, `queue_age`; hourly at :17 `cleanup` and at :41 the ended rate-limit counters (below); every 10 min the orphan sweep, in delete mode, only as below (`worker.register_maintenance`) |
 
 ### The orphan sweep and the shared object store
 
@@ -37,6 +37,20 @@ deleted: connected to database ...`. Keys whose tenant the database doesn't have
 as `foreign` in the pass's warning line and left alone. The fault drill's maintenance worker runs with
 `INTAKE_ORPHAN_SWEEP=off`. A deployment with its own store per database names its database here. The durable fix
 (a store-ownership marker, or one bucket pair per database) is follow-up 328.
+
+### Ended rate-limit counters
+
+`maintenance.prune_rate_limits` (follow-up 540, migration 0031) deletes `rate_limits` rows whose window started
+more than `ratelimit.MAX_WINDOW_S` (3600 s, the upper bound of every window setting) plus
+`maintenance.RATE_LIMIT_MARGIN_S` (600 s) ago: write, IMAP, `read:` and `cb:` counters alike. It runs tenant by
+tenant as `maintenance` under RLS, at most `RATE_LIMIT_BATCH` (500) rows per transaction and
+`RATE_LIMIT_PASS_LIMIT` (10 000) per pass, hourly at :41 (`maintenance.RATE_LIMIT_CRON`); all first values, not
+measured. A deleted counter starts again at 1 on its next hit, as an ended window would. It never reads or changes a
+count, and a live window is never deleted. A tenant whose batch fails logs `rate limits not pruned for a tenant` and
+is tried again on the next pass. Registered in `worker.register_maintenance` as the periodic task `rate_limits`
+(`tests/test_sweeper_attempts.py`); not yet seen running in a maintenance worker against the dev database. To check
+by hand (admin connection): `SELECT count(*) FROM rate_limits WHERE window_start < now() - interval '130 minutes'`
+(the 70-minute bound plus one hourly pass) should be 0 while the maintenance worker runs and no pass hits its limit.
 
 `--concurrency N` (default 1) sets how many jobs one process runs at once (`worker.main`). The extract worker also
 caps calls in flight per provider (`INTAKE_OLLAMA_MAX_CONCURRENCY`, default 1; `INTAKE_GEMINI_MAX_CONCURRENCY`,

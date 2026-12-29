@@ -22,6 +22,16 @@ first values, not measured.
 - After the pause, one caller takes the probe lease (at most 300 s) and calls; the others defer to the lease's end
   plus 0 to 15 s. The probe's success ends the pause and brings the waiting documents' extract jobs forward
   (staggered, at most 50; "Waking" in `containment.py`); its failure pauses again, longer.
+- `INTAKE_EXTRACT_FREE_PROBES` (`settings.extract_free_probes`, 0 to 50, **0 by default**: ADR 0015 as accepted;
+  above 0 is the proposed ADR 0015 amendment of 2026-12-29, follow-ups 118 and 640, not yet chosen by the
+  maintainer): with 0 a failed probe uses one of the probing document's attempts. Above 0, a probe whose call fails
+  transiently (not a 429) defers its document to the new pause's end plus 0 to 60 s with the waiting reason
+  `ProviderProbeFailed` instead of using an attempt, at most that many times per generation since the document's
+  last dead mark (a manual retry of a dead stage gives a fresh set); past that a failed probe is an attempt again.
+  The call is still made and recorded, and the pause still backs off. `GET /documents` shows `ProviderProbeFailed`
+  as `waiting_reason` (the web has no label for it, as for `ProviderPaused`); the extract worker logs
+  `probe failed: free probe <n> of <N>` (info) or `probe failed and the document's <N> free probe(s) are used up:
+  an attempt` (warning). Read at worker start: restart the extract worker after changing it.
 - A paused provider does not stop the other provider or the rules baseline. There is no failover.
 - A document that keeps deferring for 7 days goes `dead` with `DeferralLimitReached` (`queue.MAX_DEFERRED_WAIT`).
 
@@ -71,12 +81,16 @@ There is no command to bring them forward; they run then.
 
 - Drilled with refused connections only (runs `fault-drill-20261225-060606` and `fault-drill-20261225-062043`,
   `docs/incidents/`): the pause started after 3 failures and the document recovered on its own. Not drilled: a 429,
-  `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, a pause outlasting a document's attempts (follow-ups 84, 118),.
+  `INTAKE_EXTRACT_PAUSE_ON_QUOTA`, a pause outlasting a document's attempts (follow-ups 84, 118), free probes
+  (`INTAKE_EXTRACT_FREE_PROBES` above 0; the drill's provider-down check accepts `ProviderProbeFailed` as waiting
+  on the pause, follow-up 671, but has no fault with an outage longer than the attempts last, follow-up 641).
 - The runbook drill script runs Inspect and Clear as written (`scripts/runbook_drill.py`, step
   `provider-pause-clear`; `runbook-drill.md`) against a live pause from refused connections (a fake Ollama), on a
   scratch database: readiness `degraded` with the provider `paused`, the UPDATE, readiness `ok`, a new document
   extracted with no deferral, the deferred one left at its schedule. Recorded run `runbook-drill-20261228-155604-543-f183`; not
   against a quota pause or a real provider.
-- Each failed probe uses one of the probing document's 5 attempts (follow-up 118).
+- With `INTAKE_EXTRACT_FREE_PROBES` at 0 (the default) each failed probe uses one of the probing document's 5
+  attempts (follow-up 118); the free-probe bound counts per generation since the last dead mark, not per outage
+  (follow-up 640).
 - The `/runs` screen's provider line has not been seen in a browser with a provider paused (follow-up 105); no
   alert other than the log warning and readiness.

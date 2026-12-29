@@ -122,9 +122,10 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   `api/test_compose_config.py::test_the_parser_healthcheck_runs_isolated_and_is_spared_only_for_its_timeout`).
 - **Residual**: a container escape reaches the Docker Desktop VM, which mounts C: read-write (follow-up 29; the VMM
   switch, runbook `docs/runbooks/docker-vmm.md`) and possibly other WSL distros (follow-up 50). The Compose-level
-  sandbox tests don't run in CI (follow-up 25), among them the recycle test
-  (`api/test_parse_sandbox.py::test_a_recycled_parser_comes_back_even_after_an_exit_in_its_first_10_s`), which runs
-  only where the parser stack is up; the parser needs Yama on the host
+  sandbox tests run in CI since 2026-12-28 (the `parser` job, which fails on any skip; first green run 52358189327 on 53a92c1),
+  among them the recycle test
+  (`api/test_parse_sandbox.py::test_a_recycled_parser_comes_back_even_after_an_exit_in_its_first_10_s`), on a Linux
+  runner, not the Docker Desktop VM the dev machine uses; the parser needs Yama on the host
   (follow-up 48); the parser's bounds are first values (follow-up 30). A compromised parser can still return any text
   for the document it was given, which is the same power the document author already has (section 4).
 
@@ -368,7 +369,9 @@ Google (follow-up 147).
   `::test_the_call_budget_stops_a_scan_that_resumes_from_its_page`,
   `::test_a_poll_imports_new_receipts_once_and_a_re_poll_imports_nothing`).
 - **Residual:** the Drive callback's rate limit is counted per API process; the count across processes (ADR 0024
-  amendment of 2026-12-28, proposed; §8 D) is built but off by default (`INTAKE_DRIVE_CALLBACK_SHARED`); the Sheets callback still counts per process only (follow-up 163); a revoke Google refuses,
+  amendment of 2026-12-28, proposed; §8 D) is built but off by default (`INTAKE_DRIVE_CALLBACK_SHARED`); the Sheets callback's count across processes (ADR 0025
+  amendment of 2026-12-29, proposed; §9 S) is built the same way, also off by default (`INTAKE_SHEETS_CALLBACK_SHARED`;
+  follow-up 163); a revoke Google refuses,
   or a reconnect before the queued revoke runs, leaves the grant for removal by hand (§8); the code exchange is a
   synchronous call inside the callback (ADR 0024);
   `intake_drive_due` tells `api` which tenants have a due connection or a pending revoke (IDs only); the poller runs as
@@ -588,13 +591,15 @@ This section adds to §3.13; where they differ, this one is newer.
   address uvicorn trusts (`X-Forwarded-For` only from a peer in `FORWARDED_ALLOW_IPS`, default loopback), an IPv6
   address counted by its /64 (`::test_the_client_is_the_address_the_proxy_config_trusts`,
   `::test_clients_are_counted_apart_and_an_ipv6_host_by_its_64`). **Residual:** a forged, well-formed state with any
-  cookie value costs one counter write and adds a row that is never deleted, and the digest is unkeyed, so an IPv4
-  address can be recovered from a row (follow-up 540); the shared count fails open on a database error
+  cookie value costs one counter write and adds a row, deleted by the maintenance worker once its window started over
+  3600 s + 600 s ago (`maintenance.prune_rate_limits`, hourly, migration 0031; `api/test_rate_limit_prune.py`,
+  `api/test_sweeper_attempts.py::test_the_maintenance_worker_schedules_the_backlog_ages_and_per_stage_caps`), and
+  the digest is unkeyed, so an IPv4 address can be recovered from a row until then (follow-up 540); the shared count fails open on a database error
   (`::test_the_shared_callback_count_fails_open`), leaving the per-process count as the bound; no launch config sets
   the trusted proxy list, so any process on the API's loopback can name any address and behind an unlisted proxy all
   clients share one count (follow-ups 110, 543); the per-process table is bounded and refuses new addresses while
-  full, so a flood from many addresses can delay a real callback by up to one window; the Sheets callback counts per
-  process only (follow-up 163).
+  full, so a flood from many addresses can delay a real callback by up to one window; the Sheets callback has the same
+  two layers behind its own setting, off by default (§9 S; ADR 0025 amendment of 2026-12-29, proposed).
 - **S (connecting the wrong workspace; follow-up 149).** The connect link is opened by the browser on the API's
   origin, where the API authenticates by the session cookie the browser sends there, else the loopback dev tenant.
   Signed in on a host name other than the API's (`localhost` against `127.0.0.1`), the browser would not send the
@@ -621,8 +626,15 @@ only), and the receipts. Never run against Google (follow-up 166).
   a replayed state, a wrong or missing binding cookie, an expired state, Google's `error=` and a valid Drive state at
   the Sheets callback each store nothing (`::test_the_sheets_callback_refuses_what_the_drive_callback_refuses`). The
   callback is counted per client address before any database work, as Drive's
-  (`::test_a_sheets_callback_past_the_limit_is_a_429_that_touches_no_row`; row 167, closed; residual as
-  follow-up 163 for Drive's).
+  (`::test_a_sheets_callback_past_the_limit_is_a_429_that_touches_no_row`; row 167, closed). By default (ADR 0025 as
+  accepted) that count is per API process only (`api/test_sheets_callback_limits.py::test_by_default_the_sheets_callback_count_is_per_process_as_adr_0025_says`);
+  with `INTAKE_SHEETS_CALLBACK_SHARED` on (ADR 0025 amendment of 2026-12-29, proposed; follow-up 163) it is also
+  counted across API processes as a `cb:sheets:<digest>` row once a binding cookie is present
+  (`::test_the_sheets_callback_count_is_shared_by_api_processes`,
+  `::test_a_sheets_callback_without_a_binding_cookie_writes_no_counter`), apart from Drive's
+  (`::test_sheets_and_drive_callbacks_are_counted_apart`). **Residual:** with the setting on, the residuals of §8 D's
+  shared count (a counter write per forged state, unkeyed digest, fail-open, trusted-proxy list); with it off, N API
+  processes allow N times the limit.
 - **T (formula injection through receipt text)**: every value is untrusted document text. Rows are written with
   `valueInputOption=RAW` (never parsed), and rule `sheet-cell-guard-v1` prefixes an apostrophe to a value starting
   with `=`, `+`, `-`, `@`, tab, CR, LF or a full-width form, so a CSV or Excel export doesn't run it either; a plain

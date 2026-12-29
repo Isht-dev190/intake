@@ -4,33 +4,26 @@ The public showcase is a static site (ADR 0003): Next.js `output: "export"` into
 no Vercel-only feature. It is built from a **recorded snapshot**, a JSON file written by `scripts/export_recorded.py`,
 so every document, result and run on it is one that the pipeline recorded. The app itself (`pnpm build`) is unchanged.
 
-## Only public-dataset documents (ADR 0023, proposed)
+## Only public-dataset documents (ADR 0023, accepted; its update of 2026-12-27)
 
 Only documents from public datasets may be exported (PROJECT.md §2: the MVP uses public datasets only), and the
 exporter checks it in code:
 
-- **Every document must be a file of the fetched dataset.** Its sha256 must be the hash of one of the unpacked CORD v2
-  images (`evals/data/cord-v2/raw/<revision>/<split>/images/`, written by `scripts/fetch_cord.py` from parquet files
-  checked against the committed manifest; `--dataset-root` for another location), and its filename must be that
-  file's name. A filename alone proves nothing (the client chose it); the hash does.
+- **Only the `public-samples` tenant is read**, the tenant only `intake-import` fills (ADR 0017). The exporter runs the
+  API's own read routes in its process (`exporter_client`): GET only, the tenant fixed to `public-samples`, and the
+  database login the `exporter` role (migration 0026: SELECT only, public-samples rows only). It refuses any other
+  login, by the URL and by asking the database (`current_user`, no superuser, no BYPASSRLS), and `GET /whoami` must
+  answer `public-samples` before any other read (a wiring check). There is no `--tenant`, no API key and no
+  confirmation flag: there is no other tenant it could read. Documents uploaded to an ordinary tenant (for example
+  with `scripts/upload_dataset.py`) are never exported.
+- **Every document must be a public sample** (`is_public_sample`, generated from its tenant) **and a file of the
+  fetched dataset.** Its sha256 must be the hash of one of the unpacked CORD v2 images
+  (`evals/data/cord-v2/raw/<revision>/<split>/images/`, written by `scripts/fetch_cord.py` from parquet files checked
+  against the committed manifest; `--dataset-root` for another location), and its filename must be that file's name.
 - **One document that fails refuses the whole export.** Nothing is renamed and published; the refusal names document
   IDs only. With no dataset files fetched, every export is refused.
-
-The dataset's own tenant, `public-samples`, can't be read here: the `api` role is refused it (migration 0009), API
-keys and sign-in refuse it too, and no read-only export role exists (follow-up 123). Reading the database directly
-would break "the UI reads state through the API" (CLAUDE.md §5). So the exporter reads one tenant that the maintainer
-names, holding dataset files uploaded through the API:
-
-- `--tenant <uuid>` names the tenant, and `--i-confirm-this-data-is-public` confirms it. Without the confirmation
-  nothing is read.
-- The credential must belong to that tenant. Set `INTAKE_EXPORT_API_KEY` to an `intake-keys` key of the tenant (it is
-  read from the environment only, never a flag, never printed or written); the key's own tenant must equal
-  `--tenant`, and the key is sent only over https or to a loopback API.
-- Without a key the API serves its loopback dev tenant. That tenant is **refused by default**: it holds whatever was
-  uploaded while developing. `--allow-local-dev-tenant` lifts that; the dataset check still applies.
-- `--tenant` naming `public-samples` is refused with the reason above.
-- Before any other read the export asks the API which tenant it acts for (`GET /whoami`) and refuses unless it is
-  `--tenant`: the API's dev tenant is a setting, so the local-dev ID alone does not say which tenant answers.
+- Several documents holding the same file (re-parses before migration 0028) are exported once: the newest
+  (`newest_per_file`).
 
 ## Every number traces to the registry
 
@@ -48,7 +41,7 @@ added there on purpose; dropped field names are listed under `stripped.dropped_f
 
 - Filenames: every one is a dataset file's name (default pattern: CORD v2 sample names such as
   `cord-v2-test-0007.png`; `--dataset-id-pattern` to change it), checked with its hash as above.
-- Dropped: the rejected reason (reviewer free text), `is_public_sample` (always false through the API), delivery,
+- Dropped: the rejected reason (reviewer free text), `is_public_sample` (always true here, as checked), delivery,
   endpoint and event ids. The delivery log never carries a webhook URL or body.
 - Review tasks (follow-up 125): read with the read-only `GET /review/tasks` and, for a task with edits,
   `GET /review/tasks/{id}`; exported with their status and field edits, without `claimed_by`, `claimed_at`,
@@ -91,15 +84,16 @@ Version 3 (2026-12-26, follow-up 125) puts the exported documents' review tasks 
 
 ```sh
 cd apps/api
-INTAKE_EXPORT_API_KEY=... uv run --no-sync python ../../scripts/export_recorded.py \
-    --tenant <uuid> --i-confirm-this-data-is-public --registry-run-id <eval run id> \
-    --out ../web/snapshots/recorded.json
+uv run --no-sync python ../../scripts/export_recorded.py \
+    --registry-run-id <eval run id> --out ../web/snapshots/recorded.json
 # It prints the snapshot_id: add its "showcase snapshot" row to docs/PROJECT.md §12, then
 cd ../web
 pnpm build:showcase --snapshot snapshots/recorded.json     # or INTAKE_RECORDED_SNAPSHOT=... pnpm build:showcase
 ```
 
-`apps/web/snapshots/` is gitignored: a snapshot is committed only on purpose (`git add -f`).
+The export reads as the `exporter` role: its password from `infra/local/credentials/exporter/` (`uv run intake-dev
+credentials`, then `uv run intake-db setup`), the database from `INTAKE_DATABASE_URL` (default: the local Compose
+database as `exporter`). `apps/web/snapshots/` is gitignored: a snapshot is committed only on purpose (`git add -f`).
 
 The result is `apps/web/out/`, a plain folder any static host serves (`trailingSlash`, so each page is
 `<path>/index.html`). A snapshot with no documents is refused: there would be nothing to show.
@@ -112,6 +106,99 @@ and commit. Next.js generates page route types only for `page.tsx` files, so the
 `tsconfig.showcase.json` (the app's route files left out); `pnpm typecheck` checks every file against the app's route
 types.
 
+## Making a real snapshot (end to end)
+
+No hand-written SQL: the receipts reach `public-samples` through `intake-import`, the only writer of that tenant, and
+leave through the exporter. Not yet run (follow-up 572). Commands are PowerShell, from `apps/api` unless named.
+
+**Before you start.** A clean commit (the snapshot records `source.tree_dirty`). Compose `db`, `objects`, `s3` and
+`parser` healthy (`docker compose ps`). CORD v2 dev fetched (`scripts/fetch_cord.py`). Ollama ready on the GPU machine
+with its URL and model in the extract worker's credentials folder, a passing probe on this commit and its digest
+(`docs/runbooks/ollama.md` steps 11 to 13), and, for hybrid mode, a passing image-use check for that digest
+(`python -m intake_evals.image_check`, ADR 0014).
+
+1. **Choose the recorded run the snapshot names.** The Ollama hybrid run on the dev selection sample,
+   `eval-20261227-161641-598-2228` (selection only, labels unaudited). The snapshot names it with
+   `--registry-run-id`; its own extractions are new pipeline runs, not that eval's predictions, and the landing page
+   quotes no figure from it (follow-up 129).
+2. **List that run's files.** Every one is checked against the committed CORD v2 hashes
+   (`evals/data/cord-v2/images-sha256.json`) first, or nothing is listed (exit 2). No key and no network:
+
+   ```powershell
+   $files = uv run --no-sync python ../../scripts/upload_dataset.py --split dev `
+       --sample-ids-from ../../docs/runs/eval-20261227-161641-598-2228.json --list
+   $files.Count   # the record's sample size
+   ```
+3. **Import them into `public-samples`, released for extract.** Public samples stop at `parsed` unless `--extract`
+   (follow-up 64). `--reparse` because the dev database may already hold these files, held at parsed (the eval's
+   parse cache imports them): it puts a new generation on the newest document of each, so the parser running now
+   reads it and extract follows; files not there yet are imported as usual. Every line should end `not held`.
+
+   ```powershell
+   uv run --no-sync intake-import --label cord-v2@7f0115a4b758a71d6473b8d085751692da2fef98 --reparse --extract $files
+   ```
+4. **Run the stages** (`docs/runbooks/workers.md`), each in its own terminal: the parse driver
+   (`docker compose up -d parse-driver` from the repo root), then
+
+   ```powershell
+   $env:INTAKE_EXTRACT_MODE = "hybrid"; $env:INTAKE_EXTRACT_PROVIDER = "ollama"
+   $env:INTAKE_PIPELINE_VERSION = (git rev-parse --short HEAD)
+   uv run --no-sync intake-worker extract
+   ```
+
+   and `uv run --no-sync intake-worker validate`, `deliver` and `maintenance`. `INTAKE_EXTRACT_PROVIDER=ollama` pins
+   the provider (`ProviderRouter.choose`): public samples pass the data guard (ADR 0004), so without it a configured
+   Gemini key would also be allowed for them. OCR-tolerant grounding stays off (its default; follow-up 500), so
+   most photo receipts are expected to go to review (follow-up 353); `public-samples` has no webhook endpoint, so an
+   accepted document is delivered with an empty delivery log.
+5. **Wait until every released document has stopped.** The API never reads `public-samples`, so check read-only, as
+   the superuser over the db container's socket (as `workers.md` does), from the repo root:
+
+   ```powershell
+   docker compose exec -T db psql -U intake -d intake -c "SELECT position, stage_status, count(*) FROM documents WHERE tenant_id = '00000000-0000-4000-8000-000000000001' AND NOT hold_at_parsed GROUP BY 1, 2 ORDER BY 1, 2"
+   ```
+
+   Done when every row is `delivered`, `needs_review` or `rejected`, or `dead` (run that stage again with
+   `uv run --no-sync intake-import --retry <document id>`, or record it: a dead document is exported as it is).
+   Stop the workers.
+6. **Export** (the command in "Making a snapshot" above):
+
+   ```powershell
+   uv run --no-sync python ../../scripts/export_recorded.py `
+       --registry-run-id eval-20261227-161641-598-2228 --out ../web/snapshots/recorded.json
+   ```
+
+   It exports every public-samples document, one per file (`newest_per_file`), so a document imported earlier and
+   still held at parsed is in the snapshot with no extraction. Note the printed `snapshot_id` and document count.
+7. **Registry row.** Add the "showcase snapshot" row to `docs/PROJECT.md` §12 (format there): the `snapshot_id`, its
+   `source.commit` and dirty flag, the document count, the registry run it names and `dataset.manifest_sha256`.
+8. **Build** from `apps/web`: `pnpm build:showcase --snapshot snapshots/recorded.json`. It refuses a snapshot whose ID
+   or registry run is not a §12 row.
+9. **Browser check.** Serve the build (from the repo root:
+   `uv run --project apps/api --no-sync python -m http.server 4000 --bind 127.0.0.1 --directory apps/web/out`), then
+   from `tools/browser-check`:
+   `uv run --no-sync python check_screens.py --showcase-only --showcase-url http://127.0.0.1:4000`. It writes a
+   `docs/runs/browser-check-*.json` record; add its registry row, and look at the CORD credit on every page
+   (follow-up 126).
+
+### Real receipts in an ordinary tenant (not exported)
+
+For working with CORD receipts in the app itself (the inbox, the review queue), without SQL:
+
+```powershell
+uv run --no-sync intake-tenants create --name "CORD demo"      # prints the new tenant's id
+uv run --no-sync intake-keys create --tenant <that id> --name upload
+$env:INTAKE_UPLOAD_API_KEY = "<the key it printed>"
+uv run --no-sync python ../../scripts/upload_dataset.py --split dev --sample-ids-from ../../docs/runs/<eval run>.json
+```
+
+`intake-tenants` (`intake_api.tenants`, as `migrator`) refuses the fixed tenants' slugs and a slug or name already
+used; `intake-tenants list` lists every tenant. `upload_dataset.py` reads the key from the environment only, sends it
+only over https or to a loopback API (`--api-url`, default `http://127.0.0.1:8000`), refuses a public-samples or
+local-dev key and any API that `GET /whoami` shows acting for another tenant, uploads only files whose bytes are the
+committed CORD v2 images, and skips a file the tenant already holds (re-running uploads nothing new). `--limit N` takes
+the first N. These documents are never in a showcase snapshot: the export reads `public-samples` only.
+
 ## The test fixture
 
 `apps/web/fixtures/showcase-test-snapshot.json` is a hand-written, synthetic snapshot for testing the build
@@ -123,8 +210,8 @@ A deploy workflow (8.0) must build with `build:showcase`, never the fixture scri
 
 ## Open
 
-- No real snapshot exists yet: no extraction of a public dataset has been exported (the one recorded CORD run,
-  `eval-20261226-081234-447-91ec`, is an eval run, not an export).
+- No real snapshot exists yet: no extraction of a public dataset has been exported (eval runs are not exports). The
+  procedure above is written but not yet run (follow-up 572).
 - CORD v2 is CC-BY-4.0: every page of a snapshot whose dataset is CORD carries the credit (`DatasetCredit`,
   `apps/web/src/lib/attribution.ts`); the fixture has none. Not yet seen in a browser (follow-up 126).
 - The landing page names registry entries from `apps/web/src/lib/showcase.ts` but quotes no figure: §12 allows only

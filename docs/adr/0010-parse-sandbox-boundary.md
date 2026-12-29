@@ -178,7 +178,8 @@ Acceptance tests (`apps/parser/tests` in the image with `--network none` and the
 | Non-root, read-only root | Passed: read-only root; since the 2026-12-24 amendment the children are non-root (uid 10010, no capabilities) and the supervisor is root with only SETUID, SETGID and KILL (tested in the image and on the running container) |
 | No other container on its network | Passed |
 
-The Compose-level tests run only on the dev machine, not in CI (follow-up 25).
+The Compose-level tests run only on the dev machine, not in CI (follow-up 25). (Update 2026-12-28: CI's `parser`
+job now runs them on a Linux runner and fails on any skip; first green run 52358189327 on 53a92c1. Follow-up 25 closed.)
 
 **Per-document cost** (run `parse-soak-20261224-054907` at fee151f, 25 synthetic receipts, one at a time, upload to
 `parsed`, no retries): median 8.22 s, range 7.78 to 9.42 s, with the parser limited to 2 CPUs. Earlier runs: 6.92 s

@@ -85,3 +85,31 @@ $0: no service, no new dependency.
 - The API is deployed beyond loopback (rate limiting becomes required).
 - People sign in (D37) and need to create keys themselves.
 - A second scope is needed (for example read-only keys for integrations).
+
+## Update 2026-12-29: rate limiting is built
+Waiting for the maintainer's approval (follow-up 119 stays open until then). It describes what was built, including
+choices the decision above never made (a fixed window, failing open, a per-process write slot); the decision above is
+unchanged and this note decides nothing. The per-key limit the decision deferred is `intake_api.ratelimit`
+(follow-ups 17, 66, 461, 540):
+- **Shared, not per process:** fixed windows counted in Postgres (`rate_limits`, migration 0015), so a limit holds
+  across API processes; not the in-memory limiter rejected above. At most two single-row UPSERTs per request.
+- **Writes:** requests that create documents (an upload, an email and each further attachment that will create one)
+  or queue work on one (retry, reprocess), counted per caller (an API key by its prefix, a signed-in account, the
+  loopback dev tenant, an IMAP mailbox) and per tenant. The caller's counter is taken first, so one noisy key can't
+  use up its tenant's budget. A refusal is a 429 with `Retry-After`; refused requests still count against the caller.
+- **Reads** of stored page data (`GET /documents/{id}/layout`, `GET /documents/{id}/pages/{n}/image`) under their own
+  `read:` counters (migration 0030). No other read route is limited.
+- **Known weakness:** a fixed window lets a caller send up to twice its limit across a window boundary; accepted for a
+  coarse abuse guard. The limits are `INTAKE_RATE_LIMIT_*` settings: first values, not measured.
+- **Fails open:** if the limiter's own database work fails, the request goes through with a log line, a warning for
+  a transient error and an error for a refusal (a misconfiguration that would otherwise turn limits off unseen).
+- **Prune:** counters whose window ended are deleted by the maintenance worker (`maintenance.prune_rate_limits`,
+  migration 0031).
+- **One process-local cap, on purpose:** concurrent writes per API process (`write_slot`, `INTAKE_WRITE_CONCURRENCY`;
+  a 503 with `Retry-After: 1`). It is a memory bulkhead (each write may hold a whole file), not a rate limit.
+- **Not covered here:** the OAuth callbacks' count across processes is built behind `INTAKE_DRIVE_CALLBACK_SHARED`
+  and `INTAKE_SHEETS_CALLBACK_SHARED`, off by default until the ADR 0024 and 0025 amendments are decided (follow-up
+  163); sign-in attempts have no limit yet (ADR 0021, follow-up 110).
+- **Revisit:** the first "Revisit when" item still holds: before the API is deployed beyond loopback, set the limits
+  from measured traffic and alert on the limiter's error line (today it is a log line only: Sentry receives no
+  log lines, `default_integrations=False`).

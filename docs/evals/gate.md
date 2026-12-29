@@ -22,6 +22,17 @@ uv run --no-sync python -m intake_evals gate-ci [--config ../../evals/configs/ga
 Every gate output ends with `labels audited` only when both records' overlays are audited, else `labels unaudited`
 (CLAUDE.md §4).
 
+## Call provenance (follow-up 611)
+Each gated record gets a line with its model calls counted from its predictions (`harness.call_provenance`):
+`baseline <run id>: calls replayed N, made in the run M`, the same for the candidate, or `calls replayed unknown` for
+a record written before the call-cache marker (unknown, never counted as made in the run). A pinned baseline that was
+wholly or partly replayed from the local call cache, or whose provenance is wholly or partly unknown, also gets
+`eval gate: warning: baseline <run id> ...` (a workflow warning in `gate-ci`), including a baseline with no later run.
+It is a warning, not a failure: the gate re-scores recorded predictions, which a replay does not change, but a pinned
+baseline should say whether its outputs were its run's own. Every baseline pinned on 2026-12-28 predates the marker,
+so `gate-ci` warns for each until it is re-pinned to a run recorded with `run --no-cache`. `publish` is stricter: it
+refuses a replayed or unknown record (`docs/evals/running.md`).
+
 ## The rule
 Both records are re-scored from their stored truth and predictions (`harness.compute_results`); the stored summary is
 never trusted. For each gated metric, with per-repeat values:

@@ -267,12 +267,16 @@ Built, as (b), and active only with the setting on:
 - **Fails open.** A database error in the shared count lets the request through with a log line; the per-process
   count is then the only bound. A state naming a tenant that doesn't exist, or the public-samples tenant, is not
   counted in the table (no row to count it under) and is refused at the state lookup.
-- **Row growth and privacy.** One row per client key per tenant that ever reached the callback with that tenant's
-  state, never deleted (no role has DELETE on `rate_limits`); the digest is an unkeyed SHA-256 prefix, so an IPv4
-  address can be recovered by trying every address (follow-up 540: a sweep or a keyed digest before any non-loopback
-  deployment). Migration 0030 widens the scope CHECK; its downgrade deletes the new rows
+- **Row growth and privacy.** One row per client key per tenant that reached the callback with that tenant's
+  state within the last window. Since migration 0031 (wave 16) the maintenance worker deletes a row once its window
+  started over 3600 s + 600 s ago (`maintenance.prune_rate_limits`, hourly); before that, no role had DELETE on
+  `rate_limits` and rows were never deleted. The digest is still an unkeyed SHA-256 prefix, so an IPv4 address can
+  be recovered from a row by trying every address until the row is pruned (follow-up 540: a keyed digest before any
+  non-loopback deployment). Migration 0030 widens the scope CHECK; its downgrade deletes the new rows
   (`test_the_0030_downgrade_drops_only_read_and_callback_counters`).
-- The Sheets callback (ADR 0025) still counts per process only (follow-up 163).
+- **The Sheets callback** (ADR 0025) gets the same shared count, built behind its own setting
+  `INTAKE_SHEETS_CALLBACK_SHARED` (`SheetsSettings.callback_shared`), also **off by default**: ADR 0025's amendment of
+  2026-12-29 (proposed). Until the maintainer confirms it, the Sheets callback counts per API process only.
 
 For the maintainer: confirm (b) as built, keep (a) and drop the shared count, or pick (c) or (d). Tests:
 `apps/api/tests/test_read_and_callback_limits.py`. Threat model: `docs/security/threat-model.md` §3.13 residual and
