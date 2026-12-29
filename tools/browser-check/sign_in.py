@@ -777,6 +777,9 @@ class SignInRun:
                 "set, HttpOnly" if cookie and cookie.get("httpOnly") else f"cookie={bool(cookie)}",
             )
             cs.guarded(screen, "header", self.header_check(account), page, screen)
+            # The form lands on /documents by a client navigation that is still streaming the
+            # inbox: open it as a page load, as the app pass does, before reading its links.
+            self._goto(page, base, "/documents")
             self.first_documents = cs.document_links(page, self.args.max_documents)
             self._goto(page, base, "/sign-in")
             details = page.locator("section[aria-labelledby=signed-in]")
