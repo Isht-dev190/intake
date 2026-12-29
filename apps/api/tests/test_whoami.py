@@ -18,7 +18,15 @@ from intake_api.apikeys import create_key
 from intake_api.dbadmin import libpq_dsn
 from intake_api.sessions import COOKIE, create_user, revoke_user_sessions
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID
-from tests.conftest import TENANT_A, TENANT_B, ClientFor, Db, SecretUrl, api_settings
+from tests.conftest import (
+    TENANT_A,
+    TENANT_B,
+    ClientFor,
+    Db,
+    SecretUrl,
+    api_settings,
+    new_tenant_name,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -54,7 +62,7 @@ async def test_a_session_names_its_tenant_actor_and_display_name(
             "credential": "session",
             "actor": f"user:{user_id}",
             "display_name": email,
-            "tenant_name": "test tenant",  # what `new_tenant` names every tenant
+            "tenant_name": new_tenant_name(tenant),  # what `new_tenant` names it
         }
         bearer = await client.get("/whoami", headers={"authorization": f"Bearer {token}"})
         assert (bearer.status_code, bearer.json()) == (200, expected)
@@ -76,7 +84,7 @@ async def test_an_api_key_names_its_tenant_and_key_but_no_person(
         "tenant_id": str(tenant),
         "credential": "api_key",
         "actor": f"key:{info.prefix}",
-        "tenant_name": "test tenant",
+        "tenant_name": new_tenant_name(tenant),
     }
     assert key not in response.text
 

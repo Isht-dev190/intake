@@ -454,10 +454,15 @@ class World:
         return int(row["n"])
 
 
+def _tenant_name(tenant: UUID) -> str:
+    """Each tenant its own name: names are unique (migration 0032)."""
+    return f"rls matrix {tenant.hex[:12]}"
+
+
 def _create_tenant(admin: psycopg.Connection[Any], tenant: UUID) -> None:
     admin.execute(
-        "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, 'rls matrix')",
-        (tenant, f"rls-{tenant.hex[:12]}"),
+        "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, %s)",
+        (tenant, f"rls-{tenant.hex[:12]}", _tenant_name(tenant)),
     )
 
 
@@ -1200,7 +1205,11 @@ def _check_tenant_name(world: World, function: str) -> list[str]:
     callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
     if callers != ["api"]:
         problems.append(f"callers: {callers}")
-    expected = {world.a: "rls matrix", world.b: "rls matrix", PUBLIC_SAMPLES_TENANT_ID: None}
+    expected = {
+        world.a: _tenant_name(world.a),
+        world.b: _tenant_name(world.b),
+        PUBLIC_SAMPLES_TENANT_ID: None,
+    }
     for tenant, name in [*expected.items(), (NO_TENANT, None), ("", None)]:
         with as_tenant(world.conns["api"], tenant) as conn:
             rows = conn.execute("SELECT intake_current_tenant_name()").fetchall()
@@ -1465,8 +1474,8 @@ def test_migration_0011_stops_on_an_existing_cross_tenant_link(db: Db) -> None:
             a, b = uuid4(), uuid4()
             for tenant in (a, b):
                 conn.execute(
-                    "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, 'fk42')",
-                    (tenant, f"fk42-{tenant.hex[:12]}"),
+                    "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, %s)",
+                    (tenant, f"fk42-{tenant.hex[:12]}", f"fk42 {tenant.hex[:12]}"),
                 )
                 conn.execute(
                     "INSERT INTO documents (tenant_id, source, filename, content_type,"

@@ -435,8 +435,9 @@ def test_the_0030_downgrade_drops_only_read_and_callback_counters(
     with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:
         for tenant in tenants:
             conn.execute(
-                "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, 'm0030')",
-                (tenant, f"m0030-{tenant.hex[:12]}"),
+                # Names are unique once 0032 is in (the upgrade to head below).
+                "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, %s)",
+                (tenant, f"m0030-{tenant.hex[:12]}", f"m0030 {tenant.hex[:12]}"),
             )
             for scope in kept + dropped:
                 conn.execute(

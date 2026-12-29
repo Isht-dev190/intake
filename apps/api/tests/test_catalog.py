@@ -365,6 +365,10 @@ EXPECTED_UPDATE_COLUMNS[("maintenance", "swept_objects")] = {"swept_at"}
 FORCED_RLS_TABLES |= {"swept_objects"}
 # Migration 0026 (S6.2): the chosen folder's display name.
 EXPECTED_UPDATE_COLUMNS[("api", "drive_connections")].add("folder_name")
+# Migration 0031 (follow-up 540): `maintenance` deletes ended rate-limit counters, reading the
+# columns that name a row and its window only, never a count.
+EXPECTED_TABLE |= {("maintenance", "rate_limits", "DELETE")}
+EXPECTED_SELECT_COLUMNS[("maintenance", "rate_limits")] = {"tenant_id", "scope", "window_start"}
 
 
 @pytest.fixture
@@ -608,4 +612,24 @@ def test_the_inbox_indexes_end_with_the_keyset_order(admin: psycopg.Connection) 
         "documents_inbox_position": '(tenant_id, "position", created_at DESC, id DESC)',
         "documents_inbox_stage_status": "(tenant_id, stage_status, created_at DESC, id DESC)"
         " WHERE (stage_status <> 'ok'::text)",
+    }
+
+
+def test_tenant_names_are_unique_by_their_key(admin: psycopg.Connection) -> None:
+    """Migration 0032 (follow-up 570): besides the id and the slug, the name is unique by the
+    key `intake-tenants` compares (`tenants.NAME_KEY_SQL`)."""
+    rows = admin.execute(
+        "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'tenants'"
+    ).fetchall()
+    definitions = {
+        name: definition.split(" ON public.tenants USING btree ") for name, definition in rows
+    }
+    assert definitions == {
+        "tenants_pkey": ["CREATE UNIQUE INDEX tenants_pkey", "(id)"],
+        "tenants_slug_key": ["CREATE UNIQUE INDEX tenants_slug_key", "(slug)"],
+        "tenants_name_key_unique": [
+            "CREATE UNIQUE INDEX tenants_name_key_unique",
+            "(lower(btrim(regexp_replace(NORMALIZE(name, NFKC), '\\s+'::text, ' '::text,"
+            " 'g'::text))))",
+        ],
     }

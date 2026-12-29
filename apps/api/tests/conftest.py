@@ -196,16 +196,22 @@ async def store_for() -> AsyncIterator[Callable[[str], S3BlobStore]]:
         yield stores.__getitem__
 
 
+def new_tenant_name(tenant_id: UUID) -> str:
+    """The name `new_tenant` gives a tenant: unique by its id."""
+    return f"test tenant {tenant_id.hex[:12]}"
+
+
 @pytest.fixture
 def new_tenant(db: Db) -> Callable[[], UUID]:
-    """Create an empty tenant, for tests that count or list a tenant's documents."""
+    """Create an empty tenant, for tests that count or list a tenant's documents. Its name is
+    `new_tenant_name(id)`: names are unique (migration 0032), so each tenant gets its own."""
 
     def make() -> UUID:
         tenant_id = uuid4()
         with psycopg.connect(libpq_dsn(db.admin)) as conn:
             conn.execute(
                 "INSERT INTO tenants (id, slug, name) VALUES (%s, %s, %s)",
-                (tenant_id, f"t-{tenant_id.hex[:12]}", "test tenant"),
+                (tenant_id, f"t-{tenant_id.hex[:12]}", new_tenant_name(tenant_id)),
             )
         return tenant_id
 
