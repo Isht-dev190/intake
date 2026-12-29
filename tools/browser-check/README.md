@@ -29,7 +29,8 @@ uv run --no-sync python check_screens.py --showcase-only --showcase-url http://1
 The showcase is a static folder (`apps/web/out/`, `docs/showcase.md`); serve it yourself, for example
 `python -m http.server 4000 --bind 127.0.0.1 --directory apps/web/out`.
 
-Options: `--web-url` (default `http://127.0.0.1:3000`), `--screens PATH ...` (check only these paths; no
+Options: `--web-url` (default `http://127.0.0.1:3000`), `--api-url` (default `http://127.0.0.1:8000`: the API the
+web app uses, its `INTAKE_API_URL`, whose `/healthz/ready` the provider check reads), `--screens PATH ...` (check only these paths; no
 document pages added), `--max-documents N` (document pages taken from the inbox, default 2),
 `--no-interactions`, `--no-screenshots`, `--write-timeout S` (how long to watch an uploaded row, default 120),
 `--record-dir`, `--screenshot-dir`, `--headed` (show the window, for debugging).
@@ -99,7 +100,8 @@ uv run --no-sync python check_screens.py --web-url http://127.0.0.1:3010 --sign-
 Screens: `/`, `/documents`, up to N `/documents/<id>` (links from the inbox's first page), `/review`, `/runs`,
 `/design`, `/sign-in`, `/integrations/drive`, `/integrations/imap`; with `--showcase-url`, the showcase's `/`,
 `/documents/`, its document pages, `/runs/`, `/review/` and `/sign-in/` (with `--showcase-only`, only these, and `--screens` names
-showcase paths; the app's interactions are not run).
+showcase paths; the app's interactions are not run, and the showcase's keys run as below unless `--screens` or
+`--no-interactions` is given).
 
 For each screen, in a 1280x800 viewport:
 
@@ -158,11 +160,60 @@ Interactions (the app only), from a fresh `/documents`:
 - `/review`: with `--allow-writes`, enters the reviewer name `browser-check` (a name the app records, not a
   credential), presses Next task and checks the page image loads (`naturalWidth > 0`); an empty queue is a
   skip. The claim stays on the task until its lease ends. Without `--allow-writes`: skipped.
+- Review outlines (follow-ups 299, 411), with `--allow-writes` (it needs the claimed task above): the first
+  enabled "Show on page" pressed must be `aria-pressed="true"` and the summary must have left its "Choose…"
+  prompt (and not say "not printed"); then either the outlines drawn (`[data-field-box]`) are as many as the
+  lines the summary names and each lies inside the page image, or the summary says the image's shape differs
+  from the layout's and nothing is drawn. The value on no line of the page, or no layout, is a skip; the viewer's
+  layout error is a failure. The shape test catches a quarter turn and most crops, not a change that keeps the
+  shape (a half turn, a ratio-keeping crop). Whether
+  an outline sits on its line needs eyes: with screenshots on, the image and its outlines are saved as
+  `review-outlines.png` in the run's screenshot folder. Counts only are recorded (`review_outlines`), no value or
+  line text. Without `--allow-writes`, or with no task image, "review outlines drawn" is a skip, "not reached".
+- Theme switch (follow-up 92): the header's switch, focused and pressed with Enter three times, goes through
+  every theme and back to the start; after each press its text and label name the theme and the next one,
+  `data-theme` and the saved theme follow (none for System), focus stays on it, and Dark's background differs
+  from Light's. It changes this temporary profile's localStorage only.
+- `/` (follow-up 92): focus lands in the "Find on this page" field without the slash typed into it, and Escape
+  leaves it.
+- Enter (follow-up 92): `j` chooses row 1 and Enter opens its document (the row's link has focus); back on the
+  inbox, `j`, focus dropped to the page, and Enter opens it again (the inbox's own handler). A read: it opens a
+  document page and goes back. No rows: a skip.
+- Home page review queue line (follow-up 340), read only: the "Review queue" line is one of its four states (an
+  API without task counts, no task open, all held, N of M free; the state seen is recorded as
+  `review_queue_state`), the free state links to `/review`, and the documents at Needs review with no task are
+  the Needs review figure less the open tasks (none shown when that is 0). No line (no documents yet, or the
+  panel failed), or a figure of "–" (the API sent no count): a skip with that reason. Counts are ASCII digits.
+- Provider pause line (follow-up 105), read only: `GET <api-url>/healthz/ready` (urllib, outside the browser: no
+  cookie goes with it; the probe needs no session and holds no tenant data), then `/runs`, then the probe again.
+  No provider in a pause: `/runs` says "Model providers: none paused". Otherwise every provider the probe lists is
+  on `/runs` with its state in words (paused, with its end time; "pause over, one call is testing it"; "pause over,
+  the next call tests it", with its time), no other is, and a paused or probing provider makes readiness
+  `degraded`. The states seen are recorded (`provider_states_seen`): row 105 wants each of the three seen, which
+  needs a provider actually paused. The probe carries no identity (and `/whoami` needs a credential), so the URL
+  it read is recorded as `provider_api` beside the record's `api_url`: a pass against another API than the web
+  app's would show there. The request goes through no proxy and follows no redirect. Skips: the API not
+  answering or not speaking HTTP (pass `--api-url`), a redirect, a body that isn't readable JSON, providers
+  `null`, or the two probe reads differing (the state moved during the check). An `--api-url` with a user name
+  or password, a query or a fragment is refused (exit 2), as the web app refuses such an `INTAKE_API_URL`.
+- Hidden tab (follow-up 313), **simulated**: the tool has no way to hide a tab in headless Chrome (the author's
+  tries, another tab in front, a minimised window and `Page.setWebLifecycleState`, left `visibilityState`
+  "visible"; an untraced observation, no record), so the check stubs `document.visibilityState` and
+  `document.hidden` in the page before its scripts run and fires `visibilitychange` itself. The app's own
+  handler and timers run; the browser's own signal does not. Each poll the page starts (a `fetch` of
+  `/documents/poll`) and each hide and show are timed in the page by one clock (`performance.now()`). On
+  `/documents`: hidden, the line says "Automatic checks are paused while this tab is hidden." and no poll starts
+  for 17 s (past the inbox's 15 s interval); shown again, a poll starts within 5 s and the paused line is gone.
+  No "Checks for changes every …" line on the inbox is a failure. It adds about 20 s to a run.
 - With `--allow-writes` only: uploads one CORD v2 dev PNG (from `$INTAKE_EVALS_CORD_DIR`, default
   `evals/data/cord-v2/raw/<pinned revision>`; only a file whose sha256 matches
   `evals/data/cord-v2/images-sha256.json`), waits for the upload row to say Uploaded or Already uploaded, then
   reloads the inbox every 5 s until the document's status word settles or `--write-timeout` runs out. The words
   seen are recorded; an unsettled status (workers not running) is noted, not failed.
+
+Showcase keys (follow-up 561), with `--showcase-url` and no `--screens`, unless `--no-interactions`: on the
+showcase's `/documents/`, `j`/`k`, Enter (both ways, opening a document page of the build), `/` and the theme
+switch, as above, recorded as one screen of build `showcase-interaction`. A static build: nothing to write.
 
 What it misses: anything an accessibility audit would catch beyond the above (contrast, reading order, ARIA
 roles and states, screen-reader output, zoom and reflow), focus indicators shown only by a border or background
@@ -173,8 +224,9 @@ screenshots looked at.
 
 ## Output
 
-- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 4; 4 added the `sign_in`
-  block, null without `--sign-in`, and screens of build `sign-in`): commit and the working tree
+- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 5; 4 added the `sign_in`
+  block, null without `--sign-in`, and screens of build `sign-in`; 5 added `api_url` and a screen of build
+  `showcase-interaction`): commit and the working tree
   beside it (`git --no-optional-locks status`, by the recorders' shared rule `intake_evals.tree_state`, loaded by
   path; follow-ups 523, 612): `dirty_tracked` (a tracked file changed), `untracked_count` and
   `untracked_other_count` (counts only: no untracked path that is not a record is named, as records are
@@ -203,7 +255,14 @@ the real checks in the local Chrome. Negative tests: a console error, a page err
 indicator, a missing alt, a broken image, two `h1`s, no `main`, a colour-only status, a 5xx page and a 5xx
 sub-request, dark mode with no change, an inbox without its keyboard handlers, a table clipped by its box, a short word
 broken across lines in a cell, an unreadable key hint and a row `j` leaves under a sticky panel all
-fail; the record's tree state is
+fail; so do (`tests/test_wave25.py`) a theme switch that changes only its words or is missing, an Enter that opens
+nothing, a `/` that types the slash or does nothing, a review queue line that disagrees with the Needs review
+figure or has no link, a provider line that disagrees with the readiness probe (either way, in colour only, missing,
+another state, readiness not degraded), a tab that polls while hidden or has no polling line, outlines more than
+the named lines or off the image, a "Show on page" press that selects nothing or isn't marked pressed, a readiness
+probe answered by a non-HTTP listener, a redirect or JSON too deep (skips, never an escape), an `--api-url` with
+user info, a query or a fragment, and the showcase's inbox without its keys (an inbox not reached is skips, never
+nothing); the copy and markup these checks read are tied to `apps/web/src`; the record's tree state is
 tested on porcelain samples against the shared rule (a leftover `docs/runs/` record alone is not dirty; a stray
 file there is); a sign-in redirect
 is recorded, not failed, and exits 3; a Playwright error in one check or on one screen fails only that check or

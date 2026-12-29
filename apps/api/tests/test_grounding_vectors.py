@@ -37,7 +37,8 @@ def test_the_vectors_hold_negative_cases() -> None:
 def test_casefold_exceptions_are_every_character_folded_unlike_its_lower_case() -> None:
     """The browser lower-cases (`toLowerCase`) and folds these itself; the list must be all of
     them for this Python's Unicode, or the two matchers differ on a character missing from it.
-    A Python with another Unicode version fails here until the vectors are regenerated."""
+    A Python with another Unicode version fails here until the vectors are regenerated
+    (`scripts/grounding_vectors.py --write`, follow-up 462)."""
     assert unicodedata.unidata_version == VECTORS["unicode_version"]
     expected = [
         chr(cp)
@@ -74,3 +75,53 @@ def test_no_character_the_schema_keeps_normalises_to_nothing() -> None:
         if plain_text(char).strip() and not rules._norm(char):
             emptied.append(f"U+{code:04X}")
     assert emptied == []
+
+
+# Follow-up 462: the Unicode-dependent parts (the exception list, its norm, and field-boxes.ts's
+# FOLD table) come from a committed generator, `scripts/grounding_vectors.py`, loaded by path.
+GENERATOR_FILE = Path(__file__).resolve().parents[3] / "scripts" / "grounding_vectors.py"
+
+
+def _generator() -> Any:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("grounding_vectors_gen", GENERATOR_FILE)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_committed_vectors_and_fold_table_are_the_generators() -> None:
+    vectors_now, vectors_made, boxes_now, boxes_made, wrong = _generator().plan()
+    assert wrong == []
+    assert vectors_now == vectors_made, "run scripts/grounding_vectors.py --write"
+    assert boxes_now == boxes_made, "run scripts/grounding_vectors.py --write"
+
+
+def test_the_generator_notices_a_stale_table_and_a_changed_answer() -> None:
+    """Negative: an entry missing from FOLD is put back; a hand-written answer validate no longer
+    gives is reported, never rewritten."""
+    gen = _generator()
+    boxes = gen.FIELD_BOXES.read_text(encoding="utf-8")
+    entry = '  [0x00df, "\\u0073\\u0073"],\n'
+    assert entry in boxes
+    exceptions = VECTORS["casefold_exceptions"].split(" ")
+    assert gen.build_field_boxes(boxes.replace(entry, ""), exceptions) == boxes
+    flipped = dict(VECTORS, grounded=[dict(VECTORS["grounded"][0], grounded=False)])
+    assert VECTORS["grounded"][0]["grounded"] is True
+    assert (
+        gen.changed_answers(flipped)
+        and gen.build_vectors(flipped)["grounded"] == flipped["grounded"]
+    )
+
+
+def test_letters_newer_than_this_unicode_are_left_as_they_are() -> None:
+    """The known gap of follow-up 462, pinned: U+10D50 GARAY CAPITAL LETTER A (Unicode 16) is
+    unassigned for Python 3.12's Unicode 15.0, so validate leaves it; a browser on Unicode 16 or
+    later lower-cases it (apps/web/scripts/field-boxes.test.mjs pins that side). A Python that
+    knows Garay fails here: then regenerate and retire this pin."""
+    garay = "\U00010d50"
+    assert unicodedata.category(garay) == "Cn"
+    assert rules._norm(garay) == garay
+    assert not rules.grounded(garay, rules._norm("\U00010d70"))

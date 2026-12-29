@@ -7,6 +7,8 @@
 <style>
 body{background:#ffffff;color:#111;font-family:sans-serif}
 @media (prefers-color-scheme: dark){body{background:#111111;color:#eee}}
+html[data-theme=light] body{background:#ffffff;color:#111}
+html[data-theme=dark] body{background:#111111;color:#eee}
 :focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
 </style>
@@ -14,7 +16,7 @@ body{background:#ffffff;color:#111;font-family:sans-serif}
 <body>
 <!-- A stand-in for apps/web's inbox: the same markup hooks the interactions look for. With
      ?broken the keyboard handlers are left out, so every interaction check must fail. -->
-<header><nav aria-label="Main"><a href="/documents">Documents</a> <a href="/runs">Runs</a> <button type="button" id="keys" aria-haspopup="dialog">Keys</button></nav></header>
+<header><nav aria-label="Main"><a href="/documents">Documents</a> <a href="/runs">Runs</a> <button type="button" id="keys" aria-haspopup="dialog">Keys</button> <button type="button" id="theme"></button></nav></header>
 <main>
   <h1>Documents</h1>
   <nav aria-labelledby="views-heading">
@@ -25,6 +27,8 @@ body{background:#ffffff;color:#111;font-family:sans-serif}
     </ul>
   </nav>
   <div id="inbox">
+  <p id="poll-line"></p>
+  <div><label for="find">Find on this page</label> <input id="find" type="search"></div>
   <section>
     <div>
       <button type="button" id="choose">Choose files…</button>
@@ -61,6 +65,49 @@ if (long) {
     body.appendChild(tr);
   }
   document.getElementById("peek").hidden = false;
+}
+// The theme switch (components/theme-switch.tsx, lib/theme.ts): System -> Light -> Dark, the
+// saved theme in localStorage and data-theme on <html>. ?theme-broken: the words change, the
+// page doesn't.
+{
+  const names = { system: "System", light: "Light", dark: "Dark" };
+  const order = ["system", "light", "dark"];
+  const read = () => { const t = localStorage.getItem("intake-theme"); return t === "light" || t === "dark" ? t : "system"; };
+  const button = document.getElementById("theme");
+  let theme = read();
+  const apply = () => {
+    if (!location.search.includes("theme-broken")) {
+      if (theme === "system") { localStorage.removeItem("intake-theme"); document.documentElement.removeAttribute("data-theme"); }
+      else { localStorage.setItem("intake-theme", theme); document.documentElement.setAttribute("data-theme", theme); }
+    }
+    const next = order[(order.indexOf(theme) + 1) % 3];
+    button.textContent = "Theme: " + names[theme];
+    button.setAttribute("aria-label", "Theme: " + names[theme] + ". Switch to " + names[next]);
+  };
+  if (theme !== "system") document.documentElement.setAttribute("data-theme", theme);
+  apply();
+  button.addEventListener("click", () => { theme = order[(order.indexOf(theme) + 1) % 3]; apply(); });
+}
+// Polling (app/documents/auto-refresh.tsx, lib/poll.ts): a GET to /documents/poll every
+// interval (?poll=ms, default 1000), none while hidden, one at once when shown again.
+// ?poll-ignores-hidden: it goes on polling while hidden, so the hidden-tab check fails.
+{
+  const ms = Number(new URLSearchParams(location.search).get("poll") || 1000);
+  const line = document.getElementById("poll-line");
+  const ignores = location.search.includes("poll-ignores-hidden");
+  const hidden = () => document.visibilityState === "hidden" && !ignores;
+  let timer = null;
+  const say = () => {
+    line.textContent = hidden() ? "Automatic checks are paused while this tab is hidden."
+      : "Checks for changes every " + (ms / 1000) + (ms === 1000 ? " second." : " seconds.");
+  };
+  const run = () => { timer = null; if (hidden()) { say(); return; } fetch("/documents/poll?inbox=").catch(() => {}); timer = setTimeout(run, ms); };
+  document.addEventListener("visibilitychange", () => {
+    say();
+    if (hidden()) { clearTimeout(timer); timer = null; } else if (timer === null) run();
+  });
+  say();
+  timer = setTimeout(run, ms);
 }
 // Views (app/documents/page.tsx): the chosen one is marked; "Needs review" lists only its rows.
 const position = new URLSearchParams(location.search).get("position") || "";
@@ -120,6 +167,17 @@ if (!location.search.includes("broken")) {
     // ?help-leaks: keys pressed in the open help reach the inbox, so "keys go no further" fails.
     const leaks = location.search.includes("help-leaks");
     if ((document.querySelector("dialog[open]") && !leaks) || typing(e.target)) return;
+    if (e.key === "/") {
+      // ?slash-types: the slash is not held back, so it lands in the field.
+      if (!location.search.includes("slash-types")) e.preventDefault();
+      document.getElementById("find").focus();
+      return;
+    }
+    if (e.key === "Enter" && e.target === document.body && active >= 0) {
+      // ?enter-broken: a row chosen and focus lost, Enter does nothing.
+      if (!location.search.includes("enter-broken")) location.href = rows[active].querySelector("a").href;
+      return;
+    }
     if (e.key === "j" || e.key === "k") {
       active = Math.max(0, Math.min(rows.length - 1, active < 0 ? 0 : active + (e.key === "j" ? 1 : -1)));
       rows.forEach((r, i) => r.toggleAttribute("data-active", i === active));
@@ -146,6 +204,7 @@ if (!location.search.includes("broken")) {
   });
   // The app's keyboard help (components/keyboard-help.tsx): Keys opens it with focus on Close,
   // Tab is kept inside, "?" closes it, keys go no further; Escape (native) returns focus.
+  document.getElementById("find").addEventListener("keydown", (e) => { if (e.key === "Escape") e.target.blur(); });
   document.getElementById("keys").addEventListener("click", () => {
     help.showModal();
     document.getElementById("help-close").focus();

@@ -28,6 +28,9 @@ FILTERS: dict[str, list[str]] = {
         "scripts/probe_deliver_network.py",
         # Tested by apps/api/tests/test_sessions_scrypt_timing.py (follow-up 111).
         "scripts/time_scrypt.py",
+        # Tested by apps/api/tests/test_grounding_vectors.py (follow-up 462): it makes the
+        # vectors' Unicode parts and the web's fold table.
+        "scripts/grounding_vectors.py",
         # Read by apps/api/tests/test_n8n_example.py.
         "examples/n8n",
         "ruff.toml",
@@ -41,6 +44,8 @@ FILTERS: dict[str, list[str]] = {
         ".github/workflows/ci.yml",
         # Read by apps/web/scripts/sentry.test.mjs too, against the web's redaction copy.
         "apps/api/tests/data/redaction-cases.json",
+        # Read by apps/web/scripts/field-boxes.test.mjs, against validate's grounding (441).
+        "apps/api/tests/data/grounding-vectors.json",
     ],
     # compose.yaml: the parser job runs the tests with its `parser` service's sandbox flags.
     # It also starts the parser stack for the Compose-level sandbox tests (follow-up 25), so

@@ -365,7 +365,7 @@ def test_tree_state_is_the_shared_rule_of_intake_evals() -> None:
         }
     assert cs.TREE_STATE_FILE.is_file()
     assert cs.MAX_UNTRACKED == cs.shared_tree.MAX_NAMED
-    assert cs.RECORD_VERSION == 4
+    assert cs.RECORD_VERSION == 5
 
 
 def test_tree_state_counts_a_stray_file_in_docs_runs_as_dirty() -> None:

@@ -68,6 +68,37 @@ def test_the_scrypt_timing_script_runs_the_backend_job(repo: Path) -> None:
     assert result["frontend"] is False
 
 
+def test_the_grounding_vector_generator_runs_the_backend_job(repo: Path) -> None:
+    # Follow-up 462: its tests are apps/api/tests/test_grounding_vectors.py, run by backend.
+    (repo / "scripts").mkdir()
+    (repo / "scripts/grounding_vectors.py").write_text("x = 1\n", encoding="utf-8")
+    _commit(repo, "generator")
+    result = changes.decide("pull_request")
+    assert result["backend"] is True
+    assert result["frontend"] is False
+    assert result["ci"] is False
+
+
+def test_the_grounding_vectors_run_the_frontend_job_too(repo: Path) -> None:
+    # Follow-up 441: apps/web/scripts/field-boxes.test.mjs reads them.
+    path = repo / "apps/api/tests/data/grounding-vectors.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n", encoding="utf-8")
+    _commit(repo, "vectors")
+    result = changes.decide("pull_request")
+    assert result["frontend"] is True
+    assert result["backend"] is True
+
+
+def test_another_api_test_file_does_not_run_the_frontend_job(repo: Path) -> None:
+    # Negative: only the data files the web tests read.
+    path = repo / "apps/api/tests/data/other-cases.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n", encoding="utf-8")
+    _commit(repo, "other data")
+    assert changes.decide("pull_request")["frontend"] is False
+
+
 def test_a_compose_change_runs_the_parser_job(repo: Path) -> None:
     # The parser job tests with compose.yaml's sandbox flags (follow-up 32).
     (repo / "compose.yaml").write_text("services: {}\n", encoding="utf-8")

@@ -3,8 +3,10 @@
 Not an accessibility audit: the checks are cheap heuristics (README.md lists them and what they
 miss). For each screen it records the HTTP status, console errors, page errors, failed requests
 and 4xx/5xx responses, takes a full-page screenshot in light and dark mode, and runs keyboard and
-markup checks; then it runs the interactions the follow-ups ask for (inbox j/k, Ctrl+K, g u, ?,
-the upload zone, the review image). It writes one record, `docs/runs/browser-check-*.json`.
+markup checks; then it runs the interactions the follow-ups ask for (inbox j/k, Enter and /,
+Ctrl+K, g u, ?, the theme switch, the upload zone, the home page's review queue line, the provider
+pause line against the API's /healthz/ready, a hidden tab's polling (simulated), the review image
+and its outlines; on the showcase its keys). It writes one record, `docs/runs/browser-check-*.json`.
 
 It never starts the API or the web app, never downloads a browser (Playwright drives Chrome
 through `channel="chrome"`), and writes nothing to the app unless `--allow-writes` is given
@@ -27,6 +29,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -35,6 +38,8 @@ import secrets
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -64,7 +69,9 @@ LABEL = "browser smoke, not an accessibility audit"
 # docs/incidents/), `untracked_run_records` renamed `untracked_records` (follow-up 612).
 # 4: the sign-in mode (`--sign-in`): a `sign_in` block (null when off) and screens of build
 # `sign-in`, which a version 3 reader would count as app screens; version 3's fields unchanged.
-RECORD_VERSION = 4
+# 5: a screen of build `showcase-interaction` (the showcase's keys, follow-up 561) and `api_url`
+# (the API whose /healthz/ready the provider check reads); version 4's fields unchanged.
+RECORD_VERSION = 5
 VIEWPORT = {"width": 1280, "height": 800}
 NAV_TIMEOUT_MS = 30_000
 IDLE_TIMEOUT_MS = 6_000
@@ -988,7 +995,9 @@ def check_upload_zone(page: Page, screen: Screen) -> None:
     _blur(page)
 
 
-def check_review_image(page: Page, screen: Screen, allow_writes: bool) -> None:
+def check_review_image(
+    page: Page, screen: Screen, allow_writes: bool, shots: Path | None = None
+) -> None:
     if not allow_writes:
         screen.add(
             "review image loads", None, "claiming a review task is a write; run with --allow-writes"
@@ -1024,9 +1033,10 @@ def check_review_image(page: Page, screen: Screen, allow_writes: bool) -> None:
     widths = page.evaluate(
         "() => [...document.querySelectorAll('main img')].map((i) => i.naturalWidth)"
     )
-    screen.add(
-        "review image loads", bool(widths) and all(w > 0 for w in widths), f"naturalWidth {widths}"
-    )
+    loaded = bool(widths) and all(w > 0 for w in widths)
+    screen.add("review image loads", loaded, f"naturalWidth {widths}")
+    if loaded:
+        guarded(screen, OUTLINES_CHECK, check_review_outlines, page, screen, shots)
 
 
 def cord_upload_file() -> Path:
@@ -1583,8 +1593,688 @@ def check_account_panel(page: Page, screen: Screen) -> None:
     )
 
 
+# --- wave 25: theme switch, Enter and /, review queue line, provider line, hidden tab, outlines,
+# the showcase's keys (follow-ups 92, 105, 299, 313, 340, 561) ----------------------------------
+
+THEME_CHECK = "theme switch pressed"
+# components/theme-switch.tsx: "Theme: <current>", aria-label "Theme: <current>. Switch to
+# <next>"; lib/theme.ts cycles System -> Light -> Dark and sets data-theme on <html> (none for
+# System) and localStorage `intake-theme` (removed for System). A test ties these to the source.
+THEME_BUTTON = 'header button[aria-label^="Theme:"]'
+THEME_CYCLE = {"System": "Light", "Light": "Dark", "Dark": "System"}
+THEME_ATTR = {"System": None, "Light": "light", "Dark": "dark"}
+
+THEME_STATE_JS = """(sel) => {
+  const b = document.querySelector(sel);
+  return {
+    present: !!b,
+    text: b ? b.textContent.trim() : '',
+    label: b ? (b.getAttribute('aria-label') || '') : '',
+    focused: !!b && document.activeElement === b,
+    attr: document.documentElement.getAttribute('data-theme'),
+    stored: (() => {
+      try { return localStorage.getItem('intake-theme'); } catch (e) { return 'x'; }
+    })(),
+    background: getComputedStyle(document.body).backgroundColor,
+  };
+}"""
+
+
+def check_theme_switch(page: Page, screen: Screen) -> None:
+    """Follow-ups 92 and 561: the header's theme switch, pressed with Enter three times, goes
+    through every theme and back. After each press the button names the theme it set (text and
+    label, with the next one), `data-theme` and the saved theme follow, focus stays on the
+    button, and Dark's background differs from Light's. The theme in this profile only (the
+    browser's own localStorage): nothing reaches the app."""
+    name = THEME_CHECK
+    start = page.evaluate(THEME_STATE_JS, THEME_BUTTON)
+    if not start["present"]:
+        screen.add(name, False, "no theme switch in the header")
+        return
+    current = start["text"].removeprefix("Theme:").strip()
+    if current not in THEME_CYCLE:
+        screen.add(name, False, f"the switch names no theme ({start['text'][:40]!r})")
+        return
+    page.locator(THEME_BUTTON).focus()
+    trail, problems, backgrounds = [current], [], {current: start["background"]}
+    for _ in range(len(THEME_CYCLE)):
+        want = THEME_CYCLE[current]
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(100)
+        now = page.evaluate(THEME_STATE_JS, THEME_BUTTON)
+        trail.append(now["text"].removeprefix("Theme:").strip())
+        if now["text"] != f"Theme: {want}":
+            problems.append(f"after {current}: the button says {now['text'][:40]!r}")
+            break
+        if now["label"] != f"Theme: {want}. Switch to {THEME_CYCLE[want]}":
+            problems.append(f"{want}: label {now['label'][:60]!r}")
+        if now["attr"] != THEME_ATTR[want]:
+            problems.append(f"{want}: data-theme {now['attr']!r}")
+        if now["stored"] != THEME_ATTR[want]:
+            problems.append(f"{want}: saved theme {now['stored']!r}")
+        if not now["focused"]:
+            problems.append(f"{want}: focus left the button")
+        backgrounds[want] = now["background"]
+        current = want
+    if not problems and backgrounds.get("Dark") == backgrounds.get("Light"):
+        problems.append(f"Dark and Light share the background {backgrounds.get('Dark')}")
+    screen.add(
+        name,
+        not problems,
+        "; ".join(problems) or f"Enter x3: {' -> '.join(trail)}; Dark's background differs",
+    )
+    _blur(page)
+
+
+ENTER_CHECK = "inbox Enter opens the row"
+FIND_CHECK = "inbox / focuses find"
+
+
+def _path_of(href: str) -> str:
+    return urlparse(href).path.rstrip("/")
+
+
+def check_inbox_enter(page: Page, screen: Screen) -> None:
+    """Follow-ups 92 and 561: `j` chooses row 1, Enter opens it (its link has focus); back on the
+    inbox, `j` again, focus dropped to the page, and Enter still opens the chosen row (the
+    inbox's own handler). A read: it opens a document page and goes back."""
+    name = ENTER_CHECK
+    inbox = page.url
+    _blur(page)
+    page.keyboard.press("j")
+    page.wait_for_timeout(100)
+    state = _active_row(page)
+    if state["rows"] == 0:
+        screen.add(name, None, "no inbox rows to open")
+        return
+    if state["active"] < 0:
+        screen.add(name, False, "j chose no row")
+        return
+    hrefs = document_links(page, state["active"] + 1)
+    href = hrefs[state["active"]] if len(hrefs) > state["active"] else ""
+    seen = []
+    for how in ("focused link", "focus on the page"):
+        if how == "focus on the page":
+            page.goto(inbox, wait_until="load", timeout=NAV_TIMEOUT_MS)
+            _settle(page)
+            _blur(page)
+            page.keyboard.press("j")
+            page.wait_for_timeout(100)
+            _blur(page)
+        page.keyboard.press("Enter")
+        try:
+            page.wait_for_url(lambda url: _path_of(url) == _path_of(href), timeout=8_000)
+        except PlaywrightTimeout:
+            screen.add(name, False, f"Enter with {how}: still on {urlparse(page.url).path}")
+            return
+        seen.append(how)
+    screen.add(name, True, f"opened row {state['active'] + 1} with " + " and with ".join(seen))
+    page.goto(inbox, wait_until="load", timeout=NAV_TIMEOUT_MS)
+    _settle(page)
+
+
+FIND_JS = """() => {
+  const a = document.activeElement;
+  const label = a && a.labels && a.labels[0] ? a.labels[0].textContent.trim() : '';
+  return {search: !!a && a.matches('input[type=search]'), label, value: a ? (a.value || '') : ''};
+}"""
+
+
+def check_find_key(page: Page, screen: Screen) -> None:
+    """Follow-ups 92 and 561: `/` puts focus in the find field ("Find on this page") without
+    typing the slash; Escape leaves it."""
+    name = FIND_CHECK
+    _blur(page)
+    page.keyboard.press("/")
+    page.wait_for_timeout(100)
+    now = page.evaluate(FIND_JS)
+    ok = now["search"] and now["label"] == "Find on this page" and now["value"] == ""
+    detail = (
+        f"focus in find={now['search']}, its label {now['label'][:40]!r},"
+        f" slash typed into it={now['value'] != ''}"
+    )
+    if now["search"]:
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
+        left = not page.evaluate(FIND_JS)["search"]
+        ok = ok and left
+        detail += f", Escape left it={left}"
+    screen.add(name, ok, detail)
+    _blur(page)
+
+
+REVIEW_QUEUE_CHECK = "home: review queue line"
+# app/page.tsx ReviewQueueLine: one of four lines, then (when documents at Needs review
+# outnumber the open tasks) how many have no task.
+REVIEW_QUEUE_STATES = {
+    "unknown": re.compile(r"^This Intake API doesn\u2019t count review tasks"),
+    "empty": re.compile(r"^No review task is open\.$"),
+    "claimed": re.compile(r"^([0-9]+) tasks? (?:is|are) open, all held by reviewers now", re.ASCII),
+    "free": re.compile(r"^([0-9]+) tasks? open, (all|[0-9]+) free to claim now\.", re.ASCII),
+}
+UNTASKED = re.compile(
+    r"^([0-9]+) documents? at Needs review (?:has|have) no task the queue offers", re.ASCII
+)
+NO_FIGURE = "\u2013"  # app/page.tsx: a count the API didn't send is shown as an en dash
+
+REVIEW_QUEUE_JS = """() => {
+  const spoken = (el) => {
+    const c = el.cloneNode(true);
+    c.querySelectorAll('[aria-hidden="true"]').forEach((n) => n.remove());
+    return (c.textContent || '').replace(/\\s+/g, ' ').trim();
+  };
+  const section = document.querySelector('section[aria-labelledby="review-queue-heading"]');
+  const figure = [...document.querySelectorAll('main a[href="/documents?position=needs_review"]')]
+    .find((a) => !(section && section.contains(a)));
+  const number = figure ? figure.querySelector('span') : null;
+  const panel = document.querySelector('section[aria-labelledby="documents-heading"]');
+  return {
+    present: !!section,
+    lines: section ? [...section.querySelectorAll('p')].map(spoken) : [],
+    review_link: !!section && !!section.querySelector('a[href="/review"]'),
+    needs_review: number ? number.textContent.trim() : null,
+    panel: panel ? spoken(panel).slice(0, 200) : null,
+    panel_alert: !!panel && !!panel.querySelector('[role=alert]'),
+  };
+}"""
+
+
+def check_review_queue_line(
+    context: BrowserContext, base: str, screen: Screen, path: str = "/"
+) -> None:
+    """Follow-up 340, read only: the home page's "Review queue" line is one of its four states
+    and agrees with the Needs review figure: documents at Needs review beyond the open tasks are
+    named as having no task (and none when there are none). The state seen is recorded, so a run
+    says which of the four were seen."""
+    name = REVIEW_QUEUE_CHECK
+    scratch = Screen(path, urljoin(base, path), "interaction")
+    page = _fresh(context, scratch)
+    _copy_errors(scratch, screen)
+    if page is None:
+        screen.add(name, None, f"the page did not open ({scratch.navigation_error or 'sign-in'})")
+        return
+    try:
+        state = page.evaluate(REVIEW_QUEUE_JS)
+    finally:
+        page.close()
+    if not state["present"]:
+        why = (
+            "the documents panel failed to load"
+            if state["panel_alert"]
+            else "no documents yet"
+            if state["panel"] and "No documents yet" in state["panel"]
+            else "the page has no review queue line"
+        )
+        screen.add(name, None, f"not shown: {why}")
+        return
+    lines = state["lines"]
+    main = lines[0] if lines else ""
+    kind = next((k for k, rx in REVIEW_QUEUE_STATES.items() if rx.search(main)), None)
+    screen.facts["review_queue_state"] = kind
+    if kind is None:
+        screen.add(name, False, "the line is none of the four states")
+        return
+    problems = []
+    open_tasks = 0
+    match = REVIEW_QUEUE_STATES[kind].search(main)
+    if kind in ("claimed", "free") and match:
+        open_tasks = int(match.group(1))
+        if kind == "free" and match.group(2) != "all" and int(match.group(2)) > open_tasks:
+            problems.append("more tasks free than open")
+    if kind == "free" and not state["review_link"]:
+        problems.append("free tasks but no link to /review")
+    untasked_lines = [m for m in (UNTASKED.search(x) for x in lines[1:]) if m]
+    shown = int(untasked_lines[0].group(1)) if untasked_lines else 0
+    figure = state["needs_review"]
+    if kind == "unknown":
+        if untasked_lines:
+            problems.append("an untasked count without task counts")
+    elif figure == NO_FIGURE and not problems:
+        screen.add(name, None, f"state {kind}; the API sent no Needs review count to compare with")
+        return
+    elif figure is None or not re.fullmatch(r"[0-9]+", figure):
+        problems.append("no Needs review figure to compare with")
+    else:
+        expected = max(0, int(figure) - open_tasks)
+        if shown != expected:
+            problems.append(
+                f"Needs review {figure}, {open_tasks} open tasks: {expected} without a task"
+                f" expected, {shown} shown"
+            )
+    words = {"unknown": "API without task counts", "empty": "no task open"}
+    seen = words.get(kind, f"{kind}, {open_tasks} open")
+    screen.add(
+        name,
+        not problems,
+        "; ".join(problems) or f"state {seen}; {shown} documents at Needs review without a task",
+    )
+
+
+PROVIDER_CHECK = "provider pause line"
+# app/runs/evals.ts providerMark: each state in words (the symbol is aria-hidden).
+PROVIDER_WORDS = {
+    "paused": ": paused",
+    "probing": ": pause over, one call is testing it",
+    "pause_ended": ": pause over, the next call tests it",
+}
+NONE_PAUSED = "Model providers: none paused"
+PROVIDER_LIST = 'ul[aria-label="Model providers with a pause not yet cleared"]'
+
+PROVIDER_LINE_JS = """([sel, nonePaused]) => {
+  const spoken = (el) => {
+    const c = el.cloneNode(true);
+    c.querySelectorAll('[aria-hidden="true"]').forEach((n) => n.remove());
+    return (c.textContent || '').replace(/\\s+/g, ' ').trim();
+  };
+  const heading = document.getElementById('summary-heading');
+  const panel = heading ? heading.closest('section') : null;
+  const list = panel ? panel.querySelector(sel) : null;
+  return {
+    panel: !!panel,
+    none: !!panel && [...panel.querySelectorAll('p')].some((p) => spoken(p) === nonePaused),
+    items: list ? [...list.querySelectorAll('li')].map((li) => ({
+      text: spoken(li), time: !!li.querySelector('time'),
+    })) : null,
+  };
+}"""
+
+
+def api_url_problem(api: str) -> str | None:
+    """Why `--api-url` is refused, or None: the rule of apps/web/src/lib/config.ts for
+    INTAKE_API_URL (http or https, no user or password, no query, no fragment)."""
+    try:
+        url = urlparse(api)
+        _ = url.port  # a bad port raises here
+    except ValueError:
+        return "--api-url is not a URL"
+    if url.scheme not in ("http", "https") or not url.hostname:
+        return "--api-url must be an http(s) URL with a host"
+    if url.username is not None or url.password is not None:
+        return "--api-url must not carry a user name or password"
+    if url.query or url.fragment or api.rstrip("/").endswith(("?", "#")):
+        return "--api-url must not carry a query or fragment"
+    return None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is answered as the 3xx it is, never followed (to another host or path)."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+# No proxy from the environment (the probe is for the API the web app uses, on its own host),
+# and no redirect followed.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+READY_MAX_BYTES = 65_536
+
+
+def _ready(api: str) -> tuple[dict[str, Any] | None, str]:
+    """GET the API's /healthz/ready: its body, or why not. Plain urllib, outside the browser,
+    so no session cookie of the run goes with it; the probe needs none and holds no tenant
+    data. 503 (database down) still has a body. Whatever the peer sends (not HTTP, a redirect,
+    a body too deep or not JSON) is a reason, never an exception out of the check."""
+    problem = api_url_problem(api)
+    if problem is not None:
+        return None, problem
+    url = urljoin(api, "healthz/ready")
+    try:
+        try:
+            with _OPENER.open(url, timeout=10) as response:
+                raw = response.read(READY_MAX_BYTES)
+        except urllib.error.HTTPError as err:
+            if 300 <= err.code < 400:
+                return None, f"/healthz/ready answered a redirect (HTTP {err.code}), not followed"
+            if err.code != 503:
+                return None, f"/healthz/ready answered HTTP {err.code}"
+            raw = err.read(READY_MAX_BYTES)
+    except (OSError, ValueError, http.client.HTTPException) as err:
+        return None, f"the API at {api} did not answer ({type(err).__name__}); pass --api-url"
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None, "/healthz/ready did not answer readable JSON"
+    return (body if isinstance(body, dict) else None), "/healthz/ready answered no object"
+
+
+def _providers(body: dict[str, Any]) -> list[tuple[str, str]] | None:
+    raw = body.get("providers")
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for entry in raw:
+        if isinstance(entry, dict) and isinstance(entry.get("provider"), str):
+            out.append((entry["provider"], str(entry.get("state"))))
+    return sorted(out)
+
+
+def check_provider_line(
+    context: BrowserContext, base: str, api: str, screen: Screen, path: str = "/runs"
+) -> None:
+    """Follow-up 105, read only: the API's /healthz/ready and the /runs provider line agree.
+    No provider in a pause: /runs says "Model providers: none paused" and readiness is not
+    degraded by a provider. Each provider listed: /runs names it with its state in words
+    (paused with the time it ends; probing; pause ended), and a paused or probing one makes
+    readiness `degraded`. Readiness is read before and after the page; when the two reads
+    differ the state moved during the check, a skip. The states seen are recorded (row 105
+    asks for each of paused, probing and pause ended to be seen)."""
+    name = PROVIDER_CHECK
+    before, why = _ready(api)
+    # Which API answered (follow-up 105 review): /healthz/ready carries no identity and
+    # /whoami needs a credential, so the URL. A pass against another API than the web app's
+    # shows here and in the record's `api_url`.
+    screen.facts["provider_api"] = api
+    if before is None:
+        screen.add(name, None, why)
+        return
+    scratch = Screen(path, urljoin(base, path), "interaction")
+    page = _fresh(context, scratch)
+    _copy_errors(scratch, screen)
+    if page is None:
+        screen.add(name, None, f"/runs did not open ({scratch.navigation_error or 'sign-in'})")
+        return
+    try:
+        line = page.evaluate(PROVIDER_LINE_JS, [PROVIDER_LIST, NONE_PAUSED])
+    finally:
+        page.close()
+    after, _ = _ready(api)
+    listed = _providers(before)
+    if after is None or _providers(after) != listed:
+        screen.add(name, None, "the providers' state changed during the check; run it again")
+        return
+    if listed is None:
+        screen.add(name, None, "/healthz/ready could not read the providers (providers null)")
+        return
+    screen.facts["provider_states_seen"] = sorted({state for _, state in listed})
+    if not line["panel"]:
+        screen.add(name, False, "/runs has no summary panel")
+        return
+    problems = []
+    if not listed:
+        if not line["none"] or line["items"]:
+            problems.append(f"no provider paused, but /runs does not say {NONE_PAUSED!r}")
+    elif line["items"] is None:
+        problems.append(f"{len(listed)} providers listed by the API, no provider list on /runs")
+    else:
+        texts = line["items"]
+        for provider, state in listed:
+            want = provider + PROVIDER_WORDS.get(state, f": {state}")
+            item = next((t for t in texts if t["text"].startswith(want)), None)
+            if item is None:
+                problems.append(f"{provider} not shown as {state}")
+            elif state in ("paused", "pause_ended") and not item["time"]:
+                problems.append(f"{provider} {state} without its time")
+        if len(texts) != len(listed):
+            problems.append(f"{len(texts)} providers on /runs, {len(listed)} from the API")
+    degrading = any(state in ("paused", "probing") for _, state in listed)
+    if degrading and before.get("status") == "ok":
+        problems.append("a provider is paused or probing but readiness is ok")
+    if not degrading and before.get("status") == "degraded" and before.get("object_store") == "ok":
+        problems.append("readiness degraded with no provider paused or probing")
+    summary = ", ".join(f"{p} {s}" for p, s in listed) or "none paused"
+    screen.add(
+        name,
+        not problems,
+        "; ".join(problems) or f"{summary}; readiness {before.get('status')}",
+    )
+
+
+HIDDEN_CHECK = "hidden tab stops polling (simulated)"
+POLL_ROUTE = "/documents/poll"  # lib/poll-request.ts POLL_PATH (a test pins it)
+INBOX_POLL_MS = 15_000  # lib/poll.ts INBOX_POLL_MS (a test pins it)
+HIDDEN_WAIT_MS = INBOX_POLL_MS + 2_000  # past the check the inbox schedules on load
+SHOWN_WAIT_MS = 5_000
+PAUSED_TEXT = "Automatic checks are paused while this tab is hidden."
+POLLING_TEXT = re.compile(r"Checks for changes every [0-9]+ seconds?\.", re.ASCII)
+
+# Playwright gives no way to hide a tab in headless Chrome that this tool relies on: the
+# author's tries (another tab in front, a minimised window, Page.setWebLifecycleState) left
+# `document.visibilityState` "visible", an untraced observation with no record. So the check
+# stubs the property in the page, before its scripts run, and fires `visibilitychange` itself:
+# the app's own handler and timers run, the browser's own signal doesn't. Every poll the page
+# starts (a `fetch` of the poll route) and each hide and show are timed in the page, with one
+# clock (`performance.now()`), so no time is compared across processes.
+VISIBILITY_STUB = """(() => {
+  let hidden = false;
+  const get = (v) => ({configurable: true, get: () => v()});
+  Object.defineProperty(Document.prototype, 'visibilityState',
+    get(() => (hidden ? 'hidden' : 'visible')));
+  Object.defineProperty(Document.prototype, 'hidden', get(() => hidden));
+  const polls = [];
+  window.__browserCheckPolls = polls;
+  const fetch = window.fetch;
+  window.fetch = function (input, init) {
+    try {
+      const raw = typeof input === 'string' || input instanceof URL ? input : input.url;
+      if (new URL(raw, location.href).pathname === %s) polls.push(performance.now());
+    } catch (e) {}
+    return fetch.apply(this, arguments);
+  };
+  window.__browserCheckHide = (h) => {
+    hidden = h;
+    const at = performance.now();
+    document.dispatchEvent(new Event('visibilitychange'));
+    return at;
+  };
+})()"""
+
+POLL_LINE_JS = """([paused, polling]) => {
+  const rx = new RegExp(polling);
+  const ps = [...document.querySelectorAll('main p')];
+  const text = (p) => (p.textContent || '').replace(/\\s+/g, ' ').trim();
+  return {
+    paused: ps.some((p) => text(p).includes(paused)),
+    polling: ps.some((p) => rx.test(text(p))),
+  };
+}"""
+
+
+def check_hidden_tab(
+    context: BrowserContext, base: str, screen: Screen, path: str = "/documents"
+) -> None:
+    """Follow-up 313, simulated (see VISIBILITY_STUB): on the inbox, a tab made hidden says its
+    checks are paused and sends no poll for longer than the inbox's interval; shown again it
+    checks at once and says it polls. Read only: the polls are GETs the page makes itself."""
+    name = HIDDEN_CHECK
+    scratch = Screen(path, urljoin(base, path), "interaction")
+    page = context.new_page()
+    Watch(page, scratch)
+    polls_after = "(t) => window.__browserCheckPolls.filter((p) => p >= t).length"
+    try:
+        page.add_init_script(VISIBILITY_STUB.replace("%s", json.dumps(POLL_ROUTE)))
+        if not open_screen(page, scratch):
+            screen.add(
+                name, None, f"the inbox did not open ({scratch.navigation_error or 'sign-in'})"
+            )
+            return
+        before = page.evaluate(POLL_LINE_JS, [PAUSED_TEXT, POLLING_TEXT.pattern])
+        if not before["polling"]:
+            screen.add(name, False, "the inbox shows no 'Checks for changes every …' line")
+            return
+        hidden_at = page.evaluate("() => window.__browserCheckHide(true)")
+        page.wait_for_timeout(300)
+        paused = page.evaluate(POLL_LINE_JS, [PAUSED_TEXT, POLLING_TEXT.pattern])["paused"]
+        page.wait_for_timeout(max(HIDDEN_WAIT_MS - 300, 0))
+        # A poll the hide aborted was started before it: only polls started after count.
+        while_hidden = page.evaluate(polls_after, hidden_at)
+        shown_at = page.evaluate("() => window.__browserCheckHide(false)")
+        deadline = time.monotonic() + SHOWN_WAIT_MS / 1000
+        while time.monotonic() < deadline and not page.evaluate(polls_after, shown_at):
+            page.wait_for_timeout(100)
+        caught_up = bool(page.evaluate(polls_after, shown_at))
+        page.wait_for_timeout(300)
+        back = page.evaluate(POLL_LINE_JS, [PAUSED_TEXT, POLLING_TEXT.pattern])
+        ok = paused and while_hidden == 0 and caught_up and not back["paused"]
+        screen.add(
+            name,
+            ok,
+            f"hidden {HIDDEN_WAIT_MS / 1000:.0f} s: paused line={paused}, polls sent"
+            f" {while_hidden}; shown again: a poll within {SHOWN_WAIT_MS / 1000:.0f} s="
+            f"{caught_up}, paused line gone={not back['paused']} (visibility stubbed in the"
+            " page, not the browser's own)",
+        )
+    finally:
+        with contextlib.suppress(PlaywrightError):
+            page.close()
+        _copy_errors(scratch, screen)
+
+
+OUTLINES_CHECK = "review outlines drawn"
+OUTLINES_JS = """() => {
+  const img = document.querySelector('main img');
+  const summary = document.querySelector('[data-outline-summary]');
+  const r = img ? img.getBoundingClientRect() : null;
+  const boxes = [...document.querySelectorAll('[data-field-box]')].map((b) => {
+    const x = b.getBoundingClientRect();
+    return r ? (x.left >= r.left - 1 && x.top >= r.top - 1 && x.right <= r.right + 1
+      && x.bottom <= r.bottom + 1 && x.width > 0 && x.height > 0) : false;
+  });
+  const text = summary ? (summary.textContent || '') : '';
+  return {
+    summary: !!summary,
+    boxes: boxes.length,
+    outside: boxes.filter((ok) => !ok).length,
+    listed: summary ? summary.querySelectorAll('ol[aria-label^="Outlined lines"] li').length : 0,
+    refused: !!(summary && summary.querySelector('[data-outline-refused]')),
+    loading: text.includes('Loading the page layout'),
+    absent: text.includes('No field outlines:'),
+    failed: !!(summary && summary.querySelector('[role=alert]')),
+    nowhere: /is on no line/.test(text) || text.includes('on no line of this page'),
+    // The viewer's states before a selection reaches it: the prompt, or a value not printed.
+    prompt: text.includes('Choose') && text.includes('Show on page'),
+    not_printed: text.includes('not printed, so there is nothing to outline'),
+  };
+}"""
+
+
+def check_review_outlines(page: Page, screen: Screen, shots: Path | None = None) -> None:
+    """Follow-up 299, on a claimed task (so behind --allow-writes): the first "Show on page"
+    pressed, the outlines drawn match the lines the summary names, each inside the page image;
+    or the summary says why none is drawn (the image's shape differs from the layout's, follow-up
+    411; the value on no line; no layout). Whether an outline sits on its line needs eyes: with
+    screenshots on, the page image and its outlines are saved as `review-outlines.png`. No value
+    or line text is recorded."""
+    name = OUTLINES_CHECK
+    show = page.locator("main button:not([disabled])", has_text="Show on page")
+    if show.count() == 0:
+        screen.add(name, None, "the task has no field with an enabled Show on page button")
+        return
+
+    def settled() -> dict[str, Any]:
+        # The layout loaded (or failed): the summary no longer says it is loading.
+        deadline = time.monotonic() + 10
+        state = page.evaluate(OUTLINES_JS)
+        while time.monotonic() < deadline and (not state["summary"] or state["loading"]):
+            page.wait_for_timeout(200)
+            state = page.evaluate(OUTLINES_JS)
+        return state
+
+    settled()
+    button = show.first.element_handle()
+    button.click()
+    settled()
+    page.wait_for_timeout(200)  # the outlines render with the summary
+    s = page.evaluate(OUTLINES_JS)
+    pressed = button.get_attribute("aria-pressed") == "true"
+    screen.facts["review_outlines"] = {k: s[k] for k in ("boxes", "listed", "refused", "nowhere")}
+    if shots is not None:
+        with contextlib.suppress(PlaywrightError):
+            shots.mkdir(parents=True, exist_ok=True)
+            target = shots / "review-outlines.png"
+            page.locator("main img").first.locator("xpath=..").screenshot(path=str(target))
+            screen.facts["review_outlines_screenshot"] = _shown(target)
+    if not pressed:
+        screen.add(name, False, 'Show on page pressed, but it is not aria-pressed="true"')
+    elif not s["summary"]:
+        screen.add(name, False, "no outline summary beside the page image")
+    elif s["prompt"] or s["not_printed"]:
+        which = "the Choose prompt" if s["prompt"] else "the not-printed line"
+        screen.add(name, False, f"the summary still shows {which}: the selection did not reach it")
+    elif s["loading"]:
+        screen.add(name, False, "the layout was still loading after 10 s")
+    elif s["absent"]:
+        screen.add(name, None, "this generation has no layout, so no outlines")
+    elif s["failed"]:
+        screen.add(name, False, "the page layout couldn't be read (the viewer's error state)")
+    elif s["refused"]:
+        screen.add(
+            name,
+            s["boxes"] == 0,
+            "not outlined: the image's shape differs from the layout's"
+            + ("" if s["boxes"] == 0 else f", yet {s['boxes']} outlines drawn"),
+        )
+    elif s["nowhere"] and s["boxes"] == 0:
+        # Nothing to compare: the value is on no line (or only on another page).
+        screen.add(name, None, "the value is on no line of this page; nothing to check")
+    elif s["boxes"] == 0 and s["listed"] == 0:
+        screen.add(name, False, "nothing drawn or named, and the summary gives no reason")
+    else:
+        ok = s["boxes"] == s["listed"] and s["outside"] == 0
+        screen.add(
+            name,
+            ok,
+            f"{s['boxes']} outlines drawn, {s['listed']} lines named, {s['outside']} outside"
+            " the image (whether each sits on its line needs eyes)",
+        )
+
+
+def _copy_errors(scratch: Screen, screen: Screen) -> None:
+    screen.console_errors += scratch.console_errors
+    screen.page_errors += scratch.page_errors
+    screen.error_responses += scratch.error_responses
+    screen.failed_requests += scratch.failed_requests
+
+
+def _ensure(screen: Screen, name: str, why: str) -> None:
+    """A check an earlier step kept from running is a skip with its reason, never missing."""
+    if not any(c.name == name for c in screen.checks):
+        screen.add(name, None, f"not reached: {why}")
+
+
+def run_keyboard_checks(context: BrowserContext, screen: Screen) -> None:
+    """The inbox's Enter and `/` and the theme switch (follow-ups 92, 561), on a fresh page of
+    the screen's inbox."""
+    page = _fresh(context, screen)
+    if page is None:
+        for name in (FIND_CHECK, ENTER_CHECK, THEME_CHECK):
+            _ensure(screen, name, "the inbox did not open")
+        return
+    try:
+        guarded(screen, THEME_CHECK, check_theme_switch, page, screen)
+        guarded(screen, FIND_CHECK, check_find_key, page, screen)
+        guarded(screen, ENTER_CHECK, check_inbox_enter, page, screen)
+    finally:
+        with contextlib.suppress(PlaywrightError):
+            page.close()
+
+
+SHOWCASE_INBOX = "/documents/"
+
+
+def run_showcase_interactions(context: BrowserContext, base: str) -> Screen:
+    """Follow-up 561: the showcase's keys on its inbox (`j`, `k`, Enter, `/`) and the theme
+    toggle; no write is possible (a static build)."""
+    screen = Screen(SHOWCASE_INBOX, urljoin(base, SHOWCASE_INBOX), "showcase-interaction")
+    page = _fresh(context, screen)
+    if page is None:
+        _ensure(screen, "inbox j/k", "the showcase inbox did not open")
+    else:
+        try:
+            guarded(screen, "inbox j/k", check_inbox_jk, page, screen)
+        finally:
+            with contextlib.suppress(PlaywrightError):
+                page.close()
+    run_keyboard_checks(context, screen)
+    return screen
+
+
 def run_interactions(
-    context: BrowserContext, base: str, allow_writes: bool, write_timeout: float
+    context: BrowserContext,
+    base: str,
+    allow_writes: bool,
+    write_timeout: float,
+    api: str = "http://127.0.0.1:8000/",
+    shots: Path | None = None,
 ) -> Screen:
     screen = Screen("/documents", urljoin(base, "/documents"), "interaction")
     page = _fresh(context, screen)
@@ -1600,12 +2290,23 @@ def run_interactions(
         guarded(screen, "g u goes to /runs", check_go_runs, page, screen)
         with contextlib.suppress(PlaywrightError):
             page.close()
+    run_keyboard_checks(context, screen)
+    guarded(screen, REVIEW_QUEUE_CHECK, check_review_queue_line, context, base, screen)
+    guarded(screen, PROVIDER_CHECK, check_provider_line, context, base, api, screen)
+    guarded(screen, HIDDEN_CHECK, check_hidden_tab, context, base, screen)
     review = Screen("/review", urljoin(base, "/review"), "interaction")
     rpage = _fresh(context, review)
     if rpage is not None:
-        guarded(review, "review image loads", check_review_image, rpage, review, allow_writes)
+        guarded(
+            review, "review image loads", check_review_image, rpage, review, allow_writes, shots
+        )
         with contextlib.suppress(PlaywrightError):
             rpage.close()
+    _ensure(
+        review,
+        OUTLINES_CHECK,
+        "no task image loaded" if allow_writes else "claiming a review task is a write",
+    )
     guarded(screen, "upload rows kept across a move", check_upload_rows_kept, context, base, screen)
     screen.checks += review.checks
     screen.console_errors += review.console_errors
@@ -1738,13 +2439,20 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--web-url", default="http://127.0.0.1:3000")
     p.add_argument(
+        "--api-url",
+        default="http://127.0.0.1:8000",
+        help="the API the web app uses (its INTAKE_API_URL): the provider check reads its"
+        " /healthz/ready (a GET with no session)",
+    )
+    p.add_argument(
         "--showcase-url", default=None, help="the static showcase build, served separately"
     )
     p.add_argument(
         "--showcase-only",
         action="store_true",
-        help="check only the showcase at --showcase-url (no app, no interactions); --screens"
-        " then names showcase paths",
+        help="check only the showcase at --showcase-url (no app and none of its interactions;"
+        " the showcase's keys still run unless --screens or --no-interactions); --screens then"
+        " names showcase paths",
     )
     p.add_argument(
         "--screens",
@@ -1754,7 +2462,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     p.add_argument("--max-documents", type=int, default=2, help="/documents/<id> pages to check")
     p.add_argument(
-        "--no-interactions", action="store_true", help="skip the inbox/palette/review interactions"
+        "--no-interactions",
+        action="store_true",
+        help="skip the app's interactions and the showcase's keys",
     )
     p.add_argument(
         "--allow-writes",
@@ -1795,6 +2505,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.showcase_only and not args.showcase_url:
         p.error("--showcase-only needs --showcase-url")  # exits 2
+    problem = api_url_problem(args.api_url)
+    if problem is not None:
+        p.error(problem)  # exits 2
     import sign_in  # imports this module: loaded late
 
     sign_in.check_args(p, args)
@@ -1960,7 +2673,12 @@ def _main(
                         try:
                             screens.append(
                                 run_interactions(
-                                    context, web, args.allow_writes, args.write_timeout
+                                    context,
+                                    web,
+                                    args.allow_writes,
+                                    args.write_timeout,
+                                    args.api_url.rstrip("/") + "/",
+                                    shots,
                                 )
                             )
                         finally:
@@ -1982,6 +2700,15 @@ def _main(
                         {},
                         screens,
                     )
+                # The showcase's keys (follow-up 561): not with --screens (only those paths).
+                if args.showcase_url and not args.no_interactions and not custom:
+                    context = new_context(browser, "light")
+                    try:
+                        screens.append(
+                            run_showcase_interactions(context, args.showcase_url.rstrip("/") + "/")
+                        )
+                    finally:
+                        context.close()
             finally:
                 try:
                     browser.close()
@@ -2125,6 +2852,7 @@ def build_record(
         "headless": not args.headed,
         "viewport": VIEWPORT,
         "web_url": args.web_url,
+        "api_url": args.api_url,
         "showcase_url": args.showcase_url,
         "showcase_only": args.showcase_only,
         "allow_writes": args.allow_writes,

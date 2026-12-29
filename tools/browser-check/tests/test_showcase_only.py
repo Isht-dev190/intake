@@ -94,3 +94,48 @@ def test_an_unreachable_showcase_is_a_setup_error_without_a_record(
 def test_the_showcase_list_covers_every_showcase_route() -> None:
     """The `*.showcase.tsx` routes (docs/showcase.md), with the build's trailing slashes."""
     assert cs.SHOWCASE_SCREENS == ["/", "/documents/", "/runs/", "/review/", "/sign-in/"]
+
+
+def test_showcase_only_runs_the_showcase_keys(
+    base_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Follow-up 561: without --screens the showcase's keys run on its /documents/ (here the
+    inbox stand-in) as one `showcase-interaction` screen; the app is never touched."""
+    monkeypatch.setattr(cs, "SHOWCASE_SCREENS", ["/good.html"])
+    code = cs.main(
+        [
+            "--web-url",
+            _closed_port_url(),
+            "--showcase-only",
+            "--showcase-url",
+            base_url,
+            "--no-screenshots",
+            "--record-dir",
+            str(tmp_path),
+        ]
+    )
+    record = _record(tmp_path)
+    assert record["screens_checked"] == ["showcase:/good.html", "showcase-interaction:/documents/"]
+    [keys] = [s for s in record["screens"] if s["build"] == "showcase-interaction"]
+    checks = {c["name"]: c["status"] for c in keys["checks"]}
+    for name in ("inbox j/k", cs.ENTER_CHECK, cs.FIND_CHECK, cs.THEME_CHECK):
+        assert checks[name] == "pass", (name, keys["checks"])
+    assert code == 0, record["screens"]
+
+
+def test_showcase_only_with_no_interactions_skips_the_keys(
+    base_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cs, "SHOWCASE_SCREENS", ["/good.html"])
+    cs.main(
+        [
+            "--showcase-only",
+            "--showcase-url",
+            base_url,
+            "--no-interactions",
+            "--no-screenshots",
+            "--record-dir",
+            str(tmp_path),
+        ]
+    )
+    assert _record(tmp_path)["screens_checked"] == ["showcase:/good.html"]

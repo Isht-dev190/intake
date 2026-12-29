@@ -6,9 +6,12 @@ import { buttonClass } from "@/components/controls";
 import {
   boxesByPage,
   groundingBoxes,
+  outlineFit,
   type FieldBox,
   type FieldSelection,
   type Layout,
+  type OutlineFit,
+  type Size,
 } from "@/lib/field-boxes";
 import { LayoutCache, loadLayout } from "@/lib/layout-cache";
 import {
@@ -50,10 +53,11 @@ function lineText(text: string): string {
  */
 function Boxes({ boxes }: { boxes: readonly FieldBox[] }) {
   return (
-    <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+    <div aria-hidden="true" data-field-boxes="" className="pointer-events-none absolute inset-0">
       {boxes.map((box, i) => (
         <span
           key={`${box.page}:${box.line}`}
+          data-field-box=""
           className="absolute rounded-control border-2 border-foreground ring-2 ring-background"
           style={{
             left: `${box.left}%`,
@@ -71,12 +75,35 @@ function Boxes({ boxes }: { boxes: readonly FieldBox[] }) {
   );
 }
 
+/** The selected value's lines on other pages, each with a way there. */
+function Elsewhere({
+  elsewhere,
+  onPage,
+}: {
+  elsewhere: ReadonlyMap<number, number>;
+  onPage: (page: number) => void;
+}) {
+  return (
+    <>
+      {[...elsewhere].map(([other, n]) => (
+        <p key={other}>
+          Also on {n} {n === 1 ? "line" : "lines"} of page {other}.{" "}
+          <button type="button" onClick={() => onPage(other)} className={buttonClass}>
+            Go to page {other}
+          </button>
+        </p>
+      ))}
+    </>
+  );
+}
+
 /** In words, what the outlines show for the selected field (or why there are none). */
 function BoxSummary({
   selection,
   layout,
   boxes,
   page,
+  fit,
   onPage,
   onClear,
   onRetry,
@@ -85,6 +112,8 @@ function BoxSummary({
   layout: LayoutState;
   boxes: readonly FieldBox[];
   page: number;
+  /** Whether outlines fit this page's image (null until it has loaded); see `outlineFit`. */
+  fit: OutlineFit | null;
   onPage: (page: number) => void;
   onClear: () => void;
   onRetry: () => void;
@@ -123,6 +152,32 @@ function BoxSummary({
       <p className="text-small text-muted">
         {selection.label}: not printed, so there is nothing to outline.
       </p>
+    );
+  } else if (fit !== null && !fit.ok && boxesByPage(boxes, page).here.length > 0) {
+    // Follow-up 411: the lines are named, but not outlined where they would land off the text.
+    const { here, elsewhere } = boxesByPage(boxes, page);
+    body = (
+      <div className="flex flex-col gap-1 text-small">
+        <p data-outline-refused="">
+          <span aria-hidden="true">! </span>
+          {selection.label} <span className="font-mono break-all">“{selection.value}”</span> is on{" "}
+          {here.length} {here.length === 1 ? "line" : "lines"} of this page, not outlined: {fit.reason}{" "}
+          Compare the values with the image by eye.
+        </p>
+        <ol className="flex flex-col gap-0.5" aria-label="Lines that hold the value, not outlined">
+          {here.map((box) => (
+            <li key={`${box.page}:${box.line}`} className="font-mono break-all">
+              {lineText(box.text)}
+            </li>
+          ))}
+        </ol>
+        <Elsewhere elsewhere={elsewhere} onPage={onPage} />
+        <p>
+          <button type="button" onClick={onClear} className={buttonClass}>
+            Clear selection
+          </button>
+        </p>
+      </div>
     );
   } else {
     const { here, elsewhere } = boxesByPage(boxes, page);
@@ -163,14 +218,7 @@ function BoxSummary({
             ))}
           </ol>
         ) : null}
-        {[...elsewhere].map(([other, n]) => (
-          <p key={other}>
-            Also on {n} {n === 1 ? "line" : "lines"} of page {other}.{" "}
-            <button type="button" onClick={() => onPage(other)} className={buttonClass}>
-              Go to page {other}
-            </button>
-          </p>
-        ))}
+        <Elsewhere elsewhere={elsewhere} onPage={onPage} />
         <p className="text-muted">
           Outlines mark where the value’s text appears in the parsed lines, matched in the browser;
           they are not the line validation checked.{" "}
@@ -182,7 +230,7 @@ function BoxSummary({
     );
   }
   return (
-    <div aria-live="polite" className="flex flex-col gap-1">
+    <div aria-live="polite" data-outline-summary="" className="flex flex-col gap-1">
       {body}
     </div>
   );
@@ -223,6 +271,8 @@ export function PageViewer({
   const [index, setIndex] = useState(0);
   const [zoom, setZoom] = useState(0);
   const [image, setImage] = useState<"loading" | "loaded" | "failed">("loading");
+  // The loaded image's natural size, for the image it was read from (follow-up 411).
+  const [natural, setNatural] = useState<{ src: string; size: Size } | null>(null);
   const [imageAttempt, setImageAttempt] = useState(0);
   const [layout, setLayout] = useState<LayoutState>({ state: "loading" });
   const [layoutAttempt, setLayoutAttempt] = useState(0);
@@ -334,6 +384,13 @@ export function PageViewer({
     const page = pages[Math.min(index, pages.length - 1)];
     const factor = ZOOM_STEPS[zoom] ?? 1;
     const src = `${pageImageHref(documentId, page.page, generation)}${imageAttempt > 0 ? `&try=${imageAttempt}` : ""}`;
+    // Outlines are placed by percentage of the layout's page: only on an image of its shape.
+    const layoutPage =
+      layout.state === "ready" ? layout.layout.pages.find((p) => p.page === page.page) : undefined;
+    const fit =
+      image === "loaded" && layoutPage !== undefined
+        ? outlineFit(natural !== null && natural.src === src ? natural.size : null, layoutPage)
+        : null;
     body = (
       <>
         <div role="toolbar" aria-label="Page image" className="flex flex-wrap items-center gap-2">
@@ -434,14 +491,21 @@ export function PageViewer({
               key={src}
               src={src}
               alt={pageAlt(filename, page.page, pages.length)}
-              onLoad={() => setImage("loaded")}
+              onLoad={(event) => {
+                const img = event.currentTarget;
+                setNatural({ src, size: { width: img.naturalWidth, height: img.naturalHeight } });
+                setImage("loaded");
+              }}
               onError={() => setImage("failed")}
               className="block h-auto w-full max-w-none"
               style={{
-                aspectRatio: page.width && page.height ? `${page.width} / ${page.height}` : undefined,
+                // Space held before it loads; once loaded the image's own shape wins (`auto`),
+                // so the outlines' percentages are of what is shown.
+                aspectRatio:
+                  page.width && page.height ? `auto ${page.width} / ${page.height}` : undefined,
               }}
             />
-            {image === "loaded" ? (
+            {image === "loaded" && fit !== null && fit.ok ? (
               <Boxes boxes={boxes.filter((b) => b.page === page.page)} />
             ) : null}
           </div>
@@ -451,6 +515,7 @@ export function PageViewer({
           layout={layout}
           boxes={boxes}
           page={page.page}
+          fit={fit}
           onPage={(target) => {
             const at = pages.findIndex((p) => p.page === target);
             if (at >= 0 && at !== index) {
