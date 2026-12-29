@@ -26,17 +26,36 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
 from intake_api import logs
-from intake_api.devsetup import DATABASE_ROLES, database_password, postgres_env_file
-from intake_api.settings import is_loopback, with_password
+from intake_api.devsetup import DATABASE_ROLES, REPO_ROOT, database_password, postgres_env_file
+from intake_api.settings import is_loopback, local_dir, with_password
 from intake_api.tenancy import LOCAL_DEV_TENANT_ID
 
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 
 
+def local_postgres_env_file(
+    *, module_dir: Path | None = None, repo_root: Path = REPO_ROOT
+) -> Path | None:
+    """`infra/local/postgres.env` of the checkout this package runs from, or None outside a
+    checkout (`settings.local_dir`, follow-up 790): an installed copy needs its variables."""
+    root = local_dir(module_dir=module_dir, repo_root=repo_root)
+    return postgres_env_file(root) if root is not None else None
+
+
+def local_database_password(
+    role: str, *, module_dir: Path | None = None, repo_root: Path = REPO_ROOT
+) -> str | None:
+    """The role's password from the checkout's local credentials file, or None outside a
+    checkout (`settings.local_dir`) or when the file is absent or empty."""
+    root = local_dir(module_dir=module_dir, repo_root=repo_root)
+    return database_password(role, root) if root is not None else None
+
+
 class AdminSettings(BaseSettings):
-    # The superuser password is read from the same gitignored env file Compose gives the db.
+    # The superuser password is read from the same gitignored env file Compose gives the db, in a
+    # checkout only; an installed copy reads no file (INTAKE_ADMIN_DATABASE_PASSWORD instead).
     model_config = SettingsConfigDict(
-        env_prefix="INTAKE_", extra="ignore", env_file=postgres_env_file()
+        env_prefix="INTAKE_", extra="ignore", env_file=local_postgres_env_file()
     )
 
     # Local defaults: the Compose Postgres on 127.0.0.1 (compose.yaml). Passwords are put into
@@ -57,7 +76,7 @@ class AdminSettings(BaseSettings):
     @model_validator(mode="after")
     def _passwords_into_urls(self) -> Self:
         if self.migrator_database_password is None:
-            local = database_password("migrator")
+            local = local_database_password("migrator")
             self.migrator_database_password = SecretStr(local) if local else None
         self.admin_database_url = with_password(
             self.admin_database_url, self.admin_database_password
@@ -99,7 +118,7 @@ def scram_sha256(password: str, *, iterations: int = 4096, salt: bytes | None = 
 
 def local_role_passwords() -> dict[str, str]:
     """Each role's password from its local credentials file (`intake-dev credentials`)."""
-    found = {role: database_password(role) for role in DATABASE_ROLES}
+    found = {role: local_database_password(role) for role in DATABASE_ROLES}
     return {role: password for role, password in found.items() if password}
 
 

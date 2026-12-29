@@ -8,8 +8,16 @@ maintenance worker or delivery, and record each run in `docs/incidents/`.
 ## Before you start
 
 - Compose `db`, `objects`, `s3` and `parser` running and healthy (`docker compose ps`). The `parse-driver` image must
-  carry the current `intake_api` (`docker compose build parse-driver` after a change to it); the drill starts its
-  own one-off container of that service, so the running one keeps serving the dev database.
+  carry the current `intake_api`, built from the commit you run on with its revision label (after a change to it,
+  and before a run for the record):
+
+  ```powershell
+  $env:INTAKE_GIT_REVISION = git describe --always --dirty --abbrev=40 --exclude="*"
+  docker compose build parse-driver
+  ```
+
+  A plain `docker compose build` labels the image "unknown". The drill starts its own one-off container of that
+  service, so the running one keeps serving the dev database.
 - Local credentials present (`uv run intake-dev credentials`, run once).
 - About 1 GB of free memory: the API, four host workers and one parse-driver container (512 MB cap), plus the
   parser's own use.
@@ -66,6 +74,14 @@ spread per phase.
    (`untracked_records`) and do not make `dirty` true; any other untracked path, there or elsewhere, is counted,
    never named, and makes `dirty` true; a git failure gives `verified: false` and `dirty: null`, never a clean
    tree. `tree_dirty` keeps its old meaning (any change, untracked files included), as in the other recorders.
+
+   The record keeps the parse-driver container's image label as `parse_driver_image_revision` (follow-ups 331,
+   810): `label`, `commit`, `matches_commit` and `note`; null if the container never started. `matches_commit` is
+   true only when the label names the recorded commit (7 or more hex characters, one a prefix of the other). It
+   checks the label, not the image's contents: "unknown" (built without `INTAKE_GIT_REVISION`), no label, another
+   commit or `<sha>-dirty` (uncommitted tracked changes; untracked files are not seen) is not a match, `note` says
+   which, and the `<run id>.md` summary gets a "Parse-driver image: ..." line. A mismatch never fails a fault, but
+   the parse step may have run other code than the commit's: rebuild and drill again before quoting it.
 
 4. Kills every process it started, removes the container, deletes the drill tenant's objects from the `uploads`
    and `artefacts` buckets with the maintenance keys (listing from the tenant's prefix only; `store_cleanup` in the

@@ -122,19 +122,25 @@ export function describeProgress(
   failedStage: Stage | null,
 ): string {
   const stage = failedStage ?? NEXT_STAGE[position] ?? null;
-  const name = stage ? STAGE_NAME[stage] : "the next stage";
+  // The API JSON is cast, not checked: a stage this build doesn't know shows as its own word.
+  const named = stage
+    ? `${(STAGE_NAME as Record<string, string | undefined>)[stage] ?? stage} stage`
+    : null;
+  // With no stage known (failed_stage null at a position with no next stage) the sentence
+  // says "A stage" instead of "The the next stage stage".
+  const subject = named ? `The ${named}` : "A stage";
   switch (stageStatus) {
     case "retrying":
-      return `The ${name} stage failed and is being retried automatically.`;
+      return `${subject} failed and is being retried automatically.`;
     case "waiting":
-      return `The ${name} stage is deferred (for example by a spend cap or a provider quota) and runs again later. Nothing is dropped.`;
+      return `${subject} is deferred (for example by a spend cap or a provider quota) and runs again later. Nothing is dropped.`;
     case "dead":
-      return `The ${name} stage failed on every attempt and has stopped. The document needs a manual retry.`;
+      return `${subject} failed on every attempt and has stopped. The document needs a manual retry.`;
     case "ok":
       if (position === "rejected") return "The document was rejected.";
       if (position === "needs_review") return "Validation finished: the document needs review.";
       if (position === "delivered") return "The document was delivered.";
       if (position === "accepted" || position === "validated") return "Validation finished.";
-      return `Waiting for the ${name} stage.`;
+      return `Waiting for the ${named ?? "next stage"}.`;
   }
 }

@@ -1,8 +1,11 @@
 # Local development (ADR 0006). `docker compose up -d` starts the always-on services.
 # Images are pinned by digest; Dependabot's docker-compose ecosystem proposes updates.
-# The parser image carries the commit it was built from as `org.opencontainers.image.revision`
-# (follow-up 44): build with `INTAKE_GIT_REVISION=$(git rev-parse HEAD) docker compose up -d
-# --build`; without it the label reads "unknown", and scripts/parse_soak.py records that.
+# The parser and API images carry the commit they were built from as
+# `org.opencontainers.image.revision` (follow-ups 44, 331): build with
+# `INTAKE_GIT_REVISION=$(git describe --always --dirty --abbrev=40 --exclude="*") docker compose
+# up -d --build` (PowerShell: README.md), so a tree with uncommitted changes reads
+# "<sha>-dirty"; without it the label
+# reads "unknown", and scripts/parse_soak.py, e2e_slice.py and fault_drill.py record that.
 name: intake
 
 services:
@@ -164,6 +167,8 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      args:
+        GIT_REVISION: ${INTAKE_GIT_REVISION:-unknown}
     image: intake-api:dev
     command: ["intake-worker", "parse"]
     networks: [default, parse]
@@ -211,6 +216,8 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      args:
+        GIT_REVISION: ${INTAKE_GIT_REVISION:-unknown}
     image: intake-api:dev
     command: ["intake-worker", "drive"]
     networks: [default]
@@ -271,6 +278,8 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      args:
+        GIT_REVISION: ${INTAKE_GIT_REVISION:-unknown}
     image: intake-api:dev
     command: ["intake-worker", "sheets"]
     networks: [default]
@@ -310,6 +319,8 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      args:
+        GIT_REVISION: ${INTAKE_GIT_REVISION:-unknown}
     image: intake-api:dev
     command: ["intake-worker", "imap"]
     networks: [default]

@@ -5,7 +5,7 @@
 
 const DEFAULT_API_URL = "http://127.0.0.1:8000";
 
-function parseApiUrl(raw: string | undefined): string {
+export function parseApiUrl(raw: string | undefined): string {
   const value = raw === undefined || raw.trim() === "" ? DEFAULT_API_URL : raw.trim();
   let url: URL;
   try {

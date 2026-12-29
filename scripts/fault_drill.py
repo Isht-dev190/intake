@@ -852,6 +852,8 @@ class Drill:
         self.procs: dict[str, Proc] = {}
         self.container = f"intake-drill-parse-{uuid.uuid4().hex[:8]}"
         self.container_image: str | None = None
+        # The image's `org.opencontainers.image.revision` label (follow-up 331).
+        self.container_revision: str | None = None
         self.sampler = ReadSampler(self.api_url)
         self.uploaded = 0
         self.events: list[dict[str, Any]] = []
@@ -1057,6 +1059,7 @@ class Drill:
             capture_output=True,
         )
         self.container_image = _docker("inspect", "--format", "{{.Image}}", self.container)
+        self.container_revision = image_revision(_docker, self.container)
 
         def started() -> bool:
             return "worker starting" in _docker("logs", self.container, stderr=True)
@@ -1413,6 +1416,68 @@ def _docker(*args: str, stderr: bool = False) -> str:
         errors="replace",
     )
     return (result.stdout + (result.stderr if stderr else "")).strip()
+
+
+REVISION_LABEL: Final = "org.opencontainers.image.revision"
+# The shortest commit prefix taken as naming a commit (git's own default abbreviation).
+_MIN_REVISION_CHARS: Final = 7
+
+
+def image_revision(docker: Callable[..., str], container: str) -> str | None:
+    """The commit the container's image says it was built from (`REVISION_LABEL`, set from
+    `INTAKE_GIT_REVISION` by compose.yaml; follow-ups 44, 331): None with no label or when
+    docker can't say. Never raises: a missing label is recorded, it never stops a run."""
+    try:
+        label = docker(
+            "inspect", "--format", f'{{{{index .Config.Labels "{REVISION_LABEL}"}}}}', container
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    label = label.strip()
+    return None if label in ("", "<no value>") else label
+
+
+def revision_record(label: str | None, commit: str | None) -> dict[str, Any]:
+    """The parse-driver image's revision label beside the recorded commit. `matches_commit` is
+    true only when both name the same commit (one a prefix of the other, at least 7 hex
+    characters); an absent or "unknown" label, or no commit, is not a match. A mismatch marks
+    the record; it never fails the run (a stale image runs old parse code under a new commit).
+
+    It checks the label only, not the image's contents. The documented build labels with
+    `git describe --always --dirty --abbrev=40 --exclude="*"`, so an image built from a tree
+    with uncommitted tracked changes reads `<sha>-dirty` and never matches (untracked files are
+    not seen by `--dirty`); a label set by hand is taken at its word (follow-up 810)."""
+    commit = None if commit is None else commit.strip() or None
+    a, b = (label or "").lower(), (commit or "").lower()
+    named = (
+        len(a) >= _MIN_REVISION_CHARS
+        and len(b) >= _MIN_REVISION_CHARS
+        and re.fullmatch(r"[0-9a-f]+", a) is not None
+        and re.fullmatch(r"[0-9a-f]+", b) is not None
+    )
+    matches = named and (a.startswith(b) or b.startswith(a))
+    note: str | None = None
+    if not matches:
+        if label is None:
+            note = "the parse-driver image has no revision label: rebuild it from this commit"
+        elif label == "unknown":
+            note = (
+                "the parse-driver image was built without INTAKE_GIT_REVISION: whether it is"
+                " this commit's code is not known"
+            )
+        elif commit is None:
+            note = "no commit recorded to compare the parse-driver image's revision with"
+        elif label.lower().endswith("-dirty"):
+            note = (
+                f"the parse-driver image was built from {label}: uncommitted changes on top of"
+                " that commit, so it may run parse code no commit holds; rebuild from a clean tree"
+            )
+        else:
+            note = (
+                f"the parse-driver image was built from {label}, not the recorded commit"
+                f" {commit}: it may run other parse code"
+            )
+    return {"label": label, "commit": commit, "matches_commit": matches, "note": note}
 
 
 # -- the faults -------------------------------------------------------------------------------
@@ -2500,6 +2565,12 @@ def render_markdown(record: Mapping[str, Any]) -> str:
             if (record.get("store_cleanup") or {}).get("skipped") == "keep-db"
             else []
         ),
+        *(
+            [f"- Parse-driver image: {revision['note']}"]
+            if isinstance(revision := record.get("parse_driver_image_revision"), Mapping)
+            and not revision.get("matches_commit")
+            else []
+        ),
         "",
         "| Fault | Result | Injected | Failed checks |",
         "|---|---|---|---|",
@@ -2634,6 +2705,12 @@ def main() -> int:
         "python": sys.version.split()[0],
         "procrastinate": metadata.version("procrastinate"),
         "parse_driver_image": drill.container_image,
+        # Its revision label beside the commit (follow-up 331): a mismatch is marked, not failed.
+        "parse_driver_image_revision": (
+            None
+            if drill.container_image is None
+            else revision_record(drill.container_revision, commit)
+        ),
         "scratch_database": args.database,
         "database_dropped": drill.database_dropped,
         "tenant_id": str(drill.tenant_id),

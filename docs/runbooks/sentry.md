@@ -146,8 +146,14 @@ Find a trace from a log line: a stage job's span has the `document_id` and `run_
 - API: unhandled errors and 5xx responses, except the API's own 503s (write cap, readiness, a transient database or
   object-store outage): every request gets one in an outage, so they are logged only (`REPORTED_STATUS_CODES`).
 - Workers: a stage is reported once, when it goes dead (`worker.ReportingStageRunner`); attempts the queue retries
-  are not. A document that dies costs one event, not one per attempt. Not reported: a stage marked dead without a
-  failing attempt (the stalled-job handler, an operator), maintenance task failures (they are logged).
+  are not. A document that dies costs one event, not one per attempt. The stalled-job handler and the sweeper also
+  report each stage they end dead, once (`maintenance._report_dead`). Not reported: an operator's action.
+- Maintenance tasks: a periodic task (`sweep`, `stalled`, `cleanup`, `queue_age`, `rate_limits`, `orphans`) that
+  raises out of itself is reported once per failure streak in its process (`worker.reported_task`, tag `task`): the
+  first failure, then nothing until a pass of that task succeeds again. A persistent fault in a task that runs every
+  minute therefore costs one event per maintenance process, not 60 an hour; every failure is still logged. Inside
+  `stalled`, a single job the handler could not end or handle is reported each pass it fails
+  (`maintenance._report_task_failure`, not streak-limited; follow-up 830).
 - Traces: none at rate 0 (the default). Above 0, only API requests and stage jobs start one
   (`observability.traces_sampler`); queries and model calls outside them (a maintenance task, the eval harness) don't.
   Each process stops starting traces after `INTAKE_SENTRY_MAX_TRACES_PER_HOUR` in a clock hour (counted as their

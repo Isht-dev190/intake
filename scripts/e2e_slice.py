@@ -528,9 +528,10 @@ NOT_COVERED: Final = (
     "sweep (it would judge the shared object store by this scratch database's rows).",
     "No review action: a `needs_review` document is final here; the review queue is not used.",
     "The webhook receiver is this script's, on loopback; no third-party delivery.",
-    "Whether the parse-driver image was built from this commit is not checked: the "
-    "`intake-api:dev` image carries no revision label (the parser's does); its image ID is "
-    "recorded.",
+    "The parse-driver image's revision label is recorded beside its image ID and compared with "
+    "the commit (`stack.parse_driver_image_revision`); a mismatch is marked, never a failed "
+    "check. Only the label is compared: an image built with a wrong INTAKE_GIT_REVISION is not "
+    "detected.",
 )
 NOT_DELIVERED: Final = (
     "No document reached `delivered`: deliver and the signed webhook were not exercised in this "
@@ -878,6 +879,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     ollama = None if run.plan is None else run.plan.as_json()
     delivery_exercised = any(d.get("final_state") == "delivered" for d in docs)
+    revision = (
+        None
+        if run.container_image is None
+        # `fd.Drill` sets `container_revision`; a stand-in without it counts as no label.
+        else fd.revision_record(getattr(run, "container_revision", None), commit)
+    )
+    if revision is not None and not revision["matches_commit"]:
+        run.note("parse-driver image revision differs from the commit", note=revision["note"])
     record: dict[str, Any] = {
         "record_format": RECORD_FORMAT,
         "run_id": run_id,
@@ -894,6 +903,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "postgres": postgres,
             "services": {k: services[k] for k in REQUIRED_SERVICES},
             "parse_driver_image": run.container_image,
+            # Its revision label beside the commit (follow-up 331): marked, never failed.
+            "parse_driver_image_revision": revision,
         },
         "provider": {"name": args.provider, "fake": args.fake_model, "ollama": ollama},
         "extract_mode": args.mode,

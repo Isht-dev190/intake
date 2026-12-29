@@ -25,3 +25,7 @@ RUN useradd --uid 10002 --no-create-home --shell /usr/sbin/nologin intake
 USER 10002:10002
 WORKDIR /tmp
 CMD ["intake-api"]
+# The commit this image was built from (compose.yaml passes it to every service built from this
+# file; follow-ups 44, 331), as on the parser image. Last, so a new commit rebuilds no layer above.
+ARG GIT_REVISION=unknown
+LABEL org.opencontainers.image.revision=$GIT_REVISION

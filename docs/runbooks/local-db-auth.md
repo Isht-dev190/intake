@@ -14,6 +14,12 @@ Where the passwords live (all gitignored, written by `uv run intake-dev credenti
   same secrets-file layout as its object-store keys). `uv run intake-db setup` sets each role's password from it,
   sending the server a SCRAM verifier, not the password.
 
+These files are read only by a copy of `intake_api` that runs from a checkout (`settings.local_dir`; follow-up 790).
+An installed copy (a wheel, a non-editable install) reads none of them: `intake-db`, `intake-keys`, `intake-users`
+and `intake-tenants` then need `INTAKE_ADMIN_DATABASE_PASSWORD` (or `POSTGRES_PASSWORD`) and
+`INTAKE_MIGRATOR_DATABASE_PASSWORD` set in the environment, or passwords in `INTAKE_ADMIN_DATABASE_URL` and
+`INTAKE_MIGRATOR_DATABASE_URL`, and `intake-db setup` sets no service-role password (it prints them as missing).
+
 Run the commands from the repo root unless they start with `cd`.
 
 ## Fresh clone (or a new, empty volume)

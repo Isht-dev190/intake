@@ -85,6 +85,7 @@ from intake_api.drive import (
     DriveError,
     DriveSettings,
     GoogleClient,
+    NoCredentialsFolder,
     OAuthClient,
     ReconnectNeeded,
     TokenGrant,
@@ -255,6 +256,11 @@ def runtime(request: Request) -> SheetsRuntime:
     settings = SheetsSettings()
     try:
         oauth = load_oauth_client(settings, "api")
+    except NoCredentialsFolder as exc:
+        # Not configured, a normal state for a deployment without Sheets: no ERROR line
+        # (follow-up 801; the exporter still exits 2 on it).
+        log.info("google sheets: not configured (%s)", exc)
+        oauth = None
     except DriveConfigError as exc:
         log.error("google sheets: %s", exc)
         oauth = None

@@ -5,7 +5,7 @@ import argparse
 import asyncio
 import logging
 import sys
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from decimal import Decimal
 from uuid import UUID
@@ -28,7 +28,7 @@ from intake_api.providers import (
     spend_guard,
 )
 from intake_api.settings import Settings, load_settings
-from intake_api.stages import Outcome, StageJob, StageRunner, StageWork
+from intake_api.stages import Outcome, StageRunner, StageWork
 from intake_api.tenancy import session_factory
 from intake_api.validate import ValidateStage
 
@@ -43,30 +43,30 @@ STAGE_ROLES: Mapping[str, str] = {
 }
 
 
+def _report_dead(exc: BaseException) -> None:
+    # Looked up at call time, so a test that replaces `observability.capture_dead` sees it.
+    observability.capture_dead(exc)
+
+
 class ReportingStageRunner(StageRunner):
     """The stage runner, reporting to Sentry (S7.1; a no-op while it is off): each job is a
-    trace of its own, and a stage that goes dead is reported once, when the runner records it
-    dead. A failure the queue will retry is not reported, so a stage with three attempts costs
-    one event, not three, of the plan's 5,000 a month. Paths that mark a stage dead without a
-    failing attempt (the stalled-job handler, an operator) are not reported."""
+    trace of its own, and a stage that goes dead is reported once, through the runner's public
+    `on_dead` hook (called after the commit, only when this runner records the stage dead; not
+    for a retry, nor a superseded, duplicate or fenced job; follow-up 151). A failure the queue
+    will retry is not reported, so a stage with three attempts costs one event, not three, of
+    the plan's 5,000 a month. The stalled-job handler and the sweeper report the stages they end
+    dead themselves (`maintenance`); an operator's action is not reported."""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.on_dead is None:
+            self.on_dead = _report_dead
 
     async def run(
         self, job: queue.JobInfo, tenant_id: UUID, document_id: UUID, generation: int
     ) -> Outcome:
         with observability.stage_span(self.stage, document_id, job.attempt):
             return await super().run(job, tenant_id, document_id, generation)
-
-    async def _record_failure(
-        self, job: StageJob, run_id: UUID, exc: BaseException
-    ) -> Outcome | None:
-        # The same decision the runner makes inside (`job_will_retry` is a pure function of the
-        # job and the error); `None` back means this call wrote the failure, so the document
-        # went dead here and not in a superseded, duplicate or fenced job.
-        dead = not self.job_will_retry(job, exc)
-        outcome = await super()._record_failure(job, run_id, exc)
-        if dead and outcome is None:
-            observability.capture_dead(exc)
-        return outcome
 
 
 @asynccontextmanager
@@ -154,6 +154,38 @@ async def stage_work(
     raise SystemExit(f"stage {stage!r} is not built yet")
 
 
+def reported_task(
+    task: str, run: Callable[[], Awaitable[object]]
+) -> Callable[[], Awaitable[object]]:
+    """A periodic maintenance task that reports an exception raised out of itself to Sentry
+    (`capture_task_failure`, tag `task`; a no-op while it is off) and raises it again, so
+    Procrastinate still logs the job failed and the next pass runs as before (follow-up 151).
+
+    Reported once per failure streak in this process: the first failure is reported, the ones
+    after it only once a pass has succeeded again. `sweep`, `stalled` and `queue_age` run every
+    minute, so a persistent fault (a missing grant, a bug) would otherwise send up to 60 events
+    an hour each and use up the process's hourly cap that dead-stage reports share. A report
+    that itself fails is logged and the task's own error is raised, not the report's."""
+    failing = False
+
+    async def reported() -> object:
+        nonlocal failing
+        try:
+            result = await run()
+        except Exception as exc:
+            if not failing:
+                failing = True
+                try:
+                    observability.capture_task_failure(exc, task)
+                except Exception as error:
+                    log.warning("task-failure report failed (%s)", type(error).__name__)
+            raise
+        failing = False
+        return result
+
+    return reported
+
+
 def register_maintenance(
     app: procrastinate.App,
     sessions: async_sessionmaker[AsyncSession],
@@ -166,33 +198,34 @@ def register_maintenance(
     overrides that for every stage (tests). With an `inventory` (the maintenance keys' view of
     the object store), the orphan sweep too, in delete mode (follow-up 18, ADR 0013 amendment
     of 2026-12-27), its cursors kept in this process between passes; each pass deletes only
-    under a `permit` its database matches (`maintenance.sweep_refusal`)."""
-    queue.register_periodic(
-        app,
+    under a `permit` its database matches (`maintenance.sweep_refusal`). An exception a task
+    raises out of itself is reported once per failure streak, then raised again
+    (`reported_task`, follow-up 151)."""
+
+    def periodic(name: str, cron: str, run: Callable[[], Awaitable[object]]) -> None:
+        queue.register_periodic(app, name, cron, reported_task(name, run))
+
+    periodic(
         "sweep",
         "* * * * *",
         lambda: maintenance.sweep(
             sessions, max_attempts=None if policy is None else policy.max_attempts
         ),
     )
-    queue.register_periodic(
-        app, "stalled", "* * * * *", lambda: maintenance.handle_stalled(app, sessions, policy)
-    )
-    queue.register_periodic(app, "cleanup", "17 * * * *", lambda: maintenance.cleanup(app))
+    periodic("stalled", "* * * * *", lambda: maintenance.handle_stalled(app, sessions, policy))
+    periodic("cleanup", "17 * * * *", lambda: maintenance.cleanup(app))
     # ADR 0015 §2.3: alert on the age of each stage's oldest due job, not only on queue length;
     # then the IMAP and Sheets backlogs outside the job queue (follow-ups 197, 173, 257).
-    queue.register_periodic(app, "queue_age", "* * * * *", lambda: maintenance.queue_age(sessions))
+    periodic("queue_age", "* * * * *", lambda: maintenance.queue_age(sessions))
     # Follow-up 540: ended rate-limit counters (write, `imap:`, `read:`, `cb:`), migration 0031.
-    queue.register_periodic(
-        app,
+    periodic(
         "rate_limits",
         maintenance.RATE_LIMIT_CRON,
         lambda: maintenance.prune_rate_limits(sessions),
     )
     if inventory is not None:
         cursors = maintenance.OrphanCursors()
-        queue.register_periodic(
-            app,
+        periodic(
             "orphans",
             maintenance.ORPHAN_SWEEP_CRON,
             lambda: maintenance.sweep_orphan_buckets(sessions, inventory, cursors, permit),

@@ -5,7 +5,7 @@
  */
 
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
@@ -21,6 +21,7 @@ import {
   describeProgress,
   describeWaitingReason,
 } from "@/lib/status";
+import { describeResume, describeWaitStreak, type WaitPiece } from "@/lib/wait-text";
 
 /** An extracted value as printed. Untrusted: rendered as text, never as HTML. */
 function printed(value: unknown): string | null {
@@ -54,7 +55,23 @@ function FieldValue({
   );
 }
 
+/** A wait sentence from `lib/wait-text`, its times rendered as `<Timestamp>`s. */
+function WaitSentence({ pieces }: { pieces: WaitPiece[] }) {
+  return (
+    <>
+      {pieces.map((piece, i) =>
+        typeof piece === "string" ? (
+          <Fragment key={i}>{piece}</Fragment>
+        ) : (
+          <Timestamp key={i} iso={piece.at} />
+        ),
+      )}
+    </>
+  );
+}
+
 function StatusSection({ result, recorded }: { result: DocumentResult; recorded: boolean }) {
+  const streak = describeWaitStreak(result);
   return (
     <section aria-labelledby="status-heading" className="flex flex-col gap-2">
       <h2 id="status-heading" className="text-heading font-semibold">
@@ -76,23 +93,15 @@ function StatusSection({ result, recorded }: { result: DocumentResult; recorded:
             <dd className="flex flex-col">
               <span>
                 {describeWaitingReason(result.waiting_reason)}.{" "}
-                {result.resumes_after ? (
-                  <>
-                    Resumes after <Timestamp iso={result.resumes_after} />, within 15 minutes.
-                  </>
-                ) : (
-                  "Resumes on its own after the provider's retry time."
-                )}
+                <WaitSentence pieces={describeResume(result, recorded ? null : Date.now)} />
               </span>
               {result.waiting_since ? (
                 <span className="text-muted">
                   Last deferred <Timestamp iso={result.waiting_since} />.
-                  {result.waiting_streak_since && result.stops_waiting_after ? (
+                  {streak ? (
                     <>
                       {" "}
-                      Waiting since <Timestamp iso={result.waiting_streak_since} />; if it is
-                      still waiting after <Timestamp iso={result.stops_waiting_after} />, its next
-                      try stops it and it needs a manual retry.
+                      <WaitSentence pieces={streak} />
                     </>
                   ) : null}
                 </span>

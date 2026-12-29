@@ -36,13 +36,26 @@ Needs Docker, [uv](https://docs.astral.sh/uv/) and pnpm (Node 22 or later).
 ```sh
 (cd apps/api && uv run intake-dev credentials)   # per-service object-store keys and database passwords, written to
                                                   # the gitignored infra/local/ (existing ones are kept)
-docker compose up -d --build              # Postgres 17 on 127.0.0.1:5432, SeaweedFS S3 on 127.0.0.1:8333, the
+INTAKE_GIT_REVISION=$(git describe --always --dirty --abbrev=40 --exclude="*") docker compose up -d --build
+                                          # Postgres 17 on 127.0.0.1:5432, SeaweedFS S3 on 127.0.0.1:8333, the
                                           # sandboxed parser and its parse driver (the parse worker); the first
-                                          # build downloads the parser's layout models
+                                          # build downloads the parser's layout models. The variable labels
+                                          # both images with the commit (without it they read "unknown"; with
+                                          # uncommitted changes, "<sha>-dirty")
 cd apps/api && uv run intake-db setup     # migrator role, migrations (tables, RLS, service roles), role
                                           # passwords, and the local-dev tenant
 uv run intake-api                         # API on http://127.0.0.1:8000 (OpenAPI docs at /docs)
 ```
+
+In PowerShell the build line is two commands:
+
+```powershell
+$env:INTAKE_GIT_REVISION = git describe --always --dirty --abbrev=40 --exclude="*"
+docker compose up -d --build
+```
+
+The e2e slice and the fault drill record the parse-driver image's label beside the commit they ran on
+(`parse_driver_image_revision`); `matches_commit` checks the label only, and a `-dirty` label never matches.
 
 On a Linux host, Docker enforces file ownership on bind mounts: the containers built from `apps/api/Dockerfile`
 run as uid 10002 and the credential files are 0600. On Linux only, `uv run intake-dev credentials` grants that uid

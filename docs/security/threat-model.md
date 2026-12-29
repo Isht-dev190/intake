@@ -253,8 +253,9 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
   pinned image digests (`.github/workflows/ci.yml`, `.github/workflows/codeql.yml`; ADR 0008).
 - CI takes its Postgres and object-store images from `compose.yaml` only, so its digests can't drift from Compose's
   (`scripts/ci/tests/test_ci_scripts.py::test_ci_takes_its_service_images_from_compose_only`).
-- **Residual**: audit thresholds differ (follow-up 13); follow-up 44 is partly closed: the parser image carries its git
-  SHA as a label, the `intake-api` image does not.
+- **Residual**: audit thresholds differ (follow-up 13); both images carry their git revision as a label when built with
+  `INTAKE_GIT_REVISION` set, and the drill and e2e records note a mismatch; no record yet shows a matching label
+  (follow-up 331).
 
 ### 3.11 Email intake (client → API, S6.3, ADR 0022)
 Boundary: client → API, `POST /emails` with a raw `.eml` (`apps/api/src/intake_api/email_intake.py`). The message is

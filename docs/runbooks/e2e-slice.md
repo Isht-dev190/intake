@@ -13,8 +13,17 @@ its per-field comparison as accuracy; Eval 0 (`docs/evals/running.md`) measures 
 ## Before you start
 
 - Compose `db`, `objects`, `s3` and `parser` running and healthy; the `parse-driver` image carries the current
-  `intake_api` (`docker compose build parse-driver` after a change to it). The slice starts its own one-off
-  container of that service against its scratch database, as the fault drill does.
+  `intake_api`, built from the commit you run on with its revision label (after a change to it, and before a
+  run for the record):
+
+  ```powershell
+  $env:INTAKE_GIT_REVISION = git describe --always --dirty --abbrev=40 --exclude="*"
+  docker compose build parse-driver
+  ```
+
+  A plain `docker compose build` labels the image "unknown", and the record then says so (see "The record").
+  The slice starts its own one-off container of that service against its scratch database, as the fault drill
+  does.
 - Local credentials present (`uv run intake-dev credentials`).
 - The CORD v2 dev split fetched (`scripts/fetch_cord.py`; `INTAKE_EVALS_CORD_DIR` if it is not in the default
   folder).
@@ -95,6 +104,15 @@ parse-driver image), `provider` (name, `fake`, and for Ollama the model, the pin
 schema, metric and normalisation versions, `dataset` (revision, overlay, `labels_audited`, sample IDs),
 `attribution`, `config` (with the run's `tenant_id` and `database_dropped`), `checks`, `passed`,
 `delivery_exercised`, `setup_error`, `interrupted`, `store_cleanup`, `teardown_error`, `not_covered`, `events`.
+
+`stack.parse_driver_image_revision` (follow-ups 331, 810): `label` (the image's
+`org.opencontainers.image.revision`), `commit`, `matches_commit` and `note`; null if the container never started.
+`matches_commit` is true only when the label names the recorded commit (7 or more hex characters, one a prefix of
+the other). It checks the label, not the image's contents: a label of "unknown" (built without
+`INTAKE_GIT_REVISION`), none, another commit, or `<sha>-dirty` (built with uncommitted tracked changes; untracked
+files are not seen) is not a match, and `note` says which; an `events` line marks it too. A mismatch never fails a
+check: the run still counts, but its parse step may have run other code than the commit's, so rebuild and run
+again before quoting the record for row 331.
 
 Per document: `final_state`, `timed_out`, `final_after_s` (from the end of the uploads), `last` (position and
 stage status last read), the API's document, `stage_runs` (attempt, outcome, error class, seconds),
