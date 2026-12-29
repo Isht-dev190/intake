@@ -7,6 +7,8 @@ import logging
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID
 
@@ -28,7 +30,7 @@ from intake_api.providers import (
     spend_guard,
 )
 from intake_api.settings import Settings, load_settings
-from intake_api.stages import Outcome, StageRunner, StageWork
+from intake_api.stages import Outcome, StageJob, StageRunner, StageWork
 from intake_api.tenancy import session_factory
 from intake_api.validate import ValidateStage
 
@@ -48,6 +50,19 @@ def _report_dead(exc: BaseException) -> None:
     observability.capture_dead(exc)
 
 
+@dataclass
+class _FailureDecision:
+    """What the runner decided for the failure it is recording in this job (`job_will_retry`):
+    the exception and whether the queue retries it."""
+
+    exc: BaseException | None = None
+    retrying: bool = False
+
+
+# One per job (`ReportingStageRunner.run`): the runner serves concurrent jobs, each its own task.
+_DECISION: ContextVar[_FailureDecision | None] = ContextVar("intake_failure_decision", default=None)
+
+
 class ReportingStageRunner(StageRunner):
     """The stage runner, reporting to Sentry (S7.1; a no-op while it is off): each job is a
     trace of its own, and a stage that goes dead is reported once, through the runner's public
@@ -55,7 +70,13 @@ class ReportingStageRunner(StageRunner):
     for a retry, nor a superseded, duplicate or fenced job; follow-up 151). A failure the queue
     will retry is not reported, so a stage with three attempts costs one event, not three, of
     the plan's 5,000 a month. The stalled-job handler and the sweeper report the stages they end
-    dead themselves (`maintenance`); an operator's action is not reported."""
+    dead themselves (`maintenance`); an operator's action is not reported.
+
+    The job's span gets its outcome here (follow-up 235): the `Outcome` the runner returns, or,
+    for a job that raised, `retrying` or `dead` as the runner recorded the failure (its
+    `job_will_retry` decision, once the same exception comes back out of the run, so recorded),
+    and `failed` (`stage_span`) for anything else that raised: an error before a stage run
+    existed, or one while recording the failure, which the queue retries as it would any."""
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -67,6 +88,32 @@ class ReportingStageRunner(StageRunner):
     ) -> Outcome:
         with observability.stage_span(self.stage, document_id, job.attempt):
             return await super().run(job, tenant_id, document_id, generation)
+
+    async def _run(
+        self, job: queue.JobInfo, tenant_id: UUID, document_id: UUID, generation: int
+    ) -> Outcome:
+        # Inside `run`'s log context, so the span also gets the job's and the run's IDs.
+        decision = _FailureDecision()
+        token = _DECISION.set(decision)
+        try:
+            outcome = await super()._run(job, tenant_id, document_id, generation)
+        except BaseException as exc:
+            if decision.exc is exc:
+                observability.note_stage_outcome(
+                    observability.RETRYING if decision.retrying else observability.DEAD
+                )
+            raise
+        finally:
+            _DECISION.reset(token)
+        observability.note_stage_outcome(outcome)
+        return outcome
+
+    def job_will_retry(self, job: StageJob, exc: BaseException) -> bool:
+        retrying = super().job_will_retry(job, exc)
+        decision = _DECISION.get()
+        if decision is not None:
+            decision.exc, decision.retrying = exc, retrying
+        return retrying
 
 
 @asynccontextmanager

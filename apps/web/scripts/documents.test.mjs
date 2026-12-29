@@ -22,10 +22,21 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import ts from "typescript";
 
+import { listenOnLoopbackForTheFile } from "./listening.mjs";
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = pathToFileURL(join(ROOT, "src") + "/").href;
 
 const FAKES = {
+  // The app's modules get lib/bind.ts with one change: a test may stand in a ProcessView for
+  // this process (`globalThis.__intakeBind`), so only one test in the run opens a real listener
+  // beyond loopback (follow-up 131; scripts/auth.test.mjs).
+  "@/lib/bind": `
+    import * as real from "${SRC}lib/bind.ts";
+    export * from "${SRC}lib/bind.ts";
+    export function loopbackBind(view) {
+      return real.loopbackBind(view ?? globalThis.__intakeBind ?? real.processView());
+    }`,
   "next/headers": `
     export async function cookies() { return globalThis.__intakeDocsFake.cookies; }
     export async function headers() { return globalThis.__intakeDocsFake.headers; }`,
@@ -34,6 +45,10 @@ const FAKES = {
       const error = new Error("NEXT_REDIRECT");
       error.redirectTo = url;
       throw error;
+    }
+    // Next.js's own rethrows its control-flow errors (a redirect among them) and nothing else.
+    export function unstable_rethrow(error) {
+      if (error instanceof Error && error.message === "NEXT_REDIRECT") throw error;
     }`,
   "next/server": `export async function connection() {}`,
 };
@@ -81,7 +96,17 @@ const TOKEN = `ises_${"a".repeat(26)}_${"b".repeat(52)}`;
 const ID = "0000000a-0000-4000-8000-00000000000a";
 const KEY = "11111111-2222-4333-8444-555555555555";
 
-const fake = { cookieValue: undefined, host: "localhost:3000", calls: [], answer: null };
+const MIB = 1024 * 1024;
+// `calls` and `answer` are every API call but the upload route's GET /whoami, which has its
+// own (`capCalls`, `cap`; follow-up 333).
+const fake = {
+  cookieValue: undefined,
+  host: "localhost:3000",
+  calls: [],
+  answer: null,
+  capCalls: [],
+  cap: null,
+};
 
 globalThis.__intakeDocsFake = {
   cookies: {
@@ -94,6 +119,10 @@ globalThis.__intakeDocsFake = {
 };
 
 globalThis.fetch = async (url, init = {}) => {
+  if (new URL(String(url)).pathname === "/whoami") {
+    fake.capCalls.push({ url: String(url), headers: init.headers });
+    return fake.cap();
+  }
   fake.calls.push({ url: String(url), method: init.method ?? "GET", headers: init.headers, body: init.body });
   return fake.answer();
 };
@@ -129,13 +158,21 @@ const pollRoute = await import(`${SRC}app/documents/poll/route.ts`);
 const review = await import(`${SRC}lib/review.ts`);
 const reviewActions = await import(`${SRC}app/review/actions.ts`);
 
+// This process listens on 127.0.0.1 throughout, as `pnpm dev` does (follow-up 131).
+listenOnLoopbackForTheFile();
+
+const whoamiWith = (cap) => answerWith(200, { tenant_id: ID, upload_max_bytes: cap });
+
 beforeEach(() => {
   fake.cookieValue = undefined;
   fake.host = "localhost:3000";
   fake.calls = [];
   fake.answer = answerWith(200, documentJson());
+  fake.capCalls = [];
+  fake.cap = whoamiWith(20 * MIB);
   delete process.env.INTAKE_WEB_REQUIRE_SIGN_IN;
   delete process.env.INTAKE_WEB_ALLOWED_HOSTS;
+  delete globalThis.__intakeBind;
 });
 
 /** A browser's upload request to this server: same origin, one file, one key. */
@@ -343,6 +380,76 @@ describe("POST /documents/upload", () => {
     assert.equal(json.signIn, true, "the row offers Sign in (follow-up 320)");
     process.env.INTAKE_WEB_REQUIRE_SIGN_IN = "1";
     assert.equal((await post(uploadRequest())).status, 401);
+    assert.deepEqual(fake.calls, []);
+    assert.deepEqual(fake.capCalls, [], "a refused request asks the API nothing at all");
+  });
+
+  test("a server listening beyond loopback takes no upload without a session (follow-up 131)", async () => {
+    // Negative: a LAN peer that sends `Host: localhost` to `next dev -H 0.0.0.0` (a stood-in
+    // ProcessView; scripts/auth.test.mjs opens the run's one real wide listener).
+    globalThis.__intakeBind = { listeners: [{ address: "0.0.0.0" }], children: [], argv: [], env: {} };
+    const { status, json } = await post(uploadRequest());
+    assert.equal(status, 401);
+    assert.equal(json.signIn, true);
+    assert.deepEqual([fake.calls, fake.capCalls], [[], []]);
+    // A session still goes through: the API checks it.
+    fake.cookieValue = TOKEN;
+    fake.answer = answerWith(201, documentJson());
+    assert.equal((await post(uploadRequest())).status, 201);
+  });
+
+  test("the bound is the cap the API reports on /whoami, lower or higher (follow-up 333)", async () => {
+    fake.cookieValue = TOKEN;
+    fake.cap = whoamiWith(1 * MIB);
+    const declared = await post(uploadRequest(), 1 * MIB + 64 * 1024 + 1);
+    assert.equal(declared.status, 413);
+    assert.match(declared.json.message, /1\.0 MiB/);
+    const pdf = (size) => {
+      const bytes = new Uint8Array(size);
+      bytes.set([0x25, 0x50, 0x44, 0x46, 0x2d]);
+      return new File([bytes], "r.pdf");
+    };
+    const over = await post(uploadRequest({ file: pdf(1 * MIB + 1) }));
+    assert.equal(over.status, 413, "a file over the cap in a body under the bound");
+    assert.deepEqual(fake.calls, [], "nothing reached POST /documents");
+    // The cap was asked with the session, like any other call.
+    assert.equal(fake.capCalls[0].headers.authorization, `Bearer ${TOKEN}`);
+
+    fake.cap = whoamiWith(30 * MIB);
+    fake.answer = answerWith(201, documentJson({ size_bytes: 25 * MIB }));
+    const higher = await post(uploadRequest({ file: pdf(25 * MIB) }));
+    assert.equal(higher.status, 201, "a 25 MiB file under a 30 MiB API cap is sent");
+    assert.equal(fake.calls.length, 1);
+    assert.equal(fake.calls[0].body.get("file").size, 25 * MIB);
+  });
+
+  test("an API that can't say its cap leaves the 20 MiB default (negative)", async () => {
+    const bound = 20 * MIB + 64 * 1024;
+    for (const cap of [
+      answerWith(500, { detail: "boom" }),
+      answerWith(401, { detail: "no" }),
+      async () => {
+        throw new TypeError("fetch failed");
+      },
+      async () => new Response("not json", { status: 200 }),
+      // A body that never finishes: the read times out, or the connection is cut mid-body
+      // (undici's `TypeError: terminated`); neither is an ApiError or a SyntaxError.
+      async () => ({ ok: true, status: 200, json: async () => Promise.reject(new DOMException("timed out", "TimeoutError")) }),
+      async () => ({ ok: true, status: 200, json: async () => Promise.reject(new TypeError("terminated")) }),
+      async () => ({ ok: true, status: 200, json: async () => Promise.reject(new RangeError("odd")) }),
+      answerWith(200, { tenant_id: ID }), // an API from before follow-up 333
+      whoamiWith("52428800"),
+      whoamiWith(0),
+      whoamiWith(1.5),
+      whoamiWith(101 * MIB), // past the API's own bound: not trusted
+    ]) {
+      fake.cap = cap;
+      fake.capCalls = [];
+      const big = await post(uploadRequest(), bound + 1);
+      assert.equal(big.status, 413);
+      assert.match(big.json.message, /20\.0 MiB/);
+      assert.equal(fake.capCalls.length, 1);
+    }
     assert.deepEqual(fake.calls, []);
   });
 

@@ -267,8 +267,20 @@ Numbers in the form "follow-up N" are rows in `docs/review-followups.md`.
 - **Residual**: people sign in with ADR 0021's sessions (`api/test_sessions.py`), but unless
   `INTAKE_WEB_REQUIRE_SIGN_IN=1` a request without a session acts as the dev tenant. `pnpm dev`/`pnpm start` bind to
   127.0.0.1, and without a session the web server answers 403 to a `Host` outside `INTAKE_WEB_ALLOWED_HOSTS` (default
-  `localhost`, `127.0.0.1`, `[::1]`; `apps/web/scripts/auth.test.mjs`), which stops DNS rebinding; it does not stop a
-  local process or, if Next.js is started on another interface, a peer that sends `Host: localhost` (follow-up 131).
+  `localhost`, `127.0.0.1`, `[::1]`; `apps/web/scripts/auth.test.mjs`), which stops DNS rebinding. A peer that sends
+  `Host: localhost` to a Next.js started on another interface gets a 403 too: without a session the web server falls
+  back to the dev tenant only while every listening socket that Node lists for its own process
+  (`process._getActiveHandles()`) is a loopback address, and none if it lists no TCP listener
+  (`apps/web/src/lib/bind.ts`, follow-up 131). Next.js 16.5's experimental Switchyard listens from a separate binary
+  in front of a loopback Node server, so the fallback is refused whenever the web server sees a sign of it: the
+  `--experimental-new-server` flag in its argv, `__NEXT_EXPERIMENTAL_SWITCHYARD=1`, a
+  `__NEXT_EXPERIMENTAL_SWITCHYARD_BINARY` override, a child process whose file names switchyard, or the Switchyard
+  token (`apps/web/scripts/auth.test.mjs`). The API serves the dev tenant only to a loopback TCP peer with no
+  forwarding header (`apikeys.dev_tenant`). Residual: a local process; a listener `unref()`ed in the web server's
+  process (left out of Node's list, so an unref'd wider listener beside the ref'd loopback one reads as loopback;
+  Next.js unrefs neither of its own); and anything another process puts in front of the loopback server, which can
+  also rewrite `Host`: a reverse proxy, `ssh -L`, `tailscale serve`, or a Switchyard started some way this check
+  doesn't see.
   Sign-in is checked
   in a browser only after follow-ups 112 and 114, and attempts are not rate-limited (follow-up 110). Cross-site
   request protection for the review server actions relies on Next.js's own Origin check (not verified here). No web

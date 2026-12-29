@@ -13,6 +13,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import ipaddress
 import logging
 import re
 import secrets
@@ -34,7 +35,7 @@ from intake_api import logs
 from intake_api.dbadmin import AdminSettings, libpq_dsn
 from intake_api.schema import api_keys
 from intake_api.sessions import COOKIE, TOKEN_PREFIX, authenticate_session
-from intake_api.settings import Settings, is_loopback
+from intake_api.settings import Settings
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, tenant_session
 
 log = logging.getLogger(__name__)
@@ -208,6 +209,20 @@ async def _authenticate(request: Request) -> UUID:
 FORWARDING_HEADERS: Final = ("x-forwarded-for", "forwarded", "x-real-ip")
 
 
+def tcp_peer_is_loopback(request: Request) -> bool:
+    """Whether the request came from a loopback address: the ASGI `client`, which is the TCP
+    peer, since `intake-api` turns uvicorn's proxy headers on only for the proxies
+    `INTAKE_FORWARDED_ALLOW_IPS` lists (none by default), and a request carrying their header is
+    refused the dev tenant anyway (`FORWARDING_HEADERS`). It must be an IP address: a name
+    (`localhost` too) or none at all (a Unix socket) is not a TCP peer's, and is refused."""
+    if request.client is None:
+        return False
+    try:
+        return ipaddress.ip_address(request.client.host).is_loopback
+    except ValueError:
+        return False
+
+
 def dev_tenant(request: Request) -> UUID:
     """The configured local dev tenant, served only to loopback clients and never to another
     web page's cross-origin request: a form on any site can POST to 127.0.0.1 without a CORS
@@ -219,12 +234,16 @@ def dev_tenant(request: Request) -> UUID:
     `INTAKE_FORWARDED_ALLOW_IPS` would otherwise make every client it forwards look local, and
     once uvicorn has rewritten the client from a listed proxy's header the app can no longer
     tell the proxy's own address from the client's, so the header alone decides (fails
-    closed). Behind any proxy, use an API key or a signed-in session."""
+    closed). Behind any proxy, use an API key or a signed-in session.
+
+    The peer must be the TCP peer's loopback address (`tcp_peer_is_loopback`, follow-up 131).
+    The web server's own calls pass that, whoever its browser is, so it applies the same rule
+    to its own listening sockets before it falls back to no credential (apps/web
+    `src/lib/bind.ts`)."""
     settings: Settings = request.app.state.settings
     if settings.dev_tenant_id is None:
         raise _unauthenticated()
-    client = request.client.host if request.client else ""
-    if not is_loopback(client):
+    if not tcp_peer_is_loopback(request):
         raise _unauthenticated()
     if any(name in request.headers for name in FORWARDING_HEADERS):
         raise _unauthenticated()

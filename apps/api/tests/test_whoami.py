@@ -32,6 +32,7 @@ pytestmark = pytest.mark.anyio
 
 REMOTE = ("192.168.1.20", 40000)  # not loopback: only a credential gets in
 NewTenant = Callable[[], UUID]
+DEFAULT_CAP = 20 * 1024 * 1024  # `Settings.upload_max_bytes`'s default
 
 
 @pytest.fixture
@@ -63,6 +64,7 @@ async def test_a_session_names_its_tenant_actor_and_display_name(
             "actor": f"user:{user_id}",
             "display_name": email,
             "tenant_name": new_tenant_name(tenant),  # what `new_tenant` names it
+            "upload_max_bytes": DEFAULT_CAP,
         }
         bearer = await client.get("/whoami", headers={"authorization": f"Bearer {token}"})
         assert (bearer.status_code, bearer.json()) == (200, expected)
@@ -85,6 +87,7 @@ async def test_an_api_key_names_its_tenant_and_key_but_no_person(
         "credential": "api_key",
         "actor": f"key:{info.prefix}",
         "tenant_name": new_tenant_name(tenant),
+        "upload_max_bytes": DEFAULT_CAP,
     }
     assert key not in response.text
 
@@ -94,8 +97,39 @@ async def test_the_dev_tenant_names_itself_and_no_credential(client_for: ClientF
         response = await client.get("/whoami")
     assert (response.status_code, response.json()) == (
         200,
-        {"tenant_id": str(TENANT_A), "tenant_name": "tenant-a"},
+        {"tenant_id": str(TENANT_A), "tenant_name": "tenant-a", "upload_max_bytes": DEFAULT_CAP},
     )
+
+
+async def test_every_credential_is_told_this_api_s_upload_cap(
+    client_for: ClientFor, new_tenant: NewTenant, migrator: str
+) -> None:
+    """Follow-up 333: the cap is this API's setting, not a copy of the default, whoever asks
+    (the dev tenant, an API key, a session), and it is the cap `POST /documents` applies: a file
+    one byte over it is a 413, one at it is accepted."""
+    cap = 4096 + 7
+    tenant = new_tenant()
+    key, _ = create_key(migrator, tenant, "cap test")
+    async with client_for(api_settings(upload_max_bytes=cap)) as local:
+        assert (await local.get("/whoami")).json()["upload_max_bytes"] == cap
+        png = b"\x89PNG\r\n\x1a\n"
+        over = png + b"\0" * (cap + 1 - len(png))
+        files = {"file": ("over.png", over, "image/png")}
+        assert (await local.post("/documents", files=files)).status_code == 413
+        at = png + uuid4().bytes + b"\0" * (cap - len(png) - 16)
+        files = {"file": ("at.png", at, "image/png")}
+        assert (await local.post("/documents", files=files)).status_code == 201
+    settings = api_settings(dev_tenant_id=None, upload_max_bytes=cap)
+    async with client_for(settings, client=REMOTE) as remote:
+        token, _, _ = await _signed_in(remote, migrator, tenant)
+        for credential in (key, token):
+            response = await remote.get(
+                "/whoami", headers={"authorization": f"Bearer {credential}"}
+            )
+            assert (response.status_code, response.json()["upload_max_bytes"]) == (200, cap)
+        # Negative: no credential, no answer at all (the cap is not served to anyone).
+        refused = await remote.get("/whoami")
+        assert refused.status_code == 401 and "upload_max_bytes" not in refused.text
 
 
 async def test_a_session_reads_only_its_own_tenants_name(

@@ -668,6 +668,9 @@ class WhoAmI(BaseModel):
     # 0026): the `api` role still can't read `tenants`, only the name of the tenant it set.
     # Absent when it could not be read (the database is down): a header degrades, never fails.
     tenant_name: str | None = None
+    # The largest file `POST /documents` takes (`Settings.upload_max_bytes`; follow-up 333), so
+    # the web inbox checks a file against this API's own cap instead of a copy of the default.
+    upload_max_bytes: int
 
 
 @identity_router.get(
@@ -676,9 +679,12 @@ class WhoAmI(BaseModel):
 async def whoami(request: Request, tenant_id: Tenant) -> WhoAmI:
     """The tenant this request's credential acts for (an API key's, a session's, or the loopback
     dev tenant), so a client can check it is reading the tenant it means to before any other
-    read (the showcase exporter does), and who the caller is, for a header. Beyond the
-    credential check it reads one thing: the tenant's name, under the tenant's own session."""
+    read (the showcase exporter does), who the caller is, for a header, and the upload cap, for
+    the inbox. Beyond the credential check it reads one thing: the tenant's name, under the
+    tenant's own session."""
     name = await _tenant_name(request, tenant_id)
+    settings: Settings = request.app.state.settings
+    cap = settings.upload_max_bytes
     web = getattr(request.state, "web_session", None)
     if web is not None:
         return WhoAmI(
@@ -687,6 +693,7 @@ async def whoami(request: Request, tenant_id: Tenant) -> WhoAmI:
             actor=caller_scope(request),
             display_name=web.email,
             tenant_name=name,
+            upload_max_bytes=cap,
         )
     if getattr(request.state, "api_key_prefix", None) is not None:
         return WhoAmI(
@@ -694,8 +701,9 @@ async def whoami(request: Request, tenant_id: Tenant) -> WhoAmI:
             credential="api_key",
             actor=caller_scope(request),
             tenant_name=name,
+            upload_max_bytes=cap,
         )
-    return WhoAmI(tenant_id=tenant_id, tenant_name=name)
+    return WhoAmI(tenant_id=tenant_id, tenant_name=name, upload_max_bytes=cap)
 
 
 _TENANT_NAME = text("SELECT intake_current_tenant_name()")

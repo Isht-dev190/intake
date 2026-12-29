@@ -3,6 +3,8 @@
  * the proxy (which can't import `next/headers`). The cookie holds the opaque token FastAPI
  * issued; the web app never decodes or trusts it, it only forwards it (ADR 0021).
  */
+import { loopbackBind } from "@/lib/bind";
+
 export const SESSION_COOKIE = "intake_session";
 
 // The API's token shape (sessions.py `_TOKEN`); anything else in the cookie is never forwarded.
@@ -57,7 +59,8 @@ export function localHosts(
 /**
  * Whether a request's Host header names an allowed hostname (any port). A missing or malformed
  * header is not allowed. The client sets Host, so this stops DNS rebinding, not a LAN peer that
- * forges `Host: localhost`: that is what the loopback bind in package.json (`-H 127.0.0.1`) is for.
+ * forges `Host: localhost`: that is what the loopback bind is for (`-H 127.0.0.1` in
+ * package.json, checked at run time by `devTenantAllowed`).
  */
 export function isLocalHost(
   host: string | null | undefined,
@@ -69,6 +72,20 @@ export function isLocalHost(
   const [, name, port] = match;
   if (port !== undefined && Number(port) > 65535) return false;
   return HOSTNAME.test(name) && allowed.has(name);
+}
+
+/**
+ * Whether a request with no session token may fall back to the API's loopback dev tenant (no
+ * credential sent): sign-in is not required, the browser used a local hostname (`isLocalHost`),
+ * and this server listens on loopback only (`loopbackBind`, follow-up 131), so no LAN or tailnet
+ * peer can have reached it whatever Host it sends. The proxy, `sessionHeaders()` and the upload
+ * and poll routes all ask this one question.
+ */
+export function devTenantAllowed(
+  host: string | null | undefined,
+  bound: () => boolean = loopbackBind,
+): boolean {
+  return !signInRequired() && isLocalHost(host) && bound();
 }
 
 /**

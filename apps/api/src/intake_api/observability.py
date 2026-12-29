@@ -732,8 +732,11 @@ class _StageTrace:
 
 _STAGE_TRACE: ContextVar[_StageTrace | None] = ContextVar("intake_stage_trace", default=None)
 
-# What a stage job's span says when the job raised: the queue retries it, unless
-# `capture_dead` marked it `dead` first.
+# What a stage job's span says when the job raised (follow-up 235): `retrying` or `dead` when
+# the runner recorded the failure so (`worker.ReportingStageRunner`), `failed` for anything else
+# that raised (an error before a stage run existed, or while recording one).
+RETRYING: Final = "retrying"
+DEAD: Final = "dead"
 FAILED: Final = "failed"
 
 
@@ -741,8 +744,9 @@ FAILED: Final = "failed"
 def stage_span(stage: str, document_id: UUID, attempt: int) -> Iterator[None]:
     """A stage job as its own trace: a fresh scope, a new trace and one segment span, named
     after the stage, with `stage`, `attempt` (the queue's, from 1), the `document_id` (an ID,
-    as on error events; never the tenant) and, at its end, `outcome`: the runner's `Outcome`
-    (`note_stage_outcome`), `dead` (`capture_dead`), or `failed` when the job raised."""
+    as on error events; never the tenant) and, at its end, `outcome`: the runner's `Outcome`,
+    `retrying` or `dead` as it recorded a failure (`worker.ReportingStageRunner`, through
+    `note_stage_outcome`), or `failed` when the job raised anything else."""
     if not enabled():
         yield
         return
@@ -842,9 +846,9 @@ def capture_dead(exc: BaseException) -> None:
     The IDs come from the stage job's log context."""
     if not enabled():
         return
-    note_stage_outcome("dead")
+    note_stage_outcome(DEAD)
     with sentry_sdk.new_scope() as scope:
-        scope.set_tag("outcome", "dead")
+        scope.set_tag("outcome", DEAD)
         scope.set_tags(_id_fields(logs.current()))
         sentry_sdk.capture_exception(exc)
 

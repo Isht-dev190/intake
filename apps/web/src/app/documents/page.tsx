@@ -4,7 +4,7 @@ import Link from "next/link";
 
 import { buttonClass, inputClass } from "@/components/controls";
 import { readAccount } from "@/lib/account";
-import { ApiError, listDocumentsWith, type DocumentPage } from "@/lib/api";
+import { ApiError, getUploadCap, listDocumentsWith, type DocumentPage } from "@/lib/api";
 import {
   POSITIONS,
   STAGE_STATUSES,
@@ -20,6 +20,7 @@ import {
   type InboxQuery,
 } from "@/lib/inbox";
 import { POSITION_LABEL, STAGE_STATUS_MARK } from "@/lib/status";
+import { capForAccount } from "@/lib/upload";
 import { accountKey } from "@/lib/whoami";
 
 import { InboxAutoRefresh } from "./auto-refresh";
@@ -181,7 +182,10 @@ export default async function DocumentsPage({ searchParams }: PageProps<"/docume
   }
   const docs = page ? page.items.filter((d) => matches(d, query.filter)) : [];
   // Whose upload rows this tab may show (follow-up 320's sign-in-again keeps them).
-  const owner = accountKey(await readAccount());
+  const account = await readAccount();
+  const owner = accountKey(account);
+  // The API's own upload cap (follow-up 333), from the same /whoami answer when signed in.
+  const maxBytes = await capForAccount(account, getUploadCap);
   // The poll asks for this same page: its filter and cursor (lib/inbox.ts parses it again).
   const search = new URLSearchParams();
   if (query.filter.position) search.set("position", query.filter.position);
@@ -201,7 +205,7 @@ export default async function DocumentsPage({ searchParams }: PageProps<"/docume
       </div>
       <ViewList query={query} />
       <div className="flex min-w-0 flex-col gap-4 md:col-start-2">
-        <UploadPanel owner={owner} />
+        <UploadPanel owner={owner} maxBytes={maxBytes} />
         <FilterForm query={query} />
         <InboxAutoRefresh
           search={search.toString()}

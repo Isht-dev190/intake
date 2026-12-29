@@ -86,6 +86,22 @@ describe("upload store", () => {
     assert.equal(store.getSnapshot()[0].key, key);
   });
 
+  test("files are checked against the cap the API reported, else its default (follow-up 333)", async () => {
+    const { store, sends } = harness();
+    store.add([file("big.pdf", 101), file("ok.pdf", 100)], 100);
+    await flush();
+    const [big, ok] = store.getSnapshot();
+    assert.equal(big.state, "refused");
+    assert.match(big.message, /101 B is over the 100 B/);
+    assert.equal(ok.state, "uploading");
+    assert.deepEqual(sends.map((s) => s.name), ["ok.pdf"]);
+    // Without a cap, the API's 20 MiB default (a file-like row: only its name and size are read).
+    store.add([{ name: "huge.pdf", size: 20 * 1024 * 1024 + 1 }]);
+    await flush();
+    assert.equal(store.getSnapshot()[2].state, "refused");
+    assert.deepEqual(sends.map((s) => s.name), ["ok.pdf"], "nothing over a cap is sent (negative)");
+  });
+
   test("no more than `concurrency` uploads run at once", async () => {
     const { store, sends } = harness({ concurrency: 2 });
     store.add([file("1.pdf"), file("2.pdf"), file("3.pdf")]);

@@ -14,9 +14,8 @@ import { redirect } from "next/navigation";
 import {
   SESSION_COOKIE,
   SESSION_TOKEN as TOKEN,
-  isLocalHost,
+  devTenantAllowed,
   revokeThenForget,
-  signInRequired,
 } from "@/lib/auth-cookie";
 import { config } from "@/lib/config";
 
@@ -51,14 +50,15 @@ export async function sessionToken(): Promise<string | null> {
  * which works by throwing). With no session there are none, and the API falls back to the
  * loopback dev tenant when it is configured (ADR 0019), unless `INTAKE_WEB_REQUIRE_SIGN_IN=1`:
  * then there is no API call at all and the request goes to /sign-in (fail closed). The same
- * happens when the browser reached this server under a Host that isn't a local hostname
- * (`isLocalHost`): the API only ever sees this server's own loopback call, so the web server
- * applies the API's loopback rule itself before falling back to no credential.
+ * happens when the browser reached this server under a Host that isn't a local hostname, or
+ * this server listens beyond loopback (`devTenantAllowed`): the API only ever sees this server's
+ * own loopback call, so the web server applies the API's loopback rule itself before falling
+ * back to no credential.
  */
 export async function sessionHeaders(): Promise<Record<string, string>> {
   const token = await sessionToken();
   if (token !== null) return { authorization: `Bearer ${token}` };
-  if (signInRequired() || !isLocalHost((await headers()).get("host"))) redirect("/sign-in");
+  if (!devTenantAllowed((await headers()).get("host"))) redirect("/sign-in");
   return {};
 }
 

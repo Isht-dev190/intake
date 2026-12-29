@@ -23,6 +23,7 @@
 
 import {
   UPLOAD_CONCURRENCY,
+  UPLOAD_MAX_BYTES,
   checkFile,
   isFinished,
   itemAnswered,
@@ -57,8 +58,11 @@ export type UploadStore = {
   subscribe: (listener: () => void) => () => void;
   /** Called once per answer; an unmounted panel has no listener, and the row still updates. */
   onAnswer: (listener: (event: UploadAnswered) => void) => () => void;
-  /** Add files: one row and one key each, checked and then queued. Returns how many. */
-  add: (files: Iterable<File>) => number;
+  /**
+   * Add files: one row and one key each, checked (against `maxBytes`, the API's cap from
+   * /whoami, else its default) and then queued. Returns how many.
+   */
+  add: (files: Iterable<File>, maxBytes?: number) => number;
   /** Queue a failed row again with the same key; anything else is left as it is. */
   retry: (id: string) => void;
   clearFinished: () => void;
@@ -184,7 +188,7 @@ export function createUploadStore(io: UploadIO): UploadStore {
       answerListeners.add(listener);
       return () => answerListeners.delete(listener);
     },
-    add(list) {
+    add(list, maxBytes = UPLOAD_MAX_BYTES) {
       const added: UploadItem[] = [];
       for (const file of list) {
         // One key per file, made now and kept through every retry of this row.
@@ -201,7 +205,7 @@ export function createUploadStore(io: UploadIO): UploadStore {
         void io
           .head(file)
           .then(
-            (head) => checkFile(file.size, head),
+            (head) => checkFile(file.size, head, maxBytes),
             () => "The file couldn’t be read.",
           )
           .then((problem) => {

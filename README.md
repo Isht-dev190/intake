@@ -111,7 +111,10 @@ pnpm install && pnpm dev                  # UI on http://localhost:3000; INTAKE_
 `pnpm dev` and `pnpm start` bind to 127.0.0.1 only. Without a session the web server answers 403 to a request whose
 `Host` is not a local hostname (`INTAKE_WEB_ALLOWED_HOSTS`, comma-separated hostnames without a port; default
 `localhost`, `127.0.0.1`, `[::1]`), since such a request would act as the local-dev tenant; a hostname added there
-acts as the dev tenant from any port. Serving the UI beyond loopback needs `INTAKE_WEB_REQUIRE_SIGN_IN=1`.
+acts as the dev tenant from any port. Started on any other interface (`next dev -H 0.0.0.0`, no `-H`), the web
+server answers 403 to every request without a session, whatever its `Host`, because it checks its own listening
+sockets and refuses whenever Next.js's experimental Switchyard may be in front (`apps/web/src/lib/bind.ts`). Serving
+the UI beyond loopback needs `INTAKE_WEB_REQUIRE_SIGN_IN=1`.
 
 Pages: `/documents` (inbox with saved views), `/documents/<id>` (one document's status, decision, receipt and
 provenance), `/review` (the review queue), `/runs` (stage runs, model calls and a summary), `/integrations/drive`

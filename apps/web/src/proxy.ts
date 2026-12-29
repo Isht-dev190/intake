@@ -10,7 +10,10 @@
  * Without a session token the API serves the dev tenant to this server's own loopback call, so
  * the dev-tenant fallback is only for a browser that reached this server under a local hostname
  * (`isLocalHost`): any other Host (a DNS-rebinding page, a LAN or tailnet address) gets a 403.
- * `sessionHeaders()` applies the same rule, for any request this matcher leaves out.
+ * The client sets Host, so the fallback also needs this server to listen on loopback only
+ * (`devTenantAllowed`, `lib/bind.ts`; follow-up 131): started on another interface, it answers
+ * 403 to every request without a session, whatever its Host. `sessionHeaders()` applies the
+ * same rule, for any request this matcher leaves out.
  *
  * With sign-in required, a Server Action call (a POST carrying Next.js's `next-action` header) is
  * not redirected here: a 307 answer to an action's fetch reaches the screen as "the web server
@@ -21,7 +24,13 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 
-import { SESSION_COOKIE, isLocalHost, isSessionToken, signInRequired } from "@/lib/auth-cookie";
+import {
+  SESSION_COOKIE,
+  devTenantAllowed,
+  isLocalHost,
+  isSessionToken,
+  signInRequired,
+} from "@/lib/auth-cookie";
 
 export function proxy(request: NextRequest) {
   if (isSessionToken(request.cookies.get(SESSION_COOKIE)?.value)) return NextResponse.next();
@@ -30,12 +39,24 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL("/sign-in", request.url));
   }
   if (!isLocalHost(request.headers.get("host"))) {
-    return new NextResponse(
+    return forbidden(
       "Forbidden: without a session this server serves only a local hostname. Sign in at /sign-in.",
-      { status: 403, headers: { "content-type": "text/plain; charset=utf-8" } },
+    );
+  }
+  if (!devTenantAllowed(request.headers.get("host"))) {
+    return forbidden(
+      "Forbidden: this server listens beyond loopback, so without a session it serves no one. " +
+        "Sign in at /sign-in, or start it on 127.0.0.1 (pnpm dev, pnpm start).",
     );
   }
   return NextResponse.next();
+}
+
+function forbidden(message: string): NextResponse {
+  return new NextResponse(message, {
+    status: 403,
+    headers: { "content-type": "text/plain; charset=utf-8" },
+  });
 }
 
 function isServerAction(request: NextRequest): boolean {

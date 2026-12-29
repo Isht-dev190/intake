@@ -7,10 +7,12 @@
  * as text only.
  */
 
+import { unstable_rethrow } from "next/navigation";
 import { connection } from "next/server";
 
 import { sessionHeaders } from "@/lib/auth";
 import { config } from "@/lib/config";
+import { UPLOAD_MAX_BYTES, uploadCapFrom } from "@/lib/upload";
 
 export type Position =
   | "received"
@@ -154,6 +156,23 @@ export async function listDocumentsWith(params: URLSearchParams): Promise<Docume
   const page = await get<DocumentPage>(`/documents?${params}`);
   if (page === null) throw new ApiError("Intake API has no /documents route", 404);
   return page;
+}
+
+/**
+ * The largest file this API takes (`GET /whoami`'s `upload_max_bytes`, follow-up 333), for the
+ * inbox's check and the upload route's bound. When the API can't say, for any reason (unreachable,
+ * an error status, a body that times out, is cut off or isn't JSON, an older API without the
+ * field), it is the API's default, so the inbox keeps working and the API still refuses anything
+ * over its own cap. Only Next.js's own control-flow errors go on (`unstable_rethrow`): the
+ * redirect to /sign-in from `sessionHeaders`, and a prerender's dynamic-render signal.
+ */
+export async function getUploadCap(): Promise<number> {
+  try {
+    return uploadCapFrom(await get<unknown>("/whoami"));
+  } catch (error) {
+    unstable_rethrow(error);
+    return UPLOAD_MAX_BYTES;
+  }
 }
 
 /** The document's result, or null when there is no such document (or the id isn't one). */

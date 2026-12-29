@@ -7,12 +7,15 @@
  * Usage: node --test scripts/upload.test.mjs (run by `pnpm lint` and `pnpm test`).
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 
 import {
+  API_UPLOAD_CAP_LIMIT,
   API_UPLOAD_MAX_BYTES,
   UPLOAD_BODY_MAX_BYTES,
   UPLOAD_MAX_BYTES,
+  capForAccount,
   checkFile,
   holdsUnsentWork,
   isUploadKey,
@@ -25,6 +28,8 @@ import {
   parseUploadAnswer,
   signOutWarning,
   sniffType,
+  uploadBodyMaxBytes,
+  uploadCapFrom,
 } from "../src/lib/upload.ts";
 
 const bytes = (...b) => new Uint8Array(b);
@@ -110,6 +115,90 @@ describe("client-side checks mirror the API's", () => {
     assert.equal(UPLOAD_MAX_BYTES, API_UPLOAD_MAX_BYTES);
     assert.equal(UPLOAD_BODY_MAX_BYTES, UPLOAD_MAX_BYTES + 64 * 1024);
     assert.equal(checkFile(15 * 1024 * 1024, PDF), null, "a 15 MiB file is sent");
+  });
+});
+
+describe("the API's reported cap (follow-up 333)", () => {
+  const MIB = 1024 * 1024;
+
+  test("a /whoami cap is used as it is, from 1 byte up to the API's own bound", () => {
+    assert.equal(API_UPLOAD_CAP_LIMIT, 100 * MIB);
+    for (const cap of [1, 5 * MIB + 7, 20 * MIB, 50 * MIB, 100 * MIB]) {
+      assert.equal(uploadCapFrom({ tenant_id: "t", upload_max_bytes: cap }), cap, String(cap));
+    }
+  });
+
+  test("anything else is the API's 20 MiB default (negative)", () => {
+    for (const body of [
+      null,
+      undefined,
+      "20971520",
+      [],
+      {},
+      { tenant_id: "t" }, // an API from before follow-up 333
+      { upload_max_bytes: "52428800" },
+      { upload_max_bytes: 0 },
+      { upload_max_bytes: -1 },
+      { upload_max_bytes: 1.5 },
+      { upload_max_bytes: Number.NaN },
+      { upload_max_bytes: Number.POSITIVE_INFINITY },
+      { upload_max_bytes: 100 * MIB + 1 },
+      { upload_max_bytes: 2 ** 60 },
+    ]) {
+      assert.equal(uploadCapFrom(body), API_UPLOAD_MAX_BYTES, JSON.stringify(body));
+    }
+  });
+
+  test("files are checked against the cap given, and the body bound follows it", () => {
+    assert.equal(checkFile(1000, PDF, 1000), null);
+    assert.match(checkFile(1001, PDF, 1000), /1001 B is over the 1000 B the inbox can send/);
+    assert.equal(checkFile(30 * MIB, PDF, 50 * MIB), null, "a higher API cap lets more through");
+    assert.match(checkFile(30 * MIB, PDF), /over the 20\.0 MiB/, "the default without one");
+    assert.equal(uploadBodyMaxBytes(50 * MIB), 50 * MIB + 64 * 1024);
+    assert.equal(uploadBodyMaxBytes(), UPLOAD_BODY_MAX_BYTES);
+  });
+
+  test("the inbox takes the cap from the header's /whoami answer, asking again only without a session", async () => {
+    let asked = 0;
+    const ask = async () => {
+      asked += 1;
+      return 7 * MIB;
+    };
+    const who = (uploadMaxBytes) => ({
+      kind: "signed_in",
+      who: { tenantId: "t", credential: "session", actor: "user:u", displayName: null, tenantName: null, uploadMaxBytes },
+    });
+    assert.equal(await capForAccount(who(50 * MIB), ask), 50 * MIB);
+    assert.equal(await capForAccount(who(null), ask), API_UPLOAD_MAX_BYTES, "an older API");
+    assert.equal(await capForAccount(who(101 * MIB), ask), API_UPLOAD_MAX_BYTES, "past the bound");
+    assert.equal(asked, 0, "signed in, the answer the header already has is used");
+    // The loopback dev tenant: the header made no /whoami call, so the inbox makes one.
+    assert.equal(await capForAccount({ kind: "signed_out" }, ask), 7 * MIB);
+    assert.equal(asked, 1);
+    // Negative: the API couldn't say who is signed in, so it isn't asked again.
+    for (const kind of ["ended", "unavailable"]) {
+      assert.equal(await capForAccount({ kind }, ask), API_UPLOAD_MAX_BYTES, kind);
+    }
+    assert.equal(asked, 1);
+  });
+
+  test("the bound and the default are the API's own (apps/api settings.py)", () => {
+    const settings = readFileSync(
+      new URL("../../api/src/intake_api/settings.py", import.meta.url),
+      "utf8",
+    );
+    const line = settings.split("\n").find((l) => /^\s*upload_max_bytes:\s*int\s*=/.test(l));
+    assert.ok(line, "settings.py declares upload_max_bytes");
+    // `20 * 1024 * 1024`-style products only: anything else is a change this test must see.
+    const value = (name) => {
+      const match = new RegExp(`\\b${name}=([0-9 *]+?)\\s*[,)]`).exec(line);
+      assert.ok(match, `${name}= in: ${line}`);
+      assert.match(match[1].trim(), /^\d+(\s*\*\s*\d+)*$/);
+      return match[1].split("*").reduce((product, n) => product * Number(n.trim()), 1);
+    };
+    assert.equal(value("default"), API_UPLOAD_MAX_BYTES);
+    assert.equal(value("le"), API_UPLOAD_CAP_LIMIT);
+    assert.equal(value("gt"), 0);
   });
 });
 

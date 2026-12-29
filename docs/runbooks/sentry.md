@@ -127,8 +127,11 @@ What a trace carries:
   query string, headers, the client address or the user agent.
 - Stage job: one segment span per job, its own trace, named after the stage (`parse`), op `queue.process`, with
   `stage`, `attempt` (the queue's, from 1), `outcome` (the runner's: `succeeded`, `superseded`, `duplicate`,
-  `skipped`, `fenced`, `deferred`; `dead` when the job sent the stage dead; `failed` when it raised and the queue
-  retries it), `document_id`, `job_id` and `run_id` (IDs only, as on error events; never the tenant).
+  `skipped`, `fenced`, `deferred`; for a job that raised, as the worker's runner recorded the failure: `retrying`
+  when the queue retries the attempt, `dead` when it sent the stage dead; `failed` when the job raised anything
+  else, an error before any stage run existed, such as a document not visible under the job's tenant, or one
+  while recording the failure, which the queue retries as usual; follow-up 235), `document_id`, `job_id` and
+  `run_id` (IDs only, as on error events; never the tenant).
 - Inside them: each database query (SQLAlchemy; SQL text with every literal replaced by `?`, bound values never
   collected: `database_query_data` off and `hide_parameters` on), each outgoing HTTP call (named method and host:
   the parser, a webhook, a model provider) and each model call (op `gen_ai.chat`, named `chat <model>`, with the

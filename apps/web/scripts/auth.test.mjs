@@ -18,11 +18,22 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import ts from "typescript";
 
+import { listenOnLoopbackForTheFile, whileListeningOn } from "./listening.mjs";
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = pathToFileURL(join(ROOT, "src") + "/").href;
 const PROXY = `${SRC}proxy.ts`;
 
 const FAKES = {
+  // The app's modules get lib/bind.ts with one change: a test may stand in a ProcessView for
+  // this process (`globalThis.__intakeBind`), so only one test in the run opens a real listener
+  // beyond loopback (follow-up 131; scripts/auth.test.mjs).
+  "@/lib/bind": `
+    import * as real from "${SRC}lib/bind.ts";
+    export * from "${SRC}lib/bind.ts";
+    export function loopbackBind(view) {
+      return real.loopbackBind(view ?? globalThis.__intakeBind ?? real.processView());
+    }`,
   "next/headers": `
     export async function cookies() { return globalThis.__intakeFake.cookies; }
     export async function headers() { return globalThis.__intakeFake.headers; }`,
@@ -31,6 +42,10 @@ const FAKES = {
       const error = new Error("NEXT_REDIRECT");
       error.redirectTo = url;
       throw error;
+    }
+    // Next.js's own rethrows its control-flow errors (a redirect among them) and nothing else.
+    export function unstable_rethrow(error) {
+      if (error instanceof Error && error.message === "NEXT_REDIRECT") throw error;
     }`,
   // `connection()` only marks a render as dynamic; outside a request the real one throws.
   "next/server#client": `export async function connection() {}`,
@@ -127,7 +142,14 @@ globalThis.fetch = async (url, init = {}) => {
 
 const { sessionHeaders, signOut } = await import(`${SRC}lib/auth.ts`);
 const { proxy, config: proxyConfig } = await import(`${SRC}proxy.ts`);
-const { isLocalHost, localHosts } = await import(`${SRC}lib/auth-cookie.ts`);
+const { devTenantAllowed, isLocalHost, localHosts } = await import(`${SRC}lib/auth-cookie.ts`);
+const { isLoopbackAddress, loopbackBind, processView, switchyardMayBeOn } = await import(
+  `${SRC}lib/bind.ts`
+);
+const WIDE_BIND = { listeners: [{ address: "0.0.0.0" }], children: [], argv: [], env: {} };
+
+// This process listens on 127.0.0.1 throughout, as `pnpm dev` does (follow-up 131).
+listenOnLoopbackForTheFile();
 const { NextRequest } = await import("next/server.js");
 
 beforeEach(() => {
@@ -138,6 +160,7 @@ beforeEach(() => {
   fake.answer = async () => new Response(null, { status: 204 });
   delete process.env.INTAKE_WEB_REQUIRE_SIGN_IN;
   delete process.env.INTAKE_WEB_ALLOWED_HOSTS;
+  delete globalThis.__intakeBind;
 });
 
 async function redirectOf(promise) {
@@ -216,6 +239,114 @@ describe("sessionHeaders", () => {
     fake.host = "localhost:3000";
     assert.equal(await redirectOf(sessionHeaders()), "/sign-in");
   });
+
+  test("a server listening beyond loopback sends a local Host to /sign-in (follow-up 131)", async () => {
+    // Negative: a LAN or tailnet peer can send `Host: localhost` to `next dev -H 0.0.0.0`.
+    fake.host = "localhost:3000";
+    globalThis.__intakeBind = WIDE_BIND;
+    assert.equal(await redirectOf(sessionHeaders()), "/sign-in");
+    // A session still goes through: the API checks it.
+    fake.cookieValue = TOKEN;
+    assert.deepEqual(await sessionHeaders(), { authorization: `Bearer ${TOKEN}` });
+    fake.cookieValue = undefined;
+    delete globalThis.__intakeBind;
+    assert.deepEqual(await sessionHeaders(), {}, "loopback only again: the dev tenant is back");
+  });
+});
+
+describe("the loopback bind (lib/bind.ts, follow-up 131)", () => {
+  const at = (address) => ({ address });
+  const view = (listeners, more = {}) => ({ listeners, children: [], argv: [], env: {}, ...more });
+
+  test("names loopback addresses only", () => {
+    for (const address of ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1", "0:0:0:0:0:0:0:1"]) {
+      assert.equal(isLoopbackAddress(address), true, address);
+    }
+    for (const address of ["0.0.0.0", "::", "192.168.1.20", "100.64.0.7", "128.0.0.1", "127.0.0.256", "::ffff:10.0.0.1", "localhost", ""]) {
+      assert.equal(isLoopbackAddress(address), false, address);
+    }
+  });
+
+  test("is loopback only when every TCP listener is, and there is one", () => {
+    assert.equal(loopbackBind(view([at("127.0.0.1")])), true);
+    assert.equal(loopbackBind(view([at("127.0.0.1"), at("::1")])), true);
+    // A pipe or Unix socket is local and doesn't count either way.
+    assert.equal(loopbackBind(view(["\\\\.\\pipe\\next", at("127.0.0.1")])), true);
+    // Negative: any wider listener, no TCP listener, or no answer from Node.
+    assert.equal(loopbackBind(view([at("0.0.0.0")])), false);
+    assert.equal(loopbackBind(view([at("::")])), false);
+    assert.equal(loopbackBind(view([at("127.0.0.1"), at("0.0.0.0")])), false);
+    assert.equal(loopbackBind(view([at("100.64.0.7")])), false);
+    assert.equal(loopbackBind(view([])), false);
+    assert.equal(loopbackBind(view(["/tmp/next.sock"])), false);
+    assert.equal(loopbackBind(view(null)), false);
+  });
+
+  test("Switchyard's front listener can't be read, so whenever it may be on the answer is no (negative)", () => {
+    const loopback = [at("127.0.0.1")];
+    // `next start --experimental-new-server` (Next.js 16.5.3 cli/next-start.js): the flag alone
+    // turns it on, and the Node server it starts is bound to 127.0.0.1:0.
+    const flagged = view(loopback, { argv: ["node", "next", "start", "--experimental-new-server"] });
+    assert.equal(switchyardMayBeOn(flagged), true);
+    assert.equal(loopbackBind(flagged), false);
+    // A binary override (__NEXT_EXPERIMENTAL_SWITCHYARD_BINARY) means it is meant to run.
+    const binary = view(loopback, { env: { __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY: "/opt/sy" } });
+    assert.equal(loopbackBind(binary), false);
+    assert.equal(loopbackBind(view(loopback, { env: { __NEXT_EXPERIMENTAL_SWITCHYARD: "1" } })), false);
+    // Belt and braces: Next gives the token to the Switchyard child only.
+    assert.equal(loopbackBind(view(loopback, { env: { __NEXT_PRIVATE_SWITCHYARD_TOKEN: "ab12" } })), false);
+    // A child process running the Switchyard binary, whatever its folder.
+    for (const file of ["/app/node_modules/next/dist/server/switchyard/switchyard-linux-amd64", "C:\\sy\\Switchyard.exe"]) {
+      assert.equal(loopbackBind(view(loopback, { children: [file] })), false, file);
+    }
+    // Not on: the switch at "0", an empty override, other children, other flags.
+    const off = view(loopback, {
+      argv: ["node", "next", "start", "-H", "127.0.0.1"],
+      env: { __NEXT_EXPERIMENTAL_SWITCHYARD: "0", __NEXT_EXPERIMENTAL_SWITCHYARD_BINARY: "" },
+      children: ["C:\\Program Files\\nodejs\\node.exe", "/usr/bin/switchyard-notes/git"],
+    });
+    assert.equal(loopbackBind(off), true);
+  });
+
+  test("reads listening servers and child processes from Node's handles, and fails closed without them", () => {
+    const server = (address) => ({ listening: true, address: () => address });
+    const handles = [
+      server({ address: "127.0.0.1", family: "IPv4", port: 3000 }),
+      server("\\\\.\\pipe\\x"),
+      { listening: false, address: () => ({ address: "0.0.0.0" }) }, // closed
+      { address: () => ({ address: "192.168.1.20" }) }, // a connected socket, not a server
+      { spawnfile: "/opt/next/switchyard-linux-amd64", pid: 41 }, // a child process
+      null,
+      42,
+    ];
+    const seen = processView(() => handles);
+    assert.deepEqual(seen.listeners, [at("127.0.0.1"), "\\\\.\\pipe\\x"]);
+    assert.deepEqual(seen.children, ["/opt/next/switchyard-linux-amd64"]);
+    assert.equal(loopbackBind(seen), false, "the Switchyard child alone says no");
+    assert.equal(processView(() => undefined).listeners, null);
+    assert.equal(loopbackBind({ ...processView(() => undefined), argv: [], env: {} }), false);
+  });
+
+  test("this process's real sockets: loopback now, not while it also listens on 0.0.0.0", async () => {
+    // The run's one real listener beyond loopback: every other test stands in a ProcessView.
+    assert.equal(loopbackBind(), true);
+    await whileListeningOn("0.0.0.0", async () => {
+      assert.equal(loopbackBind(), false);
+      assert.equal(devTenantAllowed("localhost:3000"), false);
+    });
+    assert.equal(loopbackBind(), true);
+    assert.equal(devTenantAllowed("localhost:3000"), true);
+  });
+
+  test("devTenantAllowed needs a local Host, no sign-in requirement and the loopback bind", () => {
+    const yes = () => true;
+    const no = () => false;
+    assert.equal(devTenantAllowed("localhost:3000", yes), true);
+    assert.equal(devTenantAllowed("localhost:3000", no), false);
+    assert.equal(devTenantAllowed("evil.example:3000", yes), false);
+    process.env.INTAKE_WEB_REQUIRE_SIGN_IN = "1";
+    assert.equal(devTenantAllowed("localhost:3000", yes), false);
+  });
 });
 
 function request(path, { host, method = "GET", origin, cookie, action } = {}) {
@@ -260,6 +391,19 @@ describe("proxy", () => {
 
   test("refuses a LAN address without a session", () => {
     assert.equal(proxy(request("/documents", { host: "192.168.1.20:3000" })).status, 403);
+  });
+
+  test("refuses a local Host while the server listens beyond loopback (follow-up 131)", async () => {
+    globalThis.__intakeBind = WIDE_BIND;
+    for (const host of ["localhost:3000", "127.0.0.1:3000", "[::1]:3000"]) {
+      const response = proxy(request("/documents", { host }));
+      assert.equal(response.status, 403, host);
+      assert.match(await response.text(), /listens beyond loopback/);
+    }
+    const action = { host: "localhost:3000", method: "POST", origin: "http://localhost:3000", action: "7f00aa" };
+    assert.equal(proxy(request("/review", action)).status, 403);
+    // A session token still passes: the API checks it.
+    assert.equal(passes(proxy(request("/documents", { host: "localhost:3000", cookie: TOKEN }))), true);
   });
 
   test("passes a local Host, and a session token under any Host", () => {
@@ -371,6 +515,7 @@ const CLIENTS = {
     await m.listDocuments();
     await m.listDocumentsWith(new URLSearchParams({ position: "needs_review" }));
     await m.getResult(ID);
+    await m.getUploadCap();
   },
   "lib/runs.ts": async (m) => {
     const query = m.parseRunsQuery({});
@@ -405,7 +550,7 @@ const CLIENTS = {
   },
 };
 const CALLS_PER_CLIENT = {
-  "lib/api.ts": 4,
+  "lib/api.ts": 5,
   "lib/runs.ts": 4,
   "lib/review.ts": 5,
   "app/integrations/drive/drive-api.ts": 5,

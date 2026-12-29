@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from starlette.requests import Request
 
 from intake_api.apikeys import (
     KEY_PREFIX,
@@ -18,6 +19,7 @@ from intake_api.apikeys import (
     main,
     parse_key,
     revoke_key,
+    tcp_peer_is_loopback,
 )
 from intake_api.dbadmin import libpq_dsn
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID
@@ -148,6 +150,46 @@ async def test_dev_tenant_needs_the_setting_and_a_loopback_client(
     async with client_for(api_settings(dev_tenant_id=tenant), client=REMOTE) as remote:
         assert (await remote.get("/documents")).status_code == 401
         assert (await remote.get("/documents", headers=_bearer(key))).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "peer",
+    [
+        pytest.param("192.168.1.20", id="lan"),
+        pytest.param("100.64.0.7", id="tailnet"),
+        pytest.param("10.0.0.5", id="private"),
+        pytest.param("::ffff:192.168.1.20", id="mapped-lan"),
+        pytest.param("0.0.0.0", id="unspecified"),  # noqa: S104 - a peer address, not a bind
+        pytest.param("::", id="unspecified-v6"),
+        pytest.param("localhost", id="a-name-not-an-address"),
+        pytest.param("testclient", id="no-address"),
+    ],
+)
+async def test_the_dev_tenant_refuses_any_peer_but_a_loopback_address(
+    client_for: ClientFor, new_tenant: Callable[[], UUID], peer: str
+) -> None:
+    """Negative (follow-up 131): the TCP peer decides, with no forwarding header in play, and
+    it must be a loopback IP address; the Host and Origin a LAN peer can forge don't help."""
+    local = {"host": "127.0.0.1:8000", "origin": "http://localhost:3000"}
+    async with client_for(api_settings(dev_tenant_id=new_tenant()), client=(peer, 40000)) as c:
+        refused = await c.get("/documents", headers=local)
+    assert refused.status_code == 401
+    assert refused.json() == {"detail": "authentication required"}
+
+
+@pytest.mark.parametrize("peer", ["127.0.0.1", "127.0.0.2", "::1"])
+async def test_a_loopback_peer_gets_the_dev_tenant(
+    client_for: ClientFor, new_tenant: Callable[[], UUID], peer: str
+) -> None:
+    async with client_for(api_settings(dev_tenant_id=new_tenant()), client=(peer, 40000)) as c:
+        assert (await c.get("/documents")).status_code == 200
+
+
+def test_a_request_without_a_peer_address_is_not_loopback() -> None:
+    """Negative: a Unix-socket request has no client at all."""
+    scope = {"type": "http", "method": "GET", "path": "/", "headers": [], "client": None}
+    assert tcp_peer_is_loopback(Request(scope)) is False
+    assert tcp_peer_is_loopback(Request({**scope, "client": ("127.0.0.1", 1)})) is True
 
 
 async def test_the_stored_hash_is_not_the_key(

@@ -38,7 +38,14 @@ describe("parseWhoAmI", () => {
     assert.equal(parseWhoAmI(null), null);
     assert.equal(parseWhoAmI("tenant"), null);
     const odd = parseWhoAmI({ tenant_id: TENANT, credential: "root", display_name: 7, tenant_name: "" });
-    assert.deepEqual(odd, { tenantId: TENANT, credential: null, actor: null, displayName: null, tenantName: null });
+    assert.deepEqual(odd, {
+      tenantId: TENANT,
+      credential: null,
+      actor: null,
+      displayName: null,
+      tenantName: null,
+      uploadMaxBytes: null,
+    });
     assert.equal(accountLabel(odd), "Account");
   });
 

@@ -18,6 +18,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import ts from "typescript";
 
+import { listenOnLoopbackForTheFile } from "./listening.mjs";
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = pathToFileURL(join(ROOT, "src") + "/").href;
 
@@ -30,6 +32,10 @@ const FAKES = {
       const error = new Error("NEXT_REDIRECT");
       error.redirectTo = url;
       throw error;
+    }
+    // Next.js's own rethrows its control-flow errors (a redirect among them) and nothing else.
+    export function unstable_rethrow(error) {
+      if (error instanceof Error && error.message === "NEXT_REDIRECT") throw error;
     }`,
   "next/server": `export async function connection() {}`,
 };
@@ -89,6 +95,10 @@ const page = (body) => async () =>
   new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 
 const runs = await import(`${SRC}lib/runs.ts`);
+
+// The dev-tenant fallback needs this process to listen on loopback only, as `pnpm dev` does
+// (src/lib/bind.ts, follow-up 131).
+listenOnLoopbackForTheFile();
 
 // A cursor shape the URL parser accepts (base64url); not one the API ever issued.
 const CURSOR = "MjAyNi0xMi0yOVQwMDowMDowMF8w";

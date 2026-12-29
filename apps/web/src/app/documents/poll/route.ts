@@ -11,7 +11,7 @@
  */
 
 import { sessionToken } from "@/lib/auth";
-import { isLocalHost, signInRequired } from "@/lib/auth-cookie";
+import { devTenantAllowed } from "@/lib/auth-cookie";
 import { pollRequestAllowed, type PollAnswer } from "@/lib/poll-request";
 
 import { pollInbox, pollResult } from "./answers";
@@ -29,7 +29,7 @@ export async function GET(request: Request): Promise<Response> {
     return answer(403, { ok: false, message: "checks are answered only for this site’s own pages" });
   }
   const signedIn = (await sessionToken()) !== null;
-  if (!signedIn && (signInRequired() || !isLocalHost(headers.get("host")))) {
+  if (!signedIn && !devTenantAllowed(headers.get("host"))) {
     return answer(401, { ok: false, message: "the session ended: sign in again to see changes" });
   }
   const params = new URL(request.url).searchParams;

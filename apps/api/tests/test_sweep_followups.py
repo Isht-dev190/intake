@@ -179,7 +179,11 @@ async def test_whoami_names_the_callers_tenant(client_for: ClientFor) -> None:
         response = await client.get("/whoami")
     assert response.status_code == 200
     # The tenant's name since migration 0026 (follow-up 273).
-    assert response.json() == {"tenant_id": str(TENANT_A), "tenant_name": "tenant-a"}
+    assert response.json() == {
+        "tenant_id": str(TENANT_A),
+        "tenant_name": "tenant-a",
+        "upload_max_bytes": 20 * 1024 * 1024,  # follow-up 333
+    }
 
 
 async def test_whoami_without_a_credential_is_a_401(client_for: ClientFor) -> None:

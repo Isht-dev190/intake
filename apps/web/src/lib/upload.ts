@@ -15,8 +15,12 @@
  * (XMLHttpRequest, because fetch reports no upload progress).
  */
 
+import type { AccountState } from "@/lib/whoami";
+
 /** The API's default `upload_max_bytes` (apps/api settings.py: 20 MiB, settable up to 100 MiB). */
 export const API_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+/** The most the API's `upload_max_bytes` can be set to (settings.py's bound). */
+export const API_UPLOAD_CAP_LIMIT = 100 * 1024 * 1024;
 /**
  * The path of this server's upload route. `src/proxy.ts` leaves it out of its matcher: Next.js
  * buffers a body for the proxy only up to `proxyClientMaxBodySize` (10 MB by default) and
@@ -25,15 +29,51 @@ export const API_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
  * its body is then read straight from the request (follow-up 289).
  */
 export const UPLOAD_PATH = "/documents/upload";
+/**
+ * The inbox's cap for the account the header read (`lib/account.ts` `readAccount`), so the
+ * page asks `/whoami` once per render (follow-up 333): signed in, from that same answer; with no
+ * session (the loopback dev tenant, where `readAccount` makes no call), from `ask` (lib/api.ts
+ * `getUploadCap`); when the API couldn't say who is signed in, the default.
+ */
+export async function capForAccount(
+  state: AccountState,
+  ask: () => Promise<number>,
+): Promise<number> {
+  if (state.kind === "signed_in") return uploadCapFrom({ upload_max_bytes: state.who.uploadMaxBytes });
+  if (state.kind === "signed_out") return ask();
+  return UPLOAD_MAX_BYTES;
+}
+
 /** Room for the multipart boundary and part headers (the API allows 64 KiB too). */
 export const MULTIPART_ALLOWANCE_BYTES = 64 * 1024;
 /**
- * The largest file the inbox sends: the API's default cap. An API set lower still answers 413,
- * shown in words; one set higher is not used by the inbox (no route reports the setting).
+ * The largest file the inbox sends when the API doesn't say: the API's default cap. The API
+ * reports its own cap on `GET /whoami` (`upload_max_bytes`, follow-up 333), which the inbox and
+ * the upload route use instead (`uploadCapFrom`, lib/api.ts `getUploadCap`).
  */
 export const UPLOAD_MAX_BYTES = API_UPLOAD_MAX_BYTES;
-/** The largest request body the upload route reads: one file plus its multipart framing. */
-export const UPLOAD_BODY_MAX_BYTES = UPLOAD_MAX_BYTES + MULTIPART_ALLOWANCE_BYTES;
+/** The largest request body the upload route reads for a file of up to `maxBytes`. */
+export function uploadBodyMaxBytes(maxBytes: number = UPLOAD_MAX_BYTES): number {
+  return maxBytes + MULTIPART_ALLOWANCE_BYTES;
+}
+/** The default cap's body bound: one file plus its multipart framing. */
+export const UPLOAD_BODY_MAX_BYTES = uploadBodyMaxBytes(UPLOAD_MAX_BYTES);
+
+/**
+ * The cap a `/whoami` answer reports (`upload_max_bytes`): a whole number of bytes from 1 to the
+ * API's own bound. Anything else (absent, an older API, a string, a fraction, a value past the
+ * bound) is not trusted, and the API's default is used instead.
+ */
+export function uploadCapFrom(body: unknown): number {
+  if (typeof body !== "object" || body === null) return UPLOAD_MAX_BYTES;
+  const value = (body as Record<string, unknown>).upload_max_bytes;
+  return typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= API_UPLOAD_CAP_LIMIT
+    ? value
+    : UPLOAD_MAX_BYTES;
+}
 /** How many uploads run at once (the API's write limit is 60 a minute per caller by default). */
 export const UPLOAD_CONCURRENCY = 2;
 /** A request that hasn't answered by then counts as a network failure and may be retried. */
@@ -84,11 +124,15 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
-/** Why a file isn't sent, or null when it may be. */
-export function checkFile(size: number, head: Uint8Array): string | null {
+/** Why a file isn't sent, or null when it may be; `maxBytes` is the API's cap. */
+export function checkFile(
+  size: number,
+  head: Uint8Array,
+  maxBytes: number = UPLOAD_MAX_BYTES,
+): string | null {
   if (size === 0) return "The file is empty.";
-  if (size > UPLOAD_MAX_BYTES) {
-    return `${formatBytes(size)} is over the ${formatBytes(UPLOAD_MAX_BYTES)} the inbox can send.`;
+  if (size > maxBytes) {
+    return `${formatBytes(size)} is over the ${formatBytes(maxBytes)} the inbox can send.`;
   }
   if (sniffType(head) === null) {
     return `Not a ${ACCEPTED_WORDS} file: its first bytes don’t match any of them.`;

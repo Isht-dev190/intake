@@ -11,7 +11,6 @@ import type { Mark } from "@/lib/status";
 import {
   ACCEPT,
   ACCEPTED_WORDS,
-  UPLOAD_MAX_BYTES,
   formatBytes,
   holdsUnsentWork,
   isFinished,
@@ -59,9 +58,10 @@ function carriesFiles(event: DragEvent | globalThis.DragEvent): boolean {
  * another page in the app and back (follow-up 316); a reload still loses them. `owner` is the
  * signed-in account (`accountKey`, null when the API can't say): rows another account added in
  * this tab are never shown and are dropped, the same account's are kept (`uploadStore.claim`).
+ * `maxBytes` is the API's upload cap as `GET /whoami` reports it (follow-up 333).
  * File names are untrusted: rendered as text only.
  */
-export function UploadPanel({ owner }: { owner: string | null }) {
+export function UploadPanel({ owner, maxBytes }: { owner: string | null; maxBytes: number }) {
   const router = useRouter();
   const base = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -95,7 +95,7 @@ export function UploadPanel({ owner }: { owner: string | null }) {
   );
 
   const add = (files: FileList | File[]) => {
-    const count = uploadStore.add(Array.from(files));
+    const count = uploadStore.add(Array.from(files), maxBytes);
     if (count > 0) setAnnouncement(`${count} ${count === 1 ? "file" : "files"} added.`);
   };
 
@@ -182,7 +182,7 @@ export function UploadPanel({ owner }: { owner: string | null }) {
           ) : (
             "or drop receipts here."
           )}{" "}
-          {ACCEPTED_WORDS}, up to {formatBytes(UPLOAD_MAX_BYTES)} each. The API checks every file
+          {ACCEPTED_WORDS}, up to {formatBytes(maxBytes)} each. The API checks every file
           again.
         </p>
       </div>

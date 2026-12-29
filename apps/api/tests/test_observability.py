@@ -3,6 +3,7 @@ span may carry, and a worker reporting a dead stage once and a retry never. Ever
 Sentry up gives it a fake transport (`Captured`), so nothing leaves the process; secrets and
 document text are built at run time, so no source line (sent as stack context) quotes them."""
 
+import asyncio
 import json
 import re
 import secrets
@@ -23,12 +24,12 @@ from intake_api import logs, observability
 from intake_api.app import create_app
 from intake_api.observability import NOT_SENT, SentrySettings
 from intake_api.providers import GeminiProvider, ModelRequest, OllamaProvider, ProviderConfig
-from intake_api.queue import JobInfo, PermanentError, RetryPolicy, enqueue
+from intake_api.queue import JobInfo, PermanentError, RetryPolicy, enqueue, is_final
 from intake_api.schema import documents
-from intake_api.stages import Outcome, StageJob, StageResult
+from intake_api.stages import Outcome, StageJob, StageResult, StageRunner
 from intake_api.tenancy import tenant_session
 from intake_api.worker import ReportingStageRunner
-from tests.conftest import TENANT_A, SessionsFor, api_settings
+from tests.conftest import TENANT_A, TENANT_B, SessionsFor, api_settings
 
 NO_WAIT = RetryPolicy(max_attempts=3, base_s=0, cap_s=0)
 DSN_KEYS = ("INTAKE_SENTRY_DSN_API", "INTAKE_SENTRY_DSN_WORKER", "INTAKE_SENTRY_DSN_WEB")
@@ -625,9 +626,17 @@ async def test_a_stage_job_is_one_trace_with_its_outcome_queries_and_model_call(
         assert value not in everything
 
 
-async def test_a_failed_stage_job_says_failed_then_dead(
+def _outcomes(transport: Captured) -> list[tuple[int, str]]:
+    sent = sorted(segments(transport), key=lambda s: s["start_timestamp"])
+    return [(attributes(s)["attempt"], attributes(s)["outcome"]) for s in sent]
+
+
+async def test_a_failed_stage_job_says_retrying_then_dead(
     new_doc: Callable[[], Awaitable[UUID]], sessions_for: SessionsFor
 ) -> None:
+    """Follow-up 235: the worker's runner names each failure as it recorded it, `retrying` for
+    an attempt the queue retries and `dead` for the last, not `failed` for both; then a late job
+    for the dead stage says `skipped`. Each span carries its job's and run's IDs."""
     transport = start("worker")
 
     async def slow(job: StageJob) -> StageResult:
@@ -636,15 +645,108 @@ async def test_a_failed_stage_job_says_failed_then_dead(
     runner = ReportingStageRunner("parse", slow, sessions_for("parse_driver"), NO_WAIT)
     doc_id = await new_doc()
     for attempt in (1, 2, 3):
-        with pytest.raises(TimeoutError):
-            await runner.run(JobInfo(None, attempt), TENANT_A, doc_id, 1)
+        with pytest.raises(TimeoutError) as raised:
+            await runner.run(JobInfo(20 + attempt, attempt), TENANT_A, doc_id, 1)
+        # The queue's decision is unchanged: retried twice, then final (follow-up 52).
+        assert is_final(raised.value) is (attempt == 3)
+    assert await runner.run(JobInfo(24, 4), TENANT_A, doc_id, 1) is Outcome.SKIPPED
+    assert _outcomes(transport) == [(1, "retrying"), (2, "retrying"), (3, "dead"), (4, "skipped")]
     sent = sorted(segments(transport), key=lambda s: s["start_timestamp"])
-    assert [(attributes(s)["attempt"], attributes(s)["outcome"]) for s in sent] == [
-        (1, "failed"),
-        (2, "failed"),
-        (3, "dead"),
-    ]
-    assert all(s["status"] == "error" for s in sent)
+    assert [s["status"] for s in sent] == ["error", "error", "error", "ok"]
+    assert [attributes(s)["job_id"] for s in sent] == ["21", "22", "23", "24"]
+    assert all("run_id" in attributes(s) for s in sent[:3])
+
+
+async def test_a_job_dead_at_once_says_dead_whatever_the_dead_hook_does(
+    new_doc: Callable[[], Awaitable[UUID]], sessions_for: SessionsFor
+) -> None:
+    """The span's `dead` comes from the runner's own decision, not from `capture_dead`: a
+    runner given another `on_dead` hook still says `dead`, and the hook is called once."""
+    transport = start("worker")
+    called: list[str] = []
+
+    async def bad(job: StageJob) -> StageResult:
+        raise PermanentError("not a receipt")
+
+    runner = ReportingStageRunner(
+        "parse",
+        bad,
+        sessions_for("parse_driver"),
+        NO_WAIT,
+        on_dead=lambda exc: called.append(type(exc).__name__),
+    )
+    with pytest.raises(PermanentError):
+        await runner.run(JobInfo(None, 1), TENANT_A, await new_doc(), 1)
+    assert called == ["PermanentError"]
+    assert _outcomes(transport) == [(1, "dead")]
+    assert transport.events() == []  # the replaced hook reported nothing
+
+
+async def test_a_job_that_raises_before_a_stage_run_says_failed(
+    new_doc: Callable[[], Awaitable[UUID]], sessions_for: SessionsFor
+) -> None:
+    """Negative: a document not visible under the job's tenant raises before any stage run
+    exists, so nothing was recorded `retrying` or `dead`: the span says `failed`."""
+    transport = start("worker")
+
+    async def work(job: StageJob) -> StageResult:
+        raise AssertionError("never called")
+
+    runner = ReportingStageRunner("parse", work, sessions_for("parse_driver"), NO_WAIT)
+    with pytest.raises(PermanentError, match="not visible"):
+        await runner.run(JobInfo(None, 1), TENANT_B, await new_doc(), 1)
+    assert _outcomes(transport) == [(1, "failed")]
+
+
+async def test_a_failure_that_could_not_be_recorded_says_failed(
+    new_doc: Callable[[], Awaitable[UUID]],
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negative: the runner decided `retrying`, but recording it raised (here a broken fence
+    read): what comes out of the run is not the failure it decided on, so the span does not
+    claim `retrying` and says `failed`."""
+    transport = start("worker")
+
+    async def slow(job: StageJob) -> StageResult:
+        raise TimeoutError("slow")
+
+    async def broken(*args: Any) -> bool:
+        raise RuntimeError("fence read failed")
+
+    runner = ReportingStageRunner("parse", slow, sessions_for("parse_driver"), NO_WAIT)
+    doc_id = await new_doc()
+    monkeypatch.setattr(StageRunner, "_hold_run", broken)
+    with pytest.raises(RuntimeError, match="fence read failed"):
+        await runner.run(JobInfo(None, 1), TENANT_A, doc_id, 1)
+    assert _outcomes(transport) == [(1, "failed")]
+
+
+async def test_concurrent_jobs_keep_their_own_decisions(
+    new_doc: Callable[[], Awaitable[UUID]], sessions_for: SessionsFor
+) -> None:
+    """One runner serves concurrent jobs: one job's failure decision never names another's
+    outcome (a context variable per job, not a field on the runner)."""
+    transport = start("worker")
+    first, second = await new_doc(), await new_doc()
+    release = asyncio.Event()
+
+    async def work(job: StageJob) -> StageResult:
+        if job.document.id == first:
+            await release.wait()
+            return StageResult("parsed")
+        release.set()
+        raise PermanentError("not a receipt")
+
+    runner = ReportingStageRunner("parse", work, sessions_for("parse_driver"), NO_WAIT)
+    ok, dead = await asyncio.gather(
+        runner.run(JobInfo(31, 1), TENANT_A, first, 1),
+        runner.run(JobInfo(32, 1), TENANT_A, second, 1),
+        return_exceptions=True,
+    )
+    assert ok is Outcome.SUCCEEDED and isinstance(dead, PermanentError)
+    by_job = {attributes(s)["job_id"]: attributes(s)["outcome"] for s in segments(transport)}
+    assert by_job == {"31": "succeeded", "32": "dead"}
 
 
 def test_the_hourly_cap_applies_to_traces() -> None:

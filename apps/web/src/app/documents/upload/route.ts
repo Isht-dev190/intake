@@ -18,15 +18,10 @@
  */
 
 import { sessionToken } from "@/lib/auth";
-import { isLocalHost, signInRequired } from "@/lib/auth-cookie";
+import { devTenantAllowed } from "@/lib/auth-cookie";
+import { getUploadCap } from "@/lib/api";
 import { uploadDocument, type Failure } from "@/lib/documents";
-import {
-  IDEMPOTENCY_HEADER,
-  UPLOAD_BODY_MAX_BYTES,
-  UPLOAD_MAX_BYTES,
-  formatBytes,
-  isUploadKey,
-} from "@/lib/upload";
+import { IDEMPOTENCY_HEADER, formatBytes, isUploadKey, uploadBodyMaxBytes } from "@/lib/upload";
 
 import { sameOrigin } from "./same-origin";
 
@@ -68,7 +63,7 @@ export async function POST(request: Request): Promise<Response> {
   // The same rule `sessionHeaders()` applies, answered here as JSON: its redirect to /sign-in
   // means nothing to a script's request.
   const signedIn = (await sessionToken()) !== null;
-  if (!signedIn && (signInRequired() || !isLocalHost(headers.get("host")))) {
+  if (!signedIn && !devTenantAllowed(headers.get("host"))) {
     return refuse({ status: 401, message: "Sign in to upload, then try again.", signIn: true });
   }
   const key = headers.get(IDEMPOTENCY_HEADER);
@@ -82,10 +77,13 @@ export async function POST(request: Request): Promise<Response> {
   // proxy.ts doesn't run here (its matcher leaves this path out, follow-up 289), so the body is
   // the request's own, never one Next.js cut: Node reads exactly the declared length, and a
   // request without one was refused above.
-  if (declared > UPLOAD_BODY_MAX_BYTES) {
+  // The API's own cap (follow-up 333), asked after the checks above so a refused request makes
+  // no API call; its default when the API can't say.
+  const maxBytes = await getUploadCap();
+  if (declared > uploadBodyMaxBytes(maxBytes)) {
     return refuse({
       status: 413,
-      message: `Over the ${formatBytes(UPLOAD_MAX_BYTES)} this server can pass on. Nothing was sent.`,
+      message: `Over the ${formatBytes(maxBytes)} this server can pass on. Nothing was sent.`,
     });
   }
   let file: FormDataEntryValue | null;
@@ -101,10 +99,10 @@ export async function POST(request: Request): Promise<Response> {
     return refuse({ status: 422, message: "Send exactly one file in the field `file`." });
   }
   if (file.size === 0) return refuse({ status: 422, message: "The file is empty. Nothing was sent." });
-  if (file.size > UPLOAD_MAX_BYTES) {
+  if (file.size > maxBytes) {
     return refuse({
       status: 413,
-      message: `Over the ${formatBytes(UPLOAD_MAX_BYTES)} this server can pass on. Nothing was sent.`,
+      message: `Over the ${formatBytes(maxBytes)} this server can pass on. Nothing was sent.`,
     });
   }
 

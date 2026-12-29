@@ -16,6 +16,8 @@ export type WhoAmI = {
   displayName: string | null;
   // The workspace's name, when the API reports it.
   tenantName: string | null;
+  // The API's upload cap as sent (follow-up 333); checked where it is used (`uploadCapFrom`).
+  uploadMaxBytes: number | null;
 };
 
 /** What the header shows: who is signed in, that the session ended, or that the API can't say. */
@@ -48,6 +50,7 @@ export function parseWhoAmI(body: unknown): WhoAmI | null {
     actor: text(b.actor),
     displayName: text(b.display_name),
     tenantName: text(b.tenant_name) ?? text(tenant.name),
+    uploadMaxBytes: typeof b.upload_max_bytes === "number" ? b.upload_max_bytes : null,
   };
 }
 
