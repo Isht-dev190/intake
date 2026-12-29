@@ -512,7 +512,7 @@ This section adds to section 4; where they differ, this one is newer.
   them or a digit from another script doesn't read (`::test_a_lookalike_amount_is_unreadable`); parsed text with bidi
   embeddings, overrides or isolates sends every value to review (`::test_parsed_text_with_a_bidi_override_goes_to_review`);
   grounding ignores the invisible characters the schema strips (`::test_grounding_ignores_characters_a_person_cant_see`).
-- **Hidden PDF text (follow-up 86, partly closed 2026-12-27).** For a PDF, validate reads the layout of the same parse; a
+- **Hidden PDF text (closed 2026-12-29 with its running-parser tests).** For a PDF, validate reads the layout of the same parse; a
   value found only in lines wholly off the page or under 3 pt high (a first value) is untrusted (`grounded_visibly`;
   `::test_a_pdf_value_grounded_only_by_hidden_text_goes_to_review`, `::test_the_same_pdf_with_its_amounts_visible_is_accepted`).
   Since parser `+child.4` (`+child.5` after its review) and `receipt-rules-v5` the sandboxed parser also renders each
@@ -534,8 +534,8 @@ This section adds to section 4; where they differ, this one is newer.
   glyph a pixel or more wide, or ink a font draws outside its glyph's box, still reads as visible (363); the
   optional-content check is a byte scan, not a PDF parser (361); rotated or cropped pages are not tested (360); stroke-only
   text is marked hidden although a viewer shows it (a false review, 352). The table and `/ActualText` cases are tested in
-  the parser image with the source mounted; the running parser still has to be rebuilt to `+child.5` for the
-  running-parser tests (86). Image uploads are not checked: OCR reads the rendered pixels, which does not prove a person
+  the parser image with the source mounted; both running-parser tests (the white-text fixture and white text in a
+  table) passed on 2026-12-29 against `parser` and `parse-driver` rebuilt from clean 1014266 and labelled with it. Image uploads are not checked: OCR reads the rendered pixels, which does not prove a person
   can read them (faint or tiny text in an image can still be OCR'd; 364). How often any of this matters on real PDFs is
   not measured (MVP inputs are CORD photos), and no model has run on the PDF fixtures (87).
 - **Adversarial set, measured on its image samples (follow-up 87).** Synthetic injection receipts with truth and a
