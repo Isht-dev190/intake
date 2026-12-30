@@ -86,6 +86,19 @@ tenant) offers Sign in, which forgets the cookie and opens the form with its not
 with Retry (not pressed; an upload accepted by mistake is a failure with its document id recorded). The record keeps
 the flag as declared and as seen (`/documents` without a cookie), and fails when they differ.
 
+With `--allow-writes` as well (follow-up 95), the interaction screen's upload and superseded flow run **in the
+tenant made for the run**, not the dev tenant, after every sign-in case above: the second account signs in again
+(the sign-out case ended its first session; "writes: signed in to the run's own tenant"), and in that browser
+session the same upload (one CORD v2 dev PNG, the same file and upload checks), the same wait for "Needs review"
+(`--write-timeout`) and the same superseded flow (its own-document guard unchanged) run. That tenant has no other
+document, so the run's upload is its only review task and Next task can hand out only that one (in the dev
+tenant, `/review/next` gives the oldest open task, so the flow skipped live as "another document":
+`browser-check-20261230-005012-5e6a`). **This upload goes through the running workers for that tenant**: the parse
+worker, the extract worker (one model call on whatever provider it has: Ollama, or another one configured) and
+validate; everything the superseded flow below says it writes applies, in that tenant. The record names the tenant
+by its slug only (`facts.write_tenant`, `bc-<stamp>`) and `sign_in.writes` says the upload happened there. The
+claimed review image check (`/review`) still runs as the first account. Without `--sign-in` nothing changes.
+
 The record's `sign_in.rows` names the follow-up rows a fully passing run can close (108, 298, 850, and 320 with
 `--web-requires-sign-in`) and those it only narrows, with what is left (112, 114, 132, 334); the lead closes rows,
 not the tool.
@@ -115,9 +128,14 @@ For each screen, in a 1280x800 viewport:
 - A full-page screenshot in light and in dark mode. Dark mode is set the way the app does it: the saved theme in
   localStorage (`intake-theme`, `lib/theme.ts`) plus `prefers-color-scheme: dark`. Check "dark mode applies":
   the page background differs from light mode. Console errors in dark mode count too.
-- Keyboard: Tab moves focus off the page body; for up to 8 Tab stops, the focused element has a visible
-  `outline` or `box-shadow` that differs from the same element's style once focus has moved on. The focus order
-  is recorded by tag, id, role and type only (no text or label, which could be a dev document's filename).
+- Keyboard: the mouse moved to (0, 0) first (no hover style left from an earlier check), Tab moves focus off the
+  page body; for up to 8 Tab stops, the focused element shows a visible indicator ("visible focus indicator"): its
+  focused style compared with the same element's once focus has moved on, by the same rule as the Tab walk past
+  the header below (`a11y_checks.INDICATOR_JS`, shared code; the rule is spelt out there). When focus comes back
+  to the same element (its only stop), only an outline or box-shadow drawn on it can be judged. A stop the page
+  removed once focus moved on (a re-render) is "element removed after focus" and fails, as in the Tab walk. The
+  focus order is recorded by tag, id, role and type only (no text or label, which could be a dev document's
+  filename) in `facts.focus_order`, and the kind per stop in `facts.focus_indicators` (record version 8).
 - Markup: exactly one rendered `h1`; exactly one `main` landmark; every exposed `input`, `select` and
   `textarea` has an accessible name (`aria-labelledby`, `aria-label`, a `<label>`, `title`; a placeholder alone
   does not count); every `img` has an `alt` attribute and no rendered image is broken; status not shown by
@@ -152,12 +170,22 @@ the others:
   when the walk began after it ("earlier stops skipped"); a first stop ahead of it (an element Chrome makes
   focusable that the reader doesn't count, such as a scroll container) passes and is named. Every stop inside `main` must
   show a visible focus indicator ("Tab past the header: focus indicator inside main"): its focused style compared
-  with its style once nothing is focused (read at the end of the walk), on the element or up to 3 ancestors (a ring
-  drawn by a wrapper, `:focus-within`). The kind is recorded per stop and counted per screen
-  (`facts.tab_walk.indicator_kinds_in_main`: `outline`, `box-shadow`, `border`, `background`, each possibly "on an
-  ancestor"). A change of text colour or underline alone is recorded as "text colour or underline only" and fails,
-  as does "none". A border counts only on a side where one is drawn (a side's colour follows the text colour even
-  with no border). No page has Tab stops inside `main`: a skip. Every stop the walk reaches (the header's
+  with its style once nothing is focused (read at the end of the walk; the mouse is moved to (0, 0) first), on the
+  element or up to 3 ancestors (a ring drawn by a wrapper, `:focus-within`). What counts, element first: an
+  outline drawn (a style, a width and a colour with alpha above 0) that changed; a box-shadow with a layer drawn (a
+  colour with alpha above 0 and a blur, spread or offset not 0; an offset-only shadow draws a visible copy) that
+  changed; a border or background change whose focused colour has alpha above 0 and at least 3:1 against the
+  unfocused colour (WCAG 2.4.13's change of contrast, measured with the contrast check's luminance code): a side's
+  focused border colour over the element's background against that side's unfocused border colour (or the
+  background, where no border was drawn or the side grew), and the element's background over what is behind it,
+  focused against unfocused. A changed background image or gradient counts unmeasured. A weaker change fails and is
+  named with its ratio, such as "background (1.00:1)" or "border (1.00:1)"; a transparent outline (Tailwind's
+  `outline-hidden`) or a box-shadow in a transparent colour is "none". A border whose colour is the text colour in
+  both states (`currentColor`) changed with the text and counts as the text change. The kind is recorded per stop
+  and counted per screen (`facts.tab_walk.indicator_kinds_in_main`: `outline`, `box-shadow`, `border`,
+  `background`, each possibly "on an ancestor"). A change of text colour or underline alone is recorded as "text
+  colour or underline only" and fails, as does "none". A border counts only on a side where one is drawn (a side's
+  colour follows the text colour even with no border). No page has Tab stops inside `main`: a skip. Every stop the walk reaches (the header's
   included; the stops after its 40th inside `main` are not reached) must be on a visible
   element ("no stop on a hidden element"): not inside `aria-hidden`, not hidden by display, visibility or opacity
   (`checkVisibility`), not 1 px or less in either direction, not off the page, not clipped away by an overflow box.
@@ -192,7 +220,22 @@ the others:
   pixel ratio of 2 (Playwright sets that per context; it changes only how sharply pixels are drawn, not any CSS
   width). A real browser zoom also changes the minimum font size and the window's chrome, which this doesn't. The
   widths are recorded (`facts.reflow`); a failure names up to 3 outermost elements sticking out, skipping those
-  inside a box that scrolls sideways on its own (a wide table in its panel is allowed). The viewport is put back
+  inside a box that scrolls sideways on its own (a wide table in its panel is allowed). Containment follows the
+  containing block, not the DOM (follow-up 910). An element in the top layer (an open modal dialog, a popover, a
+  fullscreen element) has none of its ancestors as its containing block. For `position: absolute` it is the
+  nearest ancestor with a position other than static, or one that a filter or backdrop-filter makes one, or,
+  unless that ancestor is a non-replaced inline box (where these don't apply), a transform, translate, rotate,
+  scale, perspective, `transform-style: preserve-3d`, layout, paint, strict or content containment,
+  `content-visibility: auto`, or a `will-change` naming transform, translate, rotate, scale, perspective, filter,
+  backdrop-filter or contain. `container-type: size` or `inline-size` doesn't count: it applies size and style
+  containment, not layout, and Chrome lets an absolute child escape it (an inline-page test pins each rule against
+  Chrome's own layout). For `position: fixed` it is the nearest such ancestor (position doesn't count), else the
+  viewport; otherwise the parent. An element counts as contained only if a box with `overflow-x` other than
+  `visible` that doesn't stick out lies on its chain of containing blocks, so an absolutely positioned `sr-only`
+  span in a table cell inside an unpositioned `overflow-x: auto` box escapes it and is named; "outermost" means
+  its containing block doesn't stick out too. Chrome leaves boxes positioned against the viewport out of
+  `scrollWidth`, so an element whose chain ends at the viewport (a fixed element, a fixed popover or dialog, or
+  anything inside one) is never named; an absolutely positioned one in the top layer is. The viewport is put back
   to 1280x800 afterwards. Not seen: content an inner `overflow-x: hidden` or `overflow: clip` box cuts off (lost to
   the reader, but the page doesn't scroll), and 320 px (WCAG's reflow width).
 - Text contrast inside `main`, in light and in dark ("text contrast inside main (light)", "(dark)"): every element
@@ -329,7 +372,8 @@ Interactions (the app only), from a fresh `/documents`:
   reloads the inbox every 5 s until the document's status word settles or `--write-timeout` runs out. The words
   seen are recorded; an unsettled status (workers not running) is noted, not failed.
 - Superseded task (follow-up 95), with `--allow-writes` only, last, after the upload above, and **only on the run's
-  own upload, never any other document**. It runs only if that upload's inbox row reached "Needs review" while it was
+  own upload, never any other document** (with `--sign-in`, in the tenant made for the run: see the sign-in mode
+  above). It runs only if that upload's inbox row reached "Needs review" while it was
   watched (so it has a review task): without the parse, extract and validate workers it doesn't, and the three
   checks are skips saying "the run's upload has no review task (needs the parse, extract and validate workers)".
   Otherwise it opens `/review`; the task shown, or the one Next task gives (as `browser-check`; a task this reviewer
@@ -361,21 +405,24 @@ showcase's `/documents/`, `j`/`k`, Enter (both ways, opening a document page of 
 switch, as above, recorded as one screen of build `showcase-interaction`. A static build: nothing to write.
 
 What it misses: anything an accessibility audit would catch beyond the above (ARIA states, screen-reader output,
-reading order against the visual layout, contrast outside `main` and over images), the first 8 stops' check
-("visible focus indicator") still counting only an outline or box-shadow (a border or background shown only there
-is reported as missing; the walk past the header counts both), Tab stops past the walk's 40 inside `main`, and
-pages past the inbox's first. Of layout it catches
+reading order against the visual layout, contrast outside `main` and over images), Tab stops past the walk's
+40 inside `main`, and pages past the inbox's first. Of layout it catches
 only the table and key-hint faults above: other text invisible on its background, text
 outside tables, other viewports, and whether a panel shows the right values (follow-up 524) still need the
 screenshots looked at.
 
 ## Output
 
-- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 7; 4 added the `sign_in`
+- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 8; 4 added the `sign_in`
   block, null without `--sign-in`, and screens of build `sign-in`; 5 added `api_url` and a screen of build
   `showcase-interaction`; 6 added `web_build`, below; 7 added follow-up 115's checks on each app screen with their
   facts `tab_walk`, `live_regions`, `named_controls`, `reflow` and `contrast`, the accuracy panel check with
-  `facts.accuracy_panel` on the interaction screen, and `api_url_given`; version 6's fields unchanged): commit and the working tree
+  `facts.accuracy_panel` on the interaction screen, and `api_url_given`; version 6's fields unchanged; 8 added
+  `facts.focus_indicators`, the kind per stop of the 8-stop focus check, which from 8 judges by the Tab walk's
+  rule (a border or background change at 3:1 counts, a transparent outline or shadow doesn't), so a version 7
+  "visible focus indicator" result may differ either way, and, with `--sign-in --allow-writes`, the interaction
+  screen's `facts.write_tenant` (the run's own tenant's slug) with its "writes: signed in to the run's own tenant"
+  check; version 7's fields unchanged): commit and the working tree
   beside it (`git --no-optional-locks status`, by the recorders' shared rule `intake_evals.tree_state`, loaded by
   path; follow-ups 523, 612): `dirty_tracked` (a tracked file changed), `untracked_count` and
   `untracked_other_count` (counts only: no untracked path that is not a record is named, as records are
@@ -408,8 +455,11 @@ focus styles and screenshots are read in their end states.
 
 `uv run --no-sync pytest` from this folder. The tests start a small `http.server` on a free loopback port that
 serves `tests/fixtures/` (pages with known failures, and a stand-in inbox with the app's markup hooks) and run
-the real checks in the local Chrome. Negative tests: a console error, a page error, an unlabeled input, no focus
-indicator, a missing alt, a broken image, two `h1`s, no `main`, a colour-only status, a 5xx page and a 5xx
+the real checks in the local Chrome. A focus style shown by a border alone or a background alone, at 3:1, passes
+the 8-stop check, with its kind recorded per stop. Negative tests: a console error, a page error, an unlabeled
+input, no focus indicator, and focus shown only by a text colour and underline, a background or a 1 px border from
+`#ffffff` to `#fefefe`, a transparent outline, a transparent box-shadow or a `currentColor` border following the
+text (each failing both focus checks with the same kind), a stop replaced once focus left it, a missing alt, a broken image, two `h1`s, no `main`, a colour-only status, a 5xx page and a 5xx
 sub-request, dark mode with no change, an inbox without its keyboard handlers, a table clipped by its box, a short word
 broken across lines in a cell, an unreadable key hint and a row `j` leaves under a sticky panel all
 fail; so do (`tests/test_wave26.py`) a palette that drops focus after Escape, is missing or doesn't open, a
@@ -442,6 +492,9 @@ header stops with more than 10 stops in all (found because the walk restarts at 
 the start check fails), an off-page and a clipped stop, a misspelt and an abstract role, a missing
 `aria-labelledby` and `aria-describedby` id, a nameless button and link, nameless `aria-pressed` and
 `aria-haspopup` buttons, switch, tab and menu item, a 500 px element at 375 px, a box too wide only at 640 px,
+a table cell's `sr-only` span escaping an unpositioned scroll box (named; the same box with `position: relative`
+passes; inline pages test each containing-block rule against Chrome's layout, and a fixed element past the window,
+never named),
 low-contrast normal and large text, text failing in dark only, a pale placeholder, and dim text on the assumed dark
 canvas (counted); the new checks don't run on the showcase, and one breaking doesn't stop the others. The accuracy
 check against a stand-in API and panel: agreeing (withdrawn hidden or marked, a 1/15 figure shown as 6.7%) passes;
@@ -450,6 +503,11 @@ result shown twice, a missing or hidden "Labels unaudited" mark, a card the API 
 unmarked in either view, and cards when nothing is published fail; no `--api-url`, unreadable items and an
 API not answering are skips; the percentage format and the copy and markup it reads are tied to `apps/web/src` and
 `eval_results.py`.
+`tests/test_own_tenant_writes.py` and `tests/test_own_tenant_main.py` (follow-up 95, stand-ins only): with
+`--sign-in --allow-writes` the upload and the superseded flow run after the sign-in cases, signed in as the run's
+own account in a fresh browser session, and record the tenant's slug; a failed sign-in or an account never made
+writes nothing (the write checks are named skips); a break in the sign-in cases leaves them named skips; without
+either flag run_interactions keeps its own write checks.
 `tests/test_sign_in*.py` test the sign-in mode without a database or the app (the CLIs faked, the app a
 stand-in served by Playwright routes): its arguments (each refused combination exits 2), the accounts' names against
 the API's rules, passwords only on stdin, CLI errors cut to their last line without paths, the rows block, the

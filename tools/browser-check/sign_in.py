@@ -30,7 +30,11 @@ block says which follow-up rows a fully passing run closes and which it only nar
   `--web-requires-sign-in`, and checked): no cookie and a junk cookie redirect every screen,
   document page and page image to /sign-in, and a review page whose cookie turned to junk is
   sent to /sign-in by Next task (narrows 114);
-- without it: the local-dev tenant served under the `localhost` Host (narrows 132).
+- without it: the local-dev tenant served under the `localhost` Host (narrows 132);
+- with `--allow-writes` too (follow-up 95), after every case above: the second account signed
+  in afresh, and the interaction screen's upload (one CORD dev PNG, through the running workers
+  for that tenant) and superseded flow run in the run's own tenant, which has no other
+  document, so the upload is its only review task (`facts.write_tenant` names the tenant).
 
 Expiry: the web cookie expires with the session's absolute expiry, so a browser never sends an
 absolutely expired token; only an idle timeout or a revocation reaches the API's 401, and both
@@ -40,6 +44,7 @@ take the same path (`sessions.verify_session`). A revocation stands in for the i
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import secrets
@@ -113,6 +118,13 @@ WRITES = (
     "one tenant, two accounts and their sessions in the database the API uses; every account"
     " tried is disabled at the end, the tenant stays (no delete command)"
 )
+# With --allow-writes too (follow-up 95): the run's writes happen in that tenant.
+OWN_TENANT_WRITES = (
+    "; with --allow-writes, one CORD dev PNG uploaded into the run's tenant through the running"
+    " workers (one model call on the extract worker's provider), its review task claimed and"
+    " the document reprocessed once"
+)
+OWN_TENANT_CHECK = "writes: signed in to the run's own tenant"
 ENDED_SESSION = (
     "revoked by sign-out. The web cookie expires with the session's absolute expiry, so only an"
     " idle timeout or a revocation reaches the API's 401; a revocation stands in for the idle"
@@ -673,7 +685,7 @@ class SignInRun:
         """The record's `sign_in` block: labels and outcomes, never a credential."""
         return {
             "mode": "accounts",
-            "writes": WRITES,
+            "writes": WRITES + (OWN_TENANT_WRITES if self.args.allow_writes else ""),
             "web_requires_sign_in_declared": bool(self.args.web_requires_sign_in),
             "web_requires_sign_in_seen": self.require_seen,
             "ended_session": ENDED_SESSION,
@@ -1349,6 +1361,52 @@ class SignInRun:
                 said += f", the dev tenant's documents listed={held}"
                 rendered = rendered and held
             screen.add(name, rendered, f"{said} ({target})")
+        finally:
+            context.close()
+
+    def own_tenant_writes(
+        self, browser: Browser, base: str, screen: cs.Screen, write_timeout: float
+    ) -> None:
+        """--allow-writes with --sign-in (follow-up 95): the upload and the superseded flow on
+        `screen` (the interaction screen), in the tenant made for this run, signed in afresh as
+        its account (the second-tenant cases ended its first session). The tenant has no other
+        document, so the run's upload is its only review task and /review/next can hand out
+        only that one; the flow's own-document guard is unchanged. The upload goes through the
+        running workers for that tenant. Recorded: the tenant's slug (`facts.write_tenant`)."""
+        screen.facts["write_tenant"] = self.plan.second_tenant_slug
+        account = self.accounts.get("second")
+        if account is None or not account.created:
+            screen.add(OWN_TENANT_CHECK, False, "the run's own account was not made")
+            for name in cs.WRITE_CHECKS:
+                cs._ensure(screen, name, "not signed in to the run's own tenant")
+            return
+        context = self._context(browser)
+        try:
+            scratch = cs.Screen("/sign-in (own tenant)", urljoin(base, "/sign-in"), BUILD)
+            page = context.new_page()
+            cs.Watch(page, scratch)
+            try:
+                signed_in = self.sign_in(page, base, scratch, account)
+            except PlaywrightError as err:
+                signed_in = False
+                scratch.add("sign-in", False, cs._error_text(err))
+            finally:
+                with contextlib.suppress(PlaywrightError):
+                    page.close()
+            cs._copy_errors(scratch, screen)
+            failed = [f"{c.name}: {c.detail}" for c in scratch.checks if c.status == "fail"]
+            screen.add(
+                OWN_TENANT_CHECK,
+                signed_in,
+                f"the second account, tenant {self.plan.second_tenant_slug}"
+                if signed_in
+                else "; ".join(failed) or "did not land on /documents",
+            )
+            if not signed_in:
+                for name in cs.WRITE_CHECKS:
+                    cs._ensure(screen, name, "not signed in to the run's own tenant")
+                return
+            cs.run_write_checks(context, base, screen, True, write_timeout)
         finally:
             context.close()
 

@@ -11,7 +11,8 @@ does and what it does not prove.
 - ARIA: valid roles, id references that exist, buttons, links, switches, tabs and menu items
   with an accessible name
   (Chrome's own computation, through the DevTools protocol), live regions recorded.
-- Reflow: no horizontal scroll at 375x800, nor at the CSS viewport 200% zoom gives 1280x800.
+- Reflow: no horizontal scroll at 375x800, nor at the CSS viewport 200% zoom gives 1280x800; the
+  elements sticking out are named by containing block (follow-up 910).
 - Text contrast inside `main`, measured in the page (WCAG AA: 4.5:1, 3:1 for large text).
 
 Each function takes the page and a `Screen` (check_screens.py) and adds its own checks; the
@@ -97,20 +98,126 @@ HELPERS_JS = r"""
 
 # --- Tab past the header ----------------------------------------------------------------------
 
-TAB_HELPERS_JS = r"""
+# Colours, shared by the contrast check and the focus-indicator rule: any CSS colour as 8-bit
+# sRGB with its alpha (drawn on a 1x1 canvas, so oklch, lab, color-mix all resolve), alpha
+# blending, WCAG relative luminance and contrast ratio, and the canvas colour (the page's own
+# when it sets one, else the browser's: white, or Chrome's dark canvas under a dark scheme).
+COLOUR_JS = r"""
+  // Any CSS colour (oklch, lab, color-mix, light-dark resolved) as 8-bit sRGB, by drawing it.
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d', {willReadFrequently: true});
+  const cache = new Map();
+  const rgba = (value) => {
+    if (cache.has(value)) return cache.get(value);
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0)';
+    ctx.fillStyle = value;
+    ctx.fillRect(0, 0, 1, 1);
+    const d = ctx.getImageData(0, 0, 1, 1).data;
+    const out = {c: [d[0], d[1], d[2]], a: d[3] / 255};
+    cache.set(value, out);
+    return out;
+  };
+  const blend = (top, under) => ({
+    c: top.c.map((v, i) => v * top.a + under.c[i] * (1 - top.a)), a: 1});
+  const luminance = (c) => {
+    const [r, g, b] = c.map((v) => {
+      const s = v / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratioOf = (a, b) => {
+    const [hi, lo] = [luminance(a.c), luminance(b.c)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const scheme = getComputedStyle(document.documentElement).colorScheme || '';
+  const darkCanvas = /dark/.test(scheme) && (!/light/.test(scheme)
+    || matchMedia('(prefers-color-scheme: dark)').matches);
+  const CANVAS = darkCanvas ? {c: [18, 18, 18], a: 1} : {c: [255, 255, 255], a: 1};
+"""
+
+
+# One focus-indicator rule for both focus checks: the 8-stop check in check_screens.py (the
+# focused style against the same element's once focus moved on) and the Tab walk below (against
+# its style once nothing is focused). `snap` reads one element, `chain` the element and up to 3
+# ancestors (a ring drawn by a wrapper, :focus-within), and `indicatorKind(was, now)` names the
+# first kind of change that counts, element first, as INDICATOR_KINDS lists them (possibly "on
+# an ancestor"):
+# - an outline drawn (style not none, width > 0, a colour with alpha > 0) that changed;
+# - a box-shadow with a layer drawn (a colour with alpha > 0 and a blur, spread or offset not
+#   0) that changed;
+# - a border or background change whose focused colour has alpha > 0 and at least 3:1 against
+#   the unfocused colour (WCAG 2.4.13's change of contrast): a side's focused border colour
+#   over the element's background against the unfocused border colour (or the background,
+#   where no border was drawn or the side grew); the element's background over what is behind
+#   it, both ways. A weaker one is named with its ratio, as "background (1.02:1)", and fails.
+#   A background image or gradient that changed counts unmeasured. A border whose colour is the
+#   text colour in both states changed with the text: it counts as the text change.
+# A text colour or underline change alone is "text colour or underline only" and fails. With
+# `now` null (the 8-stop check: focus came back to the same element), only an outline or
+# box-shadow drawn on the element can be judged.
+INDICATOR_JS = (
+    COLOUR_JS
+    + r"""
+  // What shows behind an element: its own background over its ancestors', down to the canvas.
+  const behind = (el) => {
+    const layers = [];
+    for (let n = el; n; n = n.parentElement) {
+      const c = rgba(getComputedStyle(n).backgroundColor);
+      if (c.a > 0) layers.push(c);
+      if (c.a >= 1) break;
+    }
+    let out = layers.length && layers[layers.length - 1].a >= 1 ? layers.pop() : CANVAS;
+    while (layers.length) out = blend(layers.pop(), out);
+    return out.c;
+  };
+  // A box-shadow with at least one layer drawn: a colour with alpha > 0 and a blur, spread or
+  // offset not 0 (Chrome serialises each layer colour first, then its lengths).
+  const shadowDrawn = (value) => {
+    if (!value || value === 'none') return false;
+    const layers = [];
+    let depth = 0;
+    let part = '';
+    for (const ch of value) {
+      if (ch === '(') depth++;
+      if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) { layers.push(part); part = ''; } else part += ch;
+    }
+    layers.push(part);
+    return layers.some((layer) => {
+      const text = layer.trim();
+      const m = text.match(/^([a-z-]+\([^)]*\)|#[0-9a-f]+|[a-z]+)\s*(.*)$/i);
+      const colour = m && !/^-?[0-9.]/.test(m[1]) ? m[1] : 'currentcolor';
+      const lengths = [...(m ? m[2] : text).matchAll(/(-?[0-9.]+)px/g)].map((x) => +x[1]);
+      return rgba(colour).a > 0 && lengths.some((v) => v !== 0);
+    });
+  };
   const snap = (el) => {
     const s = getComputedStyle(el);
-    const sides = ['Top', 'Right', 'Bottom', 'Left'];
+    const sides = ['Top', 'Right', 'Bottom', 'Left'].map((k) => {
+      const style = s['border' + k + 'Style'];
+      const width = parseFloat(s['border' + k + 'Width']) || 0;
+      const colour = s['border' + k + 'Color'];
+      return {drawn: style !== 'none' && style !== 'hidden' && width > 0, width: width,
+              style: style, colour: rgba(colour)};
+    });
     return {
       outline: [s.outlineStyle, s.outlineWidth, s.outlineColor, s.outlineOffset].join(' '),
-      outlineOn: s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0,
+      outlineOn: s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0
+        && rgba(s.outlineColor).a > 0,
       shadow: s.boxShadow,
+      shadowOn: shadowDrawn(s.boxShadow),
+      sides: sides,
       // A side with no border drawn is 'none' whatever its colour (currentColor follows text).
-      border: sides.map((k) => (s['border' + k + 'Style'] === 'none'
-          || !(parseFloat(s['border' + k + 'Width']) > 0)) ? 'none'
-        : [s['border' + k + 'Style'], s['border' + k + 'Width'], s['border' + k + 'Color']]
-          .join(' ')).join(','),
+      border: sides.map((d) => d.drawn ? [d.style, d.width, d.colour.c, d.colour.a].join(' ')
+        : 'none').join(','),
       background: s.backgroundColor + ' ' + s.backgroundImage,
+      backgroundImage: s.backgroundImage,
+      backgroundAlpha: rgba(s.backgroundColor).a,
+      behind: behind(el),
+      textColour: rgba(s.color),
       text: [s.color, s.textDecorationLine, s.textDecorationColor, s.textDecorationThickness]
         .join(' '),
     };
@@ -123,6 +230,80 @@ TAB_HELPERS_JS = r"""
     }
     return out;
   };
+  const sameColour = (a, b) => a.a === b.a && a.c.every((v, i) => v === b.c[i]);
+  const ratioText = (r) => '(' + (Math.floor(r * 100) / 100).toFixed(2) + ':1)';
+  // The best border change of one element: {ratio} for a side drawn focused, {text: true} when
+  // every changed side follows the text colour, null when no side counts.
+  const borderChange = (f, u) => {
+    let best = null;
+    let followsText = false;
+    f.sides.forEach((fs, i) => {
+      const us = u.sides[i];
+      const same = fs.drawn === us.drawn && (!fs.drawn || (fs.width === us.width
+        && fs.style === us.style && sameColour(fs.colour, us.colour)));
+      if (same || !fs.drawn || fs.colour.a === 0) return;
+      if (us.drawn && fs.width === us.width && sameColour(fs.colour, f.textColour)
+          && sameColour(us.colour, u.textColour)) {
+        followsText = true;
+        return;
+      }
+      const shown = blend(fs.colour, {c: f.behind, a: 1});
+      const before = us.drawn && us.colour.a > 0 && fs.width <= us.width
+        ? blend(us.colour, {c: u.behind, a: 1}) : {c: u.behind, a: 1};
+      const r = ratioOf(shown, before);
+      if (best === null || r > best) best = r;
+    });
+    if (best !== null) return {ratio: best};
+    return followsText ? {text: true} : null;
+  };
+  const indicatorKind = (was, now) => {
+    if (!was || !was.length) return 'none';
+    if (!now) {
+      if (was[0].outlineOn) return 'outline';
+      if (was[0].shadowOn) return 'box-shadow';
+      return 'none (no unfocused style to compare)';
+    }
+    let weak = null;
+    let textChange = !!now[0] && was[0].text !== now[0].text;
+    for (let k = 0; k < was.length && k < now.length; k++) {
+      const f = was[k];
+      const u = now[k];
+      const where = k === 0 ? '' : ' on an ancestor';
+      if (f.outlineOn && f.outline !== u.outline) return 'outline' + where;
+      if (f.shadowOn && f.shadow !== u.shadow) return 'box-shadow' + where;
+      if (f.border !== u.border) {
+        const b = borderChange(f, u);
+        if (b && b.text) textChange = true;
+        else if (b && b.ratio >= 3) return 'border' + where;
+        else if (b && weak === null) weak = 'border ' + ratioText(b.ratio) + where;
+      }
+      if (f.background !== u.background) {
+        if (f.backgroundImage !== u.backgroundImage && f.backgroundImage !== 'none') {
+          return 'background' + where;  // an image or gradient: not measured
+        }
+        if (f.backgroundAlpha === 0) {
+          if (weak === null) weak = 'background (transparent)' + where;
+        } else {
+          const r = ratioOf({c: f.behind, a: 1}, {c: u.behind, a: 1});
+          if (r >= 3) return 'background' + where;
+          if (weak === null) weak = 'background ' + ratioText(r) + where;
+        }
+      }
+    }
+    if (weak !== null) return weak;
+    return textChange ? 'text colour or underline only' : 'none';
+  };
+"""
+)
+
+# The element's `chain` while connected, else null (check_screens.py's 8-stop check).
+STYLE_CHAIN_JS = "(el) => {" + INDICATOR_JS + " return el.isConnected ? chain(el) : null; }"
+# `indicatorKind` of two chains read earlier.
+INDICATOR_KIND_JS = "([was, now]) => {" + INDICATOR_JS + " return indicatorKind(was, now); }"
+
+TAB_HELPERS_JS = (
+    INDICATOR_JS
+    + r"""
   const hiddenWhy = (el) => {
     if (el.closest('[aria-hidden="true"]')) return 'inside aria-hidden';
     if (typeof el.checkVisibility === 'function'
@@ -150,6 +331,7 @@ TAB_HELPERS_JS = r"""
     return null;
   };
 """
+)
 
 # blur() keeps Chrome's sequential focus navigation starting point where focus was (the 8-stop
 # check before this one leaves it about 10 stops in), so the walk would begin there. So a
@@ -239,19 +421,7 @@ TAB_FINISH_JS = (
   if (document.activeElement) document.activeElement.blur();
   const kinds = W.stops.map((el, i) => {
     if (!el.isConnected) return 'element removed after focus';
-    const was = W.focused[i];
-    const now = chain(el);
-    for (let k = 0; k < was.length && k < now.length; k++) {
-      const f = was[k];
-      const u = now[k];
-      const where = k === 0 ? '' : ' on an ancestor';
-      if (f.outlineOn && f.outline !== u.outline) return 'outline' + where;
-      if (f.shadow !== 'none' && f.shadow !== u.shadow) return 'box-shadow' + where;
-      if (f.border !== u.border) return 'border' + where;
-      if (f.background !== u.background) return 'background' + where;
-    }
-    if (was[0] && now[0] && was[0].text !== now[0].text) return 'text colour or underline only';
-    return 'none';
+    return indicatorKind(W.focused[i], chain(el));
   });
   delete window.__browserCheckTab;
   return kinds;
@@ -259,8 +429,10 @@ TAB_FINISH_JS = (
 )
 
 
-def _visible_kind(kind: str) -> bool:
-    return kind.split(" on an ")[0] in INDICATOR_KINDS
+def visible_kind(kind: str) -> bool:
+    """An indicator kind from `indicatorKind` that counts as visible (a weak border or
+    background change carries its ratio, as "background (1.02:1)", and doesn't)."""
+    return kind.removesuffix(" on an ancestor") in INDICATOR_KINDS
 
 
 def _list(items: list[str], most: int = 6) -> str:
@@ -271,6 +443,7 @@ def _list(items: list[str], most: int = 6) -> str:
 def tab_walk(page: Page, screen: Any) -> None:
     """Tab past the header (follow-up 115): where the walk starts, then the indicator,
     hidden-stop and order checks."""
+    page.mouse.move(0, 0)  # no hover style left on a stop from an earlier check's pointer
     expected = page.evaluate(TAB_INIT_JS)
     stops: list[dict[str, Any]] = []
     ended = f"stopped after {TAB_WALK_MAX} presses"
@@ -327,7 +500,7 @@ def tab_walk(page: Page, screen: Any) -> None:
         missing = [
             f"{s['element']} ({s['indicator']})"
             for s in in_main
-            if not _visible_kind(s["indicator"])
+            if not visible_kind(s["indicator"])
         ]
         kinds_text = ", ".join(f"{k} {n}" for k, n in sorted(tally.items()))
         screen.add(
@@ -509,6 +682,28 @@ def name_check(page: Page, screen: Any) -> None:
 
 # --- reflow -----------------------------------------------------------------------------------
 
+# Containment follows the containing block, not the DOM (follow-up 910): an absolutely
+# positioned element escapes an `overflow-x: auto` box that is not positioned (the table cells'
+# sr-only text before follow-up 900), so it widens the page from inside a box that scrolls on
+# its own. An element's containing block here is:
+# - in the top layer (an open modal dialog, a popover, a fullscreen element): none of its
+#   ancestors; it is the viewport's when fixed (the browser's default), else the page's;
+# - `position: absolute`: the nearest ancestor with a position other than static, or one that
+#   holds absolute and fixed descendants for another reason: a filter or backdrop-filter, or,
+#   unless it is a non-replaced inline box (these don't apply there), a transform,
+#   translate, rotate, scale, perspective, `transform-style: preserve-3d`, layout, paint,
+#   strict or content containment, `content-visibility: auto`, or `will-change` naming one of
+#   transform, translate, rotate, scale, perspective, filter, backdrop-filter or contain;
+# - `position: fixed`: the nearest such ancestor (position doesn't count), else the viewport;
+# - otherwise the parent. Body and html end a chain.
+# `container-type: size` or `inline-size` is not on the list: it applies size and style
+# containment, not layout, and Chrome lets an absolute child escape it (seen in a probe; an
+# inline-page test pins it).
+# Chrome leaves boxes positioned against the viewport out of `scrollWidth`, so an element
+# whose chain ends at the viewport (a fixed element, or one inside it) is never named. Any
+# other element sticking out is named only if its own containing block doesn't stick out too
+# (the outermost only) and no scroll box (overflow-x not visible) that doesn't stick out lies
+# on its chain of containing blocks.
 REFLOW_JS = (
     "() => {"
     + HELPERS_JS
@@ -518,17 +713,65 @@ REFLOW_JS = (
   const sw = de.scrollWidth;
   const wide = [];
   if (sw > cw + 1 && document.body) {
+    const end = (n) => !n || n === document.body || n === de;
+    const REPLACED = new Set(['IMG', 'VIDEO', 'CANVAS', 'IFRAME', 'EMBED', 'OBJECT', 'INPUT',
+                              'SELECT', 'TEXTAREA', 'svg']);
+    const WILL = new Set(['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter',
+                          'backdrop-filter', 'contain']);
+    const not = (v) => (v || 'none') !== 'none';
+    const holds = (a, s) => {
+      if (not(s.filter) || not(s.backdropFilter)) return true;
+      if (s.display === 'inline' && !REPLACED.has(a.tagName)) return false;
+      return not(s.transform) || not(s.translate) || not(s.rotate) || not(s.scale)
+        || not(s.perspective) || s.transformStyle === 'preserve-3d'
+        || /\b(layout|paint|strict|content)\b/.test(s.contain || '')
+        || s.contentVisibility === 'auto'
+        || (s.willChange || 'auto').split(',').some((t) => WILL.has(t.trim()));
+    };
+    const topLayer = (el) => ['modal', 'popover-open', 'fullscreen'].some((k) => {
+      try { return el.matches(':' + k); } catch (e) { return false; }
+    });
+    const blocks = new Map();
+    // {node, viewport}: node null at the chain's end; viewport true when that end is the window.
+    const blockOf = (el) => {
+      if (blocks.has(el)) return blocks.get(el);
+      const pos = getComputedStyle(el).position;
+      let got = {node: el.parentElement, viewport: false};
+      if (topLayer(el)) {
+        got = {node: null, viewport: pos === 'fixed'};
+      } else if (pos === 'absolute' || pos === 'fixed') {
+        got = {node: null, viewport: pos === 'fixed'};
+        for (let a = el.parentElement; !end(a); a = a.parentElement) {
+          const s = getComputedStyle(a);
+          if ((pos === 'absolute' && s.position !== 'static') || holds(a, s)) {
+            got = {node: a, viewport: false};
+            break;
+          }
+        }
+      }
+      if (end(got.node)) got = {node: null, viewport: got.viewport};
+      blocks.set(el, got);
+      return got;
+    };
+    const chainOf = (el) => {
+      const links = [];
+      for (let n = el; ;) {
+        const b = blockOf(n);
+        if (!b.node) return {links: links, viewport: b.viewport};
+        links.push(b.node);
+        n = b.node;
+      }
+    };
     const out = (el) => el.getBoundingClientRect().right + scrollX > cw + 1;
     for (const el of document.body.querySelectorAll('*')) {
       if (wide.length >= 5) break;
       const r = el.getBoundingClientRect();
-      if (r.width === 0 || !out(el)) continue;
-      const parent = el.parentElement;
-      if (parent && parent !== document.body && out(parent)) continue;  // the outermost only
-      let contained = false;
-      for (let a = parent; a && a !== document.body; a = a.parentElement) {
-        if (getComputedStyle(a).overflowX !== 'visible' && !out(a)) { contained = true; break; }
-      }
+      if (r.width === 0 || r.right + scrollX <= cw + 1) continue;
+      const c = chainOf(el);
+      if (c.viewport) continue;  // not in scrollWidth
+      if (c.links.length && out(c.links[0])) continue;  // the outermost only
+      const contained = c.links.some((a) => getComputedStyle(a).overflowX !== 'visible'
+        && !out(a));
       if (!contained) {
         wide.push(path(el) + ' (right edge ' + Math.round(r.right + scrollX) + ' px)');
       }
@@ -568,42 +811,10 @@ def reflow_check(page: Page, screen: Any, label: str, size: dict[str, int], name
 CONTRAST_JS = (
     "([maxElements]) => {"
     + HELPERS_JS
+    + COLOUR_JS
     + r"""
   const main = document.querySelector('main, [role="main"]');
   if (!main) return {no_main: true};
-  // Any CSS colour (oklch, lab, color-mix, light-dark resolved) as 8-bit sRGB, by drawing it.
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 1;
-  const ctx = canvas.getContext('2d', {willReadFrequently: true});
-  const cache = new Map();
-  const rgba = (value) => {
-    if (cache.has(value)) return cache.get(value);
-    ctx.clearRect(0, 0, 1, 1);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0)';
-    ctx.fillStyle = value;
-    ctx.fillRect(0, 0, 1, 1);
-    const d = ctx.getImageData(0, 0, 1, 1).data;
-    const out = {c: [d[0], d[1], d[2]], a: d[3] / 255};
-    cache.set(value, out);
-    return out;
-  };
-  const blend = (top, under) => ({
-    c: top.c.map((v, i) => v * top.a + under.c[i] * (1 - top.a)), a: 1});
-  const luminance = (c) => {
-    const [r, g, b] = c.map((v) => {
-      const s = v / 255;
-      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const ratioOf = (a, b) => {
-    const [hi, lo] = [luminance(a.c), luminance(b.c)].sort((x, y) => y - x);
-    return (hi + 0.05) / (lo + 0.05);
-  };
-  const scheme = getComputedStyle(document.documentElement).colorScheme || '';
-  const darkCanvas = /dark/.test(scheme) && (!/light/.test(scheme)
-    || matchMedia('(prefers-color-scheme: dark)').matches);
-  const CANVAS = darkCanvas ? {c: [18, 18, 18], a: 1} : {c: [255, 255, 255], a: 1};
 
   const skipped = {};
   const skip = (why) => { skipped[why] = (skipped[why] || 0) + 1; };

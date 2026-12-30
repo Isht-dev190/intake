@@ -172,6 +172,168 @@ def test_a_wide_element_scrolls_at_375_px(browser: Browser, base_url: str) -> No
     others_pass(screen, narrow)
 
 
+def test_sr_only_text_escaping_an_unpositioned_scroll_box_fails_and_is_named(
+    browser: Browser, base_url: str
+) -> None:
+    """Follow-up 910: the table scrolls in its box, but the cell's absolute sr-only text has no
+    positioned ancestor, so its containing block is the page's: it escapes the box and widens
+    the page. Containment by DOM ancestry named nothing; by containing block it is named."""
+    screen = run_screen(browser, base_url, "/a11y_escape.html")
+    for _, _, name in a11y.REFLOW_VIEWPORTS:
+        assert status(screen, name) == "fail", detail(screen, name)
+        words = detail(screen, name)
+        assert "; sticking out: #escape (right edge " in words, words
+        assert "table" not in words  # the table itself scrolls inside its box
+    others_pass(screen, *(v[2] for v in a11y.REFLOW_VIEWPORTS))
+
+
+def test_sr_only_text_in_a_positioned_scroll_box_passes(browser: Browser, base_url: str) -> None:
+    """The same page with `position: relative` on the box: the box is the text's containing
+    block and scrolls it with the table, so the page fits."""
+    screen = run_screen(browser, base_url, "/a11y_escape_held.html")
+    for _, _, name in a11y.REFLOW_VIEWPORTS:
+        assert status(screen, name) == "pass", detail(screen, name)
+    assert screen.facts["reflow"] == {
+        "375x800": {"scroll_width": 375, "client_width": 375},
+        "640x400 (200% zoom of 1280x800)": {"scroll_width": 640, "client_width": 640},
+    }
+    others_pass(screen)
+
+
+BOX = '<div style="overflow-x:auto;width:200px">%s</div>'
+ABS = '<span id="x" style="position:absolute;left:900px;width:5px">x</span>'
+WIDE = '<div id="w" style="width:900px">w</div>'
+OPEN_TOP_LAYER = """() => {
+  const p = document.getElementById('p');
+  if (p) p.showPopover();
+  const d = document.getElementById('d');
+  if (d) d.showModal();
+}"""
+
+# (body, named): the element named when something escapes its scroll box, else None. Chrome's
+# own layout decides: the page without WIDE scrolls exactly when something escapes.
+CONTAINING_BLOCKS: dict[str, tuple[str, str | None]] = {
+    "a positioned box": (
+        '<div style="position:relative;overflow-x:auto;width:200px">' + ABS + "</div>",
+        None,
+    ),
+    "no positioned ancestor": (BOX % ABS, "#x"),
+    "a transformed box": (
+        '<div style="transform:translateZ(0);overflow-x:auto;width:200px">' + ABS + "</div>",
+        None,
+    ),
+    "transform-style preserve-3d": (
+        BOX % ('<div style="transform-style:preserve-3d">' + ABS + "</div>"),
+        None,
+    ),
+    "will-change translate": (BOX % ('<div style="will-change:translate">' + ABS + "</div>"), None),
+    "will-change contain": (BOX % ('<div style="will-change:contain">' + ABS + "</div>"), None),
+    "container-type size (no layout containment)": (
+        BOX % ('<div style="container-type:size;height:20px">' + ABS + "</div>"),
+        "#x",
+    ),
+    "container-type inline-size": (
+        BOX % ('<div style="container-type:inline-size">' + ABS + "</div>"),
+        "#x",
+    ),
+    "container-type scroll-state": (
+        BOX % ('<div style="container-type:scroll-state">' + ABS + "</div>"),
+        "#x",
+    ),
+    "a transform on an inline box (ignored)": (
+        BOX % ('<span style="transform:scale(1)">' + ABS + "</span>"),
+        "#x",
+    ),
+    "contain paint": (BOX % ('<div style="contain:paint">' + ABS + "</div>"), None),
+    "contain layout on an inline box (ignored)": (
+        BOX % ('<span style="contain:layout">' + ABS + "</span>"),
+        "#x",
+    ),
+    "content-visibility auto": (
+        BOX % ('<div style="content-visibility:auto">' + ABS + "</div>"),
+        None,
+    ),
+    "a filter": (BOX % ('<div style="filter:blur(0)">' + ABS + "</div>"), None),
+    "a filter on an inline box": (BOX % ('<span style="filter:blur(0)">' + ABS + "</span>"), None),
+    "an absolute wrapper": (
+        BOX % '<div id="x" style="position:absolute;left:900px;width:5px">x</div>',
+        "#x",
+    ),
+    "a relative wrapper in the box": (
+        BOX
+        % (
+            '<div style="position:relative;width:900px">'
+            '<span style="position:absolute;right:0;width:5px">x</span></div>'
+        ),
+        None,
+    ),
+    # The top layer: no ancestor holds it. Fixed (the default), Chrome leaves it out of
+    # scrollWidth; absolute, it counts and is named (its child is held by it).
+    "a fixed popover": (
+        BOX
+        % '<div id="p" popover style="inset:auto;top:0;left:300px;width:300px;margin:0">p</div>',
+        None,
+    ),
+    "an absolute popover": (
+        '<div style="position:relative;overflow-x:auto;width:200px"><div id="p" popover'
+        ' style="position:absolute;inset:auto;top:0;left:400px;width:100px;margin:0">'
+        "<span>p</span></div></div>",
+        "#p",
+    ),
+    "an absolute modal dialog": (
+        '<div style="position:relative;overflow-x:auto;width:200px"><dialog id="d"'
+        ' style="position:absolute;left:400px;width:100px;margin:0"><span>d</span>'
+        "</dialog></div>",
+        "#d",
+    ),
+}
+
+
+def _reflow(browser: Browser, body: str, scroll_x: int = 0) -> dict:
+    page = browser.new_page(viewport={"width": 375, "height": 800})
+    try:
+        page.set_content(f"<!doctype html><html><body style='margin:0'>{body}</body></html>")
+        page.evaluate(OPEN_TOP_LAYER)
+        if scroll_x:
+            page.evaluate(f"() => window.scrollTo({scroll_x}, 0)")
+        return page.evaluate(a11y.REFLOW_JS)
+    finally:
+        page.close()
+
+
+def _named(got: dict) -> list[str]:
+    return [w.split(" (")[0] for w in got["wide"]]
+
+
+@pytest.mark.parametrize(
+    ("body", "named"), list(CONTAINING_BLOCKS.values()), ids=list(CONTAINING_BLOCKS)
+)
+def test_reflow_names_by_containing_block(browser: Browser, body: str, named: str | None) -> None:
+    """Follow-up 910 and review L1: each containing-block rule against Chrome's own layout.
+    Alone, the page scrolls exactly when something escapes, and that is what is named; beside
+    a plain wide element (so the reader looks at every element) the same holds."""
+    alone = _reflow(browser, body)
+    assert (alone["scroll_width"] > alone["client_width"] + 1) is (named is not None), alone
+    if named is not None:
+        assert _named(alone) == [named], alone
+    both = _reflow(browser, WIDE + body)
+    assert _named(both) == ["#w", *([named] if named else [])], both
+
+
+def test_a_fixed_element_is_never_named(browser: Browser) -> None:
+    """Review M3: Chrome leaves fixed boxes out of scrollWidth, so a fixed element past the
+    window never widens the page and is never named, scrolled or not."""
+    fixed = (
+        '<div id="in" style="position:fixed;right:0;width:100px">in</div>'
+        '<div id="past" style="position:fixed;left:400px;width:100px">past'
+        '<span id="inside" style="display:inline-block;width:300px">x</span></div>'
+    )
+    alone = _reflow(browser, fixed)
+    assert alone["scroll_width"] == alone["client_width"] == 375, alone
+    assert _named(_reflow(browser, WIDE + fixed)) == ["#w"]
+    assert _named(_reflow(browser, WIDE + fixed, scroll_x=300)) == ["#w"]
+
+
 def test_low_contrast_text_fails(browser: Browser, base_url: str) -> None:
     screen = run_screen(browser, base_url, "/a11y_low_contrast.html")
     name = a11y.contrast_check_name("light")

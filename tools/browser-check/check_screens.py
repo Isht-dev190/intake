@@ -89,7 +89,12 @@ LABEL = "browser smoke, not an accessibility audit"
 # `facts.tab_walk`, ARIA with `facts.live_regions` and `facts.named_controls`, reflow with
 # `facts.reflow`, text contrast with `facts.contrast`), the accuracy panel check on the
 # interaction screen (`facts.accuracy_panel`), and `api_url_given`; version 6's fields unchanged.
-RECORD_VERSION = 7
+# 8: `facts.focus_indicators`, the indicator kind per stop of the 8-stop check (beside
+# `facts.focus_order`), which now judges by the Tab walk's rule; with --sign-in and
+# --allow-writes, the interaction screen's write checks come from the run's own tenant, named
+# in `facts.write_tenant` (its slug), after a check "writes: signed in to the run's own
+# tenant"; version 7's fields unchanged.
+RECORD_VERSION = 8
 VIEWPORT = {"width": 1280, "height": 800}
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 NAV_TIMEOUT_MS = 30_000
@@ -347,16 +352,6 @@ ACTIVE_JS = r"""
 }
 """
 
-STYLE_JS = r"""
-(el) => {
-  if (!el.isConnected) return null;
-  const s = getComputedStyle(el);
-  return {outline: [s.outlineStyle, s.outlineWidth, s.outlineColor].join(' '),
-          outline_style: s.outlineStyle, outline_width: parseFloat(s.outlineWidth) || 0,
-          box_shadow: s.boxShadow};
-}
-"""
-
 
 # --- results ----------------------------------------------------------------------------------
 
@@ -604,38 +599,38 @@ def kbd_check(screen: Screen, facts: dict[str, Any], theme: str) -> None:
 
 
 def focus_checks(page: Page, screen: Screen, steps: int = TAB_STEPS) -> None:
-    """Tab moves focus, and each focused element shows an indicator: its outline or box-shadow
-    is visible while focused and differs from the same element's style once focus moves on."""
+    """Tab moves focus, and each focused element shows an indicator: its focused style against
+    the same element's once focus moves on, by the Tab walk's rule (a11y_checks.INDICATOR_JS:
+    an outline or box-shadow drawn, or a border or background change at 3:1, on the element or
+    up to 3 ancestors; a text colour or underline change alone is not one). The kind is
+    recorded per stop; a stop the page removed once focus moved on is "element removed after
+    focus" (as in the Tab walk) and fails."""
+    page.mouse.move(0, 0)  # no hover style on a stop from an earlier check's pointer
     page.evaluate("() => { if (document.activeElement) document.activeElement.blur(); }")
     seen: list[dict[str, Any]] = []
     previous: Any = None
-    previous_style: dict[str, Any] | None = None
+    previous_style: list[dict[str, Any]] | None = None
     previous_desc = ""
 
-    def judge(desc: str, focused: dict[str, Any] | None, unfocused: dict[str, Any] | None) -> None:
+    def judge(desc: str, focused: list[dict[str, Any]] | None, handle: Any, same: bool) -> None:
         if focused is None:
             return
-        visible = (focused["outline_style"] != "none" and focused["outline_width"] > 0) or focused[
-            "box_shadow"
-        ] != "none"
-        changed = unfocused is None or (
-            focused["outline"] != unfocused["outline"]
-            or focused["box_shadow"] != unfocused["box_shadow"]
-        )
-        seen.append(
-            {
-                "element": desc,
-                "indicator": bool(visible and changed),
-                "focused": focused["outline"] + " | " + focused["box_shadow"],
-            }
-        )
+        if same:  # focus came back to it (its only stop): no unfocused style to compare
+            kind = page.evaluate(a11y.INDICATOR_KIND_JS, [focused, None])
+        else:
+            unfocused = handle.evaluate(a11y.STYLE_CHAIN_JS)
+            kind = (
+                "element removed after focus"
+                if unfocused is None
+                else page.evaluate(a11y.INDICATOR_KIND_JS, [focused, unfocused])
+            )
+        seen.append({"element": desc, "indicator": kind})
 
     for _ in range(steps + 1):
         page.keyboard.press("Tab")
         if previous is not None:
-            # Focus came back to the same element (its only stop): no unfocused style to compare.
             same = previous.evaluate("(el) => el === document.activeElement")
-            judge(previous_desc, previous_style, None if same else previous.evaluate(STYLE_JS))
+            judge(previous_desc, previous_style, previous, same)
             previous.dispose()
             previous = None
         if len(seen) >= steps:
@@ -644,7 +639,7 @@ def focus_checks(page: Page, screen: Screen, steps: int = TAB_STEPS) -> None:
         if desc is None:
             break
         previous = page.evaluate_handle("() => document.activeElement")
-        previous_style = previous.evaluate(STYLE_JS)
+        previous_style = previous.evaluate(a11y.STYLE_CHAIN_JS)
         previous_desc = desc
     if previous is not None:
         previous.dispose()
@@ -654,16 +649,23 @@ def focus_checks(page: Page, screen: Screen, steps: int = TAB_STEPS) -> None:
         bool(seen),
         f"{len(seen)} elements reached" if seen else "focus stayed on the page",
     )
-    missing = [s["element"] for s in seen if not s["indicator"]]
+    missing = [
+        f"{s['element']} ({s['indicator']})" for s in seen if not a11y.visible_kind(s["indicator"])
+    ]
     if seen:
+        tally: dict[str, int] = {}
+        for s in seen:
+            tally[s["indicator"]] = tally.get(s["indicator"], 0) + 1
+        kinds_text = ", ".join(f"{k} {n}" for k, n in sorted(tally.items()))
         screen.add(
             "visible focus indicator",
             not missing,
             ("no indicator: " + "; ".join(missing))
             if missing
-            else f"{len(seen)} of {len(seen)} show one",
+            else f"{len(seen)} of {len(seen)} show one; {kinds_text}",
         )
     screen.facts["focus_order"] = [s["element"] for s in seen]
+    screen.facts["focus_indicators"] = [s["indicator"] for s in seen]
 
 
 def screenshot(page: Page, screen: Screen, theme: str, folder: Path) -> None:
@@ -3059,12 +3061,18 @@ def run_superseded(
                 page.close()
 
 
+UPLOAD_CHECK = "upload: one CORD dev PNG"
+WRITE_CHECKS = (UPLOAD_CHECK, *SUPERSEDE_CHECKS)
+
+
 def run_write_checks(
     context: BrowserContext, base: str, screen: Screen, allow_writes: bool, write_timeout: float
 ) -> None:
-    """The writes, last: one CORD dev PNG upload, then the superseded flow on that upload."""
+    """The writes, last: one CORD dev PNG upload, then the superseded flow on that upload, in
+    the tenant `context` is signed in to (the dev tenant without --sign-in; with it, the
+    tenant made for the run: sign_in.SignInRun.own_tenant_writes)."""
     if not allow_writes:
-        screen.add("upload: one CORD dev PNG", None, "no upload without --allow-writes")
+        screen.add(UPLOAD_CHECK, None, "no upload without --allow-writes")
         _not_reached(
             screen,
             SUPERSEDE_CHECKS,
@@ -3162,7 +3170,11 @@ def run_interactions(
     api: str = "http://127.0.0.1:8000/",
     shots: Path | None = None,
     api_given: bool = False,
+    writes_elsewhere: bool = False,
 ) -> Screen:
+    """The app's interactions on one screen. With `writes_elsewhere` (--sign-in with
+    --allow-writes) the upload and the superseded flow are left out: the caller runs them on
+    this screen later, in the run's own tenant (follow-up 95)."""
     screen = Screen("/documents", urljoin(base, "/documents"), "interaction")
     page = _fresh(context, screen)
     if page is not None:
@@ -3192,7 +3204,8 @@ def run_interactions(
     screen.page_errors += review.page_errors
     screen.error_responses += review.error_responses
     screen.failed_requests += review.failed_requests
-    run_write_checks(context, base, screen, allow_writes, write_timeout)
+    if not writes_elsewhere:
+        run_write_checks(context, base, screen, allow_writes, write_timeout)
     return screen
 
 
@@ -3341,7 +3354,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="upload one CORD dev PNG and claim one review task; if that upload reached review,"
         " reprocess the run's own upload, never any other document (with workers running: one"
         " model call on the configured provider, and a clean result can be accepted and delivered"
-        " to the tenant's webhooks or Sheets; README.md says exactly what is written)",
+        " to the tenant's webhooks or Sheets; README.md says exactly what is written). With"
+        " --sign-in the upload and the reprocess happen in the tenant made for the run, signed in"
+        " as its account: the upload goes through the running workers for that tenant, on"
+        " whatever provider the extract worker has",
     )
     p.add_argument(
         "--write-timeout", type=float, default=120.0, help="seconds to watch the uploaded row"
@@ -3543,24 +3559,43 @@ def _main(
                             header_check=header,
                         )
                     signed_in_ok = run is None or bool(cookies)
+                    # Follow-up 95: with --sign-in the writes run in the run's own tenant, after
+                    # the sign-in cases (its account's first session is ended by them).
+                    own_writes = run is not None and args.allow_writes
+                    interaction: Screen | None = None
                     if not args.no_interactions and signed_in_ok:
                         context = new_context(browser, "light", cookies)
                         try:
-                            screens.append(
-                                run_interactions(
-                                    context,
-                                    web,
-                                    args.allow_writes,
-                                    args.write_timeout,
-                                    args.api_url.rstrip("/") + "/",
-                                    shots,
-                                    args.api_url_given,
-                                )
+                            interaction = run_interactions(
+                                context,
+                                web,
+                                args.allow_writes,
+                                args.write_timeout,
+                                args.api_url.rstrip("/") + "/",
+                                shots,
+                                args.api_url_given,
+                                writes_elsewhere=own_writes,
                             )
+                            screens.append(interaction)
                         finally:
                             context.close()
                     if run is not None and cookies:
-                        screens += run.run(browser, web, shots)
+                        try:
+                            screens += run.run(browser, web, shots)
+                            if own_writes and interaction is not None:
+                                guarded(
+                                    interaction,
+                                    UPLOAD_CHECK,
+                                    run.own_tenant_writes,
+                                    browser,
+                                    web,
+                                    interaction,
+                                    args.write_timeout,
+                                )
+                        finally:
+                            if own_writes and interaction is not None:
+                                for name in WRITE_CHECKS:
+                                    _ensure(interaction, name, "the sign-in cases broke first")
                     elif run is not None:
                         run.notes.append("the first sign-in failed, so no other check ran")
                 if args.showcase_url and not args.showcase_only:

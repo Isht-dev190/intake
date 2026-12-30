@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from urllib.parse import urljoin
 
+import a11y_checks as a11y
 import check_screens as cs
 import conftest
 import pytest
@@ -88,6 +89,88 @@ def test_no_focus_indicator_fails(browser: Browser, base_url: str) -> None:
     assert status(screen, "Tab moves focus") == "pass"
     assert status(screen, "visible focus indicator") == "fail"
     assert not screen.ok
+    assert set(screen.facts["focus_indicators"]) == {"none"}
+
+
+@pytest.mark.parametrize(
+    ("page", "kind"), [("/focus_border.html", "border"), ("/focus_background.html", "background")]
+)
+def test_a_border_or_background_focus_style_passes_the_8_stop_check(
+    browser: Browser, base_url: str, page: str, kind: str
+) -> None:
+    """The 8-stop check judges by the Tab walk's rule (a11y_checks.INDICATOR_JS): a border or a
+    background change counts, and its kind is recorded per stop."""
+    screen = run_screen(browser, base_url, page, dark=False)
+    assert status(screen, "visible focus indicator") == "pass", screen.checks
+    order, kinds = screen.facts["focus_order"], screen.facts["focus_indicators"]
+    assert len(order) == len(kinds) == 5  # 2 header links, the field, the button, the link
+    assert set(kinds) == {kind}, kinds
+    words = next(c.detail for c in screen.checks if c.name == "visible focus indicator")
+    assert words == f"5 of 5 show one; {kind} 5"
+
+
+@pytest.mark.parametrize(
+    ("page", "kind"),
+    [
+        ("/focus_colour.html", "text colour or underline only"),
+        ("/focus_faint_background.html", "background (1.00:1)"),  # review M1: #fff to #fefefe
+        ("/focus_faint_border.html", "border (1.00:1)"),  # review M1: a 1 px border, the same
+        ("/focus_clear_outline.html", "none"),  # review M2: outline 2px solid transparent
+        ("/focus_clear_shadow.html", "none"),  # review M2: box-shadow in rgba(0,0,0,0)
+        ("/focus_current_border.html", "text colour or underline only"),  # review L2
+    ],
+)
+def test_a_focus_style_that_shows_nothing_fails_both_focus_checks(
+    browser: Browser, base_url: str, page: str, kind: str
+) -> None:
+    """Negatives for the shared rule: a text colour or underline alone, a border or background
+    change under 3:1 (named with its ratio), a transparent outline or box-shadow, and a
+    currentColor border that only follows the text colour. Both the 8-stop check and the Tab
+    walk fail, with the same kind."""
+    screen = run_screen(browser, base_url, page, dark=False)
+    assert status(screen, "visible focus indicator") == "fail"
+    assert set(screen.facts["focus_indicators"]) == {kind}, screen.facts["focus_indicators"]
+    words = next(c.detail for c in screen.checks if c.name == "visible focus indicator")
+    assert f"button[type=button] ({kind})" in words, words
+    assert status(screen, a11y.TAB_INDICATOR_CHECK) == "fail"
+    walked = {s["indicator"] for s in screen.facts["tab_walk"]["main_stops"]}
+    assert walked == {kind}, walked
+
+
+def test_a_stop_removed_once_focus_moved_on_fails_as_removed(
+    browser: Browser, base_url: str
+) -> None:
+    """Review L3: a stop the page replaced after focus left it (a re-render) can't be compared;
+    the 8-stop check says so, as the Tab walk does, and fails."""
+    screen = run_screen(browser, base_url, "/focus_replaced.html", dark=False)
+    assert status(screen, "visible focus indicator") == "fail"
+    kinds = screen.facts["focus_indicators"]
+    assert kinds[:2] == ["outline", "outline"], kinds  # the header's links stay
+    # The field and the button, replaced when focus landed on the next stop (the last link
+    # stays: focus leaves the page from it, landing on nothing in main).
+    assert kinds[2:4] == ["element removed after focus"] * 2, kinds
+    words = next(c.detail for c in screen.checks if c.name == "visible focus indicator")
+    assert "input#q[type=search] (element removed after focus)" in words
+
+
+def test_the_focus_checks_start_with_the_pointer_out_of_the_way(
+    browser: Browser, base_url: str
+) -> None:
+    """Review L4: a hover style left by an earlier check's pointer would be read as focused
+    and unfocused alike; both focus checks first move the mouse to (0, 0)."""
+    moves: list[tuple[float, float]] = []
+    context = cs.new_context(browser, "light")
+    try:
+        page = context.new_page()
+        page.goto(urljoin(base_url, "/focus_border.html"))
+        original = page.mouse.move
+        page.mouse.move = lambda x, y, **kw: (moves.append((x, y)), original(x, y, **kw))[1]  # type: ignore[method-assign]
+        screen = cs.Screen("/focus_border.html", page.url, "app")
+        cs.focus_checks(page, screen)
+        a11y.tab_walk(page, screen)
+    finally:
+        context.close()
+    assert moves == [(0, 0), (0, 0)]
 
 
 def test_missing_alt_fails(browser: Browser, base_url: str) -> None:
@@ -365,7 +448,7 @@ def test_tree_state_is_the_shared_rule_of_intake_evals() -> None:
         }
     assert cs.TREE_STATE_FILE.is_file()
     assert cs.MAX_UNTRACKED == cs.shared_tree.MAX_NAMED
-    assert cs.RECORD_VERSION == 7
+    assert cs.RECORD_VERSION == 8
 
 
 def test_tree_state_counts_a_stray_file_in_docs_runs_as_dirty() -> None:
