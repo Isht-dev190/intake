@@ -1,7 +1,8 @@
 /**
  * The review page's layout cache (follow-up 542). `GET /documents/{id}/layout` sends an ETag
- * naming the generation and the stored layout's hash (apps/api/src/intake_api/page_images.py),
- * and answers a matching If-None-Match with a 304 before it reads the store, which the API's
+ * naming the generation, its parse's generation and the stored layout's hash
+ * (apps/api/src/intake_api/page_images.py), and answers a matching If-None-Match with a 304
+ * before it reads the store, which the API's
  * read limit doesn't count. So the page viewer keeps the layouts it has been sent, keyed by
  * document and generation, in this tab's memory, and asks again with the ETag it holds: a
  * re-render, or a return to a document, costs a 304 instead of a counted read.
@@ -17,9 +18,11 @@
 
 import type { Layout } from "./field-boxes";
 
-// page_images.py: `"<LAYOUT_ETAG_VERSION>-<generation>-<sha256>"`, the version `layout-v<N>`,
-// so a later version still matches.
-export const LAYOUT_ETAG = /^"layout-v[0-9]{1,4}-[0-9]{1,10}-[0-9a-f]{64}"$/;
+// page_images.py: `"<LAYOUT_ETAG_VERSION>-<generation>-<parse generation>-<sha256>"` since
+// layout-v2 (follow-up 920: the generation whose parse stored the layout, an earlier one after
+// "extract again"); layout-v1 had no parse generation. The version is `layout-v<N>`, so a later
+// version still matches.
+export const LAYOUT_ETAG = /^"layout-v[0-9]{1,4}-[0-9]{1,10}(?:-[0-9]{1,10})?-[0-9a-f]{64}"$/;
 // Layouts kept per tab: a reviewer moves between a handful of documents. A first value.
 export const LAYOUT_CACHE_SIZE = 16;
 

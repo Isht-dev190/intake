@@ -11,8 +11,10 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import {
+  IMAGE_CACHE_CONTROL,
   STORED_MAX_PAGES,
   ZOOM_STEPS,
+  imageCacheControl,
   pageAlt,
   pageImageHref,
   parseImageRequest,
@@ -22,6 +24,23 @@ import {
 } from "../src/lib/pageImage.ts";
 
 const DOC = "0f3c2a4e-1b2c-4d5e-8f90-123456789abc";
+
+describe("imageCacheControl", () => {
+  test("an image from an earlier generation's parse is revalidated, as the API says (follow-up 920)", () => {
+    assert.equal(imageCacheControl("private, no-cache"), "private, no-cache");
+  });
+
+  test("the generation's own parse is kept privately for 5 minutes, only on the API's exact words", () => {
+    assert.equal(IMAGE_CACHE_CONTROL, "private, max-age=300");
+    assert.equal(imageCacheControl("private, max-age=300"), IMAGE_CACHE_CONTROL);
+  });
+
+  test("anything else is revalidated: a missing or unknown header fails toward fresh", () => {
+    for (const value of [null, "", "Private, Max-Age=300", "public, max-age=31536000", "no-store"]) {
+      assert.equal(imageCacheControl(value), "private, no-cache");
+    }
+  });
+});
 
 describe("parseImageRequest", () => {
   test("a document id, a page and a generation pass; the href round-trips", () => {

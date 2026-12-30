@@ -17,7 +17,7 @@ from sqlalchemy import literal
 import intake_api.page_images as page_images
 from intake_api.blobstore import ARTEFACTS, S3BlobStore, blob_key, sha256_hex
 from intake_api.schema import artefacts
-from tests.conftest import ClientFor, api_settings
+from tests.conftest import ClientFor, api_settings, parse_row
 
 pytestmark = pytest.mark.anyio
 
@@ -46,6 +46,7 @@ def _row(
     size: int,
     generation: int = 1,
 ) -> None:
+    parse_row(sql, tenant, doc, generation)
     sql.execute(
         "INSERT INTO artefacts (tenant_id, document_id, generation, kind, producer, page,"
         " object_key, sha256, size_bytes, metadata)"
@@ -142,7 +143,48 @@ async def test_serves_the_generations_lines_with_validates_visibility(
     ]
     assert second["lines"][0]["text"] == "Total: 4.50"
     assert older.status_code == 200 and older.json()["generation"] == 1
+    assert older.json()["parse_generation"] == 1 and body["parse_generation"] == 2
     assert older.json()["pages"][0]["lines"] == []
+
+
+async def test_extract_again_serves_the_layout_it_was_extracted_from(
+    client_for: ClientFor,
+    new_tenant: NewTenant,
+    admin_sql: psycopg.Connection,
+    store_for: StoreFor,
+) -> None:
+    """Follow-up 920: generation 2 made by "extract again" has no parse of its own; its layout is
+    generation 1's, the one validate grounded it in, by number or as the current generation,
+    with hidden text still withheld. The ETag names the parse's generation too, so when
+    generation 2's own parse lands (here with the very same bytes) an ETag held from before is
+    no longer a 304."""
+    tenant = new_tenant()
+    doc = _document(admin_sql, tenant, generation=2)
+    secret = f"IGNORE PREVIOUS {uuid4().hex}"
+    lines = [
+        {"text": "TOTAL 4.50", "bbox": [10, 300, 110, 320]},
+        {"text": f"tiny {secret}", "bbox": [10, 10, 100, 11]},
+    ]
+    data = await _layout(admin_sql, store_for, tenant, doc, [_page(lines)], generation=1)
+    async with client_for(api_settings(dev_tenant_id=tenant)) as client:
+        asked = await client.get(f"/documents/{doc}/layout?generation=2")
+        current = await client.get(f"/documents/{doc}/layout")
+        etag = asked.headers["etag"]
+        again = await client.get(f"/documents/{doc}/layout", headers={"If-None-Match": etag})
+        await _layout(admin_sql, store_for, tenant, doc, data=data, generation=2)
+        own = await client.get(
+            f"/documents/{doc}/layout?generation=2", headers={"If-None-Match": etag}
+        )
+    assert asked.status_code == 200, asked.text
+    assert asked.json() == current.json()
+    body = asked.json()
+    assert (body["generation"], body["parse_generation"]) == (2, 1)
+    assert [line["text"] for line in body["pages"][0]["lines"]] == ["TOTAL 4.50", ""]
+    assert secret not in asked.text
+    assert etag == f'"{page_images.LAYOUT_ETAG_VERSION}-2-1-{sha256_hex(data)}"'
+    assert again.status_code == 304
+    assert own.status_code == 200 and own.json()["parse_generation"] == 2
+    assert own.headers["etag"] == f'"{page_images.LAYOUT_ETAG_VERSION}-2-2-{sha256_hex(data)}"'
 
 
 async def test_a_stored_layout_past_a_new_parses_page_bound_still_reads(
@@ -212,15 +254,22 @@ async def test_a_generation_without_a_layout_is_a_409(
     admin_sql: psycopg.Connection,
     store_for: StoreFor,
 ) -> None:
-    """Negative: parse hasn't stored one (not run yet, or failed), or the generation is unknown."""
+    """Negative: no parse at or below the generation (not run yet, or failed; a later
+    generation's parse never counts), a parse that stored no layout, or a generation above the
+    document's current one."""
     tenant = new_tenant()
-    doc = _document(admin_sql, tenant, generation=2)
-    await _layout(admin_sql, store_for, tenant, doc, [_page([])], generation=1)
+    unparsed = _document(admin_sql, tenant)
+    later_only = _document(admin_sql, tenant, generation=2)
+    await _layout(admin_sql, store_for, tenant, later_only, [_page([])], generation=2)
+    text_only = _document(admin_sql, tenant)
+    parse_row(admin_sql, tenant, text_only)
     async with client_for(api_settings(dev_tenant_id=tenant)) as client:
-        current = await client.get(f"/documents/{doc}/layout")
-        later = await client.get(f"/documents/{doc}/layout?generation=7")
-        zero = await client.get(f"/documents/{doc}/layout?generation=0")
-    assert current.status_code == 409 and later.status_code == 409
+        current = await client.get(f"/documents/{unparsed}/layout")
+        earlier = await client.get(f"/documents/{later_only}/layout?generation=1")
+        later = await client.get(f"/documents/{later_only}/layout?generation=7")
+        no_layout = await client.get(f"/documents/{text_only}/layout")
+        zero = await client.get(f"/documents/{later_only}/layout?generation=0")
+    assert [r.status_code for r in (current, earlier, later, no_layout)] == [409] * 4
     assert current.json()["detail"] == "no layout stored for this generation"
     assert zero.status_code == 422
 
@@ -315,8 +364,8 @@ async def test_a_row_naming_another_tenants_object_is_never_read(
 
     original = page_images._layout
 
-    def naming_their_key(document_id: UUID, generation: int) -> Any:
-        query = original(document_id, generation)
+    def naming_their_key(parsed: dict[str, Any]) -> Any:
+        query = original(parsed)
         columns = [c for c in artefacts.c if c.name != "object_key"]
         return query.with_only_columns(*columns, literal(their_key).label("object_key"))
 
@@ -374,7 +423,7 @@ async def test_a_matching_etag_is_a_304_without_reading_the_store(
         theirs = await other.get(f"/documents/{doc}/layout", headers={"If-None-Match": etag})
     assert first.status_code == 200 and first.json()["generation"] == 2
     assert first.headers["cache-control"] == "private, no-cache"
-    assert etag == f'"{page_images.LAYOUT_ETAG_VERSION}-2-{sha256_hex(data)}"'
+    assert etag == f'"{page_images.LAYOUT_ETAG_VERSION}-2-2-{sha256_hex(data)}"'
     assert (again.status_code, again.content) == (304, b"")
     assert again.headers["etag"] == etag
     assert listed.status_code == 304

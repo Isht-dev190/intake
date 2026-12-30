@@ -15,6 +15,18 @@ const POSITIVE = /^[1-9][0-9]{0,8}$/;
 // stop at 25 pages (follow-up 362), pages stored before then stay readable.
 export const STORED_MAX_PAGES = 50;
 
+// page_images.py CACHE_CONTROL and FALLBACK_CACHE_CONTROL: an image of the generation's own
+// parse is kept for 5 minutes; one from an earlier generation's parse (after "extract again",
+// follow-up 920) is asked for again each time, as the generation's own parse may still land.
+export const IMAGE_CACHE_CONTROL = "private, max-age=300";
+const REVALIDATE = "private, no-cache";
+
+/** The Cache-Control to relay a page image with: 5 minutes only when the API says exactly that;
+ * anything else (no header, another value) is revalidated, failing toward fresh, not cached. */
+export function imageCacheControl(fromApi: string | null): string {
+  return fromApi === IMAGE_CACHE_CONTROL ? IMAGE_CACHE_CONTROL : REVALIDATE;
+}
+
 export type PageInfo = { page: number; width: number | null; height: number | null };
 export type PageList = { generation: number; pages: PageInfo[] };
 export type ImageRequest = { documentId: string; page: number; generation: number | null };

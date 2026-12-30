@@ -1,8 +1,8 @@
 """A document's page images, served through the API (U4; D16's split view): the review screen
 shows the receipt beside the form.
 
-- `GET /documents/{id}/pages`: the page images parse stored for a generation (the document's
-  current one unless `generation` names another), with each page's size, in page order.
+- `GET /documents/{id}/pages`: the page images of a generation's parse (the document's current
+  generation unless `generation` names another), with each page's size, in page order.
 - `GET /documents/{id}/pages/{n}/image`: the bytes of page `n`'s image.
 - `GET /documents/{id}/layout`: the generation's layout (follow-up 410), for the field outlines
   on the image (follow-up 299): each page's size and its lines' boxes, in page points, origin
@@ -13,6 +13,16 @@ shows the receipt beside the form.
   the line's text), so hidden text never leaves the API through this route. A generation with no
   stored layout (parse hasn't run, or failed) is a 409; the stored layout is read with the same
   key check, bounded (`MAX_LAYOUT_BYTES`) and validated with the parse driver's own model of it.
+
+A generation's parse is the one it was extracted from (follow-up 920), by extract's own rule
+(`stages.current_artefact`, `extract.py` `_inputs`): the newest parsed text at or below the
+generation, whatever generation stored it, and the images and layout the same parse stored with
+it (`stages.same_parse`, validate's rule for the layout). So after "extract again" (a reprocess
+from `parsed`, which parses nothing) generation g+1 shows generation g's pages, as its model
+and validate saw them; after a full reparse it shows its own. For a generation not extracted
+(its own reparse still running, or dead at parse) it is the newest earlier parse, which no model
+saw for that generation; each answer says which generation's parse it is (`parse_generation`).
+A generation above the document's current one has no parse yet.
 
 One access check, the tenant's: both read the `artefacts` row in a tenant session as the `api`
 role, so RLS (ADR 0017) shows only the caller's rows, and a document of another tenant, or one
@@ -37,7 +47,10 @@ only, `parse.py`), never from the request, and the bytes must start with the PNG
 image is document data (untrusted), so it is sent with `nosniff`, a `default-src 'none'`
 sandbox CSP and `inline` disposition without a filename, and cached privately only (it is a
 tenant's document; the URL names a generation, but one without `generation` follows reprocess).
-Logs carry IDs only.
+An image from an earlier generation's parse is revalidated every time (`no-cache`): a full
+reparse still running at the generation stores its own parse later, and the URL must then show
+it. Its ETag is the image's hash, so a 304 is only ever sent for the same bytes. Logs carry IDs
+only.
 """
 
 import asyncio
@@ -68,6 +81,7 @@ from intake_api.documents import Tenant, _db_error
 from intake_api.parse import MAX_IMAGE_B64_CHARS, STORED_MAX_PAGES, Line, Page
 from intake_api.ratelimit import enforce_read_limit
 from intake_api.schema import artefacts, documents
+from intake_api.stages import current_artefact, same_parse
 from intake_api.tenancy import tenant_session
 from intake_api.validate import _hidden, drawn_from
 
@@ -82,8 +96,10 @@ MAX_IMAGE_BYTES: Final = MAX_IMAGE_B64_CHARS * 3 // 4
 # How long a browser may keep a page image without asking again (a first value). Private: never
 # a shared cache.
 CACHE_CONTROL: Final = "private, max-age=300"
+# An image from an earlier generation's parse than the one asked for: the generation's own
+# parse may still land (a full reparse running), so the browser asks again each time.
+FALLBACK_CACHE_CONTROL: Final = "private, no-cache"
 _IMAGE_HEADERS: Final = {
-    "Cache-Control": CACHE_CONTROL,
     "X-Content-Type-Options": "nosniff",
     "Content-Disposition": "inline",
     "Content-Security-Policy": "default-src 'none'; sandbox",
@@ -116,6 +132,9 @@ class PageOut(BaseModel):
 class PagesOut(BaseModel):
     document_id: UUID
     generation: int
+    # The generation whose parse the pages come from (`generation` itself, or an earlier one
+    # after an extract-again reprocess); null when the generation has no parse.
+    parse_generation: int | None
     pages: list[PageOut]
 
 
@@ -140,6 +159,8 @@ class LayoutPageOut(BaseModel):
 class LayoutOut(BaseModel):
     document_id: UUID
     generation: int
+    # The generation whose parse stored the layout, as for `PagesOut`.
+    parse_generation: int
     pages: list[LayoutPageOut]
 
 
@@ -147,27 +168,30 @@ def _not_found() -> HTTPException:
     return HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
 
 
-async def _generation(session: AsyncSession, document_id: UUID, asked: int | None) -> int | None:
-    """The generation to read, or None when the tenant has no such document."""
+async def _parse(
+    session: AsyncSession, document_id: UUID, asked: int | None
+) -> tuple[int, dict[str, Any] | None] | None:
+    """The generation to read and the parsed text of its parse (None when it has none), or
+    None when the tenant has no such document. The parse is the one extract reads for the
+    generation (`stages.current_artefact`): the newest parsed text at or below it. A generation
+    above the document's current one doesn't exist yet, so it has none."""
     current = (
         await session.execute(select(documents.c.generation).where(documents.c.id == document_id))
     ).scalar_one_or_none()
     if current is None:
         return None
-    return current if asked is None else asked
+    chosen = current if asked is None else asked
+    if chosen > current:
+        return chosen, None
+    parsed = await current_artefact(session, document_id, "parsed_text", at_most_generation=chosen)
+    return chosen, parsed
 
 
-def _page_images(document_id: UUID, generation: int) -> Any:
-    # Several parser versions may have stored a page in one generation (a parse retried after
-    # an upgrade): the newest row wins.
-    return (
-        select(artefacts)
-        .where(
-            artefacts.c.document_id == document_id,
-            artefacts.c.generation == generation,
-            artefacts.c.kind.in_(CONTENT_TYPES),
-        )
-        .order_by(artefacts.c.page, artefacts.c.created_at.desc(), artefacts.c.id.desc())
+def _page_images(parsed: dict[str, Any]) -> Any:
+    # The images the parse stored with its text. A page stored twice by that parse: the newest
+    # row wins.
+    return same_parse(parsed, tuple(CONTENT_TYPES)).order_by(
+        artefacts.c.page, artefacts.c.created_at.desc(), artefacts.c.id.desc()
     )
 
 
@@ -199,20 +223,18 @@ def _size(metadata: object, key: str) -> float | None:
 async def list_pages(
     request: Request, tenant_id: Tenant, document_id: UUID, generation: Generation = None
 ) -> PagesOut:
-    """The generation's page images, one per page, in page order; `pages` is empty when parse
-    stored none (it hasn't run yet, or the parser rendered no image)."""
+    """The page images of the generation's parse, one per page, in page order; `pages` is empty
+    when it stored none (parse hasn't run yet, or the parser rendered no image)."""
     try:
         async with tenant_session(request.app.state.sessions, tenant_id) as session:
-            chosen = await _generation(session, document_id, generation)
-            rows = (
-                []
-                if chosen is None
-                else (await session.execute(_page_images(document_id, chosen))).all()
-            )
+            found = await _parse(session, document_id, generation)
+            parsed = None if found is None else found[1]
+            rows = [] if parsed is None else (await session.execute(_page_images(parsed))).all()
     except DBAPIError as exc:
         raise _db_error(exc, "pages") from exc
-    if chosen is None:
+    if found is None:
         raise _not_found()
+    chosen = found[0]
     pages: dict[int, PageOut] = {}
     for row in rows:
         if row.page is None or row.page in pages:
@@ -223,7 +245,12 @@ async def list_pages(
             height=_size(row._mapping["metadata"], "height"),
             content_type=CONTENT_TYPES[row.kind],
         )
-    return PagesOut(document_id=document_id, generation=chosen, pages=list(pages.values()))
+    return PagesOut(
+        document_id=document_id,
+        generation=chosen,
+        parse_generation=None if parsed is None else parsed["generation"],
+        pages=list(pages.values()),
+    )
 
 
 @router.get(
@@ -245,28 +272,33 @@ async def page_image(
     generation: Generation = None,
     if_none_match: Annotated[str | None, Header(max_length=200)] = None,
 ) -> Response:
-    """Page `page`'s image for the generation, after the tenant check. A 404 for a document the
-    tenant doesn't have, a page with no image, or a generation without one."""
+    """Page `page`'s image from the generation's parse, after the tenant check. A 404 for a
+    document the tenant doesn't have, a page with no image, or a generation without a parse."""
     try:
         async with tenant_session(request.app.state.sessions, tenant_id) as session:
-            chosen = await _generation(session, document_id, generation)
+            found = await _parse(session, document_id, generation)
+            parsed = None if found is None else found[1]
             row = (
                 None
-                if chosen is None
+                if parsed is None
                 else (
                     await session.execute(
-                        _page_images(document_id, chosen).where(artefacts.c.page == page).limit(1)
+                        _page_images(parsed).where(artefacts.c.page == page).limit(1)
                     )
                 ).one_or_none()
             )
     except DBAPIError as exc:
         raise _db_error(exc, "page image") from exc
-    if row is None:
+    if found is None or row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "page image not found")
     context = {"document_id": str(document_id), "page": page}
     etag = f'"{row.sha256}"'
+    cache = CACHE_CONTROL if row.generation == found[0] else FALLBACK_CACHE_CONTROL
     if if_none_match is not None and etag in {t.strip() for t in if_none_match.split(",")}:
-        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+        return Response(
+            status_code=status.HTTP_304_NOT_MODIFIED,
+            headers={"ETag": etag, "Cache-Control": cache},
+        )
     await enforce_read_limit(request, tenant_id)
     if not key_matches(row.object_key, row.tenant_id, row.sha256) or row.tenant_id != tenant_id:
         log.error("page image key does not match its row", extra=context)
@@ -303,20 +335,15 @@ async def page_image(
     return StreamingResponse(
         _relay(head, chunks, context),
         media_type=CONTENT_TYPES[row.kind],
-        headers={**_IMAGE_HEADERS, "ETag": etag},
+        headers={**_IMAGE_HEADERS, "Cache-Control": cache, "ETag": etag},
     )
 
 
-def _layout(document_id: UUID, generation: int) -> Any:
-    # A parse retried after an upgrade may have stored more than one: the newest row wins, as
-    # for the page images.
+def _layout(parsed: dict[str, Any]) -> Any:
+    # The layout the parse stored with its text, as validate reads it (`ValidateStage._layout`);
+    # more than one: the newest row wins, as for the page images.
     return (
-        select(artefacts)
-        .where(
-            artefacts.c.document_id == document_id,
-            artefacts.c.generation == generation,
-            artefacts.c.kind == "layout",
-        )
+        same_parse(parsed, "layout")
         .order_by(artefacts.c.created_at.desc(), artefacts.c.id.desc())
         .limit(1)
     )
@@ -363,9 +390,11 @@ def _layout_pages(data: bytes) -> list[LayoutPageOut] | None:
 
 # The layout answer's version: a change to what the route sends for the same stored bytes (its
 # visibility marks, say) changes it, so an ETag a client holds never matches a new reading.
-LAYOUT_ETAG_VERSION: Final = "layout-v1"
+# v2: the answer names its parse's generation (follow-up 920), and so does the ETag.
+LAYOUT_ETAG_VERSION: Final = "layout-v2"
 # Unlike a page image, a layout is always revalidated: without `generation` the URL names the
-# newest one, which a reprocess changes, and a 304 costs no store read.
+# newest one, which a reprocess changes; a generation still waiting for its own parse is served
+# an earlier one's until it lands; and a 304 costs no store read.
 LAYOUT_CACHE_CONTROL: Final = "private, no-cache"
 
 
@@ -376,7 +405,7 @@ LAYOUT_CACHE_CONTROL: Final = "private, no-cache"
         200: {"model": LayoutOut, "description": "The generation's layout"},
         304: {"description": "Not modified (If-None-Match)"},
         404: {},
-        409: {"description": "No layout stored for the generation"},
+        409: {"description": "No layout stored by the generation's parse"},
         502: {"description": "The stored layout is unreadable"},
         503: {},
     },
@@ -388,27 +417,26 @@ async def page_layout(
     generation: Generation = None,
     if_none_match: Annotated[str | None, Header(max_length=200)] = None,
 ) -> Response:
-    """The generation's layout, after the tenant check: a 404 for a document the tenant doesn't
-    have, a 409 when parse stored no layout for the generation. Its ETag names the generation,
-    the stored layout's hash and `LAYOUT_ETAG_VERSION`; a matching If-None-Match is a 304 before
-    the layout is read, so a client asking again costs no store read or validation (wave 14
-    review)."""
+    """The layout of the generation's parse, after the tenant check: a 404 for a document the
+    tenant doesn't have, a 409 when the generation has no parse or its parse stored no layout.
+    Its ETag names the generation, its parse's generation, the stored layout's hash and
+    `LAYOUT_ETAG_VERSION`, so the generation's own parse landing later (with the same bytes or
+    not) is a new answer; a matching If-None-Match is a 304 before the layout is read, so a
+    client asking again costs no store read or validation (wave 14 review)."""
     try:
         async with tenant_session(request.app.state.sessions, tenant_id) as session:
-            chosen = await _generation(session, document_id, generation)
-            row = (
-                None
-                if chosen is None
-                else (await session.execute(_layout(document_id, chosen))).one_or_none()
-            )
+            found = await _parse(session, document_id, generation)
+            parsed = None if found is None else found[1]
+            row = None if parsed is None else (await session.execute(_layout(parsed))).one_or_none()
     except DBAPIError as exc:
         raise _db_error(exc, "layout") from exc
-    if chosen is None:
+    if found is None:
         raise _not_found()
+    chosen = found[0]
     if row is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "no layout stored for this generation")
     context = {"document_id": str(document_id), "generation": chosen}
-    etag = f'"{LAYOUT_ETAG_VERSION}-{chosen}-{row.sha256}"'
+    etag = f'"{LAYOUT_ETAG_VERSION}-{chosen}-{row.generation}-{row.sha256}"'
     headers = {"Cache-Control": LAYOUT_CACHE_CONTROL, "ETag": etag}
     if if_none_match is not None and etag in {t.strip() for t in if_none_match.split(",")}:
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
@@ -437,5 +465,7 @@ async def page_layout(
     if pages is None:
         log.error("layout does not match the parser's layout", extra=context)
         raise unreadable
-    body = LayoutOut(document_id=document_id, generation=chosen, pages=pages)
+    body = LayoutOut(
+        document_id=document_id, generation=chosen, parse_generation=row.generation, pages=pages
+    )
     return Response(body.model_dump_json(), media_type="application/json", headers=headers)

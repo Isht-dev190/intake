@@ -34,7 +34,10 @@ describe("layoutEtag", () => {
   test("accepts the API's layout ETag only", () => {
     assert.equal(layoutEtag(ETAG), ETAG);
     assert.equal(layoutEtag(`"layout-v2-17-${SHA}"`), `"layout-v2-17-${SHA}"`);
+    // layout-v2 names the parse's generation too (follow-up 920: 1 after "extract again").
+    assert.equal(layoutEtag(`"layout-v2-2-1-${SHA}"`), `"layout-v2-2-1-${SHA}"`);
     for (const bad of [
+      `"layout-v2-2-1-1-${SHA}"`, // one generation too many
       null,
       undefined,
       7,

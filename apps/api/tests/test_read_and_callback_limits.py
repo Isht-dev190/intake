@@ -34,7 +34,7 @@ from intake_api.ratelimit import (
     read_scope,
 )
 from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, session_factory
-from tests.conftest import ClientFor, Db, SecretUrl, SessionsFor, api_settings
+from tests.conftest import ClientFor, Db, SecretUrl, SessionsFor, api_settings, parse_row
 from tests.test_drive import _oauth
 from tests.test_page_layout import _layout, _page
 
@@ -65,7 +65,9 @@ def _document(sql: psycopg.Connection, tenant: UUID) -> UUID:
 
 
 def _artefact(sql: psycopg.Connection, tenant: UUID, doc: UUID, kind: str) -> str:
-    """A row of `kind` claiming 10 bytes (no object behind it); returns its sha256."""
+    """A row of `kind` claiming 10 bytes (no object behind it), with the parsed-text row the
+    routes find its parse by (follow-up 920); returns its sha256."""
+    parse_row(sql, tenant, doc)
     digest = uuid4().hex * 2
     sql.execute(
         "INSERT INTO artefacts (tenant_id, document_id, generation, kind, producer, page,"

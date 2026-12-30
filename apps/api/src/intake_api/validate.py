@@ -59,7 +59,7 @@ from intake_api.schema import (
     stage_runs,
     validation_results,
 )
-from intake_api.stages import Document, StageJob, StageResult, current_artefact
+from intake_api.stages import Document, StageJob, StageResult, current_artefact, same_parse
 from intake_api.tenancy import tenant_session
 from intake_schemas.receipt import Receipt
 
@@ -269,15 +269,7 @@ class ValidateStage:
         """The layout the same parse stored with `parsed` (same generation and producer)."""
         row = (
             await session.execute(
-                select(artefacts)
-                .where(
-                    artefacts.c.document_id == parsed["document_id"],
-                    artefacts.c.kind == "layout",
-                    artefacts.c.generation == parsed["generation"],
-                    artefacts.c.producer == parsed["producer"],
-                )
-                .order_by(artefacts.c.created_at.desc())
-                .limit(1)
+                same_parse(parsed, "layout").order_by(artefacts.c.created_at.desc()).limit(1)
             )
         ).one_or_none()
         return None if row is None else dict(row._mapping)

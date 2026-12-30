@@ -678,10 +678,20 @@ async def attempts_used(
 
 
 async def current_artefact(
-    session: AsyncSession, document_id: UUID, kind: str, producer: str | None = None
+    session: AsyncSession,
+    document_id: UUID,
+    kind: str,
+    producer: str | None = None,
+    *,
+    at_most_generation: int | None = None,
 ) -> dict[str, Any] | None:
     """The document's newest artefact of a kind, whatever its generation: a re-extract at
-    generation g+1 reads the parse output written at g (follow-up 5)."""
+    generation g+1 reads the parse output written at g (follow-up 5). Extract reads its parsed
+    text this way; with `at_most_generation`, the same rule for a generation that may not be
+    the newest: the newest parse at or below g; for a generation that was extracted, the one it
+    was extracted from, since a parse lands only at its own generation under the stage guard (the
+    page-image and layout routes, follow-up 920). While a full reparse at g runs, or after it
+    died at parse, it is g-1's."""
     query = (
         select(artefacts)
         .where(artefacts.c.document_id == document_id, artefacts.c.kind == kind)
@@ -690,5 +700,21 @@ async def current_artefact(
     )
     if producer is not None:
         query = query.where(artefacts.c.producer == producer)
+    if at_most_generation is not None:
+        query = query.where(artefacts.c.generation <= at_most_generation)
     row = (await session.execute(query)).one_or_none()
     return None if row is None else dict(row._mapping)
+
+
+def same_parse(parsed: Mapping[str, Any], kind: str | tuple[str, ...]) -> Any:
+    """The artefacts of `kind` that the parse which stored the parsed text `parsed` stored with
+    it: the same document, generation and producer (one parse stage run writes them together,
+    `parse.py`). Unordered: validate takes the newest layout, the page-image route the newest
+    row per page."""
+    kinds = (kind,) if isinstance(kind, str) else kind
+    return select(artefacts).where(
+        artefacts.c.document_id == parsed["document_id"],
+        artefacts.c.generation == parsed["generation"],
+        artefacts.c.producer == parsed["producer"],
+        artefacts.c.kind.in_(kinds),
+    )

@@ -10,16 +10,17 @@
 
 import type { NextRequest } from "next/server";
 
-import { parseImageRequest } from "@/lib/pageImage";
+import { imageCacheControl, parseImageRequest } from "@/lib/pageImage";
 
 import { ETAG, fetchPageImage } from "../../../page-images-api";
 
 const PNG = "image/png";
 
-function imageHeaders(etag: string | null): Headers {
+function imageHeaders(etag: string | null, cacheControl: string | null): Headers {
   const headers = new Headers({
-    // As the API sends it: kept by this browser only, never by a shared cache.
-    "cache-control": "private, max-age=300",
+    // As the API sends it: kept by this browser only, never by a shared cache; revalidated
+    // each time when it comes from an earlier generation's parse (follow-up 920).
+    "cache-control": imageCacheControl(cacheControl),
     "x-content-type-options": "nosniff",
     "content-disposition": "inline",
     "content-security-policy": "default-src 'none'; sandbox",
@@ -49,7 +50,7 @@ export async function GET(
   if (asked === null) return plain(404, "No such page image.");
   const res = await fetchPageImage(asked, request.headers.get("if-none-match"));
   if (res === null) return plain(502, "The Intake API didn’t answer.");
-  const headers = imageHeaders(res.headers.get("etag"));
+  const headers = imageHeaders(res.headers.get("etag"), res.headers.get("cache-control"));
   if (res.status === 304) return new Response(null, { status: 304, headers });
   if (res.status === 404) return plain(404, "No such page image.");
   if (!res.ok) {

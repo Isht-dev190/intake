@@ -218,6 +218,38 @@ def new_tenant(db: Db) -> Callable[[], UUID]:
     return make
 
 
+def parse_row(
+    sql: psycopg.Connection,
+    tenant: UUID,
+    doc: UUID,
+    generation: int = 1,
+    producer: str = "test-parser-1",
+) -> None:
+    """The parsed-text row a parse stores with its layout and page images, unless the document's
+    generation has one by `producer` already: the page-image and layout routes find a
+    generation's parse by it (follow-up 920). Its object is never stored: those routes don't
+    read it. The key is its tenant's and hash's (migration 0018's CHECK)."""
+    digest = uuid4().hex * 2
+    sql.execute(
+        "INSERT INTO artefacts (tenant_id, document_id, generation, kind, producer, page,"
+        " object_key, sha256, size_bytes, metadata)"
+        " SELECT %s, %s, %s, 'parsed_text', %s, NULL, %s, %s, 1, '{}'::jsonb"
+        " WHERE NOT EXISTS (SELECT 1 FROM artefacts WHERE document_id = %s AND generation = %s"
+        " AND kind = 'parsed_text' AND producer = %s)",
+        (
+            tenant,
+            doc,
+            generation,
+            producer,
+            f"{tenant}/{digest}",
+            digest,
+            doc,
+            generation,
+            producer,
+        ),
+    )
+
+
 SessionsFor = Callable[[str], async_sessionmaker[AsyncSession]]
 
 

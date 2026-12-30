@@ -27,7 +27,7 @@ from intake_api.blobstore import (
 )
 from intake_api.page_images import PNG_SIGNATURE
 from intake_api.schema import artefacts
-from tests.conftest import ClientFor, api_settings
+from tests.conftest import ClientFor, api_settings, parse_row
 
 pytestmark = pytest.mark.anyio
 
@@ -48,6 +48,7 @@ def _document(sql: psycopg.Connection, tenant: UUID) -> UUID:
 
 
 def _row(sql: psycopg.Connection, tenant: UUID, doc: UUID, digest: str, size: int) -> None:
+    parse_row(sql, tenant, doc)
     sql.execute(
         "INSERT INTO artefacts (tenant_id, document_id, generation, kind, producer, page,"
         " object_key, sha256, size_bytes, metadata)"
@@ -201,8 +202,8 @@ async def test_a_row_naming_another_tenants_object_is_never_read(
 
     original = page_images._page_images
 
-    def naming_their_key(document_id: UUID, generation: int) -> Any:
-        query = original(document_id, generation)
+    def naming_their_key(parsed: dict[str, Any]) -> Any:
+        query = original(parsed)
         columns = [c for c in artefacts.c if c.name != "object_key"]
         return query.with_only_columns(*columns, literal(their_key).label("object_key"))
 
