@@ -3,9 +3,9 @@ much memory it uses, now that every PDF gets two extra docling-parse decode-and-
 (`child.pdf_glyphs`) inside the parse's time limit and the container's memory limit.
 
     python scripts/probe_parse_pages.py              # repo root; the dev stack's parser running
-    python scripts/probe_parse_pages.py --pages 25
+    python scripts/probe_parse_pages.py --pages 26 --expect too_many_pages
 
-It makes a synthetic PDF in memory (default 50 pages, `MAX_PAGES` in the parser and the driver):
+It makes a synthetic PDF in memory (default 25 pages, `MAX_PAGES` in the parser and the driver):
 one plain-text receipt per page, Helvetica, hand-built PDF bytes as the parser's own tests make
 them, with made-up shop names and prices from a fixed seed. No real document is ever sent, and
 the PDF is never written to disk. It sends the PDF exactly as the parse driver does: from inside
@@ -27,7 +27,10 @@ and the largest of `docker stats` samples taken while the parse ran.
 The parse stage's own worker is not paused: a document it is parsing makes the probe wait (the
 ready-wait), and an overlapping parse shares the memory readings. Run it on a quiet stack.
 
-Checks: the parse succeeded and every page came back. Exit codes: 0 pass, 1 fail, 2 refused
+Checks: the parse succeeded and every page came back. With `--expect too_many_pages` (a PDF past
+`MAX_PAGES`, follow-up 362) instead: the driver's error class is `ParseTooManyPages`, and the
+refusal came back inside a quarter of the parser's time limit (`INTAKE_PARSER_TIMEOUT_S`, as
+recorded), not at it. Exit codes: 0 pass, 1 fail, 2 refused
 (nothing sent), 3 incomplete (the call in the driver failed, timed out or printed no summary; a
 record is written), 4 sent but the record could not be written (the run ID is printed first).
 """
@@ -67,10 +70,17 @@ def _load_common() -> ModuleType:
 common = _load_common()
 tree_state = common.tree_state
 
-RECORD_FORMAT: Final = "parse-pages-v1"
+# v2: `input.expect` and the refusal checks (follow-up 362); v1 records have neither.
+RECORD_FORMAT: Final = "parse-pages-v2"
 RUN_PREFIX: Final = "parse-pages"
-DEFAULT_PAGES: Final = 50
-MAX_PROBE_PAGES: Final = 200  # past the parser's 50, to see how it refuses; never more
+# `MAX_PAGES` in the parser child and the driver since follow-up 362 (a test reads both files).
+PARSER_MAX_PAGES: Final = 25
+DEFAULT_PAGES: Final = PARSER_MAX_PAGES
+MAX_PROBE_PAGES: Final = 200  # past the parser's 25, to see how it refuses; never more
+EXPECT_PARSED, EXPECT_TOO_MANY = "parsed", "too_many_pages"
+REFUSAL_CLASS: Final = "ParseTooManyPages"
+# A refusal is fast when it comes back inside this share of the parser's time limit.
+FAST_SHARE: Final = 0.25
 SEED: Final = 362
 PAGE_W, PAGE_H = 300, 500
 PASS, FAIL = "pass", "fail"
@@ -411,8 +421,44 @@ LIMITS: Final = (
 )
 
 
-def evaluate(pages: int, result: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _number(value: Any) -> float | None:
+    try:
+        found = float(value)
+    except (TypeError, ValueError):
+        return None
+    return found if found > 0 and found != float("inf") else None
+
+
+def evaluate(
+    pages: int,
+    result: Mapping[str, Any],
+    expect: str = EXPECT_PARSED,
+    parser_timeout_s: float | None = None,
+) -> list[dict[str, Any]]:
     ok = result.get("ok") is True
+    if expect == EXPECT_TOO_MANY:
+        refused = not ok and result.get("error_class") == REFUSAL_CLASS
+        took = result.get("parse_s")
+        bound = parser_timeout_s * FAST_SHARE if parser_timeout_s is not None else None
+        fast = (
+            refused
+            and isinstance(took, int | float)
+            and not isinstance(took, bool)
+            and bound is not None
+            and took < bound
+        )
+        return [
+            {
+                "name": "the parser refused it as too many pages",
+                "result": PASS if refused else FAIL,
+                "detail": "parsed" if ok else result.get("error_class"),
+            },
+            {
+                "name": "the refusal came inside a quarter of the parser's time limit",
+                "result": PASS if fast else FAIL,
+                "detail": {"parse_s": took, "bound_s": bound},
+            },
+        ]
     returned = result.get("pages")
     return [
         {
@@ -458,8 +504,10 @@ def build_record(
     wall_s: float | None,
     memory: Mapping[str, Any],
     setup_error: str | None,
+    expect: str = EXPECT_PARSED,
 ) -> dict[str, Any]:
-    checks = evaluate(pages, result) if result is not None else []
+    timeout = ((limits_found.get("env") or {}).get("INTAKE_PARSER_TIMEOUT_S") or {}).get("value")
+    checks = evaluate(pages, result, expect, _number(timeout)) if result is not None else []
     if setup_error is not None or result is None:
         overall = "incomplete"
     else:
@@ -471,11 +519,17 @@ def build_record(
         "git_sha": git[0],
         "working_tree_dirty": git[1],
         "working_tree": dict(git[2]),
-        "purpose": "follow-up 362: wall time and memory of one synthetic long PDF through the "
-        "running parser, sent as the parse driver sends it",
+        "purpose": (
+            "follow-up 362: wall time and memory of one synthetic long PDF through the "
+            "running parser, sent as the parse driver sends it"
+            if expect == EXPECT_PARSED
+            else "follow-up 362: that the running parser refuses one synthetic PDF past "
+            "MAX_PAGES by name (ParseTooManyPages) and fast, sent as the parse driver sends it"
+        ),
         "input": {
             "kind": "synthetic plain-text receipts, one per page, hand-built PDF, Helvetica",
             "pages": pages,
+            "expect": expect,
             "bytes": len(pdf),
             "sha256": hashlib.sha256(pdf).hexdigest(),
             "seed": SEED,
@@ -497,6 +551,12 @@ def build_record(
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
     p.add_argument("--pages", type=int, default=DEFAULT_PAGES, help=f"1 to {MAX_PROBE_PAGES}")
+    p.add_argument(
+        "--expect",
+        choices=(EXPECT_PARSED, EXPECT_TOO_MANY),
+        default=EXPECT_PARSED,
+        help="parsed (default), or too_many_pages for a PDF past MAX_PAGES",
+    )
     p.add_argument("--out-dir", type=Path, default=common.RUNS_DIR)
     return p
 
@@ -512,6 +572,10 @@ def main(
     try:
         if not 1 <= args.pages <= MAX_PROBE_PAGES:
             raise common.Refused(f"--pages must be 1 to {MAX_PROBE_PAGES}")
+        if args.expect == EXPECT_TOO_MANY and args.pages <= PARSER_MAX_PAGES:
+            raise common.Refused(
+                f"--expect {EXPECT_TOO_MANY} needs --pages over MAX_PAGES ({PARSER_MAX_PAGES})"
+            )
         found = common.refuse_unknown_commit(git)
         parser = common.running_container(docker, "parser")
         driver = common.running_container(docker, "parse-driver")
@@ -564,6 +628,7 @@ def main(
         wall_s=wall_s,
         memory=memory_block(before, after, sampler.samples, limits_found["memory_bytes"]),
         setup_error=setup_error,
+        expect=args.expect,
     )
     try:
         path = common.write_record(record, args.out_dir)

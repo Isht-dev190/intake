@@ -169,6 +169,16 @@ describe("parseLayout", () => {
     assert.equal(parseLayout(null), null);
     assert.equal(parseLayout({ pages: "x" }), null);
   });
+
+  test("keeps stored pages up to parse.py's STORED_MAX_PAGES (50; follow-up 362) and drops page 51 (negative)", () => {
+    const page = (n) => ({ page: n, width: 10, height: 10, lines: [] });
+    // A layout stored before new parses stopped at 25 pages stays readable.
+    const numbered = parseLayout({ pages: [page(30), page(50), page(51)] });
+    assert.deepEqual(numbered.pages.map((p) => p.page), [30, 50]);
+    // Only the first 50 entries are read at all.
+    const many = parseLayout({ pages: Array.from({ length: 51 }, (_, i) => page(i + 1)) });
+    assert.equal(many.pages.length, 50);
+  });
 });
 
 const round = (n) => Math.round(n * 1000) / 1000;

@@ -245,9 +245,9 @@ def _running_parse(body: bytes) -> ParseResponse:
     # is not printed, and the fixture is synthetic), so a failure says why.
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace").strip().splitlines()[-1:]
     reply = ParseResponse.model_validate_json(done.stdout)
-    # A parser image older than this tree fails here, not further down (`+child.7`, follow-up
-    # 860: until the parser image is rebuilt from this tree, these running-parser tests fail).
-    assert "+child.7+" in reply.parser.version, reply.parser.version
+    # A parser image older than this tree fails here, not further down (`+child.8`, follow-up
+    # 362: until the parser image is rebuilt from this tree, these running-parser tests fail).
+    assert "+child.8+" in reply.parser.version, reply.parser.version
     assert all(page.visibility_checked for page in reply.pages)
     return reply
 

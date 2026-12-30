@@ -65,7 +65,7 @@ from intake_api.blobstore import (
     key_matches,
 )
 from intake_api.documents import Tenant, _db_error
-from intake_api.parse import MAX_IMAGE_B64_CHARS, MAX_PAGES, Line, Page
+from intake_api.parse import MAX_IMAGE_B64_CHARS, STORED_MAX_PAGES, Line, Page
 from intake_api.ratelimit import enforce_read_limit
 from intake_api.schema import artefacts, documents
 from intake_api.tenancy import tenant_session
@@ -93,7 +93,8 @@ _IMAGE_HEADERS: Final = {
 Generation = Annotated[
     int | None, Query(ge=1, description="the generation to read; the document's current one")
 ]
-PageNumber = Annotated[int, Path(ge=1, le=MAX_PAGES)]
+# Stored pages, so a page parsed before follow-up 362 (up to 50) is still served.
+PageNumber = Annotated[int, Path(ge=1, le=STORED_MAX_PAGES)]
 
 # The largest stored layout the API reads (a first value, not measured): parse bounds a layout
 # only by its reply (`parse.MAX_RESPONSE_BYTES`, images included); a receipt's layout is

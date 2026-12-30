@@ -21,13 +21,13 @@ _SPEC.loader.exec_module(probe)
 SHA = "d" * 40
 SUMMARY: dict[str, Any] = {
     "ok": True,
-    "pages": 50,
-    "lines": 750,
+    "pages": 25,
+    "lines": 375,
     "text_chars": 15000,
-    "page_images": 50,
+    "page_images": 25,
     "image_b64_chars": 3_000_000,
     "image_notes": {},
-    "visibility_checked_pages": 50,
+    "visibility_checked_pages": 25,
     "parser_version": "x+child.6+src.abc",
     "parser_ocr": "tesseract 5.5.0 (eng)",
     "ready_wait_s": 0.02,
@@ -158,13 +158,14 @@ def test_main_sends_the_pdf_through_the_driver_and_records_a_pass(tmp_path: Path
     docker = FakeDocker()
     code, record = _main(tmp_path, docker)
     assert code == 0 and record is not None
-    assert record["overall"] == "pass" and record["input"]["pages"] == 50
+    assert record["overall"] == "pass" and record["input"]["pages"] == probe.DEFAULT_PAGES == 25
+    assert record["input"]["expect"] == "parsed"
     # The PDF went on stdin to the parse-driver container, through the driver's own client.
     (call,) = [c for c in docker.calls if c[0] == "exec" and "-c" in c]
     assert call[:3] == ["exec", "-i", "id-parse-driver"]
     assert "ParserClient" in call[-1]
     sent = docker.stdin[docker.calls.index(call)]
-    assert sent == probe.make_pdf(50)
+    assert sent == probe.make_pdf(probe.DEFAULT_PAGES)
     assert record["input"]["sha256"] == probe.hashlib.sha256(sent).hexdigest()
     # The parser's cgroup peak was raised by this parse; only allowlisted env names are kept.
     assert record["memory"]["peak_raised_during_probe"] is True
@@ -185,7 +186,7 @@ def test_a_parse_failure_is_a_recorded_fail(tmp_path: Path) -> None:
 
 
 def test_fewer_pages_back_than_sent_fails(tmp_path: Path) -> None:
-    code, record = _main(tmp_path, FakeDocker(summary={**SUMMARY, "pages": 49}))
+    code, record = _main(tmp_path, FakeDocker(summary={**SUMMARY, "pages": 24}))
     assert code == 1 and record is not None
     assert record["checks"][1]["result"] == "fail"
 
@@ -201,6 +202,78 @@ def test_no_running_parser_is_refused_and_nothing_is_sent(tmp_path: Path) -> Non
     code, record = _main(tmp_path, docker)
     assert code == 2 and record is None
     assert not any(c[0] == "exec" for c in docker.calls)
+
+
+REFUSED: dict[str, Any] = {
+    "ok": False,
+    "stage": "parse",
+    "error_class": "ParseTooManyPages",
+    "status": 422,
+    "detail": "over 25 pages",
+    "parse_s": 9.5,
+}
+
+
+def test_an_expected_refusal_that_comes_fast_passes(tmp_path: Path) -> None:
+    """Follow-up 362: a PDF past MAX_PAGES, refused by name inside a quarter of the parser's
+    time limit (the supervisor's default 120 s here: the fake container sets none)."""
+    docker = FakeDocker(summary=REFUSED)
+    code, record = _main(tmp_path, docker, "--pages", "26", "--expect", "too_many_pages")
+    assert code == 0 and record is not None
+    assert record["overall"] == "pass" and record["input"]["expect"] == "too_many_pages"
+    assert record["record_format"] == "parse-pages-v2"
+    assert [c["result"] for c in record["checks"]] == ["pass", "pass"]
+    assert record["checks"][1]["detail"] == {"parse_s": 9.5, "bound_s": 30.0}
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        {**REFUSED, "error_class": "ParseTimedOut", "status": 504, "parse_s": 120.6},
+        {**REFUSED, "error_class": "ParseUnreadableDocument"},
+        {**REFUSED, "parse_s": 31.0},
+        SUMMARY,
+    ],
+    ids=["timed-out", "another-class", "slow-refusal", "parsed"],
+)
+def test_an_expected_refusal_that_is_slow_or_not_named_fails(
+    tmp_path: Path, summary: dict[str, Any]
+) -> None:
+    """Negative: a timeout, another refusal, a slow one, or a parse are all a fail."""
+    code, record = _main(
+        tmp_path, FakeDocker(summary=summary), "--pages", "26", "--expect", "too_many_pages"
+    )
+    assert code == 1 and record is not None and record["overall"] == "fail"
+
+
+@pytest.mark.parametrize("pages", ["1", "25"])
+def test_an_expected_refusal_within_max_pages_is_refused_before_any_docker_call(
+    tmp_path: Path, pages: str
+) -> None:
+    """Negative (follow-up 362 review, L5): a PDF the parser would accept can't be a refusal."""
+    docker = FakeDocker(summary=REFUSED)
+    code, record = _main(tmp_path, docker, "--pages", pages, "--expect", "too_many_pages")
+    assert code == 2 and record is None and docker.calls == []
+
+
+def test_the_refusal_record_says_what_it_probes(tmp_path: Path) -> None:
+    _, refusal = _main(
+        tmp_path / "r", FakeDocker(summary=REFUSED), "--pages", "26", "--expect", "too_many_pages"
+    )
+    _, parse = _main(tmp_path / "p", FakeDocker())
+    assert refusal is not None and parse is not None
+    assert "refuses" in refusal["purpose"] and "ParseTooManyPages" in refusal["purpose"]
+    assert "wall time and memory" in parse["purpose"]
+
+
+def test_the_probes_max_pages_is_the_parsers_and_the_drivers() -> None:
+    root = _PATH.parent.parent
+    for source in (
+        root / "apps/parser/src/intake_parser/child.py",
+        root / "apps/api/src/intake_api/parse.py",
+    ):
+        found = re.search(r"^MAX_PAGES: Final = (\d+)$", source.read_text("utf-8"), re.M)
+        assert found is not None and int(found[1]) == probe.PARSER_MAX_PAGES, source
 
 
 def test_too_many_pages_is_refused_before_any_docker_call(tmp_path: Path) -> None:
@@ -242,7 +315,7 @@ def test_the_summary_keeps_only_known_keys_of_known_types() -> None:
     )
     assert "extra" not in kept and len(kept["parser_version"]) == probe.MAX_RESULT_STRING
     for bad in (
-        {**SUMMARY, "pages": "50"},
+        {**SUMMARY, "pages": "25"},
         {**SUMMARY, "pages": True},
         {**SUMMARY, "ok": 1},
         {**SUMMARY, "image_notes": {"anything goes": 1}},

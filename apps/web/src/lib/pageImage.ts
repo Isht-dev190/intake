@@ -11,8 +11,9 @@
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const POSITIVE = /^[1-9][0-9]{0,8}$/;
-// page_images.py takes pages 1..MAX_PAGES (parse.py MAX_PAGES).
-export const MAX_PAGES = 50;
+// page_images.py takes pages 1..STORED_MAX_PAGES (parse.py STORED_MAX_PAGES, 50): new parses
+// stop at 25 pages (follow-up 362), pages stored before then stay readable.
+export const STORED_MAX_PAGES = 50;
 
 export type PageInfo = { page: number; width: number | null; height: number | null };
 export type PageList = { generation: number; pages: PageInfo[] };
@@ -31,7 +32,7 @@ export function parseImageRequest(
 ): ImageRequest | null {
   if (!UUID.test(documentId) || !POSITIVE.test(page)) return null;
   const n = Number(page);
-  if (n > MAX_PAGES) return null;
+  if (n > STORED_MAX_PAGES) return null;
   if (generation !== null && !POSITIVE.test(generation)) return null;
   return {
     documentId: documentId.toLowerCase(),
@@ -55,7 +56,7 @@ export function parsePageList(body: unknown): PageList | null {
     if (typeof entry !== "object" || entry === null) continue;
     const e = entry as Record<string, unknown>;
     const page = e.page;
-    if (typeof page !== "number" || !Number.isSafeInteger(page) || page < 1 || page > MAX_PAGES) {
+    if (typeof page !== "number" || !Number.isSafeInteger(page) || page < 1 || page > STORED_MAX_PAGES) {
       continue;
     }
     if (seen.has(page)) continue;

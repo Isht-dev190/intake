@@ -73,7 +73,19 @@ PILLOW_FORMATS: Final[dict[str, tuple[str, ...]]] = {
     "image/webp": ("WEBP",),
 }
 IMAGE_TYPES: Final = frozenset(PILLOW_FORMATS)
-MAX_PAGES: Final = 50
+# Pages (a PDF's, or an image's frames) one document may have; the driver holds the same bound
+# for a live reply (`MAX_PAGES` in apps/api/src/intake_api/parse.py). A first value from the
+# follow-up 362 probes (parser image built at 77a5d67, parse-driver image at f44a03a; one dev
+# machine, text-only synthetic pages, one run per size): a 50-page PDF timed out at the 120 s
+# limit (`parse-pages-20261229-235251-540-32bd`), 25 pages parsed in 66.8 s
+# (`parse-pages-20261229-235457-377-0de4`), 10 in 39.8 s (`parse-pages-20261229-235607-634-a07b`).
+# A document over it is refused before any page is read (`TooManyPagesError`), never parsed in
+# part.
+MAX_PAGES: Final = 25
+# The child's refusal reasons (stderr, exit EXIT_UNSUPPORTED); the driver matches them as fixed
+# text (`_CHILD_REFUSALS` in apps/api/src/intake_api/parse.py).
+REFUSED_UNREADABLE: Final = "the parser could not read this document"
+REFUSED_TOO_MANY_PAGES: Final = "too many pages"
 # PDF page images for the image-first and hybrid extraction modes (ADR 0014): 2x is 144 dpi.
 IMAGE_SCALE: Final = 2.0
 # OCR languages (apt packages in the image). PDFs keep English only, as before follow-up 144,
@@ -92,7 +104,8 @@ IMAGE_TESSERACT_LANG: Final = ["ind", "eng"]
 # review of follow-up 360 (a glyph not upright on the page is `unverified`). 7: follow-up 860 (a
 # glyph turned by a quarter, a half or three quarters is measured in its own frame), and its
 # review (a glyph squeezed along its baseline is `tiny`, MIN_GLYPH_ADVANCE_PT and the ratios).
-CHILD_REVISION: Final = 7
+# 8: follow-up 362 (MAX_PAGES 25, not 50; a document over it is refused as `too many pages`).
+CHILD_REVISION: Final = 8
 
 # The driver refuses a page image over 16 MiB of base64 (`MAX_IMAGE_B64_CHARS`) and a reply over
 # 64 MiB (`MAX_RESPONSE_BYTES`, both in apps/api/src/intake_api/parse.py). Page images are
@@ -178,6 +191,49 @@ class ImageInput:
         return min(scale, math.sqrt(self.max_pixels / max(width * height, 1e-9)))
 
 
+class TooManyPagesError(Exception):
+    """The document has more than MAX_PAGES pages (or frames): refused before any is read."""
+
+    def __init__(self, pages: int) -> None:
+        super().__init__(f"{pages} pages, over {MAX_PAGES}")
+        self.pages = pages
+
+
+def refused_page_count(converter: Any, source: Path) -> int | None:
+    """After Docling refused `source` (a ConversionError): its page count if the refusal was
+    for having more than MAX_PAGES pages, else None. Read from the fields Docling decides on,
+    never from the error's text: the input document is built as `DocumentConverter.convert_all`
+    builds it (docling/document_converter.py:873-883 in docling-slim 2.159.2: DocumentLimits,
+    `_DocumentConversionInput(...).docs(format_to_options)`), and `InputDocument.__init__`
+    (docling/datamodel/document.py:213-214) sets `page_count` from the backend and marks the
+    document invalid when it is over `max_num_pages`, before any pipeline reads a page. So an
+    invalid document with more than MAX_PAGES pages is exactly that refusal; any other is not
+    (an unreadable one has `page_count` 0). Only on the failure path: a document Docling
+    accepts is opened once. Untrusted bytes: a check that fails says None (a plain refusal)."""
+    from docling.datamodel.document import _DocumentConversionInput
+    from docling.datamodel.settings import DocumentLimits
+
+    try:
+        found = _DocumentConversionInput(
+            path_or_stream_iterator=[source], limits=DocumentLimits(max_num_pages=MAX_PAGES)
+        ).docs(converter.format_to_options)
+        document = next(iter(found), None)
+    except Exception:
+        return None
+    if document is None:
+        return None
+    try:
+        pages = int(document.page_count)
+        return None if document.valid or pages <= MAX_PAGES else pages
+    except Exception:
+        return None
+    finally:
+        backend = getattr(document, "_backend", None)
+        if backend is not None:
+            with contextlib.suppress(Exception):  # this process exits after the document
+                backend.unload()
+
+
 def _frame_dpi(image: Any) -> tuple[float, float] | None:
     """The image's dpi as Docling reads it (72 when it has none), or None if unusable."""
     dpi = image.info.get("dpi")
@@ -201,7 +257,8 @@ def _largest_page_points(source: Any) -> tuple[float, float] | None:
     seek decodes no pixels), for the OCR raster cap. A frame that can't be seeked to or has an
     unusable dpi is skipped: Docling's page loader fails on the same seek and the same dpi check
     (`ImageDocumentBackend.load_page`, `_validate_dpi`), so it never rasterises that frame.
-    None when no frame is readable."""
+    None when no frame is readable. (A source over MAX_PAGES frames never gets here:
+    `_original_input` refuses it first; the bound only keeps this loop short.)"""
     largest: tuple[float, float] | None = None
     try:
         frames = min(int(getattr(source, "n_frames", 1)), MAX_PAGES)
@@ -227,15 +284,21 @@ def _original_input(path: Path, limit: int) -> ImageInput:
     """The original, for Docling to read with its own image allowlist, sized from its frames'
     headers as Docling opens them, so the OCR raster cap holds. A document none of whose frames
     can be sized is refused here (Docling's ConversionError: it would refuse it too, as it opens
-    the file the same way and checks the first frame's dpi)."""
+    the file the same way and checks the first frame's dpi), and so is one with more than
+    MAX_PAGES frames (`TooManyPagesError`; Docling counts the same `n_frames` and would refuse
+    it at `max_num_pages`, follow-up 362)."""
     from docling.exceptions import ConversionError
     from docling.utils.image_utils import IMAGE_INPUT_FORMATS, open_image
 
+    frames = 0
     try:
         with open_image(path, IMAGE_INPUT_FORMATS) as source:
-            points = _largest_page_points(source)
+            frames = int(getattr(source, "n_frames", 1))
+            points = None if frames > MAX_PAGES else _largest_page_points(source)
     except Exception:
         points = None
+    if frames > MAX_PAGES:
+        raise TooManyPagesError(frames)
     if points is None:
         raise ConversionError("no readable image frame")
     return ImageInput(path, False, IMAGE_INPUT_FORMATS, 1.0, 0, points, limit)
@@ -974,7 +1037,9 @@ def may_use_optional_content(data: bytes) -> bool:
 def pdf_glyphs(path: Path, numbers: Sequence[int]) -> dict[int, list[Glyph] | None]:
     """Each page's text-layer glyphs and why a person can't see them; None for a page that
     could not be checked (its text-layer lines are then `unverified`). Never raises: Docling
-    has already read this document, and a failed check only hides more."""
+    has already read this document, and a failed check only hides more. Docling refuses a
+    document over MAX_PAGES before reading it (`parse`), so `numbers` never passes it; the bound
+    here only keeps a page past it `unverified`, never unchecked."""
     out: dict[int, list[Glyph] | None] = dict.fromkeys(numbers)
     last = min(max(numbers, default=0), MAX_PAGES)
     try:
@@ -1122,6 +1187,7 @@ def page_cells(result: Any) -> dict[int, list[Cell]]:
 
 
 def parse(path: Path, content_type: str = "application/pdf") -> dict[str, Any]:
+    from docling.exceptions import ConversionError
     from docling_core.types.doc.items.text import TextItem
 
     image = image_input(path, content_type)
@@ -1129,7 +1195,19 @@ def parse(path: Path, content_type: str = "application/pdf") -> dict[str, Any]:
         # This process reads one document and exits: the setting dies with it.
         os.environ["TESSDATA_PREFIX"] = str(IMAGE_TESSDATA)
     source = image.ocr_path if image is not None else path
-    result = _converter(image).convert(source, raises_on_error=True, max_num_pages=MAX_PAGES)
+    converter = _converter(image)
+    try:
+        # Docling refuses a document over `max_num_pages` when it opens it (it never reads the
+        # first pages of a longer one), with a ConversionError, named here (follow-up 362).
+        # `raises_on_error` stays True: with False, an exception inside Docling's pipeline would
+        # come back as a FAILURE result (docling/pipeline/base_pipeline.py:117-127) instead of
+        # ending this child (exit 1, a transient ParseChildFailed for the driver).
+        result = converter.convert(source, raises_on_error=True, max_num_pages=MAX_PAGES)
+    except ConversionError:
+        counted = refused_page_count(converter, source)
+        if counted is not None:
+            raise TooManyPagesError(counted) from None
+        raise
     doc = result.document
     numbers = sorted(doc.pages)
     budget = page_image_budget(len(numbers))
@@ -1202,11 +1280,14 @@ def main() -> int:
     path.write_bytes(sys.stdin.buffer.read())
     try:
         out = parse(path, content_type)
+    except TooManyPagesError:
+        sys.stderr.write(REFUSED_TOO_MANY_PAGES)
+        return EXIT_UNSUPPORTED
     except Exception as exc:
         from docling.exceptions import ConversionError
 
         if isinstance(exc, ConversionError):
-            sys.stderr.write("the parser could not read this document")
+            sys.stderr.write(REFUSED_UNREADABLE)
             return EXIT_UNSUPPORTED
         raise
     if not out["pages"]:

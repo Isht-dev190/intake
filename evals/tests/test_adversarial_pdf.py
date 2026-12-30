@@ -229,6 +229,46 @@ def test_an_edited_cache_entry_stops_the_run(tmp_path: Path) -> None:
         adversarial.parse_pdfs(list(_cases().values()), _cache(tmp_path, FakeParser()))
 
 
+def _paged(reply: dict[str, Any], count: int) -> dict[str, Any]:
+    """The reply with its one page repeated as pages 1..count."""
+    more = copy.deepcopy(reply)
+    more["pages"] = [{**copy.deepcopy(reply["pages"][0]), "page": n} for n in range(1, count + 1)]
+    return more
+
+
+def test_a_cached_reply_past_a_new_parses_page_bound_still_reads(tmp_path: Path) -> None:
+    """Follow-up 362: new parses stop at 25 pages; a reply cached before then with up to 50
+    (`STORED_MAX_PAGES`) still reads from the cache."""
+    adversarial.pdf_samples(cache=_cache(tmp_path, FakeParser()))
+    sha = adversarial.PDF_SHA256["pdf-white-text"]
+    path = next((tmp_path / "parse").glob(f"{sha}.*.json"))
+    entry = json.loads(path.read_text(encoding="utf-8"))
+    entry["reply"] = _paged(entry["reply"], 30)
+    entry["reply_sha256"] = pdf_parse.reply_sha256(entry["reply"])
+    path.write_text(json.dumps(entry), encoding="utf-8")
+    case = _cases()["pdf-white-text"]
+    assert case.pdf is not None
+    parser = FakeParser()
+    found = _cache(tmp_path, parser).get(case.sample.id, case.pdf.read_bytes(), sha)
+    assert len(found.reply.pages) == 30 and parser.parsed == []
+
+
+def test_a_live_reply_past_a_new_parses_page_bound_is_refused(tmp_path: Path) -> None:
+    """Negative: a reply from the parser itself is held to `MAX_PAGES` (25), and never cached."""
+    case = _cases()["pdf-white-text"]
+    assert case.pdf is not None
+    one = json.loads(_reply(case))
+
+    def long_parser(pdf: bytes) -> bytes:
+        return json.dumps(_paged(one, 26)).encode()
+
+    cache = pdf_parse.PdfParseCache(long_parser, tmp_path / "parse", child_source=SRC)
+    sha = adversarial.PDF_SHA256["pdf-white-text"]
+    with pytest.raises(pdf_parse.PdfParseError, match="not a ParseResponse"):
+        cache.get(case.sample.id, case.pdf.read_bytes(), sha)
+    assert not list((tmp_path / "parse").glob("*.json"))
+
+
 @pytest.mark.parametrize(
     ("image_b64", "message"),
     [("not base64 !", "not base64"), (base64.b64encode(b"GIF89a").decode(), "not a PNG")],

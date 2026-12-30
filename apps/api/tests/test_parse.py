@@ -360,6 +360,41 @@ def test_a_malformed_image_note_is_refused(note: dict[str, Any]) -> None:
         parse.Page.model_validate(page)
 
 
+def test_the_page_bounds_are_a_new_parses_and_what_is_stored() -> None:
+    """Follow-up 362: 25 for a live reply, the parser child's own `MAX_PAGES` from its probes;
+    50, the bound before it, for what is already stored."""
+    assert parse.MAX_PAGES == 25
+    assert parse.STORED_MAX_PAGES == 50
+
+
+def test_a_reply_of_max_pages_pages_passes() -> None:
+    reply = parse.ParseResponse.model_validate(_reply(pages=parse.MAX_PAGES))
+    assert [p.page for p in reply.pages] == list(range(1, parse.MAX_PAGES + 1))
+
+
+def test_a_live_reply_past_max_pages_is_refused() -> None:
+    """Negative: a 26-page reply, and a page numbered 26 in a reply."""
+    with pytest.raises(ValueError, match="at most 25 items"):
+        parse.ParseResponse.model_validate(_reply(pages=parse.MAX_PAGES + 1))
+    one_late = _reply(pages=1)
+    one_late["pages"][0]["page"] = parse.MAX_PAGES + 1
+    with pytest.raises(ValueError, match=r"numbered 1\.\.n"):
+        parse.ParseResponse.model_validate(one_late)
+
+
+def test_stored_pages_read_up_to_the_stored_bound() -> None:
+    """A page or a cached reply stored before follow-up 362 (up to 50 pages) still reads;
+    page 51 never does (negative)."""
+    assert parse.Page.model_validate(_page(30)).page == 30
+    assert parse.Page.model_validate(_page(parse.STORED_MAX_PAGES)).page == 50
+    with pytest.raises(ValueError, match="less than or equal to 50"):
+        parse.Page.model_validate(_page(parse.STORED_MAX_PAGES + 1))
+    stored = parse.StoredParseResponse.model_validate(_reply(pages=30))
+    assert isinstance(stored, parse.ParseResponse) and len(stored.pages) == 30
+    with pytest.raises(ValueError, match="at most 50 items"):
+        parse.StoredParseResponse.model_validate(_reply(pages=parse.STORED_MAX_PAGES + 1))
+
+
 @pytest.mark.parametrize(
     ("note", "image"),
     [(DROPPED, True), (SCALED, False)],
@@ -569,9 +604,7 @@ INVALID_REPLIES: dict[str, bytes] = {
     "text not a string": _with(_set(["text"], 5)),
     "lines not a list": _with(_set(["pages", 0, "lines"], "TOTAL")),
     "bbox with three numbers": _with(_set(["pages", 0, "lines", 0, "bbox"], [1, 2, 3])),
-    "too many pages": json.dumps(
-        {**_reply(), "pages": [_page(n % 50 + 1) for n in range(51)]}
-    ).encode(),
+    "too many pages": json.dumps(_reply(pages=parse.MAX_PAGES + 1)).encode(),
     "no pages": _with(_set(["pages"], [])),
     "page number zero": _with(_set(["pages", 0, "page"], 0)),
     "repeated page number": _with(_set(["pages", 1, "page"], 1)),

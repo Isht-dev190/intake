@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import {
-  MAX_PAGES,
+  STORED_MAX_PAGES,
   ZOOM_STEPS,
   pageAlt,
   pageImageHref,
@@ -34,11 +34,17 @@ describe("parseImageRequest", () => {
     });
   });
 
+  test("a stored page past a new parse's 25 still passes, up to parse.py STORED_MAX_PAGES (follow-up 362)", () => {
+    assert.equal(STORED_MAX_PAGES, 50);
+    assert.deepEqual(parseImageRequest(DOC, "30", null), { documentId: DOC, page: 30, generation: null });
+    assert.deepEqual(parseImageRequest(DOC, "50", null), { documentId: DOC, page: 50, generation: null });
+  });
+
   test("anything else is refused before the API is asked", () => {
     assert.equal(parseImageRequest("../../healthz", "1", null), null);
     assert.equal(parseImageRequest(DOC, "0", null), null);
     assert.equal(parseImageRequest(DOC, "01", null), null);
-    assert.equal(parseImageRequest(DOC, String(MAX_PAGES + 1), null), null);
+    assert.equal(parseImageRequest(DOC, String(STORED_MAX_PAGES + 1), null), null);
     assert.equal(parseImageRequest(DOC, "1", "-1"), null);
     assert.equal(parseImageRequest(DOC, "1", "1&x=y"), null);
     assert.deepEqual(parseImageRequest(DOC.toUpperCase(), "1", null), { documentId: DOC, page: 1, generation: null });

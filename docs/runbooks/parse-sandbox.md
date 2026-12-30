@@ -66,6 +66,7 @@ recorded only `PermanentError` or `RuntimeError`; the job's `job_error` line fro
 | `ParseInputTooLarge` | 413: empty, or over `INTAKE_PARSER_MAX_BYTES` | no | leave dead |
 | `ParseUnsupportedType` | 415, or 422 from a child with no reader for the type | no | leave dead |
 | `ParseUnreadableDocument` | 422: Docling could not convert it, or it has no pages (`parse_detail` says which) | no | leave dead; keep the file for a bug report, unopened on the host |
+| `ParseTooManyPages` | 422: over `MAX_PAGES` (25) pages, a PDF's or an image's frames, refused before any page is read (`+child.8`, follow-up 362) | no | leave dead; split the document, or raise `MAX_PAGES` in `child.py` and `parse.py` together after a probe (below), keeping `STORED_MAX_PAGES` at least as large |
 | `ParseRefused` | 422 with a reason the driver doesn't know | no | compare the parser's and driver's versions (the child's reasons are listed in `parse.py`) |
 | `ParseOutputInvalid` | the reply failed the schema; `parse_detail` names the error types and fields (`?` is an unknown key) | no | a parser bug or a bound too tight: compare with `parse.py`'s bounds |
 | `ParsePageImageTooLarge` | the reply was refused only because page images exceed `MAX_IMAGE_B64_CHARS` | no | see below |
@@ -105,7 +106,36 @@ notes: a missing `page_image` artefact is then the only trace.
 tree refuses a `+child.6` reply (`ParseOutputInvalid` at `pages.*.?`), and every PDF and image upload goes dead at
 parse. Deploy the driver and API image first (`parse-driver`, `api` and the workers, one `intake-api` image), then the
 parser. To roll back, roll the parser back first, then the driver: a new driver reads an old parser's replies, never
-the other way round.
+the other way round, with one exception since follow-up 362: a driver from that change on refuses an older parser's
+reply of 26 to 50 pages (below).
+
+**Page bound (`+child.8`, follow-up 362).** A new parse stops at 25 pages: `MAX_PAGES` is 25 in `child.py` and, for a
+live reply, in `parse.py` (`ParseResponse`). What is already stored stays readable up to the old bound of 50
+(`parse.STORED_MAX_PAGES`): stored layouts (`validate.layout_of`, `GET /documents/{id}/layout`), the page-image route
+(`/pages/{n}/image` takes 1 to 50), the eval's cached replies (`StoredParseResponse`) and the web's copies
+(`STORED_MAX_PAGES` in `apps/web/src/lib/pageImage.ts` and `field-boxes.ts`). 25 is a first value from three probes,
+parser image built at 77a5d67 and parse-driver image at f44a03a, on one dev machine, text-only synthetic pages, one
+run per size: a 50-page PDF ran into the 120 s limit (`ParseTimedOut`, `parse-pages-20261229-235251-540-32bd`), 25
+pages parsed (`parse-pages-20261229-235457-377-0de4`), and 10 (`parse-pages-20261229-235607-634-a07b`); quote the
+times and memory from those records. Scanned (OCR) pages are not measured and may be slower. Docling counts a
+document's pages when it opens it and refuses one over its `max_num_pages` whole, before it builds a pipeline or
+loads a page (it never parses the first pages of a longer one). The child names that refusal `too many pages` from
+Docling's own input check (`child.refused_page_count`: the document marked invalid with more than `MAX_PAGES`
+pages, not the error's text), and counts an image's frames itself before Docling (`child._original_input`). Before
+`+child.8` the same refusal reached the driver as `ParseUnreadableDocument` (`conversion error`). To check a
+change: `python scripts/probe_parse_pages.py --pages 25` must pass, and
+`python scripts/probe_parse_pages.py --pages 26 --expect too_many_pages` must pass too (the driver's class is
+`ParseTooManyPages`, inside a quarter of the time limit; the probe refuses that mode at 25 pages or fewer).
+
+Rollout of this change: rebuild the parser and the `intake-api` image together. Between the two, 1 to 25 pages
+parse as before, and a 26- to 50-page document goes dead either way, only under another class:
+- **driver first** (new driver, `+child.7` parser): the old parser still parses it (a long one can run into the 120 s
+  limit first, `ParseTimedOut`, retried), then the new driver refuses its reply (`ParseOutputInvalid`, permanent);
+  over 50 pages, the old parser's refusal is still `ParseUnreadableDocument`;
+- **parser first** (old driver, `+child.8` parser): the new parser refuses it fast as `too many pages`, which the old
+  driver does not know: `ParseRefused` (permanent).
+After both are rolled out, retry such a document (`docs/runbooks/dead-letters.md`) to see `ParseTooManyPages`; it
+stays dead. Rolling back has the same window in reverse.
 
 ## Which parser read it?
 

@@ -145,6 +145,41 @@ async def test_serves_the_generations_lines_with_validates_visibility(
     assert older.json()["pages"][0]["lines"] == []
 
 
+async def test_a_stored_layout_past_a_new_parses_page_bound_still_reads(
+    client_for: ClientFor,
+    new_tenant: NewTenant,
+    admin_sql: psycopg.Connection,
+    store_for: StoreFor,
+) -> None:
+    """Follow-up 362: new parses stop at 25 pages (`parse.MAX_PAGES`); a 30-page layout stored
+    before then reads, through the route and through validate (`parse.STORED_MAX_PAGES`)."""
+    from intake_api.validate import layout_of
+
+    tenant = new_tenant()
+    doc = _document(admin_sql, tenant)
+    pages = [
+        _page([{"text": f"TOTAL {n}.00", "bbox": [10, 10, 110, 30]}], page=n) for n in range(1, 31)
+    ]
+    data = await _layout(admin_sql, store_for, tenant, doc, pages)
+    async with client_for(api_settings(dev_tenant_id=tenant)) as client:
+        found = await client.get(f"/documents/{doc}/layout")
+    assert found.status_code == 200, found.text
+    served = found.json()["pages"]
+    assert [p["page"] for p in served] == list(range(1, 31))
+    assert served[29]["lines"][0]["text"] == "TOTAL 30.00"
+    assert "TOTAL 30.00" in layout_of(data).visible
+
+
+def test_validate_refuses_a_layout_past_the_stored_bound() -> None:
+    """Negative: a page numbered 51 is past every bound, stored or new."""
+    from intake_api.queue import PermanentError
+    from intake_api.validate import layout_of
+
+    data = json.dumps({"pages": [_page([], page=51)]}).encode()
+    with pytest.raises(PermanentError):
+        layout_of(data)
+
+
 async def test_another_tenants_document_is_a_404_though_its_layout_is_stored(
     client_for: ClientFor,
     new_tenant: NewTenant,

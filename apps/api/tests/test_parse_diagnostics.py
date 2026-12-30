@@ -94,6 +94,18 @@ REPLIES: dict[str, tuple[httpx.Response, type[parse.ParseFailure], str, bool]] =
         True,
     ),
     "no pages": (_error(422, "no pages"), parse.ParseUnreadableDocument, "no pages", True),
+    "too many pages": (
+        _error(422, "too many pages"),
+        parse.ParseTooManyPages,
+        "over 25 pages",
+        True,
+    ),
+    "too many pages after other stderr output": (
+        _error(422, "Input document /tmp/document.pdf is not valid.\ntoo many pages"),
+        parse.ParseTooManyPages,
+        "over 25 pages",
+        True,
+    ),
     "refusal without a reason": (
         _error(422, "unsupported document"),
         parse.ParseUnreadableDocument,

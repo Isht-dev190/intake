@@ -194,7 +194,7 @@ def test_a_page_image_sent_as_rendered_has_no_note() -> None:
     assert page["image_png_b64"] and "image_note" not in page
 
 
-@pytest.mark.parametrize("pages", [1, 2, 4, 5, 13, 50])
+@pytest.mark.parametrize("pages", [1, 2, 4, 5, 13, child.MAX_PAGES])
 def test_a_documents_page_images_share_the_reply_budget(pages: int) -> None:
     budget = child.page_image_budget(pages)
     assert budget <= child.PAGE_IMAGE_B64_BUDGET

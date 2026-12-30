@@ -50,7 +50,7 @@ from pydantic import ValidationError
 
 from intake_api import rules
 from intake_api.extract import MAX_PAGE_IMAGES
-from intake_api.parse import MAX_RESPONSE_BYTES, ParseResponse
+from intake_api.parse import MAX_RESPONSE_BYTES, ParseResponse, StoredParseResponse
 from intake_api.queue import PermanentError
 from intake_api.validate import layout_of
 from intake_evals.adapters import (
@@ -276,11 +276,13 @@ class PdfParseCache:
     # --- checks ---
 
     @staticmethod
-    def _validated(raw: bytes | str | Any, sample_id: str) -> ParseResponse:
+    def _validated(
+        raw: bytes | str | Any, sample_id: str, model: type[ParseResponse] = ParseResponse
+    ) -> ParseResponse:
         try:
             if isinstance(raw, (bytes, str)):
-                return ParseResponse.model_validate_json(raw)
-            return ParseResponse.model_validate(raw)
+                return model.model_validate_json(raw)
+            return model.model_validate(raw)
         except ValidationError as exc:
             # The count only: Pydantic's errors quote the input.
             raise PdfParseError(
@@ -354,7 +356,8 @@ class PdfParseCache:
             raise PdfParseError(f"{path.name}: unreadable ({type(exc).__name__})") from None
         if recorded != reply_sha256(reply_data):
             raise PdfParseError(f"{path.name}: its reply is not its recorded reply_sha256")
-        reply = self._validated(reply_data, sample_id)
+        # A cached reply: up to `STORED_MAX_PAGES`, so one cached before follow-up 362 reads.
+        reply = self._validated(reply_data, sample_id, StoredParseResponse)
         if (
             data.get("pdf_sha256") != sha
             or data.get("sample_id") != sample_id

@@ -58,7 +58,18 @@ log = logging.getLogger(__name__)
 
 # Bounds on what the parser may send back: its output is untrusted (ADR 0010).
 MAX_RESPONSE_BYTES: Final = 64 * 1024 * 1024
-MAX_PAGES: Final = 50
+# Pages in a live reply from the parser: the child's own bound (`MAX_PAGES` in
+# apps/parser/src/intake_parser/child.py), which refuses a longer document as `too many pages`
+# (`ParseTooManyPages`). A first value from the follow-up 362 probes (parser image built at
+# 77a5d67, parse-driver image at f44a03a; one dev machine, text-only synthetic pages, one run
+# per size): 50 pages timed out at the parse's 120 s limit (`parse-pages-20261229-235251-540-32bd`),
+# 25 parsed in 66.8 s (`parse-pages-20261229-235457-377-0de4`), 10 in 39.8 s
+# (`parse-pages-20261229-235607-634-a07b`).
+MAX_PAGES: Final = 25
+# Pages in what is already stored (layouts, page images, the eval's cached replies): the bound
+# before follow-up 362, so a document parsed then with up to 50 pages stays readable. Only a
+# live reply is held to MAX_PAGES (`ParseResponse`); `Page` and `StoredParseResponse` take this.
+STORED_MAX_PAGES: Final = 50
 MAX_LINES_PER_PAGE: Final = 5000
 MAX_TEXT_CHARS: Final = 2_000_000
 MAX_IMAGE_B64_CHARS: Final = 16 * 1024 * 1024
@@ -135,6 +146,13 @@ class ParseUnreadableDocument(PermanentParseFailure):
     """422: Docling could not convert it, or it has no pages."""
 
     summary = "parser refused the document as unreadable"
+
+
+class ParseTooManyPages(PermanentParseFailure):
+    """422: the document has more than the parser's `MAX_PAGES` pages (a PDF's pages, or an
+    image's frames), refused before any page is read (follow-up 362)."""
+
+    summary = "parser refused the document as too long"
 
 
 class ParseRefused(PermanentParseFailure):
@@ -225,6 +243,7 @@ _CHILD_REFUSALS: Final[tuple[tuple[str, type[PermanentParseFailure], str], ...]]
     ("unsupported content type", ParseUnsupportedType, "the child has no reader for this type"),
     ("the parser could not read this document", ParseUnreadableDocument, "conversion error"),
     ("no pages", ParseUnreadableDocument, "no pages"),
+    ("too many pages", ParseTooManyPages, f"over {MAX_PAGES} pages"),
     ("unsupported document", ParseUnreadableDocument, "no reason given"),
 )
 _CHILD_EXIT: Final = re.compile(r"parser child exited (-?\d{1,4})")
@@ -355,7 +374,9 @@ class ImageNote(_Strict):
 
 
 class Page(_Strict):
-    page: int = Field(ge=1, le=MAX_PAGES)
+    # STORED_MAX_PAGES: stored layouts read pages as this model. A live reply's pages are
+    # numbered 1..n with n at most MAX_PAGES (`ParseResponse`).
+    page: int = Field(ge=1, le=STORED_MAX_PAGES)
     width: float = Field(gt=0, le=1e6, allow_inf_nan=False)
     height: float = Field(gt=0, le=1e6, allow_inf_nan=False)
     lines: list[Line] = Field(max_length=MAX_LINES_PER_PAGE)
@@ -402,6 +423,7 @@ class ParserInfo(_Strict):
 class ParseResponse(_Strict):
     parser: ParserInfo
     text: str = Field(max_length=MAX_TEXT_CHARS)
+    # At most MAX_PAGES, numbered 1..n: no page of a live reply is past MAX_PAGES.
     pages: list[Page] = Field(min_length=1, max_length=MAX_PAGES)
 
     @field_validator("pages")
@@ -418,6 +440,14 @@ class ParseResponse(_Strict):
             if note is not None and (note.action == "dropped") != (p.image_png_b64 is None):
                 raise ValueError("a dropped image has no image_png_b64, a scaled one has one")
         return pages
+
+
+class StoredParseResponse(ParseResponse):
+    """A reply as it was stored, for readers of stored replies (the eval's parse cache): the
+    same checks, up to STORED_MAX_PAGES pages, so one cached before follow-up 362 still reads.
+    Never for a reply from the parser."""
+
+    pages: list[Page] = Field(min_length=1, max_length=STORED_MAX_PAGES)
 
 
 @dataclass(frozen=True)

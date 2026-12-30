@@ -30,8 +30,10 @@
  * Layout text is untrusted document data: render it as text only.
  */
 
-// parse.py bounds: pages and lines per page; text is cut to what a value can need.
-const MAX_PAGES = 50;
+// parse.py bounds: pages and lines per page; text is cut to what a value can need. Pages are the
+// stored bound (`STORED_MAX_PAGES`, 50), not a new parse's 25 (follow-up 362): a layout stored
+// before then stays readable.
+const STORED_MAX_PAGES = 50;
 const MAX_LINES_PER_PAGE = 5000;
 const MAX_COORDINATE = 1e6;
 /**
@@ -101,13 +103,13 @@ export function parseLayout(body: unknown): Layout | null {
   const generation = Number.isSafeInteger(b.generation) ? (b.generation as number) : null;
   const seen = new Set<number>();
   const pages: LayoutPage[] = [];
-  for (const raw of b.pages.slice(0, MAX_PAGES) as unknown[]) {
+  for (const raw of b.pages.slice(0, STORED_MAX_PAGES) as unknown[]) {
     if (typeof raw !== "object" || raw === null) continue;
     const p = raw as Record<string, unknown>;
     const page = p.page;
     const width = finite(p.width, Number.MIN_VALUE, MAX_COORDINATE);
     const height = finite(p.height, Number.MIN_VALUE, MAX_COORDINATE);
-    if (typeof page !== "number" || !Number.isSafeInteger(page) || page < 1 || page > MAX_PAGES) {
+    if (typeof page !== "number" || !Number.isSafeInteger(page) || page < 1 || page > STORED_MAX_PAGES) {
       continue;
     }
     if (width === null || height === null || seen.has(page) || !Array.isArray(p.lines)) continue;

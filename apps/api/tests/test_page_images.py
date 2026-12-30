@@ -158,6 +158,27 @@ async def test_a_page_without_an_image_and_a_bad_page_number_are_refused(
     assert zero.status_code == 422 and bad_generation.status_code == 422
 
 
+async def test_page_numbers_stop_at_the_stored_bound_not_a_new_parses(
+    client_for: ClientFor,
+    new_tenant: NewTenant,
+    admin_sql: psycopg.Connection,
+    store_for: StoreFor,
+) -> None:
+    """Follow-up 362: new parses stop at 25 pages, but the route's bound is the stored one
+    (`parse.STORED_MAX_PAGES`, 50), so page 30 of a document parsed before then is served, not
+    a 422. Page 50 is looked up (404: no image there); page 51 is refused unread (422)."""
+    tenant = new_tenant()
+    doc = _document(admin_sql, tenant)
+    data = await _page(admin_sql, store_for, tenant, doc, 30)
+    async with client_for(api_settings(dev_tenant_id=tenant)) as client:
+        thirtieth = await client.get(f"/documents/{doc}/pages/30/image")
+        last = await client.get(f"/documents/{doc}/pages/50/image")
+        past = await client.get(f"/documents/{doc}/pages/51/image")
+    assert thirtieth.status_code == 200 and thirtieth.content == data
+    assert last.status_code == 404
+    assert past.status_code == 422
+
+
 async def test_stored_bytes_that_are_not_a_png_are_never_served(
     client_for: ClientFor,
     new_tenant: NewTenant,
