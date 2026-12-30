@@ -66,6 +66,15 @@ def _stub_flow(monkeypatch: pytest.MonkeyPatch, base_url: str, seen: list[Any]) 
     monkeypatch.setattr(
         cs, "run_superseded", lambda c, b, s: original(c, b, s, review_path="/supersede.html")
     )
+    outlines = cs.run_own_outlines
+    monkeypatch.setattr(
+        cs,
+        "run_own_outlines",
+        lambda c, b, s, t, shots: (
+            seen.append(("outlines", t, shots)),
+            outlines(c, b, s, t, shots, review_path="/own_review.html"),
+        ),
+    )
 
 
 def _screen(base_url: str) -> cs.Screen:
@@ -73,7 +82,7 @@ def _screen(base_url: str) -> cs.Screen:
 
 
 def test_the_writes_run_signed_in_as_the_runs_own_tenant(
-    browser: Browser, base_url: str, monkeypatch: pytest.MonkeyPatch
+    browser: Browser, base_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     run = _run()
     seen: list[Any] = []
@@ -87,16 +96,26 @@ def test_the_writes_run_signed_in_as_the_runs_own_tenant(
 
     monkeypatch.setattr(run, "sign_in", sign_in)
     screen = _screen(base_url)
-    run.own_tenant_writes(browser, base_url, screen, 7.0)
-    assert seen == [("sign-in", "second", SECOND_ID), ("upload", True, 7.0)]
+    run.own_tenant_writes(browser, base_url, screen, 7.0, tmp_path)
+    assert seen == [
+        ("sign-in", "second", SECOND_ID),
+        ("upload", True, 7.0),
+        ("outlines", 7.0, tmp_path),  # after the superseded flow, bounded by --write-timeout
+    ]
     assert screen.facts["write_tenant"] == SLUG
     assert status(screen, si.OWN_TENANT_CHECK) == "pass"
     assert SLUG in detail(screen, si.OWN_TENANT_CHECK)
     for name in cs.SUPERSEDE_CHECKS:
         assert status(screen, name) == "pass", (name, screen.checks)
+    # Follow-up 299: the reprocessed generation (2) reached review and its outlines were drawn.
+    assert status(screen, cs.OWN_OUTLINES_CHECK) == "pass", screen.checks
+    assert screen.facts["own_outlines"]["generation"] == 2
+    assert screen.facts["own_outlines"]["document"] == "/documents/s1"
+    assert (tmp_path / cs.OWN_OUTLINES_SHOT).is_file()
     # The record names the tenant by its slug only, and says the upload happened there.
     assert set(screen.facts) >= {"write_tenant", "uploaded_document", "superseded_flow"}
     assert "uploaded into the run's tenant" in run.block()["writes"]
+    assert "second model call" in run.block()["writes"]
 
 
 def test_a_failed_own_tenant_sign_in_writes_nothing(

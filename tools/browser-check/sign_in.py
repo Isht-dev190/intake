@@ -122,7 +122,8 @@ WRITES = (
 OWN_TENANT_WRITES = (
     "; with --allow-writes, one CORD dev PNG uploaded into the run's tenant through the running"
     " workers (one model call on the extract worker's provider), its review task claimed and"
-    " the document reprocessed once"
+    " the document reprocessed once (a second model call on that provider), and the"
+    " reprocessed generation's review task claimed"
 )
 OWN_TENANT_CHECK = "writes: signed in to the run's own tenant"
 ENDED_SESSION = (
@@ -1365,14 +1366,21 @@ class SignInRun:
             context.close()
 
     def own_tenant_writes(
-        self, browser: Browser, base: str, screen: cs.Screen, write_timeout: float
+        self,
+        browser: Browser,
+        base: str,
+        screen: cs.Screen,
+        write_timeout: float,
+        shots: Path | None = None,
     ) -> None:
         """--allow-writes with --sign-in (follow-up 95): the upload and the superseded flow on
         `screen` (the interaction screen), in the tenant made for this run, signed in afresh as
         its account (the second-tenant cases ended its first session). The tenant has no other
         document, so the run's upload is its only review task and /review/next can hand out
         only that one; the flow's own-document guard is unchanged. The upload goes through the
-        running workers for that tenant. Recorded: the tenant's slug (`facts.write_tenant`)."""
+        running workers for that tenant, and so does its reprocessed generation, whose review
+        task is then claimed for the outlines check (follow-up 299). Recorded: the tenant's slug
+        (`facts.write_tenant`)."""
         screen.facts["write_tenant"] = self.plan.second_tenant_slug
         account = self.accounts.get("second")
         if account is None or not account.created:
@@ -1406,7 +1414,9 @@ class SignInRun:
                 for name in cs.WRITE_CHECKS:
                     cs._ensure(screen, name, "not signed in to the run's own tenant")
                 return
-            cs.run_write_checks(context, base, screen, True, write_timeout)
+            cs.run_write_checks(
+                context, base, screen, True, write_timeout, own_tenant=True, shots=shots
+            )
         finally:
             context.close()
 

@@ -478,7 +478,7 @@ def test_the_record_carries_the_sign_in_block_and_labels_its_screens() -> None:
     record = cs.build_record(
         args, "browser-check-x", started, None, [screen, app], {}, None, None, block
     )
-    assert record["record_version"] == 8
+    assert record["record_version"] == 9
     assert record["sign_in"] == block
     assert record["screens_checked"] == ["sign-in:/sign-in (first account)", "/documents"]
     plain = cs.build_record(_args(), "browser-check-x", started, None, [app], {}, None, None)

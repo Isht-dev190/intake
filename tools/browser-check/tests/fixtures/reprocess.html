@@ -10,9 +10,16 @@
      generation 1: Reprocess… opens the confirm panel, its "Reprocess: extract again" queues
      generation 2 (localStorage "fixture-generation", read by supersede.html) and says so.
      ?refused: the API refuses, "Not done". ?moved: the panel starts generation 3 (the document
-     moved), so the check must cancel and send nothing. ?no-button: no Reprocess… at all. -->
+     moved), so the check must cancel and send nothing. ?no-button: no Reprocess… at all.
+     Its Status section (components/document-result.tsx) shows the generation stored, else 1
+     (2 with ?g2), at Needs review; ?slow: at Parsed instead; ?accepted: at Accepted; ?dead:
+     Parsed with its stage Failed. -->
 <main>
 <h1>receipt.png</h1>
+<section aria-labelledby="status-heading">
+  <h2 id="status-heading">Status</h2>
+  <dl id="status"></dl>
+</section>
 <section aria-labelledby="actions-heading">
   <h2 id="actions-heading">Actions</h2>
   <div id="buttons"></div>
@@ -23,6 +30,10 @@
 <script>
 const q = location.search;
 const buttons = document.getElementById("buttons"), confirm = document.getElementById("confirm");
+const shownGeneration = localStorage.getItem("fixture-generation") || (q.includes("g2") ? "2" : "1");
+const position = q.includes("slow") || q.includes("dead") ? "Parsed" : q.includes("accepted") ? "Accepted" : "Needs review";
+const stage = q.includes("dead") ? '<span aria-hidden="true">✗</span><span>Failed</span> at extract' : '<span aria-hidden="true">✓</span><span>OK</span>';
+document.getElementById("status").innerHTML = '<dt>Position</dt><dd>' + position + '</dd><dt>Stage status</dt><dd>' + stage + '</dd><dt>Generation</dt><dd>' + shownGeneration + '</dd>';
 if (!q.includes("no-button")) {
   buttons.innerHTML = '<button type="button" id="open" aria-expanded="false">Reprocess\u2026</button>';
   document.getElementById("open").addEventListener("click", () => {

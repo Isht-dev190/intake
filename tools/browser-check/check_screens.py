@@ -19,7 +19,9 @@ review-task claim as the reviewer name `browser-check`, and, only if that upload
 one reprocess of the run's own upload, never any other document, which closes its task as
 superseded; the Approve pressed after it is refused by the API. With workers running the
 reprocess re-extracts the upload, one model call, and a clean result can be accepted and
-delivered to the tenant's webhooks or Sheets). It types no credential unless
+delivered to the tenant's webhooks or Sheets; with --sign-in too, the run waits for that
+reprocessed generation to reach review and claims its task for the outlines check, follow-up
+299). It types no credential unless
 `--sign-in` is given: then it writes one tenant, two accounts and their sessions to the database
 the API uses (with the operator CLIs; passwords generated in-process, never printed or
 recorded; the accounts disabled at the end, the tenant left), reads the app's screens signed in
@@ -94,7 +96,12 @@ LABEL = "browser smoke, not an accessibility audit"
 # --allow-writes, the interaction screen's write checks come from the run's own tenant, named
 # in `facts.write_tenant` (its slug), after a check "writes: signed in to the run's own
 # tenant"; version 7's fields unchanged.
-RECORD_VERSION = 8
+# 9: a check "review outlines drawn (run's own CORD upload)" on the interaction screen (a named
+# skip unless --sign-in --allow-writes) and, when it got as far as the reprocessed generation,
+# `facts.own_outlines` (the upload's document path, the generation, the status words seen while
+# waiting, and counts: fields tried, outlines, lines named, outside the image; the screenshot's
+# path); version 8's fields unchanged.
+RECORD_VERSION = 9
 VIEWPORT = {"width": 1280, "height": 800}
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 NAV_TIMEOUT_MS = 30_000
@@ -3061,16 +3068,298 @@ def run_superseded(
                 page.close()
 
 
+# --- the outlines on the run's own CORD upload (follow-up 299), --sign-in --allow-writes -------
+
+OWN_OUTLINES_CHECK = "review outlines drawn (run's own CORD upload)"
+OWN_OUTLINES_SHOT = "review-outlines-own.png"
+OWN_POLL_S = 5.0  # between reloads of the upload's result page while the new generation runs
+OWN_MAX_FIELDS = 40  # "Show on page" buttons tried at most, in the panel's order
+# Positions (lib/status.ts POSITION_LABEL) after which the generation has no review task.
+OWN_SETTLED_ELSEWHERE = ("Accepted", "Rejected", "Delivered")
+NEEDS_REVIEW = "Needs review"
+# components/document-result.tsx's Status section: its Position, Stage status and Generation
+# rows, in the app's words (a mark's aria-hidden symbol left out). No receipt text is read.
+RESULT_STATUS_JS = """() => {
+  const s = document.querySelector('section[aria-labelledby=status-heading]');
+  if (!s) return null;
+  const words = (el) => {
+    if (!el) return '';
+    const copy = el.cloneNode(true);
+    copy.querySelectorAll('[aria-hidden=true]').forEach((n) => n.remove());
+    return (copy.textContent || '').replace(/\\s+/g, ' ').trim();
+  };
+  const row = {};
+  s.querySelectorAll('dt').forEach((dt) => { row[words(dt)] = words(dt.nextElementSibling); });
+  const gen = row['Generation'] || '';
+  return {
+    position: row['Position'] || null,
+    stage_status: row['Stage status'] || null,
+    generation: /^[0-9]+$/.test(gen) ? Number(gen) : null,
+  };
+}"""
+
+
+def _status_word(state: dict[str, Any] | None) -> str:
+    if state is None:
+        return "no Status section"
+    word = f"generation {state['generation']}: {state['position'] or '?'}"
+    stage = state["stage_status"] or ""
+    return word if not stage or stage.startswith("OK") else f"{word} ({stage})"
+
+
+def _wait_generation(
+    context: BrowserContext,
+    base: str,
+    own: str,
+    generation: int,
+    timeout_s: float,
+    seen: list[str],
+    screen: Screen,
+) -> str | None:
+    """Reloads the run's upload's result page every OWN_POLL_S until `generation` is at Needs
+    review (None), or says why it won't be within `timeout_s` (a reason for a skip: a slow or
+    stopped pipeline, or a generation that settled without review). `seen` gets each new
+    status word."""
+    scratch = Screen(own, urljoin(base, own), "interaction")
+    page = context.new_page()
+    Watch(page, scratch)
+    try:
+        deadline = time.monotonic() + timeout_s
+        while True:
+            page.goto(urljoin(base, own), wait_until="load", timeout=NAV_TIMEOUT_MS)
+            state = page.evaluate(RESULT_STATUS_JS)
+            word = _status_word(state)
+            if not seen or seen[-1] != word:
+                seen.append(word)
+            if state is not None and state["generation"] is not None:
+                gen, position = state["generation"], state["position"] or ""
+                stage = state["stage_status"] or ""
+                if gen > generation:
+                    return f"the upload moved on to generation {gen}; nothing outlined"
+                if gen == generation and position == NEEDS_REVIEW:
+                    return None
+                if gen == generation and position in OWN_SETTLED_ELSEWHERE:
+                    return (
+                        f"generation {generation} reached {position}, not {NEEDS_REVIEW}: no"
+                        " review task to outline on"
+                    )
+                if gen == generation and stage.startswith("Failed"):
+                    return f"generation {generation} failed at a stage ({stage}); no review task"
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return (
+                    f"generation {generation} did not reach {NEEDS_REVIEW} within"
+                    f" {timeout_s:.0f} s (--write-timeout; last seen {word}): a second model"
+                    " call on the extract worker's provider, or the workers not running"
+                )
+            page.wait_for_timeout(min(OWN_POLL_S, left) * 1000)
+    finally:
+        _copy_errors(scratch, screen)
+        with contextlib.suppress(PlaywrightError):
+            page.close()
+
+
+def _outline_state(page: Page) -> dict[str, Any]:
+    """The viewer's summary once the layout is no longer loading (at most 10 s), and 200 ms
+    for the outlines to render with it."""
+    deadline = time.monotonic() + 10
+    state = page.evaluate(OUTLINES_JS)
+    while time.monotonic() < deadline and (not state["summary"] or state["loading"]):
+        page.wait_for_timeout(200)
+        state = page.evaluate(OUTLINES_JS)
+    page.wait_for_timeout(200)
+    return page.evaluate(OUTLINES_JS)
+
+
+def own_outline_verdict(s: dict[str, Any], pressed: bool) -> tuple[bool | None, str]:
+    """The pressed field's outlines judged: a failure only for outlines drawn wrongly (outside
+    the image, not one per named line, or none for a value the layout holds) or a viewer that
+    didn't take the press; a skip when there is honestly nothing to outline."""
+    if not pressed:
+        return False, 'Show on page pressed, but it is not aria-pressed="true"'
+    if not s["summary"]:
+        return False, "no outline summary beside the page image"
+    if s["prompt"]:
+        return False, "the summary still shows the Choose prompt: the selection did not reach it"
+    if s["loading"]:
+        return False, "the layout was still loading after 10 s"
+    if s["absent"]:
+        return None, "this generation has no layout, so no outlines"
+    if s["failed"]:
+        return False, "the page layout couldn't be read (the viewer's error state)"
+    if s["refused"]:
+        if s["boxes"]:
+            return False, f"not outlined (the image's shape differs), yet {s['boxes']} drawn"
+        return None, (
+            "not outlined: the page image's shape differs from the layout's (follow-up 411);"
+            " nothing drawn to check"
+        )
+    if s["boxes"] == 0 and s["listed"] > 0:
+        return False, (
+            f"Show on page drew nothing for a value the layout holds on {s['listed']} named"
+            f" line{'s' if s['listed'] != 1 else ''}"
+        )
+    if s["boxes"] == 0:
+        return False, "nothing drawn or named, and the summary gives no reason"
+    if s["outside"] or s["boxes"] != s["listed"]:
+        return False, (
+            f"{s['boxes']} outlines drawn, {s['listed']} lines named, {s['outside']} outside"
+            " the image"
+        )
+    return True, (
+        f"{s['boxes']} outline{'s' if s['boxes'] != 1 else ''} drawn inside the image, one per"
+        " named line (whether each sits on its line needs eyes)"
+    )
+
+
+def check_own_outlines(
+    page: Page, screen: Screen, own: str, generation: int, shots: Path | None = None
+) -> None:
+    """On /review in the run's own tenant, the task shown (or Next task's): only if it is the
+    run's upload at `generation`. Each enabled "Show on page" is pressed in turn until one
+    names a line on this page (fields not printed, or on no line, are passed over); that one's
+    outlines are judged by own_outline_verdict. Counts only are recorded, no value or line."""
+    name = OWN_OUTLINES_CHECK
+    facts = screen.facts.setdefault("own_outlines", {})
+    state = _task_state(page)
+    if not state["task"]:
+        screen.add(name, None, "no task on the review page (the queue handed none out)")
+        return
+    if not _same_document(state["href"], own):
+        screen.add(name, None, "the task shown is for another document, not the run's own upload")
+        return
+    if state["generation"] != generation:
+        screen.add(
+            name,
+            None,
+            f"the run's upload's task shown is at generation {state['generation']}, not"
+            f" {generation}",
+        )
+        return
+    with contextlib.suppress(PlaywrightTimeout):
+        page.wait_for_function(
+            "() => { const i = [...document.querySelectorAll('main img')];"
+            " return i.length > 0 && i.every((x) => x.complete); }",
+            timeout=20_000,
+        )
+    widths = page.evaluate(
+        "() => [...document.querySelectorAll('main img')].map((i) => i.naturalWidth)"
+    )
+    if not widths or not all(w > 0 for w in widths):
+        screen.add(name, False, f"the task's page image did not load (naturalWidth {widths})")
+        return
+    show = page.locator("main button:not([disabled])", has_text="Show on page")
+    count = min(show.count(), OWN_MAX_FIELDS)
+    if count == 0:
+        screen.add(name, None, "the task has no field with an enabled Show on page button")
+        return
+    _outline_state(page)  # the layout loaded (or failed) before the first press
+    tried = 0
+    s: dict[str, Any] = {}
+    pressed = False
+    for i in range(count):
+        button = show.nth(i).element_handle()
+        button.click()
+        s = _outline_state(page)
+        pressed = button.get_attribute("aria-pressed") == "true"
+        tried += 1
+        if not (pressed and (s["not_printed"] or (s["nowhere"] and s["boxes"] == 0))):
+            break
+    else:
+        facts.update(fields_tried=tried, outlines=0, lines_named=0, outside=0)
+        screen.add(
+            name,
+            None,
+            f"no field's value is on a line of this page ({tried} fields tried): nothing to"
+            " outline",
+        )
+        return
+    facts.update(
+        fields_tried=tried, outlines=s["boxes"], lines_named=s["listed"], outside=s["outside"]
+    )
+    if shots is not None:
+        with contextlib.suppress(PlaywrightError):
+            shots.mkdir(parents=True, exist_ok=True)
+            target = shots / OWN_OUTLINES_SHOT
+            page.locator("main img").first.locator("xpath=..").screenshot(path=str(target))
+            facts["screenshot"] = _shown(target)
+    ok, why = own_outline_verdict(s, pressed)
+    screen.add(name, ok, f"{why}; field {tried} of {count} with Show on page")
+
+
+def run_own_outlines(
+    context: BrowserContext,
+    base: str,
+    screen: Screen,
+    timeout_s: float,
+    shots: Path | None = None,
+    review_path: str = "/review",
+) -> None:
+    """After the superseded flow in the run's own tenant: wait (at most `timeout_s`) for the
+    reprocessed generation of the run's upload to reach Needs review, open /review (the task
+    shown, else Next task as `browser-check`: a second claim) and check the outlines there on
+    a real CORD photo (follow-up 299). Recorded: `facts.own_outlines`."""
+    own = screen.facts.get("uploaded_document")
+    flow = screen.facts.get("superseded_flow") or {}
+    new = flow.get("new_generation")
+    reprocessed = any(c.name == REPROCESS_CHECK and c.status == "pass" for c in screen.checks)
+    if not own:
+        screen.add(OWN_OUTLINES_CHECK, None, "not reached: the run's upload did not happen")
+        return
+    if not reprocessed or not isinstance(new, int):
+        screen.add(
+            OWN_OUTLINES_CHECK,
+            None,
+            "not reached: the superseded flow queued no new generation of the run's upload",
+        )
+        return
+    seen: list[str] = []
+    screen.facts["own_outlines"] = {
+        "document": urlparse(own).path,
+        "generation": new,
+        "status_seen": seen,
+    }
+    why = _wait_generation(context, base, own, new, timeout_s, seen, screen)
+    if why is not None:
+        screen.add(OWN_OUTLINES_CHECK, None, why)
+        return
+    review = Screen(review_path, urljoin(base, review_path), "interaction")
+    page = _fresh(context, review)
+    try:
+        if page is None:
+            why = review.navigation_error or "a sign-in redirect"
+            screen.add(OWN_OUTLINES_CHECK, None, f"the review page did not open ({why})")
+            return
+        _claim_shown_or_next(page)
+        check_own_outlines(page, screen, own, new, shots)
+    finally:
+        _copy_errors(review, screen)
+        if page is not None:
+            with contextlib.suppress(PlaywrightError):
+                page.close()
+
+
 UPLOAD_CHECK = "upload: one CORD dev PNG"
-WRITE_CHECKS = (UPLOAD_CHECK, *SUPERSEDE_CHECKS)
+WRITE_CHECKS = (UPLOAD_CHECK, *SUPERSEDE_CHECKS, OWN_OUTLINES_CHECK)
+OWN_ONLY = (
+    "only in the run's own tenant (--sign-in --allow-writes): there the reprocessed upload is"
+    " the only task the queue can hand out"
+)
 
 
 def run_write_checks(
-    context: BrowserContext, base: str, screen: Screen, allow_writes: bool, write_timeout: float
+    context: BrowserContext,
+    base: str,
+    screen: Screen,
+    allow_writes: bool,
+    write_timeout: float,
+    own_tenant: bool = False,
+    shots: Path | None = None,
 ) -> None:
     """The writes, last: one CORD dev PNG upload, then the superseded flow on that upload, in
     the tenant `context` is signed in to (the dev tenant without --sign-in; with it, the
-    tenant made for the run: sign_in.SignInRun.own_tenant_writes)."""
+    tenant made for the run: sign_in.SignInRun.own_tenant_writes, `own_tenant`), and there
+    only, the outlines on the reprocessed generation (follow-up 299)."""
     if not allow_writes:
         screen.add(UPLOAD_CHECK, None, "no upload without --allow-writes")
         _not_reached(
@@ -3078,6 +3367,7 @@ def run_write_checks(
             SUPERSEDE_CHECKS,
             "reprocessing the run's own upload is a write; run with --allow-writes",
         )
+        screen.add(OWN_OUTLINES_CHECK, None, OWN_ONLY)
         return
     guarded(
         screen, "upload: one CORD dev PNG", check_upload_write, context, base, screen, write_timeout
@@ -3085,6 +3375,20 @@ def run_write_checks(
     guarded(screen, REPROCESS_CHECK, run_superseded, context, base, screen)
     for name in SUPERSEDE_CHECKS:
         _ensure(screen, name, "the flow broke before this step")
+    if not own_tenant:
+        screen.add(OWN_OUTLINES_CHECK, None, OWN_ONLY)
+        return
+    guarded(
+        screen,
+        OWN_OUTLINES_CHECK,
+        run_own_outlines,
+        context,
+        base,
+        screen,
+        write_timeout,
+        shots,
+    )
+    _ensure(screen, OWN_OUTLINES_CHECK, "the flow broke before this step")
 
 
 def _copy_errors(scratch: Screen, screen: Screen) -> None:
@@ -3357,10 +3661,16 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         " to the tenant's webhooks or Sheets; README.md says exactly what is written). With"
         " --sign-in the upload and the reprocess happen in the tenant made for the run, signed in"
         " as its account: the upload goes through the running workers for that tenant, on"
-        " whatever provider the extract worker has",
+        " whatever provider the extract worker has, and the run then waits (up to"
+        " --write-timeout) for the reprocessed generation to reach review, a second model call on"
+        " that provider, and claims its task to check the outlines on the CORD photo",
     )
     p.add_argument(
-        "--write-timeout", type=float, default=120.0, help="seconds to watch the uploaded row"
+        "--write-timeout",
+        type=float,
+        default=120.0,
+        help="seconds to watch the uploaded row (with --sign-in, also the most seconds to wait"
+        " for its reprocessed generation to reach review)",
     )
     p.add_argument("--record-dir", type=Path, default=DEFAULT_RECORD_DIR)
     p.add_argument("--screenshot-dir", type=Path, default=DEFAULT_SCREENSHOT_DIR)
@@ -3591,6 +3901,7 @@ def _main(
                                     web,
                                     interaction,
                                     args.write_timeout,
+                                    shots,
                                 )
                         finally:
                             if own_writes and interaction is not None:

@@ -43,7 +43,9 @@ def _wire(monkeypatch: pytest.MonkeyPatch, order: list[Any]) -> None:
         order.append("sign-in cases")
         return []
 
-    def writes(self: si.SignInRun, browser: Any, web: str, screen: cs.Screen, t: float) -> None:
+    def writes(
+        self: si.SignInRun, browser: Any, web: str, screen: cs.Screen, t: float, shots: Any
+    ) -> None:
         order.append(("own-tenant writes", screen.path))
         screen.add(si.OWN_TENANT_CHECK, True)
         for name in cs.WRITE_CHECKS:

@@ -21,7 +21,7 @@ touches your own Chrome profile.
 
 ```sh
 uv run --no-sync python check_screens.py                          # every app screen, read only
-uv run --no-sync python check_screens.py --allow-writes           # also uploads one CORD dev PNG, claims one review task and may reprocess the run's own upload (below)
+uv run --no-sync python check_screens.py --allow-writes           # also uploads one CORD dev PNG, claims one review task and may reprocess the run's own upload (below; with --sign-in it then waits for the reprocessed generation, a second model call)
 uv run --no-sync python check_screens.py --showcase-url http://127.0.0.1:4000   # plus the static showcase build
 uv run --no-sync python check_screens.py --showcase-only --showcase-url http://127.0.0.1:4000   # only the showcase, no app needed
 ```
@@ -98,6 +98,27 @@ worker, the extract worker (one model call on whatever provider it has: Ollama, 
 validate; everything the superseded flow below says it writes applies, in that tenant. The record names the tenant
 by its slug only (`facts.write_tenant`, `bc-<stamp>`) and `sign_in.writes` says the upload happened there. The
 claimed review image check (`/review`) still runs as the first account. Without `--sign-in` nothing changes.
+
+Then, in the same session (follow-up 299, record version 9), **the run waits for the reprocessed generation**: it
+reloads the upload's result page every 5 s, up to `--write-timeout`, until its Status section shows the new
+generation (2) at "Needs review". With the workers running that generation is extracted again: **a second model
+call on the extract worker's provider** (and, if it validates clean, it can be accepted and delivered like the
+first). Once it is in review, `/review` (the task shown, else Next task as `browser-check`: a second claim, on the
+new generation's task) must show a task for the run's own upload (same `/documents/<id>`) at that generation, its
+page image loaded; then each enabled "Show on page" is pressed in turn, passing over fields not printed or on no
+line, until one names a line of this page, and that field's outlines are judged: at least one outline drawn, each
+inside the page image, one per named line, or the check fails ("review outlines drawn (run's own CORD upload)").
+A Show on page that names lines but draws nothing fails; so does a press the viewer doesn't take (not
+`aria-pressed`, the prompt still shown), the viewer's layout error, or outlines drawn for an image whose shape
+the viewer refused. Skips, each with its reason, never failures: the superseded flow queued no new generation;
+the generation not at "Needs review" in time (a slow or stopped pipeline), or settled as Accepted, Rejected or
+Delivered, or a stage Failed, or the upload moved past it; the task shown not the run's own upload, or at another
+generation, or none handed out; no field with a value on a line of this page; no layout; the image's shape
+differs from the layout's (follow-up 411), nothing drawn. A page image that doesn't load fails. With screenshots
+on, the image and its outlines are saved as `review-outlines-own.png` for a look by eye. Recorded:
+`facts.own_outlines` (the document path, the generation, the status words seen while waiting, and counts only:
+fields tried, outlines, lines named, outside the image; the screenshot's path), no value or line text. Without
+`--sign-in --allow-writes` the check is a named skip.
 
 The record's `sign_in.rows` names the follow-up rows a fully passing run can close (108, 298, 850, and 320 with
 `--web-requires-sign-in`) and those it only narrows, with what is left (112, 114, 132, 334); the lead closes rows,
@@ -311,6 +332,8 @@ Interactions (the app only), from a fresh `/documents`:
   an outline sits on its line needs eyes: with screenshots on, the image and its outlines are saved as
   `review-outlines.png` in the run's screenshot folder. Counts only are recorded (`review_outlines`), no value or
   line text. Without `--allow-writes`, or with no task image, "review outlines drawn" is a skip, "not reached".
+  This runs on whatever task the queue hands out first; the same outlines on the run's own CORD upload are a
+  separate check, with `--sign-in --allow-writes` only (the sign-in mode above).
 - Theme switch (follow-up 92): the header's switch, focused and pressed with Enter three times, goes through
   every theme and back to the start; after each press its text and label name the theme and the next one,
   `data-theme` and the saved theme follow (none for System), focus stays on it, and Dark's background differs
@@ -413,7 +436,7 @@ screenshots looked at.
 
 ## Output
 
-- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 8; 4 added the `sign_in`
+- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 9; 4 added the `sign_in`
   block, null without `--sign-in`, and screens of build `sign-in`; 5 added `api_url` and a screen of build
   `showcase-interaction`; 6 added `web_build`, below; 7 added follow-up 115's checks on each app screen with their
   facts `tab_walk`, `live_regions`, `named_controls`, `reflow` and `contrast`, the accuracy panel check with
@@ -422,7 +445,9 @@ screenshots looked at.
   rule (a border or background change at 3:1 counts, a transparent outline or shadow doesn't), so a version 7
   "visible focus indicator" result may differ either way, and, with `--sign-in --allow-writes`, the interaction
   screen's `facts.write_tenant` (the run's own tenant's slug) with its "writes: signed in to the run's own tenant"
-  check; version 7's fields unchanged): commit and the working tree
+  check; version 7's fields unchanged; 9 added the check "review outlines drawn (run's own CORD upload)", a named
+  skip unless `--sign-in --allow-writes`, and `facts.own_outlines` (follow-up 299, in the sign-in mode above);
+  version 8's fields unchanged): commit and the working tree
   beside it (`git --no-optional-locks status`, by the recorders' shared rule `intake_evals.tree_state`, loaded by
   path; follow-ups 523, 612): `dirty_tracked` (a tracked file changed), `untracked_count` and
   `untracked_other_count` (counts only: no untracked path that is not a record is named, as records are
@@ -508,6 +533,15 @@ API not answering are skips; the percentage format and the copy and markup it re
 own account in a fresh browser session, and record the tenant's slug; a failed sign-in or an account never made
 writes nothing (the write checks are named skips); a break in the sign-in cases leaves them named skips; without
 either flag run_interactions keeps its own write checks.
+`tests/test_own_outlines.py` (follow-up 299, stand-ins: the result page's Status section in
+`fixtures/reprocess.html`, the review task in `fixtures/own_review.html`): the reprocessed generation at review
+and its Total outlined passes (fields not printed or on no line passed over, the screenshot saved, counts only
+recorded); a generation still parsing or still the old one when `--write-timeout` runs out, one settled as
+Accepted, and a failed stage are skips and claim nothing; a task for another document, at another generation,
+or none are skips; no field with a value on a line is a skip; an outline outside the image and a Show on page
+that names a line but draws nothing fail; no reprocessed generation is "not reached"; without
+`--sign-in --allow-writes` (either flag missing) a named skip; the verdict's rules one by one; and the Status
+markup and position words it reads, tied to `apps/web/src`.
 `tests/test_sign_in*.py` test the sign-in mode without a database or the app (the CLIs faked, the app a
 stand-in served by Playwright routes): its arguments (each refused combination exits 2), the accounts' names against
 the API's rules, passwords only on stdin, CLI errors cut to their last line without paths, the rows block, the
