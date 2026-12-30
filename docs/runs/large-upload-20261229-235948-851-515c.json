@@ -1,0 +1,79 @@
+{
+  "record_format": "large-upload-v1",
+  "run_id": "large-upload-20261229-235948-851-515c",
+  "date": "2026-12-29T23:59:48.851710+00:00",
+  "git_sha": "33c4b28",
+  "working_tree_dirty": false,
+  "working_tree": {
+    "verified": true,
+    "dirty": false,
+    "dirty_tracked": false,
+    "untracked_count": 0,
+    "untracked_other_count": 0,
+    "untracked_records": []
+  },
+  "purpose": "follow-up 367: a ~15 MiB PNG through the web server's upload route whole, its stored size read back from the API",
+  "web_url": "http://127.0.0.1:3010",
+  "api_url": "http://127.0.0.1:8010",
+  "file": {
+    "kind": "synthetic RGB noise PNG, made in memory",
+    "filename": "probe-large-upload.png",
+    "bytes": 15729903,
+    "sha256": "2ae5114702e996f2df9a94dc2b95cbc0afe499efb61658fee058559dc6a370b2",
+    "seed": 367
+  },
+  "idempotency_key": "46209c35-aa00-4263-82cb-47bdc1934bf0",
+  "web": {
+    "status": 201,
+    "seconds": 0.578,
+    "ok": true,
+    "replayed": false,
+    "documentId": "02eaf357-ef0e-4324-aa07-8276110a3058",
+    "statusLabel": "Received"
+  },
+  "api": {
+    "status": 200,
+    "seconds": 0.047,
+    "size_bytes": 15729903,
+    "sha256": "2ae5114702e996f2df9a94dc2b95cbc0afe499efb61658fee058559dc6a370b2",
+    "content_type": "image/png",
+    "position": "received",
+    "stage_status": "ok"
+  },
+  "checks": [
+    {
+      "name": "the web route answered 201 Created",
+      "result": "pass",
+      "detail": {
+        "status": 201,
+        "replayed": false
+      }
+    },
+    {
+      "name": "the API read the document back",
+      "result": "pass",
+      "detail": 200
+    },
+    {
+      "name": "the stored size_bytes equals the file's size",
+      "result": "pass",
+      "detail": {
+        "file": 15729903,
+        "stored": 15729903
+      }
+    },
+    {
+      "name": "the stored sha256 equals the file's",
+      "result": "pass",
+      "detail": "equal"
+    }
+  ],
+  "setup_error": null,
+  "overall": "pass",
+  "limits": [
+    "One upload of one synthetic PNG to the dev tenant, through a loopback web server and API as found; the probe cannot tell `next start` from `next dev`: whoever runs it starts the server.",
+    "No session: the signed-in path (a session cookie forwarded) is not exercised.",
+    "Sizes near the cap (20 MiB) and over it are not tried here.",
+    "The document stays in the dev tenant and goes through the pipeline like any upload (parse, then extract if parse succeeds); a noise PNG most likely ends dead at parse after the parser's time limit and retries. Its documentId here is the cleanup handle."
+  ]
+}
