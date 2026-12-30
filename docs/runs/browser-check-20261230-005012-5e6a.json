@@ -1,0 +1,3488 @@
+{
+ "run_id": "browser-check-20261230-005012-5e6a",
+ "record_version": 7,
+ "kind": "browser-check",
+ "label": "browser smoke, not an accessibility audit",
+ "started_at": "2026-12-30T00:50:12+00:00",
+ "finished_at": "2026-12-30T00:53:46+00:00",
+ "commit": "aebace8bd817bf9170e4123921653f62d00e4529",
+ "tree_verified": true,
+ "dirty": false,
+ "dirty_tracked": false,
+ "untracked_count": 0,
+ "untracked_other_count": 0,
+ "untracked_records": [],
+ "chrome_version": "159.0.8154.113",
+ "headless": true,
+ "viewport": {
+  "width": 1280,
+  "height": 800
+ },
+ "web_url": "http://127.0.0.1:3010",
+ "web_build": {
+  "verdict": "a production build (next start)",
+  "screens": {
+   "next build": 10
+  }
+ },
+ "api_url": "http://127.0.0.1:8010",
+ "api_url_given": true,
+ "showcase_url": null,
+ "showcase_only": false,
+ "allow_writes": true,
+ "screens_checked": [
+  "sign-in:/sign-in (first account)",
+  "/",
+  "/documents",
+  "/documents/02eaf357-ef0e-4324-aa07-8276110a3058",
+  "/documents/aea21c19-4073-4317-8429-542cad59a25d",
+  "/review",
+  "/runs",
+  "/design",
+  "/sign-in",
+  "/integrations/drive",
+  "/integrations/imap",
+  "/documents",
+  "sign-in:/sign-in (wrong password)",
+  "sign-in:/documents (second account)",
+  "sign-in:/documents/<first tenant's> (cross-tenant)",
+  "sign-in:/sign-in (sign out)",
+  "sign-in:/review (ended session)",
+  "sign-in:every page (first account, ended session)",
+  "sign-in:every page (web sign-in setting)"
+ ],
+ "sign_in": {
+  "mode": "accounts",
+  "writes": "one tenant, two accounts and their sessions in the database the API uses; every account tried is disabled at the end, the tenant stays (no delete command)",
+  "web_requires_sign_in_declared": false,
+  "web_requires_sign_in_seen": false,
+  "ended_session": "revoked by sign-out. The web cookie expires with the session's absolute expiry, so only an idle timeout or a revocation reaches the API's 401; a revocation stands in for the idle timeout (same path, sessions.verify_session)",
+  "rows": {
+   "can_close_if_all_pass": {
+    "108": "signed in to a second tenant, the first tenant's documents are not found",
+    "298": "the header shows the account and tenant_name on every app screen",
+    "850": "Next task with an ended session shows 'Your session ended' and Sign in"
+   },
+   "narrows_only": {
+    "112": "left: sign-in with the API down (not reachable by this tool)",
+    "114": "left: approve, edit and reject on an ended session (not reached); no-cookie and junk-cookie probes need --web-requires-sign-in",
+    "132": "left: the sign-out-failed state reached through a real failure (needs the API stopped between page and click); its page is checked by its URL",
+    "334": "left: code changes (a warning before sign-out drops unsent rows; the in-flight count kept across forget); the sign-in-again round trip runs only with --web-requires-sign-in",
+    "320": "left: the refused-upload case runs only with --web-requires-sign-in"
+   }
+  },
+  "accounts": [
+   {
+    "role": "first",
+    "tenant_id": "00000000-0000-4000-8000-000000000002",
+    "tenant_label": "local-dev",
+    "tenant_name": "Local development",
+    "email": "browser-check-20261230-005012-5e6a-first@example.test",
+    "created": true,
+    "at_end": "disabled"
+   },
+   {
+    "role": "second",
+    "tenant_id": "4540eb17-08b3-493d-83b2-cb2dd46d95ac",
+    "tenant_label": "made for this run",
+    "tenant_name": "Browser check 20261230-005012-5e6a",
+    "email": "browser-check-20261230-005012-5e6a-second@example.test",
+    "created": true,
+    "at_end": "disabled"
+   }
+  ],
+  "second_tenant": {
+   "id": "4540eb17-08b3-493d-83b2-cb2dd46d95ac",
+   "name": "Browser check 20261230-005012-5e6a",
+   "slug": "bc-20261230-005012-5e6a"
+  },
+  "first_tenant_documents_tried": 2,
+  "uploaded_by_mistake": null,
+  "gaps_seen": [
+   "an ended session's document page says 'Can’t reach the Intake API'"
+  ],
+  "admin_commands": [
+   {
+    "command": "intake-tenants create --name Browser check 20261230-005012-5e6a --slug bc-20261230-005012-5e6a",
+    "exit_code": 0
+   },
+   {
+    "command": "intake-users create --tenant 00000000-0000-4000-8000-000000000002 --email browser-check-20261230-005012-5e6a-first@example.test",
+    "exit_code": 0
+   },
+   {
+    "command": "intake-users create --tenant 4540eb17-08b3-493d-83b2-cb2dd46d95ac --email browser-check-20261230-005012-5e6a-second@example.test",
+    "exit_code": 0
+   },
+   {
+    "command": "intake-users disable --tenant 00000000-0000-4000-8000-000000000002 --email browser-check-20261230-005012-5e6a-first@example.test",
+    "exit_code": 0
+   },
+   {
+    "command": "intake-users disable --tenant 4540eb17-08b3-493d-83b2-cb2dd46d95ac --email browser-check-20261230-005012-5e6a-second@example.test",
+    "exit_code": 0
+   }
+  ],
+  "credentials": "passwords generated in this process, sent on stdin to intake-users and typed into the form; tokens only copied between browser contexts; none printed or recorded",
+  "notes": [
+   "tenant 4540eb17-08b3-493d-83b2-cb2dd46d95ac (bc-20261230-005012-5e6a) stays: intake-tenants has no delete; its account is disabled"
+  ],
+  "secrets_withheld_from_record": 0
+ },
+ "dev_data": {
+  "inbox_rows_first_page": 50,
+  "cord_named_rows": 4,
+  "all_cord_named": false,
+  "note": "screenshots are not committed (gitignored folder); this record holds no page text beyond error messages and element descriptions"
+ },
+ "screenshot_dir": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a",
+ "summary": {
+  "screens": 19,
+  "passed": 19,
+  "failed": 0,
+  "not_checked": 0,
+  "skipped_checks": 10
+ },
+ "ok": true,
+ "error": null,
+ "screens": [
+  {
+   "path": "/sign-in (first account)",
+   "url": "http://127.0.0.1:3010/sign-in",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "sign-in form (first account)",
+     "status": "pass",
+     "detail": "workspace, email, password labelled=True, password masked=True, Sign in buttons=1"
+    },
+    {
+     "name": "signs in and lands on /documents (first account)",
+     "status": "pass",
+     "detail": "/documents"
+    },
+    {
+     "name": "session cookie is HttpOnly",
+     "status": "pass",
+     "detail": "set, HttpOnly"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-first@example.test' (want 'browser-check-20261230-005012-5e6a-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "/sign-in shows the session",
+     "status": "pass",
+     "detail": "email and workspace ID shown"
+    }
+   ],
+   "screenshots": {
+    "signed-in": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/sign-in-sign-in-first-account-signed-in.png"
+   },
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/",
+   "url": "http://127.0.0.1:3010/",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-first@example.test' (want 'browser-check-20261230-005012-5e6a-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "Tab past the header: walk starts at the first Tab stop",
+     "status": "pass",
+     "detail": "began at a"
+    },
+    {
+     "name": "Tab past the header: focus indicator inside main",
+     "status": "pass",
+     "detail": "16 stops inside main (left the page); outline 16"
+    },
+    {
+     "name": "Tab past the header: no stop on a hidden element",
+     "status": "pass",
+     "detail": "28 stops, each visible"
+    },
+    {
+     "name": "Tab order follows the document",
+     "status": "pass",
+     "detail": "0 backward jumps in document order"
+    },
+    {
+     "name": "ARIA roles valid",
+     "status": "pass",
+     "detail": "all valid"
+    },
+    {
+     "name": "ARIA id references exist",
+     "status": "pass",
+     "detail": "every referenced id exists"
+    },
+    {
+     "name": "buttons, links, switches, tabs and menu items have an accessible name",
+     "status": "pass",
+     "detail": "each named: 4 button, 24 link"
+    },
+    {
+     "name": "text contrast inside main (light)",
+     "status": "pass",
+     "detail": "lowest 6.83:1 over 65 text elements"
+    },
+    {
+     "name": "no horizontal scroll at 375 px wide",
+     "status": "pass",
+     "detail": "document 375 px wide in a 375 px window"
+    },
+    {
+     "name": "no horizontal scroll at 200% zoom",
+     "status": "pass",
+     "detail": "document 640 px wide in a 640 px window"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "text contrast inside main (dark)",
+     "status": "pass",
+     "detail": "lowest 6.93:1 over 65 text elements"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-dark.png"
+   },
+   "facts": {
+    "web_build": "next build",
+    "title": "Overview · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ],
+    "tab_walk": {
+     "first_stop_expected": "a",
+     "first_stop": "a",
+     "stops": 28,
+     "stops_in_main": 16,
+     "ended": "left the page",
+     "indicator_kinds_in_main": {
+      "outline": 16
+     },
+     "backward_jumps": 0,
+     "positive_tabindex": 0,
+     "main_stops": [
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      }
+     ]
+    },
+    "live_regions": {
+     "count": 1,
+     "regions": [
+      "p[role=status]"
+     ]
+    },
+    "named_controls": {
+     "button": 4,
+     "link": 24,
+     "switch": 0,
+     "tab": 0,
+     "menuitem": 0,
+     "menuitemcheckbox": 0,
+     "menuitemradio": 0
+    },
+    "contrast": {
+     "light": {
+      "measured": 65,
+      "min_ratio": 6.83,
+      "min_element": "main > div:nth-of-type(2) > section:nth-of-type(1) > ul:nth-of-type(1) > li:nth-of-type(1) > span:nth-of-type(1) > span:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {},
+      "canvas_assumed": 0
+     },
+     "dark": {
+      "measured": 65,
+      "min_ratio": 6.93,
+      "min_element": "… > section:nth-of-type(1) > div:nth-of-type(2) > ul:nth-of-type(1) > li:nth-of-type(7) > a:nth-of-type(1) > span:nth-of-type(2) > span:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {},
+      "canvas_assumed": 0
+     }
+    },
+    "reflow": {
+     "375x800": {
+      "scroll_width": 375,
+      "client_width": 375
+     },
+     "640x400 (200% zoom of 1280x800)": {
+      "scroll_width": 640,
+      "client_width": 640
+     }
+    }
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents",
+   "url": "http://127.0.0.1:3010/documents",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/documents",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-first@example.test' (want 'browser-check-20261230-005012-5e6a-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "Tab past the header: walk starts at the first Tab stop",
+     "status": "pass",
+     "detail": "began at a"
+    },
+    {
+     "name": "Tab past the header: focus indicator inside main",
+     "status": "pass",
+     "detail": "40 stops inside main (stopped at 40 stops inside main); outline 40"
+    },
+    {
+     "name": "Tab past the header: no stop on a hidden element",
+     "status": "pass",
+     "detail": "52 stops, each visible"
+    },
+    {
+     "name": "Tab order follows the document",
+     "status": "pass",
+     "detail": "0 backward jumps in document order"
+    },
+    {
+     "name": "ARIA roles valid",
+     "status": "pass",
+     "detail": "all valid"
+    },
+    {
+     "name": "ARIA id references exist",
+     "status": "pass",
+     "detail": "every referenced id exists"
+    },
+    {
+     "name": "buttons, links, switches, tabs and menu items have an accessible name",
+     "status": "pass",
+     "detail": "each named: 6 button, 66 link"
+    },
+    {
+     "name": "text contrast inside main (light)",
+     "status": "pass",
+     "detail": "lowest 6.50:1 over 356 text elements; skipped: 52 visually hidden (for screen readers)"
+    },
+    {
+     "name": "no horizontal scroll at 375 px wide",
+     "status": "pass",
+     "detail": "document 375 px wide in a 375 px window"
+    },
+    {
+     "name": "no horizontal scroll at 200% zoom",
+     "status": "pass",
+     "detail": "document 640 px wide in a 640 px window"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "text contrast inside main (dark)",
+     "status": "pass",
+     "detail": "lowest 6.93:1 over 342 text elements; skipped: 52 visually hidden (for screen readers)"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-documents-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-documents-dark.png"
+   },
+   "facts": {
+    "web_build": "next build",
+    "title": "Documents · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ],
+    "tab_walk": {
+     "first_stop_expected": "a",
+     "first_stop": "a",
+     "stops": 52,
+     "stops_in_main": 40,
+     "ended": "stopped at 40 stops inside main",
+     "indicator_kinds_in_main": {
+      "outline": 40
+     },
+     "backward_jumps": 0,
+     "positive_tabindex": 0,
+     "main_stops": [
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "button[type=button]",
+       "indicator": "outline"
+      },
+      {
+       "element": "select",
+       "indicator": "outline"
+      },
+      {
+       "element": "select",
+       "indicator": "outline"
+      },
+      {
+       "element": "button[type=submit]",
+       "indicator": "outline"
+      },
+      {
+       "element": "input#_R_cqnpftb_[type=search]",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      }
+     ]
+    },
+    "live_regions": {
+     "count": 4,
+     "regions": [
+      "p[role=status]",
+      "p[role=status]",
+      "span[role=status]",
+      "p[role=status]"
+     ]
+    },
+    "named_controls": {
+     "button": 6,
+     "link": 66,
+     "switch": 0,
+     "tab": 0,
+     "menuitem": 0,
+     "menuitemcheckbox": 0,
+     "menuitemradio": 0
+    },
+    "contrast": {
+     "light": {
+      "measured": 356,
+      "min_ratio": 6.5,
+      "min_element": "… > table:nth-of-type(1) > tbody:nth-of-type(1) > tr:nth-of-type(28) > td:nth-of-type(1) > span:nth-of-type(1) > span:nth-of-type(1) > span:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {
+       "visually hidden (for screen readers)": 52
+      },
+      "canvas_assumed": 0
+     },
+     "dark": {
+      "measured": 342,
+      "min_ratio": 6.93,
+      "min_element": "main > div:nth-of-type(2) > section:nth-of-type(1) > div:nth-of-type(1) > p:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {
+       "visually hidden (for screen readers)": 52
+      },
+      "canvas_assumed": 0
+     }
+    },
+    "reflow": {
+     "375x800": {
+      "scroll_width": 375,
+      "client_width": 375
+     },
+     "640x400 (200% zoom of 1280x800)": {
+      "scroll_width": 640,
+      "client_width": 640
+     }
+    },
+    "document_pages_added": 2
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents/02eaf357-ef0e-4324-aa07-8276110a3058",
+   "url": "http://127.0.0.1:3010/documents/02eaf357-ef0e-4324-aa07-8276110a3058",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/documents/02eaf357-ef0e-4324-aa07-8276110a3058",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-first@example.test' (want 'browser-check-20261230-005012-5e6a-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "Tab past the header: walk starts at the first Tab stop",
+     "status": "pass",
+     "detail": "began at a"
+    },
+    {
+     "name": "Tab past the header: focus indicator inside main",
+     "status": "pass",
+     "detail": "3 stops inside main (left the page); outline 3"
+    },
+    {
+     "name": "Tab past the header: no stop on a hidden element",
+     "status": "pass",
+     "detail": "15 stops, each visible"
+    },
+    {
+     "name": "Tab order follows the document",
+     "status": "pass",
+     "detail": "0 backward jumps in document order"
+    },
+    {
+     "name": "ARIA roles valid",
+     "status": "pass",
+     "detail": "all valid"
+    },
+    {
+     "name": "ARIA id references exist",
+     "status": "pass",
+     "detail": "every referenced id exists; 1 collapsed aria-controls to content not rendered (allowed)"
+    },
+    {
+     "name": "buttons, links, switches, tabs and menu items have an accessible name",
+     "status": "pass",
+     "detail": "each named: 6 button, 9 link"
+    },
+    {
+     "name": "text contrast inside main (light)",
+     "status": "pass",
+     "detail": "lowest 7.30:1 over 21 text elements"
+    },
+    {
+     "name": "no horizontal scroll at 375 px wide",
+     "status": "pass",
+     "detail": "document 375 px wide in a 375 px window"
+    },
+    {
+     "name": "no horizontal scroll at 200% zoom",
+     "status": "pass",
+     "detail": "document 640 px wide in a 640 px window"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "text contrast inside main (dark)",
+     "status": "pass",
+     "detail": "lowest 7.83:1 over 21 text elements"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-documents-02eaf357-ef0e-4324-aa07-8276110a3058-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-documents-02eaf357-ef0e-4324-aa07-8276110a3058-dark.png"
+   },
+   "facts": {
+    "web_build": "next build",
+    "title": "Document · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ],
+    "tab_walk": {
+     "first_stop_expected": "a",
+     "first_stop": "a",
+     "stops": 15,
+     "stops_in_main": 3,
+     "ended": "left the page",
+     "indicator_kinds_in_main": {
+      "outline": 3
+     },
+     "backward_jumps": 0,
+     "positive_tabindex": 0,
+     "main_stops": [
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "button[type=button]",
+       "indicator": "outline"
+      },
+      {
+       "element": "button[type=button]",
+       "indicator": "outline"
+      }
+     ]
+    },
+    "live_regions": {
+     "count": 3,
+     "regions": [
+      "p[role=status]",
+      "div[role=status]",
+      "span[role=status]"
+     ]
+    },
+    "named_controls": {
+     "button": 6,
+     "link": 9,
+     "switch": 0,
+     "tab": 0,
+     "menuitem": 0,
+     "menuitemcheckbox": 0,
+     "menuitemradio": 0
+    },
+    "contrast": {
+     "light": {
+      "measured": 21,
+      "min_ratio": 7.3,
+      "min_element": "main > div:nth-of-type(1) > p:nth-of-type(2)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {},
+      "canvas_assumed": 0
+     },
+     "dark": {
+      "measured": 21,
+      "min_ratio": 7.83,
+      "min_element": "main > div:nth-of-type(1) > p:nth-of-type(2)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {},
+      "canvas_assumed": 0
+     }
+    },
+    "reflow": {
+     "375x800": {
+      "scroll_width": 375,
+      "client_width": 375
+     },
+     "640x400 (200% zoom of 1280x800)": {
+      "scroll_width": 640,
+      "client_width": 640
+     }
+    }
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents/aea21c19-4073-4317-8429-542cad59a25d",
+   "url": "http://127.0.0.1:3010/documents/aea21c19-4073-4317-8429-542cad59a25d",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/documents/aea21c19-4073-4317-8429-542cad59a25d",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-first@example.test' (want 'browser-check-20261230-005012-5e6a-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "field states shown in words",
+     "status": "pass",
+     "detail": "19 cells: Absent 6, Check 6, Trusted 7"
+    },
+    {
+     "name": "Tab past the header: walk starts at the first Tab stop",
+     "status": "pass",
+     "detail": "began at a"
+    },
+    {
+     "name": "Tab past the header: focus indicator inside main",
+     "status": "pass",
+     "detail": "4 stops inside main (left the page); outline 4"
+    },
+    {
+     "name": "Tab past the header: no stop on a hidden element",
+     "status": "pass",
+     "detail": "16 stops, each visible"
+    },
+    {
+     "name": "Tab order follows the document",
+     "status": "pass",
+     "detail": "0 backward jumps in document order"
+    },
+    {
+     "name": "ARIA roles valid",
+     "status": "pass",
+     "detail": "all valid"
+    },
+    {
+     "name": "ARIA id references exist",
+     "status": "pass",
+     "detail": "every referenced id exists; 1 collapsed aria-controls to content not rendered (allowed)"
+    },
+    {
+     "name": "buttons, links, switches, tabs and menu items have an accessible name",
+     "status": "pass",
+     "detail": "each named: 5 button, 10 link"
+    },
+    {
+     "name": "text contrast inside main (light)",
+     "status": "pass",
+     "detail": "lowest 6.79:1 over 111 text elements; skipped: 2 visually hidden (for screen readers)"
+    },
+    {
+     "name": "no horizontal scroll at 375 px wide",
+     "status": "pass",
+     "detail": "document 375 px wide in a 375 px window"
+    },
+    {
+     "name": "no horizontal scroll at 200% zoom",
+     "status": "pass",
+     "detail": "document 640 px wide in a 640 px window"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "text contrast inside main (dark)",
+     "status": "pass",
+     "detail": "lowest 6.93:1 over 111 text elements; skipped: 2 visually hidden (for screen readers)"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-documents-aea21c19-4073-4317-8429-542cad59a25d-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-documents-aea21c19-4073-4317-8429-542cad59a25d-dark.png"
+   },
+   "facts": {
+    "web_build": "next build",
+    "title": "Document · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ],
+    "tab_walk": {
+     "first_stop_expected": "a",
+     "first_stop": "a",
+     "stops": 16,
+     "stops_in_main": 4,
+     "ended": "left the page",
+     "indicator_kinds_in_main": {
+      "outline": 4
+     },
+     "backward_jumps": 0,
+     "positive_tabindex": 0,
+     "main_stops": [
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "button[type=button]",
+       "indicator": "outline"
+      },
+      {
+       "element": "summary",
+       "indicator": "outline"
+      }
+     ]
+    },
+    "live_regions": {
+     "count": 3,
+     "regions": [
+      "p[role=status]",
+      "div[role=status]",
+      "span[role=status]"
+     ]
+    },
+    "named_controls": {
+     "button": 5,
+     "link": 10,
+     "switch": 0,
+     "tab": 0,
+     "menuitem": 0,
+     "menuitemcheckbox": 0,
+     "menuitemradio": 0
+    },
+    "contrast": {
+     "light": {
+      "measured": 111,
+      "min_ratio": 6.79,
+      "min_element": "#decision-heading > span:nth-of-type(1) > span:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {
+       "visually hidden (for screen readers)": 2
+      },
+      "canvas_assumed": 0
+     },
+     "dark": {
+      "measured": 111,
+      "min_ratio": 6.93,
+      "min_element": "… > section:nth-of-type(4) > div:nth-of-type(1) > table:nth-of-type(1) > thead:nth-of-type(1) > tr:nth-of-type(1) > th:nth-of-type(1) > span:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {
+       "visually hidden (for screen readers)": 2
+      },
+      "canvas_assumed": 0
+     }
+    },
+    "reflow": {
+     "375x800": {
+      "scroll_width": 375,
+      "client_width": 375
+     },
+     "640x400 (200% zoom of 1280x800)": {
+      "scroll_width": 640,
+      "client_width": 640
+     }
+    }
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/review",
+   "url": "http://127.0.0.1:3010/review",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/review",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-first@example.test' (want 'browser-check-20261230-005012-5e6a-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "Tab past the header: walk starts at the first Tab stop",
+     "status": "pass",
+     "detail": "began at a"
+    },
+    {
+     "name": "Tab past the header: focus indicator inside main",
+     "status": "pass",
+     "detail": "1 stops inside main (left the page); outline 1"
+    },
+    {
+     "name": "Tab past the header: no stop on a hidden element",
+     "status": "pass",
+     "detail": "13 stops, each visible"
+    },
+    {
+     "name": "Tab order follows the document",
+     "status": "pass",
+     "detail": "0 backward jumps in document order"
+    },
+    {
+     "name": "ARIA roles valid",
+     "status": "pass",
+     "detail": "all valid"
+    },
+    {
+     "name": "ARIA id references exist",
+     "status": "pass",
+     "detail": "every referenced id exists"
+    },
+    {
+     "name": "buttons, links, switches, tabs and menu items have an accessible name",
+     "status": "pass",
+     "detail": "each named: 5 button, 8 link"
+    },
+    {
+     "name": "text contrast inside main (light)",
+     "status": "pass",
+     "detail": "lowest 7.30:1 over 17 text elements; skipped: 1 visually hidden (for screen readers)"
+    },
+    {
+     "name": "no horizontal scroll at 375 px wide",
+     "status": "pass",
+     "detail": "document 375 px wide in a 375 px window"
+    },
+    {
+     "name": "no horizontal scroll at 200% zoom",
+     "status": "pass",
+     "detail": "document 640 px wide in a 640 px window"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "text contrast inside main (dark)",
+     "status": "pass",
+     "detail": "lowest 6.93:1 over 17 text elements; skipped: 1 visually hidden (for screen readers)"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-review-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-review-dark.png"
+   },
+   "facts": {
+    "web_build": "next build",
+    "title": "Review · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ],
+    "tab_walk": {
+     "first_stop_expected": "a",
+     "first_stop": "a",
+     "stops": 13,
+     "stops_in_main": 1,
+     "ended": "left the page",
+     "indicator_kinds_in_main": {
+      "outline": 1
+     },
+     "backward_jumps": 0,
+     "positive_tabindex": 0,
+     "main_stops": [
+      {
+       "element": "button[type=submit]",
+       "indicator": "outline"
+      }
+     ]
+    },
+    "live_regions": {
+     "count": 2,
+     "regions": [
+      "p[role=status]",
+      "p[role=status]"
+     ]
+    },
+    "named_controls": {
+     "button": 5,
+     "link": 8,
+     "switch": 0,
+     "tab": 0,
+     "menuitem": 0,
+     "menuitemcheckbox": 0,
+     "menuitemradio": 0
+    },
+    "contrast": {
+     "light": {
+      "measured": 17,
+      "min_ratio": 7.3,
+      "min_element": "main > div:nth-of-type(1) > p:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {
+       "visually hidden (for screen readers)": 1
+      },
+      "canvas_assumed": 0
+     },
+     "dark": {
+      "measured": 17,
+      "min_ratio": 6.93,
+      "min_element": "#reviewer-hint",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {
+       "visually hidden (for screen readers)": 1
+      },
+      "canvas_assumed": 0
+     }
+    },
+    "reflow": {
+     "375x800": {
+      "scroll_width": 375,
+      "client_width": 375
+     },
+     "640x400 (200% zoom of 1280x800)": {
+      "scroll_width": 640,
+      "client_width": 640
+     }
+    }
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/runs",
+   "url": "http://127.0.0.1:3010/runs",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/runs",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-first@example.test' (want 'browser-check-20261230-005012-5e6a-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "Tab past the header: walk starts at the first Tab stop",
+     "status": "pass",
+     "detail": "began at a"
+    },
+    {
+     "name": "Tab past the header: focus indicator inside main",
+     "status": "pass",
+     "detail": "40 stops inside main (stopped at 40 stops inside main); outline 40"
+    },
+    {
+     "name": "Tab past the header: no stop on a hidden element",
+     "status": "pass",
+     "detail": "52 stops, each visible"
+    },
+    {
+     "name": "Tab order follows the document",
+     "status": "pass",
+     "detail": "0 backward jumps in document order"
+    },
+    {
+     "name": "ARIA roles valid",
+     "status": "pass",
+     "detail": "all valid"
+    },
+    {
+     "name": "ARIA id references exist",
+     "status": "pass",
+     "detail": "every referenced id exists"
+    },
+    {
+     "name": "buttons, links, switches, tabs and menu items have an accessible name",
+     "status": "pass",
+     "detail": "each named: 5 button, 86 link"
+    },
+    {
+     "name": "text contrast inside main (light)",
+     "status": "pass",
+     "detail": "lowest 6.83:1 over 874 text elements; skipped: 37 visually hidden (for screen readers)"
+    },
+    {
+     "name": "no horizontal scroll at 375 px wide",
+     "status": "pass",
+     "detail": "document 375 px wide in a 375 px window"
+    },
+    {
+     "name": "no horizontal scroll at 200% zoom",
+     "status": "pass",
+     "detail": "document 640 px wide in a 640 px window"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "text contrast inside main (dark)",
+     "status": "pass",
+     "detail": "lowest 6.93:1 over 874 text elements; skipped: 37 visually hidden (for screen readers)"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-runs-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-runs-dark.png"
+   },
+   "facts": {
+    "web_build": "next build",
+    "title": "Runs · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ],
+    "tab_walk": {
+     "first_stop_expected": "a",
+     "first_stop": "a",
+     "stops": 52,
+     "stops_in_main": 40,
+     "ended": "stopped at 40 stops inside main",
+     "indicator_kinds_in_main": {
+      "outline": 40
+     },
+     "backward_jumps": 0,
+     "positive_tabindex": 0,
+     "main_stops": [
+      {
+       "element": "select",
+       "indicator": "outline"
+      },
+      {
+       "element": "select",
+       "indicator": "outline"
+      },
+      {
+       "element": "select",
+       "indicator": "outline"
+      },
+      {
+       "element": "button[type=submit]",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      },
+      {
+       "element": "a",
+       "indicator": "outline"
+      }
+     ]
+    },
+    "live_regions": {
+     "count": 1,
+     "regions": [
+      "p[role=status]"
+     ]
+    },
+    "named_controls": {
+     "button": 5,
+     "link": 86,
+     "switch": 0,
+     "tab": 0,
+     "menuitem": 0,
+     "menuitemcheckbox": 0,
+     "menuitemradio": 0
+    },
+    "contrast": {
+     "light": {
+      "measured": 874,
+      "min_ratio": 6.83,
+      "min_element": "main > section:nth-of-type(1) > p:nth-of-type(1) > span:nth-of-type(1) > span:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {
+       "visually hidden (for screen readers)": 37
+      },
+      "canvas_assumed": 0
+     },
+     "dark": {
+      "measured": 874,
+      "min_ratio": 6.93,
+      "min_element": "#tile-parse > span:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {
+       "visually hidden (for screen readers)": 37
+      },
+      "canvas_assumed": 0
+     }
+    },
+    "reflow": {
+     "375x800": {
+      "scroll_width": 375,
+      "client_width": 375
+     },
+     "640x400 (200% zoom of 1280x800)": {
+      "scroll_width": 640,
+      "client_width": 640
+     }
+    }
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/design",
+   "url": "http://127.0.0.1:3010/design",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/design",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-first@example.test' (want 'browser-check-20261230-005012-5e6a-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "Tab past the header: walk starts at the first Tab stop",
+     "status": "pass",
+     "detail": "began at a"
+    },
+    {
+     "name": "Tab past the header: focus indicator inside main",
+     "status": "pass",
+     "detail": "10 stops inside main (left the page); outline 10"
+    },
+    {
+     "name": "Tab past the header: no stop on a hidden element",
+     "status": "pass",
+     "detail": "22 stops, each visible"
+    },
+    {
+     "name": "Tab order follows the document",
+     "status": "pass",
+     "detail": "0 backward jumps in document order"
+    },
+    {
+     "name": "ARIA roles valid",
+     "status": "pass",
+     "detail": "all valid"
+    },
+    {
+     "name": "ARIA id references exist",
+     "status": "pass",
+     "detail": "every referenced id exists"
+    },
+    {
+     "name": "buttons, links, switches, tabs and menu items have an accessible name",
+     "status": "pass",
+     "detail": "each named: 12 button, 8 link"
+    },
+    {
+     "name": "text contrast inside main (light)",
+     "status": "pass",
+     "detail": "lowest 6.01:1 over 335 text elements; skipped: 2 disabled control, 6 visually hidden (for screen readers)"
+    },
+    {
+     "name": "no horizontal scroll at 375 px wide",
+     "status": "pass",
+     "detail": "document 375 px wide in a 375 px window"
+    },
+    {
+     "name": "no horizontal scroll at 200% zoom",
+     "status": "pass",
+     "detail": "document 640 px wide in a 640 px window"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "text contrast inside main (dark)",
+     "status": "pass",
+     "detail": "lowest 6.01:1 over 335 text elements; skipped: 2 disabled control, 6 visually hidden (for screen readers)"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-design-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-design-dark.png"
+   },
+   "facts": {
+    "web_build": "next build",
+    "title": "Design · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ],
+    "tab_walk": {
+     "first_stop_expected": "a",
+     "first_stop": "a",
+     "stops": 22,
+     "stops_in_main": 10,
+     "ended": "left the page",
+     "indicator_kinds_in_main": {
+      "outline": 10
+     },
+     "backward_jumps": 0,
+     "positive_tabindex": 0,
+     "main_stops": [
+      {
+       "element": "button[type=button]",
+       "indicator": "outline"
+      },
+      {
+       "element": "button[type=button]",
+       "indicator": "outline"
+      },
+      {
+       "element": "button[type=button]",
+       "indicator": "outline"
+      },
+      {
+       "element": "input#design-light-input[type=text]",
+       "indicator": "outline"
+      },
+      {
+       "element": "select",
+       "indicator": "outline"
+      },
+      {
+       "element": "button[type=button]",
+       "indicator": "outline"
+      },
+      {
+       "element": "button[type=button]",
+       "indicator": "outline"
+      },
+      {
+       "element": "button[type=button]",
+       "indicator": "outline"
+      },
+      {
+       "element": "input#design-dark-input[type=text]",
+       "indicator": "outline"
+      },
+      {
+       "element": "select",
+       "indicator": "outline"
+      }
+     ]
+    },
+    "live_regions": {
+     "count": 1,
+     "regions": [
+      "p[role=status]"
+     ]
+    },
+    "named_controls": {
+     "button": 12,
+     "link": 8,
+     "switch": 0,
+     "tab": 0,
+     "menuitem": 0,
+     "menuitemcheckbox": 0,
+     "menuitemradio": 0
+    },
+    "contrast": {
+     "light": {
+      "measured": 335,
+      "min_ratio": 6.01,
+      "min_element": "… > div:nth-of-type(2) > div:nth-of-type(1) > table:nth-of-type(1) > tbody:nth-of-type(1) > tr:nth-of-type(2) > th:nth-of-type(1) > span:nth-of-type(3)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {
+       "disabled control": 2,
+       "visually hidden (for screen readers)": 6
+      },
+      "canvas_assumed": 0
+     },
+     "dark": {
+      "measured": 335,
+      "min_ratio": 6.01,
+      "min_element": "… > div:nth-of-type(2) > div:nth-of-type(1) > table:nth-of-type(1) > tbody:nth-of-type(1) > tr:nth-of-type(2) > th:nth-of-type(1) > span:nth-of-type(3)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {
+       "disabled control": 2,
+       "visually hidden (for screen readers)": 6
+      },
+      "canvas_assumed": 0
+     }
+    },
+    "reflow": {
+     "375x800": {
+      "scroll_width": 375,
+      "client_width": 375
+     },
+     "640x400 (200% zoom of 1280x800)": {
+      "scroll_width": 640,
+      "client_width": 640
+     }
+    }
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/sign-in",
+   "url": "http://127.0.0.1:3010/sign-in",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/sign-in",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-first@example.test' (want 'browser-check-20261230-005012-5e6a-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "Tab past the header: walk starts at the first Tab stop",
+     "status": "pass",
+     "detail": "began at a"
+    },
+    {
+     "name": "Tab past the header: focus indicator inside main",
+     "status": "pass",
+     "detail": "1 stops inside main (left the page); outline 1"
+    },
+    {
+     "name": "Tab past the header: no stop on a hidden element",
+     "status": "pass",
+     "detail": "13 stops, each visible"
+    },
+    {
+     "name": "Tab order follows the document",
+     "status": "pass",
+     "detail": "0 backward jumps in document order"
+    },
+    {
+     "name": "ARIA roles valid",
+     "status": "pass",
+     "detail": "all valid"
+    },
+    {
+     "name": "ARIA id references exist",
+     "status": "pass",
+     "detail": "every referenced id exists"
+    },
+    {
+     "name": "buttons, links, switches, tabs and menu items have an accessible name",
+     "status": "pass",
+     "detail": "each named: 5 button, 8 link"
+    },
+    {
+     "name": "text contrast inside main (light)",
+     "status": "pass",
+     "detail": "lowest 7.30:1 over 11 text elements"
+    },
+    {
+     "name": "no horizontal scroll at 375 px wide",
+     "status": "pass",
+     "detail": "document 375 px wide in a 375 px window"
+    },
+    {
+     "name": "no horizontal scroll at 200% zoom",
+     "status": "pass",
+     "detail": "document 640 px wide in a 640 px window"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "text contrast inside main (dark)",
+     "status": "pass",
+     "detail": "lowest 6.93:1 over 11 text elements"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-sign-in-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-sign-in-dark.png"
+   },
+   "facts": {
+    "web_build": "next build",
+    "title": "Sign in · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ],
+    "tab_walk": {
+     "first_stop_expected": "a",
+     "first_stop": "a",
+     "stops": 13,
+     "stops_in_main": 1,
+     "ended": "left the page",
+     "indicator_kinds_in_main": {
+      "outline": 1
+     },
+     "backward_jumps": 0,
+     "positive_tabindex": 0,
+     "main_stops": [
+      {
+       "element": "button[type=submit]",
+       "indicator": "outline"
+      }
+     ]
+    },
+    "live_regions": {
+     "count": 1,
+     "regions": [
+      "p[role=status]"
+     ]
+    },
+    "named_controls": {
+     "button": 5,
+     "link": 8,
+     "switch": 0,
+     "tab": 0,
+     "menuitem": 0,
+     "menuitemcheckbox": 0,
+     "menuitemradio": 0
+    },
+    "contrast": {
+     "light": {
+      "measured": 11,
+      "min_ratio": 7.3,
+      "min_element": "main > div:nth-of-type(1) > p:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {},
+      "canvas_assumed": 0
+     },
+     "dark": {
+      "measured": 11,
+      "min_ratio": 6.93,
+      "min_element": "main > section:nth-of-type(1) > dl:nth-of-type(1) > dt:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {},
+      "canvas_assumed": 0
+     }
+    },
+    "reflow": {
+     "375x800": {
+      "scroll_width": 375,
+      "client_width": 375
+     },
+     "640x400 (200% zoom of 1280x800)": {
+      "scroll_width": 640,
+      "client_width": 640
+     }
+    }
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/integrations/drive",
+   "url": "http://127.0.0.1:3010/integrations/drive",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/integrations/drive",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-first@example.test' (want 'browser-check-20261230-005012-5e6a-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "Tab past the header: walk starts at the first Tab stop",
+     "status": "pass",
+     "detail": "began at a"
+    },
+    {
+     "name": "Tab past the header: focus indicator inside main",
+     "status": "skip",
+     "detail": "no Tab stop inside main (left the page)"
+    },
+    {
+     "name": "Tab past the header: no stop on a hidden element",
+     "status": "pass",
+     "detail": "12 stops, each visible"
+    },
+    {
+     "name": "Tab order follows the document",
+     "status": "pass",
+     "detail": "0 backward jumps in document order"
+    },
+    {
+     "name": "ARIA roles valid",
+     "status": "pass",
+     "detail": "all valid"
+    },
+    {
+     "name": "ARIA id references exist",
+     "status": "pass",
+     "detail": "every referenced id exists"
+    },
+    {
+     "name": "buttons, links, switches, tabs and menu items have an accessible name",
+     "status": "pass",
+     "detail": "each named: 4 button, 8 link"
+    },
+    {
+     "name": "text contrast inside main (light)",
+     "status": "pass",
+     "detail": "lowest 7.30:1 over 5 text elements"
+    },
+    {
+     "name": "no horizontal scroll at 375 px wide",
+     "status": "pass",
+     "detail": "document 375 px wide in a 375 px window"
+    },
+    {
+     "name": "no horizontal scroll at 200% zoom",
+     "status": "pass",
+     "detail": "document 640 px wide in a 640 px window"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "text contrast inside main (dark)",
+     "status": "pass",
+     "detail": "lowest 7.83:1 over 5 text elements"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-integrations-drive-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-integrations-drive-dark.png"
+   },
+   "facts": {
+    "web_build": "next build",
+    "title": "Google Drive · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ],
+    "tab_walk": {
+     "first_stop_expected": "a",
+     "first_stop": "a",
+     "stops": 12,
+     "stops_in_main": 0,
+     "ended": "left the page",
+     "indicator_kinds_in_main": {},
+     "backward_jumps": 0,
+     "positive_tabindex": 0,
+     "main_stops": []
+    },
+    "live_regions": {
+     "count": 1,
+     "regions": [
+      "p[role=status]"
+     ]
+    },
+    "named_controls": {
+     "button": 4,
+     "link": 8,
+     "switch": 0,
+     "tab": 0,
+     "menuitem": 0,
+     "menuitemcheckbox": 0,
+     "menuitemradio": 0
+    },
+    "contrast": {
+     "light": {
+      "measured": 5,
+      "min_ratio": 7.3,
+      "min_element": "main > div:nth-of-type(1) > p:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {},
+      "canvas_assumed": 0
+     },
+     "dark": {
+      "measured": 5,
+      "min_ratio": 7.83,
+      "min_element": "main > div:nth-of-type(1) > p:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {},
+      "canvas_assumed": 0
+     }
+    },
+    "reflow": {
+     "375x800": {
+      "scroll_width": 375,
+      "client_width": 375
+     },
+     "640x400 (200% zoom of 1280x800)": {
+      "scroll_width": 640,
+      "client_width": 640
+     }
+    }
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/integrations/imap",
+   "url": "http://127.0.0.1:3010/integrations/imap",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/integrations/imap",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-first@example.test' (want 'browser-check-20261230-005012-5e6a-first@example.test'), workspace 'Local development' (want 'Local development')"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "Tab past the header: walk starts at the first Tab stop",
+     "status": "pass",
+     "detail": "began at a"
+    },
+    {
+     "name": "Tab past the header: focus indicator inside main",
+     "status": "skip",
+     "detail": "no Tab stop inside main (left the page)"
+    },
+    {
+     "name": "Tab past the header: no stop on a hidden element",
+     "status": "pass",
+     "detail": "12 stops, each visible"
+    },
+    {
+     "name": "Tab order follows the document",
+     "status": "pass",
+     "detail": "0 backward jumps in document order"
+    },
+    {
+     "name": "ARIA roles valid",
+     "status": "pass",
+     "detail": "all valid"
+    },
+    {
+     "name": "ARIA id references exist",
+     "status": "pass",
+     "detail": "every referenced id exists"
+    },
+    {
+     "name": "buttons, links, switches, tabs and menu items have an accessible name",
+     "status": "pass",
+     "detail": "each named: 4 button, 8 link"
+    },
+    {
+     "name": "text contrast inside main (light)",
+     "status": "pass",
+     "detail": "lowest 7.30:1 over 5 text elements"
+    },
+    {
+     "name": "no horizontal scroll at 375 px wide",
+     "status": "pass",
+     "detail": "document 375 px wide in a 375 px window"
+    },
+    {
+     "name": "no horizontal scroll at 200% zoom",
+     "status": "pass",
+     "detail": "document 640 px wide in a 640 px window"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "text contrast inside main (dark)",
+     "status": "pass",
+     "detail": "lowest 7.83:1 over 5 text elements"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-integrations-imap-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/app-integrations-imap-dark.png"
+   },
+   "facts": {
+    "web_build": "next build",
+    "title": "Mail intake · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ],
+    "tab_walk": {
+     "first_stop_expected": "a",
+     "first_stop": "a",
+     "stops": 12,
+     "stops_in_main": 0,
+     "ended": "left the page",
+     "indicator_kinds_in_main": {},
+     "backward_jumps": 0,
+     "positive_tabindex": 0,
+     "main_stops": []
+    },
+    "live_regions": {
+     "count": 1,
+     "regions": [
+      "p[role=status]"
+     ]
+    },
+    "named_controls": {
+     "button": 4,
+     "link": 8,
+     "switch": 0,
+     "tab": 0,
+     "menuitem": 0,
+     "menuitemcheckbox": 0,
+     "menuitemradio": 0
+    },
+    "contrast": {
+     "light": {
+      "measured": 5,
+      "min_ratio": 7.3,
+      "min_element": "main > div:nth-of-type(1) > p:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {},
+      "canvas_assumed": 0
+     },
+     "dark": {
+      "measured": 5,
+      "min_ratio": 7.83,
+      "min_element": "main > div:nth-of-type(1) > p:nth-of-type(1)",
+      "below_aa": [],
+      "below_aa_count": 0,
+      "skipped": {},
+      "canvas_assumed": 0
+     }
+    },
+    "reflow": {
+     "375x800": {
+      "scroll_width": 375,
+      "client_width": 375
+     },
+     "640x400 (200% zoom of 1280x800)": {
+      "scroll_width": 640,
+      "client_width": 640
+     }
+    }
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents",
+   "url": "http://127.0.0.1:3010/documents",
+   "build": "interaction",
+   "final_url": "http://127.0.0.1:3010/documents",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [
+    {
+     "url": "http://127.0.0.1:3010/documents/02eaf357-ef0e-4324-aa07-8276110a3058?_rsc=8fXtQ4NyKwWWAOrb",
+     "failure": "net::ERR_ABORTED"
+    },
+    {
+     "url": "http://127.0.0.1:3010/documents/02eaf357-ef0e-4324-aa07-8276110a3058?_rsc=8fXtQ4NyKwWWAOrb",
+     "failure": "net::ERR_ABORTED"
+    },
+    {
+     "url": "http://127.0.0.1:3010/favicon.ico?favicon.117ezoe8m31dk.ico",
+     "failure": "net::ERR_ABORTED"
+    }
+   ],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "inbox j/k",
+     "status": "pass",
+     "detail": "50 rows: j->0, j->1, k->0"
+    },
+    {
+     "name": "Ctrl+K palette",
+     "status": "pass",
+     "detail": "opened=True, focus inside=True, open after Escape=False"
+    },
+    {
+     "name": "? opens help",
+     "status": "pass",
+     "detail": "opened=True, closed by Escape=True"
+    },
+    {
+     "name": "upload: Choose files button",
+     "status": "pass",
+     "detail": "focusable=True, enabled=True, visible=True"
+    },
+    {
+     "name": "upload: drop zone",
+     "status": "pass",
+     "detail": "zone mentions drop=True, file inputs=1"
+    },
+    {
+     "name": "inbox j keeps the row in view",
+     "status": "pass",
+     "detail": "rows 1 to 50 of 50 each in view"
+    },
+    {
+     "name": "keyboard help: keys go no further",
+     "status": "pass",
+     "detail": "j with the help open: active row 1 -> 1"
+    },
+    {
+     "name": "keyboard help: focus kept and returned",
+     "status": "pass",
+     "detail": "focus on Close, 12 Tabs inside, Escape back to Keys, ? toggles"
+    },
+    {
+     "name": "inbox saved views",
+     "status": "pass",
+     "detail": "All documents 50 rows, Needs review 50 rows, Waiting empty, Retrying empty, Failed 3 rows, Rejected empty, Delivered 50 rows"
+    },
+    {
+     "name": "inbox Older and Newer",
+     "status": "pass",
+     "detail": "first row ['/documents/02eaf357-ef0e-4324-aa07-8276110a3058'], older page's ['/documents/a064f01a-3854-463f-80c9-fe27c147a451'], after Newer ['/documents/02eaf357-ef0e-4324-aa07-8276110a3058']"
+    },
+    {
+     "name": "g u goes to /runs",
+     "status": "pass",
+     "detail": "/runs"
+    },
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "theme switch pressed",
+     "status": "pass",
+     "detail": "Enter x3: Light -> Dark -> System -> Light; Dark's background differs"
+    },
+    {
+     "name": "inbox / focuses find",
+     "status": "pass",
+     "detail": "focus in find=True, its label 'Find on this page', slash typed into it=False, Escape left it=True"
+    },
+    {
+     "name": "inbox Enter opens the row",
+     "status": "pass",
+     "detail": "opened row 1 with focused link and with focus on the page"
+    },
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "Ctrl+K palette returns focus after Escape",
+     "status": "pass",
+     "detail": "Ctrl+K from a row's link: focus back; the Commands button clicked: focus back"
+    },
+    {
+     "name": "Ctrl+K palette runs a navigation command",
+     "status": "pass",
+     "detail": "typed 'Go to runs', one option, Enter -> /runs; palette closed"
+    },
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "g r goes to /review",
+     "status": "pass",
+     "detail": "/review"
+    },
+    {
+     "name": "home: review queue line",
+     "status": "pass",
+     "detail": "state free, 51 open; 0 documents at Needs review without a task"
+    },
+    {
+     "name": "provider pause line",
+     "status": "pass",
+     "detail": "none paused; readiness ok"
+    },
+    {
+     "name": "accuracy panel agrees with the API",
+     "status": "pass",
+     "detail": "2 current results shown as the API gives them"
+    },
+    {
+     "name": "hidden tab stops polling (simulated)",
+     "status": "pass",
+     "detail": "hidden 17 s: paused line=True, polls sent 0; shown again: a poll within 5 s=True, paused line gone=True (visibility stubbed in the page, not the browser's own)"
+    },
+    {
+     "name": "upload rows kept across a move",
+     "status": "pass",
+     "detail": "failed row with Retry kept across g u and the Documents link"
+    },
+    {
+     "name": "sign-out warns about unsent rows",
+     "status": "pass",
+     "detail": "warning focused='Signing out drops 1 upload row in this t', Sign out anyway shown=True, after Escape focus='Sign out…', account panel still open=True"
+    },
+    {
+     "name": "account panel: Escape and outside click",
+     "status": "pass",
+     "detail": "Escape closed=True focus back=True, reopened=True, outside click closed=True"
+    },
+    {
+     "name": "upload rows check sent nothing",
+     "status": "pass",
+     "detail": "POSTs aborted in the browser: 1 (/documents/upload)"
+    },
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "review image loads",
+     "status": "pass",
+     "detail": "naturalWidth [1600]"
+    },
+    {
+     "name": "review outlines drawn",
+     "status": "pass",
+     "detail": "1 outlines drawn, 1 lines named, 0 outside the image (whether each sits on its line needs eyes)"
+    },
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "upload: one CORD dev PNG",
+     "status": "pass",
+     "detail": "Uploaded; /documents/f65779e8-f2ba-4563-b8ae-aff394ebd724"
+    },
+    {
+     "name": "upload: inbox row reaches a status",
+     "status": "pass",
+     "detail": "Received -> Processing -> Needs review"
+    },
+    {
+     "name": "review: the claimed task's document reprocessed",
+     "status": "skip",
+     "detail": "not reached: the claimed task is for another document, not the run's own upload; nothing pressed"
+    },
+    {
+     "name": "review: Approve on a superseded task is refused",
+     "status": "skip",
+     "detail": "not reached: the claimed task is for another document, not the run's own upload; nothing pressed"
+    },
+    {
+     "name": "review: Reload shows the superseded outcome",
+     "status": "skip",
+     "detail": "not reached: the claimed task is for another document, not the run's own upload; nothing pressed"
+    }
+   ],
+   "screenshots": {},
+   "facts": {
+    "review_queue_state": "free",
+    "provider_api": "http://127.0.0.1:8010/",
+    "provider_states_seen": [],
+    "accuracy_api": "http://127.0.0.1:8010/",
+    "accuracy_panel": {
+     "run_ids_seen": [
+      "eval-20261229-185722-031-075b",
+      "eval-20261229-172103-830-4cbd"
+     ],
+     "unlisted_cards": 0,
+     "field_accuracy_matched": {
+      "eval-20261229-185722-031-075b": "85.5%",
+      "eval-20261229-172103-830-4cbd": "18.3%"
+     },
+     "withdrawn_run_ids_seen": []
+    },
+    "uploaded_file": "cord-v2-dev-0000.png",
+    "uploaded_document": "/documents/f65779e8-f2ba-4563-b8ae-aff394ebd724",
+    "upload_status_words": [
+     "Received",
+     "Processing",
+     "Needs review"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/sign-in (wrong password)",
+   "url": "http://127.0.0.1:3010/sign-in",
+   "build": "sign-in",
+   "final_url": "http://127.0.0.1:3010/sign-in",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "a wrong password shows the error",
+     "status": "pass",
+     "detail": "Wrong workspace, email or password. (at /sign-in)"
+    },
+    {
+     "name": "no session after a wrong password",
+     "status": "pass",
+     "detail": "cookie=False"
+    },
+    {
+     "name": "the password field is emptied",
+     "status": "pass",
+     "detail": "empty=True"
+    },
+    {
+     "name": "sign-in with the API down",
+     "status": "skip",
+     "detail": "needs the API stopped while the web app runs; not reachable by this tool"
+    }
+   ],
+   "screenshots": {
+    "wrong-password": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/sign-in-sign-in-wrong-password-wrong-password.png"
+   },
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents (second account)",
+   "url": "http://127.0.0.1:3010/sign-in",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "sign-in form (second account)",
+     "status": "pass",
+     "detail": "workspace, email, password labelled=True, password masked=True, Sign in buttons=1"
+    },
+    {
+     "name": "signs in and lands on /documents (second account)",
+     "status": "pass",
+     "detail": "/documents"
+    },
+    {
+     "name": "header shows the account and workspace",
+     "status": "pass",
+     "detail": "account 'browser-check-20261230-005012-5e6a-second@example.test' (want 'browser-check-20261230-005012-5e6a-second@example.test'), workspace 'Browser check 20261230-005012-5e6a' (want 'Browser check 20261230-005012-5e6a')"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents/<first tenant's> (cross-tenant)",
+   "url": "http://127.0.0.1:3010/",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "first tenant's documents not in this inbox",
+     "status": "pass",
+     "detail": "0 of 2 listed"
+    },
+    {
+     "name": "first tenant's documents not found",
+     "status": "pass",
+     "detail": "2 pages: HTTP 200 Document not found; HTTP 200 Document not found"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/sign-in (sign out)",
+   "url": "http://127.0.0.1:3010/sign-in",
+   "build": "sign-in",
+   "final_url": "http://127.0.0.1:3010/sign-in",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "/sign-in shows the session",
+     "status": "pass",
+     "detail": "Signed in section"
+    },
+    {
+     "name": "sign out forgets the cookie",
+     "status": "pass",
+     "detail": "'You’re signed out.' shown=True, cookie gone=True"
+    },
+    {
+     "name": "the signed-out token is refused",
+     "status": "pass",
+     "detail": "form shown=True, Signed in shown=False, header says ended=True"
+    },
+    {
+     "name": "sign-out failed page (opened by its URL)",
+     "status": "pass",
+     "detail": "with the session: alert=True, Signed in=True, Sign out=True; signed out: alert=False, form=True (the redirect target only; the API-down path that leads there is not exercised)"
+    },
+    {
+     "name": "sign-out failed state",
+     "status": "skip",
+     "detail": "a real failure needs the API stopped between page and click; not reachable by this tool (its page is checked by its URL: 'sign-out failed page (opened by its URL)')"
+    }
+   ],
+   "screenshots": {
+    "signed-out": "tools/browser-check/screenshots/browser-check-20261230-005012-5e6a/sign-in-sign-in-sign-out-signed-out.png"
+   },
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/review (ended session)",
+   "url": "http://127.0.0.1:3010/review",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "a review action refuses (ended session)",
+     "status": "pass",
+     "detail": "alert 'Your session ended', Sign in offered=True; task images 0"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "every page (first account, ended session)",
+   "url": "http://127.0.0.1:3010/",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "sign-in form (first account)",
+     "status": "pass",
+     "detail": "workspace, email, password labelled=True, password masked=True, Sign in buttons=1"
+    },
+    {
+     "name": "signs in and lands on /documents (first account)",
+     "status": "pass",
+     "detail": "/documents"
+    },
+    {
+     "name": "sign out forgets the cookie (first account)",
+     "status": "pass",
+     "detail": "'You’re signed out.' shown=True, cookie gone=True"
+    },
+    {
+     "name": "no screen shows data with an ended session",
+     "status": "pass",
+     "detail": "/: header says the session ended; no rows; /documents: header says the session ended; no rows; /review: header says the session ended; no rows; task shown=False; /runs: header says the session ended; no rows; /design: header says the session ended; no rows; /integrations/drive: header says the session ended; no rows; /integrations/imap: header says the session ended; no rows"
+    },
+    {
+     "name": "no document with an ended session",
+     "status": "pass",
+     "detail": "error page 'Can’t reach the Intake API' with the session-ended note; error page 'Can’t reach the Intake API' with the session-ended note"
+    },
+    {
+     "name": "the page-image route serves no page image",
+     "status": "pass",
+     "detail": "HTTP 502 text/plain; charset=utf-8; HTTP 502 text/plain; charset=utf-8"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "every page (web sign-in setting)",
+   "url": "http://127.0.0.1:3010/",
+   "build": "sign-in",
+   "final_url": "",
+   "http_status": null,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "a refused upload offers Sign in",
+     "status": "skip",
+     "detail": "run only with --web-requires-sign-in (an upload the app wrongly accepted would go through the running workers)"
+    },
+    {
+     "name": "web server's sign-in setting matches the flag",
+     "status": "pass",
+     "detail": "declared off, seen off (/documents without a cookie)"
+    },
+    {
+     "name": "no cookie and a junk cookie redirect every page",
+     "status": "skip",
+     "detail": "needs the web server started with INTAKE_WEB_REQUIRE_SIGN_IN=1 and --web-requires-sign-in"
+    },
+    {
+     "name": "a review action refuses (junk cookie)",
+     "status": "skip",
+     "detail": "without INTAKE_WEB_REQUIRE_SIGN_IN=1 a junk cookie falls back to the dev tenant by design"
+    },
+    {
+     "name": "dev tenant served under the localhost Host",
+     "status": "pass",
+     "detail": "HTTP 200 at /documents, h1 'Documents', signed out, the dev tenant's documents listed=True (http://localhost:3010/)"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  }
+ ]
+}
