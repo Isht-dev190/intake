@@ -4,7 +4,8 @@ It serves only tests/fixtures on a free loopback port. The routes the interactio
 mapped to fixture files (/documents is the inbox stand-in, /runs a clean page), /boom answers
 500 and /private redirects to /sign-in, so the harness is tested without the real web app.
 /documents/poll answers the inbox stand-in's polls, and /api-<variant>/healthz/ready stands in
-for the API's readiness probe (READY below) for the provider check.
+for the API's readiness probe (READY below) for the provider check; /api-evals-<variant>/runs/evals
+for GET /runs/evals (EVALS below) for the accuracy check.
 """
 
 from __future__ import annotations
@@ -59,6 +60,37 @@ READY = {
 }
 
 
+def _result(rid: str, run: str, rate: tuple[int, int] | None, audited: bool, withdrawn: bool):
+    """One synthetic `EvalResultOut` (eval_results.py), only the fields the check reads plus a
+    few: fixture values, not results."""
+    mean = None if rate is None else {"num": rate[0], "den": rate[1], "value": rate[0] / rate[1]}
+    return {
+        "id": rid,
+        "run_id": run,
+        "split": "test",
+        "labels_audited": audited,
+        "field_accuracy": None
+        if mean is None
+        else {"mean": mean, "spread": {"num": 0, "den": 1, "value": 0.0}, "best": 0, "worst": 0},
+        "withdrawn_at": "2026-12-30T10:00:00Z" if withdrawn else None,
+        "withdrawn_reason": "fixture" if withdrawn else None,
+    }
+
+
+_A = _result("a0000000-0000-4000-8000-00000000000a", "eval-fixture-a", (2, 3), False, False)
+_B = _result("b0000000-0000-4000-8000-00000000000b", "eval-fixture-b", None, True, False)
+_F = _result("e0000000-0000-4000-8000-00000000000e", "eval-fixture-f", (1, 15), False, False)
+_W = _result("c0000000-0000-4000-8000-00000000000c", "eval-fixture-w", (1, 2), False, True)
+# /api-evals-<variant>/runs/evals: (the default list, the list with include_withdrawn=true).
+EVALS = {
+    "two": ([_A, _B], [_A, _B]),
+    "with-withdrawn": ([_A, _B], [_A, _B, _W]),
+    "empty": ([], []),
+    "fifteenth": ([_F], [_F]),  # 1/15 shows as 6.7%, inside "66.7%" and a repeat's "6.7%"
+    "odd": (None, None),  # items not a list
+}
+
+
 # Every POST that reached the server (path only): the no-write checks must leave this empty.
 POSTS: list[str] = []
 
@@ -81,6 +113,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api-nested/healthz/ready":  # JSON deeper than the parser's recursion
             self._send(200, b"[" * 60_000, "application/json")
+            return
+        if path.startswith("/api-evals-") and path.endswith("/runs/evals"):
+            pair = EVALS.get(path.removeprefix("/api-evals-").removesuffix("/runs/evals"))
+            if pair is None:
+                self._send(404, b"no such variant", "text/plain")
+                return
+            every = "include_withdrawn=true" in urlparse(self.path).query
+            items = pair[1] if every else pair[0]
+            self._send(
+                200, json.dumps({"items": items, "next_before": None}).encode(), "application/json"
+            )
             return
         if path.startswith("/api-") and path.endswith("/healthz/ready"):
             variant = path.removeprefix("/api-").removesuffix("/healthz/ready")

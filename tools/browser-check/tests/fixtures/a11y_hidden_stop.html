@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixture</title><link rel="icon" href="data:,"><style>
+body{background:#ffffff;color:#111;font-family:sans-serif}
+@media (prefers-color-scheme: dark){body{background:#111111;color:#eee}a{color:#93c5fd}}
+:focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+</style><style>
+/* Negative: a positive tabindex sends Tab to the last button first, then back up the
+   document onto a zero-size button. */
+.zero{width:0;height:0;padding:0;border:0;overflow:hidden}
+</style></head><body><header><nav aria-label="Main"><a href="/good.html">Home</a> <a href="/runs">Runs</a></nav></header><main><h1>Hidden Tab stop</h1><button type="button" class="zero" tabindex="2">Zero</button>
+<p>Between.</p><button type="button" tabindex="1">Visible</button></main></body></html>

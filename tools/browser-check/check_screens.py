@@ -3,10 +3,12 @@
 Not an accessibility audit: the checks are cheap heuristics (README.md lists them and what they
 miss). For each screen it records the HTTP status, console errors, page errors, failed requests
 and 4xx/5xx responses, takes a full-page screenshot in light and dark mode, and runs keyboard and
-markup checks; then it runs the interactions the follow-ups ask for (inbox j/k, Enter and /,
-Ctrl+K with its focus return and one navigation command, g u, g r, ?, the theme switch, the upload
-zone, the home page's review queue line, the provider pause line against the API's
-/healthz/ready, a hidden tab's polling (simulated), the review image and its outlines, and a
+markup checks, and on the app's screens those of a11y_checks.py (Tab past the header, ARIA,
+reflow at 375 px and at 200% zoom, text contrast); then it runs the interactions the follow-ups
+ask for (inbox j/k, Enter and /, Ctrl+K with its focus return and one navigation command, g u,
+g r, ?, the theme switch, the upload zone, the home page's review queue line, the provider pause
+line against the API's /healthz/ready, the accuracy panel against its GET /runs/evals (only with
+--api-url), a hidden tab's polling (simulated), the review image and its outlines, and a
 superseded review task; on the showcase its keys). It writes one record,
 `docs/runs/browser-check-*.json`.
 
@@ -48,12 +50,14 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 from urllib.parse import urljoin, urlparse
 from uuid import UUID
 
+import a11y_checks as a11y
 from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
@@ -81,8 +85,13 @@ LABEL = "browser smoke, not an accessibility audit"
 # paths; follow-up 382), each screen's `facts.web_build`, and `tool_fault: true` on a check that
 # failed on an unexpected page shape or a fault in this tool (absent otherwise); version 5's
 # fields unchanged.
-RECORD_VERSION = 6
+# 7: follow-up 115's checks on each app screen (a11y_checks.py: Tab past the header with
+# `facts.tab_walk`, ARIA with `facts.live_regions` and `facts.named_controls`, reflow with
+# `facts.reflow`, text contrast with `facts.contrast`), the accuracy panel check on the
+# interaction screen (`facts.accuracy_panel`), and `api_url_given`; version 6's fields unchanged.
+RECORD_VERSION = 7
 VIEWPORT = {"width": 1280, "height": 800}
+DEFAULT_API_URL = "http://127.0.0.1:8000"
 NAV_TIMEOUT_MS = 30_000
 IDLE_TIMEOUT_MS = 6_000
 TAB_STEPS = 8
@@ -831,6 +840,8 @@ def check_screen(
             guarded(screen, "header", header_check, page, screen)
         focus_checks(page, screen)
         guarded(screen, "field states shown in words", field_state_check, page, screen)
+        if screen.build == "app":
+            a11y_screen_checks(page, screen)
     except PlaywrightError as err:  # one screen breaking never loses the others (M3)
         screen.add("screen checks completed", False, _error_text(err))
         return page
@@ -855,11 +866,33 @@ def check_screen(
                 f" (light {light_facts['body_background']})",
             )
             kbd_check(screen, dark_facts, "dark")
+            if screen.build == "app":
+                name = a11y.contrast_check_name("dark")
+                guarded(screen, name, a11y.contrast_check, dpage, screen, "dark")
         except PlaywrightError as err:
             screen.add("dark mode applies", False, _clip(str(err).splitlines()[0]))
         finally:
             dpage.close()
     return page
+
+
+def a11y_screen_checks(page: Page, screen: Screen) -> None:
+    """Follow-up 115 (record version 7), each guarded: Tab past the header, ARIA, text contrast
+    in light mode, then the narrow and zoomed viewports (last: they resize the page, which is
+    put back to VIEWPORT)."""
+    guarded(screen, a11y.TAB_INDICATOR_CHECK, a11y.tab_walk, page, screen)
+    for name in (a11y.TAB_START_CHECK, a11y.TAB_HIDDEN_CHECK, a11y.TAB_ORDER_CHECK):
+        _ensure(screen, name, "the Tab walk failed")
+    guarded(screen, a11y.ROLES_CHECK, a11y.aria_checks, page, screen)
+    _ensure(screen, a11y.REFS_CHECK, "the ARIA read failed")
+    guarded(screen, a11y.NAMES_CHECK, a11y.name_check, page, screen)
+    name = a11y.contrast_check_name("light")
+    guarded(screen, name, a11y.contrast_check, page, screen, "light")
+    try:
+        for label, size, name in a11y.REFLOW_VIEWPORTS:
+            guarded(screen, name, a11y.reflow_check, page, screen, label, size, name)
+    finally:
+        page.set_viewport_size(VIEWPORT)
 
 
 # --- interactions (the app only) --------------------------------------------------------------
@@ -2143,32 +2176,43 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 READY_MAX_BYTES = 65_536
 
 
-def _ready(api: str) -> tuple[dict[str, Any] | None, str]:
-    """GET the API's /healthz/ready: its body, or why not. Plain urllib, outside the browser,
-    so no session cookie of the run goes with it; the probe needs none and holds no tenant
-    data. 503 (database down) still has a body. Whatever the peer sends (not HTTP, a redirect,
-    a body too deep or not JSON) is a reason, never an exception out of the check."""
+def _api_get(
+    api: str, route: str, max_bytes: int, body_on_503: bool = False, hint: bool = True
+) -> tuple[dict[str, Any] | None, str]:
+    """GET one API route (relative, with its query): its JSON object, or why not. Plain urllib,
+    outside the browser, so no session cookie of the run goes with it. Whatever the peer sends
+    (not HTTP, a redirect, a body too deep or not JSON) is a reason, never an exception out of
+    the check."""
     problem = api_url_problem(api)
     if problem is not None:
         return None, problem
-    url = urljoin(api, "healthz/ready")
+    url = urljoin(api, route)
+    shown = "/" + route.split("?")[0]
     try:
         try:
             with _OPENER.open(url, timeout=10) as response:
-                raw = response.read(READY_MAX_BYTES)
+                raw = response.read(max_bytes)
         except urllib.error.HTTPError as err:
             if 300 <= err.code < 400:
-                return None, f"/healthz/ready answered a redirect (HTTP {err.code}), not followed"
-            if err.code != 503:
-                return None, f"/healthz/ready answered HTTP {err.code}"
-            raw = err.read(READY_MAX_BYTES)
+                return None, f"{shown} answered a redirect (HTTP {err.code}), not followed"
+            if not (body_on_503 and err.code == 503):
+                return None, f"{shown} answered HTTP {err.code}"
+            raw = err.read(max_bytes)
     except (OSError, ValueError, http.client.HTTPException) as err:
-        return None, f"the API at {api} did not answer ({type(err).__name__}); pass --api-url"
+        tail = "; pass --api-url" if hint else ""
+        return None, f"the API at {api} did not answer ({type(err).__name__}){tail}"
     try:
         body = json.loads(raw)
     except (ValueError, RecursionError):
-        return None, "/healthz/ready did not answer readable JSON"
-    return (body if isinstance(body, dict) else None), "/healthz/ready answered no object"
+        return None, f"{shown} did not answer readable JSON"
+    return (body if isinstance(body, dict) else None), f"{shown} answered no object"
+
+
+def _ready(api: str, hint: bool = True) -> tuple[dict[str, Any] | None, str]:
+    """GET the API's /healthz/ready: its body, or why not. The probe needs no session and holds
+    no tenant data. 503 (database down) still has a body. `hint`: say "pass --api-url" when it
+    does not answer (only useful when the flag was not given)."""
+    return _api_get(api, "healthz/ready", READY_MAX_BYTES, body_on_503=True, hint=hint)
 
 
 def _providers(body: dict[str, Any]) -> list[tuple[str, str]] | None:
@@ -2183,7 +2227,12 @@ def _providers(body: dict[str, Any]) -> list[tuple[str, str]] | None:
 
 
 def check_provider_line(
-    context: BrowserContext, base: str, api: str, screen: Screen, path: str = "/runs"
+    context: BrowserContext,
+    base: str,
+    api: str,
+    screen: Screen,
+    path: str = "/runs",
+    api_given: bool = False,
 ) -> None:
     """Follow-up 105, read only: the API's /healthz/ready and the /runs provider line agree.
     No provider in a pause: /runs says "Model providers: none paused" and readiness is not
@@ -2193,7 +2242,7 @@ def check_provider_line(
     differ the state moved during the check, a skip. The states seen are recorded (row 105
     asks for each of paused, probing and pause ended to be seen)."""
     name = PROVIDER_CHECK
-    before, why = _ready(api)
+    before, why = _ready(api, hint=not api_given)
     # Which API answered (follow-up 105 review): /healthz/ready carries no identity and
     # /whoami needs a credential, so the URL. A pass against another API than the web app's
     # shows here and in the record's `api_url`.
@@ -2211,7 +2260,7 @@ def check_provider_line(
         line = page.evaluate(PROVIDER_LINE_JS, [PROVIDER_LIST, NONE_PAUSED])
     finally:
         page.close()
-    after, _ = _ready(api)
+    after, _ = _ready(api, hint=not api_given)
     listed = _providers(before)
     if after is None or _providers(after) != listed:
         screen.add(name, None, "the providers' state changed during the check; run it again")
@@ -2251,6 +2300,264 @@ def check_provider_line(
         not problems,
         "; ".join(problems) or f"{summary}; readiness {before.get('status')}",
     )
+
+
+ACCURACY_CHECK = "accuracy panel agrees with the API"
+EVAL_PAGE_SIZE = 10  # lib/runs.ts EVAL_PAGE_SIZE (a test pins it): the panel's first page
+EVALS_ROUTE = "runs/evals"  # eval_results.py: router prefix /runs, GET /evals
+EVALS_MAX_BYTES = 1_048_576
+# app/runs/evals.ts: the marks a result carries, in words (the symbol is aria-hidden).
+LABELS_UNAUDITED_WORDS = "Labels unaudited"
+LABELS_AUDITED_WORDS = "Labels audited"
+WITHDRAWN_WORDS = "Withdrawn: no longer a current result"
+UNDEFINED_RATE = "Undefined: a repeat scored nothing"  # accuracy-panel.tsx Rate, a null rate
+
+# Each result card of the panel (accuracy-panel.tsx ResultCard): its result id (the heading's
+# id is `eval-<id>`), the run id the heading shows (its own text, not the sr-only suffix), the
+# "Field accuracy" figure as spoken, and the visible marks. Nothing else of the page is read.
+ACCURACY_PANEL_JS = r"""() => {
+  const spoken = (el) => {
+    const c = el.cloneNode(true);
+    c.querySelectorAll('[aria-hidden="true"]').forEach((n) => n.remove());
+    return (c.textContent || '').replace(/\s+/g, ' ').trim();
+  };
+  const seen = (el) => typeof el.checkVisibility !== 'function'
+    || el.checkVisibility({visibilityProperty: true, opacityProperty: true});
+  const heading = document.getElementById('accuracy-heading');
+  const panel = heading ? heading.closest('section') : null;
+  if (!panel) return {panel: false, cards: []};
+  const cards = [...panel.querySelectorAll('article[aria-labelledby^="eval-"]')].map((card) => {
+    const h = document.getElementById(card.getAttribute('aria-labelledby'));
+    const own = h ? [...h.childNodes].filter((n) => n.nodeType === 3)
+      .map((n) => n.data).join('').trim() : '';
+    // accuracy-panel.tsx Rate: <dd><span><span><span.font-mono>{percent}</span> <span>(mean
+    // n/d)</span></span><span>repeats ...</span>...</span></dd>, or the undefined line first.
+    let figure = null;
+    for (const dt of card.querySelectorAll('dt')) {
+      if (spoken(dt) !== 'Field accuracy' || !dt.nextElementSibling) continue;
+      const first = dt.nextElementSibling.querySelector(':scope > span > :first-child');
+      const mean = first ? first.querySelector(':scope > .font-mono') : null;
+      const fraction = mean ? mean.nextElementSibling : null;
+      figure = {first: first ? spoken(first) : null, mean: mean ? spoken(mean) : null,
+                fraction: fraction ? spoken(fraction) : null};
+      break;
+    }
+    const list = card.querySelector('ul[aria-label="What this result is"]');
+    const marks = list ? [...list.querySelectorAll('li')].filter(seen).map(spoken) : [];
+    return {id: card.getAttribute('aria-labelledby').slice(5), run_id: own, figure: figure,
+            marks: marks};
+  });
+  return {panel: true, cards: cards};
+}"""
+
+
+def percent_text(value: float) -> str:
+    """app/runs/evals.ts `percent`: Intl en-GB percent, one decimal, half away from zero."""
+    scaled = Decimal(repr(value)) * 100
+    return f"{scaled.quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)}%"
+
+
+def _withdrawn(item: dict[str, Any]) -> bool:
+    """app/runs/evals.ts `withdrawal`: any value other than null in either field is withdrawn."""
+    return item.get("withdrawn_at") is not None or item.get("withdrawn_reason") is not None
+
+
+def _eval_items(body: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    items = body.get("items") if body is not None else None
+    if not isinstance(items, list) or not all(
+        isinstance(i, dict) and isinstance(i.get("id"), str) and isinstance(i.get("run_id"), str)
+        for i in items
+    ):
+        return None
+    return items
+
+
+def _expected_figure(item: dict[str, Any]) -> dict[str, str] | None:
+    """The mean's percentage and its `(mean n/d)` as the panel prints them; None for a rate the
+    record leaves undefined (accuracy-panel.tsx Rate)."""
+    rate = item.get("field_accuracy")
+    if rate is None:
+        return None
+    mean = rate["mean"]
+    return {
+        "mean": percent_text(float(mean["value"])),
+        "fraction": f"(mean {int(mean['num'])}/{int(mean['den'])})",
+    }
+
+
+def _figure_problems(item: dict[str, Any], figure: dict[str, Any] | None) -> list[str]:
+    """Each part compared for equality with its own element, never as a substring of the cell
+    (6.7% inside 66.7%, or a repeat's figure, must not match: wave 27 review M1)."""
+    run = item["run_id"]
+    if figure is None:
+        return [f"{run}: no Field accuracy figure"]
+    want = _expected_figure(item)
+    if want is None:
+        return [] if figure["first"] == UNDEFINED_RATE else [f"{run}: {UNDEFINED_RATE!r} not shown"]
+    out = []
+    if figure["mean"] != want["mean"]:
+        out.append(f"{run}: Field accuracy mean is not {want['mean']!r}")
+    if figure["fraction"] != want["fraction"]:
+        out.append(f"{run}: Field accuracy fraction is not {want['fraction']!r}")
+    return out
+
+
+def _mark_problems(item: dict[str, Any], marks: list[str], withdrawn: bool) -> list[str]:
+    run = item["run_id"]
+    out = []
+    if item.get("labels_audited") is False and LABELS_UNAUDITED_WORDS not in marks:
+        out.append(f"{run}: labels unaudited, but no visible {LABELS_UNAUDITED_WORDS!r} mark")
+    if item.get("labels_audited") is True and LABELS_AUDITED_WORDS not in marks:
+        out.append(f"{run}: labels audited, but no visible {LABELS_AUDITED_WORDS!r} mark")
+    if withdrawn and WITHDRAWN_WORDS not in marks:
+        out.append(f"{run}: withdrawn, but shown without the {WITHDRAWN_WORDS!r} mark")
+    if not withdrawn and WITHDRAWN_WORDS in marks:
+        out.append(f"{run}: marked withdrawn, but the API has it current")
+    return out
+
+
+def _card_problems(
+    item: dict[str, Any], card: dict[str, Any], withdrawn: bool
+) -> tuple[list[str], bool]:
+    """The card's problems, and whether its Field accuracy figure matched."""
+    out = []
+    if card["run_id"] != item["run_id"]:
+        out.append(f"{item['run_id']}: the card's heading names another run")
+    figure = _figure_problems(item, card["figure"])
+    return out + figure + _mark_problems(item, card["marks"], withdrawn), not figure
+
+
+def _with_query(path: str, extra: str) -> str:
+    return path + ("&" if "?" in path else "?") + extra
+
+
+def _read_panel(
+    context: BrowserContext, base: str, target: str, screen: Screen
+) -> dict[str, Any] | str:
+    """The panel as ACCURACY_PANEL_JS reads it, or why the page did not open."""
+    scratch = Screen(target, urljoin(base, target), "interaction")
+    page = _fresh(context, scratch)
+    _copy_errors(scratch, screen)
+    if page is None:
+        return f"{target} did not open ({scratch.navigation_error or 'sign-in'})"
+    try:
+        return page.evaluate(ACCURACY_PANEL_JS)
+    finally:
+        page.close()
+
+
+def check_accuracy_panel(
+    context: BrowserContext,
+    base: str,
+    api: str,
+    screen: Screen,
+    api_given: bool,
+    path: str = "/runs",
+) -> None:
+    """The /runs accuracy panel against the API's GET /runs/evals, read only (wave 27). Both
+    lists are the first page of EVAL_PAGE_SIZE, newest run first. Default view: every current
+    result is shown once as its own card, with its run id, its field accuracy as the panel
+    formats it (the mean's percentage and its exact fraction, each compared whole) and, for
+    unaudited labels, a visible "Labels unaudited" mark; a withdrawn result is either not shown
+    (the panel's design) or marked withdrawn; no card the API doesn't list, and no result shown
+    twice. With `withdrawn=1`, each withdrawn result on the API's first page is shown marked
+    withdrawn. The API is read before and after; a list that changed in between is a skip.
+    Recorded: the run ids seen (from the API's items), the percentages matched, a count of
+    cards the API doesn't list; no page text."""
+    name = ACCURACY_CHECK
+    if not api_given:
+        screen.add(name, None, "no --api-url given: the published results are read from it")
+        return
+    screen.facts["accuracy_api"] = api
+    route = f"{EVALS_ROUTE}?limit={EVAL_PAGE_SIZE}"
+    every_route = route + "&include_withdrawn=true"
+    current_body, why = _api_get(api, route, EVALS_MAX_BYTES, hint=False)
+    every_body, why_every = _api_get(api, every_route, EVALS_MAX_BYTES, hint=False)
+    current, every = _eval_items(current_body), _eval_items(every_body)
+    if current is None or every is None:
+        body, reason = (current_body, why) if current is None else (every_body, why_every)
+        screen.add(name, None, reason if body is None else f"/{EVALS_ROUTE}: items not readable")
+        return
+    by_id = {i["id"]: i for i in every} | {i["id"]: i for i in current}
+    shown_ids = {i["id"] for i in current if not _withdrawn(i)}
+    withdrawn = {i["id"]: i for i in every if _withdrawn(i)}
+    views = {"default": path}
+    if withdrawn:
+        views["withdrawn"] = _with_query(path, "withdrawn=1")
+    read: dict[str, dict[str, Any]] = {}
+    for view, target in views.items():
+        got = _read_panel(context, base, target, screen)
+        if isinstance(got, str):
+            screen.add(name, None, got)
+            return
+        read[view] = got
+    after_current, _ = _api_get(api, route, EVALS_MAX_BYTES, hint=False)
+    after_every, _ = _api_get(api, every_route, EVALS_MAX_BYTES, hint=False)
+    if _eval_items(after_current) != current or _eval_items(after_every) != every:
+        screen.add(name, None, "the published results changed during the check; run it again")
+        return
+    if not read["default"]["panel"]:
+        screen.add(name, False, f"{path} has no accuracy panel (#accuracy-heading)")
+        return
+    problems: list[str] = []
+    figure_ok: dict[str, bool] = {}
+    unlisted = 0
+    for view, panel in read.items():
+        ids = [c["id"] for c in panel["cards"]]
+        for card_id in sorted({i for i in ids if ids.count(i) > 1}):
+            known = by_id.get(card_id)
+            problems.append(
+                f"{known['run_id'] if known else 'a card the API does not list'}:"
+                f" shown {ids.count(card_id)} times ({view} view)"
+            )
+    cards = {c["id"]: c for c in read["default"]["cards"]}
+    for item in current:
+        if _withdrawn(item):
+            continue  # the API lists no withdrawn result without include_withdrawn
+        card = cards.get(item["id"])
+        if card is None:
+            problems.append(f"{item['run_id']}: not shown")
+            continue
+        found, figure_ok[item["id"]] = _card_problems(item, card, withdrawn=False)
+        problems += found
+    for card_id, card in cards.items():
+        if card_id in shown_ids:
+            continue
+        if card_id in withdrawn:
+            problems += _card_problems(withdrawn[card_id], card, withdrawn=True)[0]
+        else:
+            unlisted += 1  # counted only: its text is not the API's, so not recorded
+    if unlisted:
+        problems.append(f"{unlisted} cards shown that the API does not list")
+    withdrawn_seen: list[str] = []
+    if "withdrawn" in read:
+        listed = {c["id"]: c for c in read["withdrawn"]["cards"]}
+        for item in withdrawn.values():
+            card = listed.get(item["id"])
+            if card is None:
+                problems.append(f"{item['run_id']}: withdrawn, missing from the withdrawn view")
+            else:
+                withdrawn_seen.append(item["run_id"])
+                problems += _card_problems(item, card, withdrawn=True)[0]
+    # Run ids from the API's items, and the percentages matched: no page text (wave 27).
+    screen.facts["accuracy_panel"] = {
+        "run_ids_seen": [i["run_id"] for i in current if i["id"] in cards],
+        "unlisted_cards": unlisted,
+        # Only runs whose figure matched; null for a rate the record leaves undefined.
+        "field_accuracy_matched": {
+            i["run_id"]: (_expected_figure(i) or {}).get("mean")
+            for i in current
+            if figure_ok.get(i["id"])
+        },
+        "withdrawn_run_ids_seen": sorted(withdrawn_seen),
+    }
+    if not shown_ids and not withdrawn and not cards:
+        screen.add(name, True, "the API lists no published result and the panel shows none")
+        return
+    summary = f"{len(shown_ids)} current results shown as the API gives them"
+    if withdrawn:
+        summary += f"; {len(withdrawn)} withdrawn, each hidden or marked"
+    screen.add(name, not problems, _list(problems) if problems else summary)
 
 
 HIDDEN_CHECK = "hidden tab stops polling (simulated)"
@@ -2854,6 +3161,7 @@ def run_interactions(
     write_timeout: float,
     api: str = "http://127.0.0.1:8000/",
     shots: Path | None = None,
+    api_given: bool = False,
 ) -> Screen:
     screen = Screen("/documents", urljoin(base, "/documents"), "interaction")
     page = _fresh(context, screen)
@@ -2872,7 +3180,10 @@ def run_interactions(
     run_keyboard_checks(context, screen)
     run_palette_checks(context, screen)
     guarded(screen, REVIEW_QUEUE_CHECK, check_review_queue_line, context, base, screen)
-    guarded(screen, PROVIDER_CHECK, check_provider_line, context, base, api, screen)
+    guarded(
+        screen, PROVIDER_CHECK, check_provider_line, context, base, api, screen, "/runs", api_given
+    )
+    guarded(screen, ACCURACY_CHECK, check_accuracy_panel, context, base, api, screen, api_given)
     guarded(screen, HIDDEN_CHECK, check_hidden_tab, context, base, screen)
     review = run_review_checks(context, base, allow_writes, shots)
     guarded(screen, "upload rows kept across a move", check_upload_rows_kept, context, base, screen)
@@ -2997,9 +3308,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--web-url", default="http://127.0.0.1:3000")
     p.add_argument(
         "--api-url",
-        default="http://127.0.0.1:8000",
-        help="the API the web app uses (its INTAKE_API_URL): the provider check reads its"
-        " /healthz/ready (a GET with no session)",
+        default=None,
+        help="the API the web app uses (its INTAKE_API_URL; default " + DEFAULT_API_URL + "):"
+        " the provider check reads its /healthz/ready (a GET with no session); only when given,"
+        " the accuracy check reads its GET /runs/evals (no session either)",
     )
     p.add_argument(
         "--showcase-url", default=None, help="the static showcase build, served separately"
@@ -3063,6 +3375,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="with --sign-in: where the operator CLIs run (`uv run --no-sync`)",
     )
     args = p.parse_args(argv)
+    args.api_url_given = args.api_url is not None
+    if args.api_url is None:
+        args.api_url = DEFAULT_API_URL
     if args.showcase_only and not args.showcase_url:
         p.error("--showcase-only needs --showcase-url")  # exits 2
     problem = api_url_problem(args.api_url)
@@ -3239,6 +3554,7 @@ def _main(
                                     args.write_timeout,
                                     args.api_url.rstrip("/") + "/",
                                     shots,
+                                    args.api_url_given,
                                 )
                             )
                         finally:
@@ -3415,6 +3731,8 @@ def build_record(
         # Version 6: which Next.js server the app screens' scripts came from (follow-up 382).
         "web_build": web_build(screens),
         "api_url": args.api_url,
+        # Version 7: whether --api-url was given (the accuracy check reads the API only then).
+        "api_url_given": args.api_url_given,
         "showcase_url": args.showcase_url,
         "showcase_only": args.showcase_only,
         "allow_writes": args.allow_writes,

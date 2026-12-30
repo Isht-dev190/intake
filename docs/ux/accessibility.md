@@ -61,6 +61,13 @@ Found and left as they are:
 
 ## Needs a browser and a screen-reader pass (maintainer)
 
+The browser smoke `tools/browser-check` (record version 7, follow-up 115) now checks parts of
+items 1 and 9 by heuristics on each app screen: Tab from the first stop past the header (focus
+indicator by kind, no hidden stop, backward jumps counted), ARIA roles, id references and the
+names of buttons, links, switches, tabs and menu items, text contrast inside `main` in light
+and dark, and no horizontal scroll at 375x800 and at 200% zoom's CSS viewport. Its README says what these do not prove; no record of them exists until a
+live run, and none of them replaces the screen-reader items below.
+
 1. Tab through every page in light and dark: order matches the layout, the focus ring is
    visible on every control (links in tables, `<summary>`, the theme switch, the skip link).
 2. Skip link: focus moves to the content in Chrome, Firefox and Safari (`#main` is a plain

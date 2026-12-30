@@ -30,7 +30,8 @@ The showcase is a static folder (`apps/web/out/`, `docs/showcase.md`); serve it 
 `python -m http.server 4000 --bind 127.0.0.1 --directory apps/web/out`.
 
 Options: `--web-url` (default `http://127.0.0.1:3000`), `--api-url` (default `http://127.0.0.1:8000`: the API the
-web app uses, its `INTAKE_API_URL`, whose `/healthz/ready` the provider check reads), `--screens PATH ...` (check only these paths; no
+web app uses, its `INTAKE_API_URL`, whose `/healthz/ready` the provider check reads; only when it is given, the
+accuracy check also reads its `GET /runs/evals`, and the record says so in `api_url_given`), `--screens PATH ...` (check only these paths; no
 document pages added), `--max-documents N` (document pages taken from the inbox, default 2),
 `--no-interactions`, `--no-screenshots`, `--write-timeout S` (how long to watch an uploaded row, default 120),
 `--record-dir`, `--screenshot-dir`, `--headed` (show the window, for debugging).
@@ -135,6 +136,90 @@ For each screen, in a 1280x800 viewport:
   and "Trusted" or "Check" only beside a printed value ("field states shown in words"; pages without an
   extraction add no check). Places are named by field label or line and column, never by value.
 
+Past the header (follow-up 115; the app's screens only, not the showcase; record version 7; `a11y_checks.py`,
+no new dependency: no axe-core). Each check is guarded on its own, so one failing or breaking check never stops
+the others:
+
+- Tab past the header: from the document's first Tab stop, Tab until focus wraps to the first stop, comes back to
+  an earlier one or leaves the page, or 40 stops inside `main` (at most 80 presses). `blur()` alone keeps Chrome's
+  sequential focus starting point where the 8-stop check left it (about 10 stops in, so the first stops of `main`
+  went unchecked: the wave 27 review's H1), so the walk first focuses a temporary element with `tabindex="1"` put
+  first in `body`: Tab from it goes where Tab goes on a freshly loaded page (the lowest positive `tabindex`, else
+  the first stop in document order). The element is removed at the first step; while it is there the page has one
+  extra element at the top of `body`. "Tab past the header: walk starts at the first Tab stop" then compares the
+  first stop with the first one the page should have (the lowest positive `tabindex`, else the first focusable,
+  rendered element with a `tabindex` of 0 or more in document order; `facts.tab_walk.first_stop_expected`) and fails
+  when the walk began after it ("earlier stops skipped"); a first stop ahead of it (an element Chrome makes
+  focusable that the reader doesn't count, such as a scroll container) passes and is named. Every stop inside `main` must
+  show a visible focus indicator ("Tab past the header: focus indicator inside main"): its focused style compared
+  with its style once nothing is focused (read at the end of the walk), on the element or up to 3 ancestors (a ring
+  drawn by a wrapper, `:focus-within`). The kind is recorded per stop and counted per screen
+  (`facts.tab_walk.indicator_kinds_in_main`: `outline`, `box-shadow`, `border`, `background`, each possibly "on an
+  ancestor"). A change of text colour or underline alone is recorded as "text colour or underline only" and fails,
+  as does "none". A border counts only on a side where one is drawn (a side's colour follows the text colour even
+  with no border). No page has Tab stops inside `main`: a skip. Every stop the walk reaches (the header's
+  included; the stops after its 40th inside `main` are not reached) must be on a visible
+  element ("no stop on a hidden element"): not inside `aria-hidden`, not hidden by display, visibility or opacity
+  (`checkVisibility`), not 1 px or less in either direction, not off the page, not clipped away by an overflow box.
+  `facts.tab_walk` keeps the stops by tag, id, role and type, how the walk ended and the counts. A stop the page
+  re-renders after focus left it (React replacing the element, a poll redrawing a row) is read as "element removed
+  after focus" and fails as no indicator: run the screen again before taking it as a finding.
+- Tab order ("Tab order follows the document"): a stop that comes before the previous one in document order
+  (`compareDocumentPosition`) is a backward jump; the count is recorded (with the stops that have a positive
+  `tabindex`), and the check fails only when a backward jump lands on a hidden element. A layout that reorders the
+  DOM visually (CSS `order`, grid placement) is not compared with what is seen.
+- ARIA: every `role` attribute names at least one valid role (WAI-ARIA 1.2 concrete roles, the graphics roles,
+  DPUB-ARIA 1.1, and `comment`, `image`, `mark`, `suggestion`; abstract roles such as `widget` and misspellings
+  fail; "ARIA roles valid"). Every id named by `aria-labelledby`, `aria-describedby`, `aria-controls`,
+  `aria-owns`, `aria-activedescendant`, `aria-errormessage`, `aria-details` and `aria-flowto` exists ("ARIA id
+  references exist"); an `aria-controls` on a control with `aria-expanded="false"` may name content not rendered
+  while closed (Radix does) and is counted, not failed. Every control of roles `button`, `link`, `switch`, `tab`,
+  `menuitem`, `menuitemcheckbox` and `menuitemradio` exposed to assistive technology has a non-empty accessible
+  name ("buttons, links, switches, tabs and menu items have an accessible name"): Chrome's own name computation
+  through the DevTools protocol (`Accessibility.queryAXTree` per role; ignored nodes, such as hidden ones, left
+  out), so `aria-labelledby`, `aria-label`, text, `title` and `alt` count as Chrome counts them; the counts are
+  `facts.named_controls`. Chrome reports a button with `aria-pressed` or `aria-haspopup` as `button`, so those are
+  covered (the author's probe, an unrecorded observation; a fixture tests it). A nameless node with no DOM node is
+  listed as "(no DOM node)" and fails. Not covered by this check: `checkbox`, `radio`, `combobox` and `textbox` by
+  role on non-input elements (native inputs are "inputs have an accessible name"), `option`, `treeitem`,
+  `gridcell`, and a bare `<summary>`. Live regions (`aria-live` not `off`, roles `status`, `alert`, `log`,
+  `marquee`, `timer`, `output`) are recorded per screen in `facts.live_regions`, never failed.
+- Narrow screen and zoom: at a 375x800 viewport, and at the CSS viewport Chrome gives a 1280x800 window at 200%
+  zoom (640x400 CSS px), the document must not be wider than the window (`scrollWidth <= clientWidth + 1`; content
+  clipped by `overflow-x: hidden` on `html` or on `body` alone still counts, as `scrollWidth` still sees it, but
+  with both hidden the clipped content is not seen: the author's probe in Chrome, an unrecorded observation). Zoom is emulated by
+  resizing the viewport, not by CSS `zoom` (which media queries and viewport units don't see) and not by a device
+  pixel ratio of 2 (Playwright sets that per context; it changes only how sharply pixels are drawn, not any CSS
+  width). A real browser zoom also changes the minimum font size and the window's chrome, which this doesn't. The
+  widths are recorded (`facts.reflow`); a failure names up to 3 outermost elements sticking out, skipping those
+  inside a box that scrolls sideways on its own (a wide table in its panel is allowed). The viewport is put back
+  to 1280x800 afterwards. Not seen: content an inner `overflow-x: hidden` or `overflow: clip` box cuts off (lost to
+  the reader, but the page doesn't scroll), and 320 px (WCAG's reflow width).
+- Text contrast inside `main`, in light and in dark ("text contrast inside main (light)", "(dark)"): every element
+  with text of its own, and the value or placeholder of text inputs, selects and textareas (never recorded: they
+  may be a document's data). The text colour (or `-webkit-text-fill-color`) and every background up the ancestor
+  chain until an opaque one (semi-transparent layers composited; when none is opaque, the canvas: white, or rgb(18, 18, 18), Chrome's
+  dark `Canvas` colour, when the root's `color-scheme` is dark; counted as `canvas_assumed`) are read as 8-bit sRGB by drawing them on a
+  canvas, so `oklch()`, `lab()` and `color-mix()` are read too. Opacity between the text and its opaque
+  background is folded into the text's alpha (with no opaque background, the product up to the root is); opacity
+  on that background or on any ancestor above it, and a filter or blend mode anywhere up to the root, would mix
+  text and background with an unknown backdrop, so that text is skipped and counted ("opacity on or above its
+  background", "under a filter or blend mode"). WCAG AA: 4.5:1, or 3:1 for large text (24 px, or 18.66 px at weight 700). Skipped
+  and counted per reason, never measured: text over a background image or gradient, under a filter or blend mode,
+  with opacity on or above its background, gradient text, text in SVG, disabled controls (WCAG exempts them) and visually
+  hidden text (for screen readers). Recorded (`facts.contrast.<theme>`): the count measured, the lowest ratio and
+  where, and up to 20 elements below AA by structural selector (tag and `nth-of-type` from the nearest id, `main`
+  or `body`), ratio, large or not, `source` (text, value or placeholder) and `text_length`: **no page text**, since
+  document data shows on `/documents/<id>` and `/review` and records are published. Not seen: a background painted by a box
+  that is not an ancestor (an overlapping positioned panel, an image beside the text), text shadows, and
+  anti-aliasing; text outside `main` (the header) is not measured.
+
+What these checks do NOT prove: this is not an accessibility audit and no screen reader was run. Nothing here says
+what a screen reader announces, whether a name or a live region's message makes sense, whether focus moves to
+the right place after an action, whether ARIA states (`aria-expanded`, `aria-selected`) match what is shown, or
+whether the reading order matches the visual order. Only the page as loaded is read (no dialog or menu opened, no
+error state shown), in headless Chrome at three viewport sizes. A pass means no finding under these heuristics.
+
 Interactions (the app only), from a fresh `/documents`:
 
 - `j`, `j`, `k` move the active row (`tr[data-active]`) and the focus with it (skipped with no rows).
@@ -209,6 +294,26 @@ Interactions (the app only), from a fresh `/documents`:
   answering or not speaking HTTP (pass `--api-url`), a redirect, a body that isn't readable JSON, providers
   `null`, or the two probe reads differing (the state moved during the check). An `--api-url` with a user name
   or password, a query or a fragment is refused (exit 2), as the web app refuses such an `INTAKE_API_URL`.
+- Accuracy panel (wave 27), read only, **only when `--api-url` is given** (otherwise a named skip,
+  "no --api-url given"): `GET <api-url>/runs/evals?limit=10` and the same with `include_withdrawn=true` (urllib,
+  outside the browser, no session, like the provider check; the API answers for the tenant it gives a request
+  without a credential, the local-dev tenant on a loopback API, and published results are the same for every
+  workspace), then `/runs` (and `/runs?withdrawn=1` when the API has a withdrawn result on its first page), then
+  both reads again. Both lists are the first page of 10 (`lib/runs.ts` `EVAL_PAGE_SIZE`), newest run first. On
+  `/runs`: every current result is a card (matched by the result's id, `eval-<id>`) whose heading names its run
+  id, whose "Field accuracy" shows the percentage as the panel formats it (`evals.ts` `percent`: en-GB, one
+  decimal, half away from zero) and the exact mean `(mean num/den)` (or "Undefined: a repeat scored nothing"),
+  each read from its own element (the mean's `.font-mono` span and the span after it) and compared whole, so
+  "6.7%" never matches inside "66.7%" or a repeat's figure, and
+  which shows a visible "Labels unaudited" mark when the API says the labels are unaudited ("Labels audited" when
+  audited); a withdrawn result is not shown (the default view's design) or, if shown, is marked "Withdrawn: no
+  longer a current result"; no card the API doesn't list, and no result shown twice. With `withdrawn=1`, each
+  withdrawn result is shown, marked. Recorded (`facts.accuracy_panel`): the run ids seen (taken from the API's
+  items, not the page), `unlisted_cards` (a count of cards the API doesn't list; their text is in neither the
+  record nor the failure), the percentage per run id only for runs whose figure matched, the withdrawn run ids
+  seen; no page text. The "pass --api-url" hint of an API that doesn't answer is given only when the flag wasn't. Skips: no `--api-url`, the API not answering or refusing (an HTTP 401 from an
+  API that wants a credential), items not readable, the list changing between the reads. Not checked: later pages,
+  the spread, the repeats and the "Document fully correct" figure.
 - Hidden tab (follow-up 313), **simulated**: the tool has no way to hide a tab in headless Chrome (the author's
   tries, another tab in front, a minimised window and `Page.setWebLifecycleState`, left `visibilityState`
   "visible"; an untraced observation, no record), so the check stubs `document.visibilityState` and
@@ -255,18 +360,22 @@ Showcase keys (follow-up 561), with `--showcase-url` and no `--screens`, unless 
 showcase's `/documents/`, `j`/`k`, Enter (both ways, opening a document page of the build), `/` and the theme
 switch, as above, recorded as one screen of build `showcase-interaction`. A static build: nothing to write.
 
-What it misses: anything an accessibility audit would catch beyond the above (contrast, reading order, ARIA
-roles and states, screen-reader output, zoom and reflow), focus indicators shown only by a border or background
-change (reported as missing), Tab stops past the eighth, and pages past the inbox's first. Of layout it catches
+What it misses: anything an accessibility audit would catch beyond the above (ARIA states, screen-reader output,
+reading order against the visual layout, contrast outside `main` and over images), the first 8 stops' check
+("visible focus indicator") still counting only an outline or box-shadow (a border or background shown only there
+is reported as missing; the walk past the header counts both), Tab stops past the walk's 40 inside `main`, and
+pages past the inbox's first. Of layout it catches
 only the table and key-hint faults above: other text invisible on its background, text
 outside tables, other viewports, and whether a panel shows the right values (follow-up 524) still need the
 screenshots looked at.
 
 ## Output
 
-- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 6; 4 added the `sign_in`
+- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 7; 4 added the `sign_in`
   block, null without `--sign-in`, and screens of build `sign-in`; 5 added `api_url` and a screen of build
-  `showcase-interaction`; 6 added `web_build`, below): commit and the working tree
+  `showcase-interaction`; 6 added `web_build`, below; 7 added follow-up 115's checks on each app screen with their
+  facts `tab_walk`, `live_regions`, `named_controls`, `reflow` and `contrast`, the accuracy panel check with
+  `facts.accuracy_panel` on the interaction screen, and `api_url_given`; version 6's fields unchanged): commit and the working tree
   beside it (`git --no-optional-locks status`, by the recorders' shared rule `intake_evals.tree_state`, loaded by
   path; follow-ups 523, 612): `dirty_tracked` (a tracked file changed), `untracked_count` and
   `untracked_other_count` (counts only: no untracked path that is not a record is named, as records are
@@ -324,6 +433,23 @@ tested on porcelain samples against the shared rule (a leftover `docs/runs/` rec
 file there is); a sign-in redirect
 is recorded, not failed, and exits 3; a Playwright error in one check or on one screen fails only that check or
 screen; an unexpected error writes a partial record (exit 2); an unreachable web app exits 2 with no record.
+`tests/test_a11y.py` (follow-up 115, wave 27): a fixture passing every new check (focus shown by a background
+only and by a wrapper's ring, one backward jump onto a visible control, a collapsed `aria-controls`, large text at
+3.5:1, an `oklch()` colour, a gradient, a disabled control and visually hidden text skipped, a wide table in its own
+scroll box), and one negative fixture per fault, each failing only its own check: focus removed inside `main` (and a
+colour change alone), a backward Tab jump onto a zero-size element, a zero-size second stop of `main` after 3
+header stops with more than 10 stops in all (found because the walk restarts at the first stop; without the restart
+the start check fails), an off-page and a clipped stop, a misspelt and an abstract role, a missing
+`aria-labelledby` and `aria-describedby` id, a nameless button and link, nameless `aria-pressed` and
+`aria-haspopup` buttons, switch, tab and menu item, a 500 px element at 375 px, a box too wide only at 640 px,
+low-contrast normal and large text, text failing in dark only, a pale placeholder, and dim text on the assumed dark
+canvas (counted); the new checks don't run on the showcase, and one breaking doesn't stop the others. The accuracy
+check against a stand-in API and panel: agreeing (withdrawn hidden or marked, a 1/15 figure shown as 6.7%) passes;
+a run missing from the panel, another number, 1/15 shown as "66.7%" or as "50.0%" with "6.7%" only in its repeats, a
+result shown twice, a missing or hidden "Labels unaudited" mark, a card the API doesn't list, a withdrawn result
+unmarked in either view, and cards when nothing is published fail; no `--api-url`, unreadable items and an
+API not answering are skips; the percentage format and the copy and markup it reads are tied to `apps/web/src` and
+`eval_results.py`.
 `tests/test_sign_in*.py` test the sign-in mode without a database or the app (the CLIs faked, the app a
 stand-in served by Playwright routes): its arguments (each refused combination exits 2), the accounts' names against
 the API's rules, passwords only on stdin, CLI errors cut to their last line without paths, the rows block, the

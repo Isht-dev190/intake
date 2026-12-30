@@ -1,0 +1,31 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixture</title><link rel="icon" href="data:,"><style>
+body{background:#ffffff;color:#111;font-family:sans-serif}
+@media (prefers-color-scheme: dark){body{background:#111111;color:#eee}a{color:#93c5fd}}
+:focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+</style><style>
+/* Follow-up 115's passing cases: focus shown by a background only, by a wrapper's ring (an
+   ancestor's box-shadow), contrast in oklch, large text at 3:1, a disabled control, text on a
+   gradient (skipped), a wide table inside its own scroll box, a collapsed aria-controls to
+   content not rendered, a live region, and one backward Tab jump onto a visible control. */
+.bg-focus:focus-visible{outline:none;background:#dbeafe}
+.ring:focus-within{box-shadow:0 0 0 2px #1d4ed8}
+.ring input:focus-visible{outline:none}
+.oklch{color:oklch(0.35 0 0)}
+.large{font-size:24px;color:#888}
+.gradient{background:linear-gradient(#fff,#eee);color:#ccc}
+.scroll{overflow-x:auto;max-width:100%}
+.scroll table{width:900px}
+@media (prefers-color-scheme: dark){.bg-focus:focus-visible{background:#1e3a8a}.oklch{color:oklch(0.85 0 0)}.large{color:#999}}
+</style></head><body><header><nav aria-label="Main"><a href="/good.html">Home</a> <a href="/runs">Runs</a></nav></header><main><h1>Accessible fixture</h1>
+<p class="oklch">Text in an oklch colour.</p><p class="large">Large text at 3.5 to 1.</p>
+<p class="gradient">Text on a gradient.</p><span class="sr-only">For screen readers only</span>
+<p role="status">Saved</p><div aria-live="polite"></div>
+<button type="button" class="bg-focus">Background focus</button>
+<label class="ring">Wrapped <input type="text"></label>
+<button type="button" aria-expanded="false" aria-controls="menu-not-rendered">Menu</button>
+<button type="button" disabled style="color:#bbb">Disabled</button>
+<section aria-labelledby="sec-h"><h2 id="sec-h">Section</h2><a href="/runs">A link</a></section>
+<div class="scroll"><table><caption>Wide</caption><tbody><tr><th scope="row">Row</th><td>Cell</td></tr></tbody></table></div>
+<button type="button" tabindex="1">First by tabindex</button>
+</main></body></html>

@@ -20,7 +20,7 @@ def _no_api_and_a_short_hidden_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     """main() runs every interaction: no API stands behind the fixture server (the provider
     check is a skip, whatever runs on this machine's port 8000), and the hidden-tab check waits
     past the stand-in's 1 s poll, not the app's 15 s."""
-    monkeypatch.setattr(cs, "_ready", lambda api: (None, "no API in these tests"))
+    monkeypatch.setattr(cs, "_ready", lambda api, hint=True: (None, "no API in these tests"))
     monkeypatch.setattr(cs, "HIDDEN_WAIT_MS", 2_000)
     monkeypatch.setattr(cs, "SHOWN_WAIT_MS", 3_000)
 
@@ -60,7 +60,7 @@ def test_main_writes_a_record_and_exits_0(base_url: str, tmp_path: Path) -> None
     assert record["viewport"] == {"width": 1280, "height": 800}
     assert isinstance(record["dirty"], bool) and len(record["commit"]) == 40
     # Follow-ups 523 and 612: tracked changes and untracked paths kept apart, by the shared rule.
-    assert record["record_version"] == 6
+    assert record["record_version"] == 7
     assert record["tree_verified"] is True and isinstance(record["dirty_tracked"], bool)
     assert isinstance(record["untracked_count"], int)
     assert "untracked" not in record  # no untracked path that is not a record is named
