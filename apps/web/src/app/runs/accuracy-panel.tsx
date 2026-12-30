@@ -80,7 +80,8 @@ function Row({ term, children }: { term: string; children: ReactNode }) {
   return (
     <>
       <dt className="text-muted">{term}</dt>
-      <dd>{children}</dd>
+      {/* A long value (a config name, a commit hash) wraps instead of widening the page. */}
+      <dd className="min-w-0 wrap-anywhere">{children}</dd>
     </>
   );
 }

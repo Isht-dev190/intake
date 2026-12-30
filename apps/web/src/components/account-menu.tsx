@@ -75,7 +75,9 @@ export function AccountMenu({ who }: { who: WhoAmI | null }) {
       <div
         id={panelId}
         hidden={!open}
-        className={`${open ? "flex" : "hidden"} absolute right-0 top-full z-10 mt-1 w-max min-w-sidebar max-w-dialog flex-col gap-3 rounded-panel border border-border bg-surface px-4 py-3`}
+        // At most the window less the header's side padding (px-6 on each side, 12 steps), so on
+        // a narrow window the panel, anchored at the button's right edge, stays on screen.
+        className={`${open ? "flex" : "hidden"} absolute right-0 top-full z-10 mt-1 w-max min-w-sidebar max-w-[min(var(--container-dialog),calc(100vw-var(--spacing)*12))] flex-col gap-3 rounded-panel border border-border bg-surface px-4 py-3`}
       >
         {who ? (
           <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">

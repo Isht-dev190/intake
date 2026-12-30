@@ -171,7 +171,7 @@ export function ReceiptPanel({
       {validation ? (
         <p className="text-small text-muted">Flagged fields first: Check, then Absent, then Trusted.</p>
       ) : null}
-      <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+      <div className="relative overflow-x-auto rounded-panel border border-border bg-surface">
         <table className="w-full border-collapse text-left align-top">
           <caption className="sr-only">
             Receipt fields with their validation state, flagged first: Check, then Absent, then
@@ -257,7 +257,7 @@ export function ReceiptPanel({
             {draft ? "No line items. Add one below." : "The receipt lists no line items."}
           </p>
         ) : (
-          <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+          <div className="relative overflow-x-auto rounded-panel border border-border bg-surface">
             <table className="w-full border-collapse text-left align-top">
               <caption className="sr-only">Line items, in printed order</caption>
               <thead className="text-muted">

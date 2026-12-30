@@ -37,7 +37,7 @@ function DeliveriesSection({ log }: { log: SnapshotDelivery[] }) {
           accepted and the tenant has an endpoint.
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+        <div className="relative overflow-x-auto rounded-panel border border-border bg-surface">
           <table className="w-full border-collapse text-left">
             <caption className="sr-only">Webhook deliveries, oldest first</caption>
             <thead className="text-muted">

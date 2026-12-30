@@ -195,7 +195,7 @@ export function UploadPanel({ owner, maxBytes }: { owner: string | null; maxByte
 
       {items.length > 0 ? (
         <div className="flex flex-col gap-2">
-          <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+          <div className="relative overflow-x-auto rounded-panel border border-border bg-surface">
             <table className="w-full border-collapse text-left">
               <caption className="sr-only">Uploads from this page, in the order added</caption>
               <thead className="text-muted">

@@ -204,7 +204,7 @@ export function InboxTable({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-baseline gap-2">
+      <div className="flex flex-wrap items-baseline gap-2">
         <label htmlFor={findId} className="text-muted">
           Find on this page
         </label>
@@ -245,7 +245,7 @@ export function InboxTable({
       {rows.length === 0 ? (
         <p className="text-muted">No document on this page matches “{find.trim()}”.</p>
       ) : (
-        <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+        <div className="relative overflow-x-auto rounded-panel border border-border bg-surface">
           <table className="w-full border-collapse text-left">
             <caption className="sr-only">{caption}</caption>
             <thead className="text-muted">

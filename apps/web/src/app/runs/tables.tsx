@@ -25,7 +25,10 @@ const ident = "whitespace-nowrap";
 /** Stage runs, newest first. Filenames are untrusted document data, rendered as text. */
 export function StageRunsTable({ runs, caption }: { runs: StageRun[]; caption: string }) {
   return (
-    <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+    // `relative` on every table's scroll box: the cells' `sr-only` text is absolutely
+    // positioned, and without a positioned ancestor it escapes the box and widens the page on a
+    // narrow window (follow-up 900).
+    <div className="relative overflow-x-auto rounded-panel border border-border bg-surface">
       <table className="w-full border-collapse text-left">
         <caption className="sr-only">{caption}</caption>
         <thead className="text-muted">
@@ -96,7 +99,7 @@ export function StageRunsTable({ runs, caption }: { runs: StageRun[]; caption: s
 /** Extraction calls as extraction_runs records them; the model's output is not listed. */
 export function ModelCallsTable({ calls, caption }: { calls: ModelCall[]; caption: string }) {
   return (
-    <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+    <div className="relative overflow-x-auto rounded-panel border border-border bg-surface">
       <table className="w-full border-collapse text-left">
         <caption className="sr-only">{caption}</caption>
         <thead className="text-muted">

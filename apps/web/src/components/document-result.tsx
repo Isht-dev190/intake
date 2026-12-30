@@ -231,7 +231,7 @@ function ReceiptSection({
       {items.length === 0 ? (
         <p className="text-muted">The extraction lists no line items.</p>
       ) : (
-        <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+        <div className="relative overflow-x-auto rounded-panel border border-border bg-surface">
           <table className="w-full border-collapse text-left align-top">
             <caption className="sr-only">Line items, in printed order</caption>
             <thead className="text-muted">

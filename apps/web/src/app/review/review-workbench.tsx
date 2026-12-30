@@ -918,7 +918,7 @@ function TaskView({
               <h3 id="history-heading" className="text-heading font-semibold">
                 Changes in this review
               </h3>
-              <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+              <div className="relative overflow-x-auto rounded-panel border border-border bg-surface">
                 <table className="w-full border-collapse text-left align-top">
                   <caption className="sr-only">Field changes, oldest first</caption>
                   <thead className="text-muted">

@@ -75,7 +75,7 @@ function ModelTotalsTable({ summary }: { summary: RunSummary }) {
     );
   }
   return (
-    <div className="overflow-x-auto rounded-panel border border-border bg-surface">
+    <div className="relative overflow-x-auto rounded-panel border border-border bg-surface">
       <table className="w-full border-collapse text-left">
         <caption className="sr-only">Model calls per provider and model, {windowLabel(summary.window_hours).toLowerCase()}</caption>
         <thead className="text-muted">

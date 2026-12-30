@@ -49,9 +49,10 @@ export default function ShowcaseLayout({ children }: LayoutProps<"/">) {
           Skip to content
         </a>
         <header className="border-b border-border">
+          {/* Wraps on a narrow window like the app's header (layout.tsx, follow-up 900). */}
           <nav
             aria-label="Main"
-            className="mx-auto flex w-full max-w-content items-baseline gap-6 px-6 py-3"
+            className="mx-auto flex w-full max-w-content flex-wrap items-baseline gap-x-6 gap-y-2 px-6 py-3"
           >
             <Link href="/" className="font-semibold no-underline">
               Intake
@@ -59,7 +60,7 @@ export default function ShowcaseLayout({ children }: LayoutProps<"/">) {
             <NavLink href="/documents">Documents</NavLink>
             <NavLink href="/runs">Runs</NavLink>
             <NavLink href="/review">Review</NavLink>
-            <span className="ml-auto flex items-baseline gap-2">
+            <span className="ml-auto flex flex-wrap items-baseline justify-end gap-2">
               <ThemeSwitch />
             </span>
           </nav>

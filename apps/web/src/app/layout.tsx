@@ -46,9 +46,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           Skip to content
         </a>
         <header className="border-b border-border">
+          {/* One row when it fits; on a narrow window or at high zoom the links and the
+              controls wrap onto more rows instead of scrolling sideways (WCAG 1.4.10 reflow,
+              follow-up 900), so every link stays visible and the Tab order stays the same. */}
           <nav
             aria-label="Main"
-            className="mx-auto flex w-full max-w-content items-baseline gap-6 px-6 py-3"
+            className="mx-auto flex w-full max-w-content flex-wrap items-baseline gap-x-6 gap-y-2 px-6 py-3"
           >
             <Link href="/" className="font-semibold no-underline">
               Intake
@@ -59,7 +62,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <NavLink href="/integrations/drive">Drive</NavLink>
             <NavLink href="/integrations/imap">Mail</NavLink>
             <NavLink href="/design">Design</NavLink>
-            <span className="ml-auto flex items-baseline gap-2">
+            <span className="ml-auto flex flex-wrap items-baseline justify-end gap-2">
               <CommandPalette />
               <KeyboardHelp />
               <ThemeSwitch />
