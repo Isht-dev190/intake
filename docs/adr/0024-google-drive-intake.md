@@ -260,8 +260,9 @@ Built, as (b), and active only with the setting on:
   A request with a well-formed but forged state and any cookie value costs one counter write.
 - **The client key.** An IPv4 address as it is; an IPv6 address by its /64, which one host usually holds whole; an
   IPv4-mapped address as its IPv4 address (`ratelimit.client_key`).
-- **The client identity.** uvicorn's client (`ratelimit.client_address`). Proposed (2026-12-30, follow-up 543,
-  waiting for the maintainer's confirmation): `intake-api` passes uvicorn the proxies `INTAKE_FORWARDED_ALLOW_IPS`
+- **The client identity.** uvicorn's client (`ratelimit.client_address`). Built and active since
+  2026-12-30 (follow-up 543; stricter than before, not behind a setting; waiting for the maintainer's confirmation,
+  and reverted if refused): `intake-api` passes uvicorn the proxies `INTAKE_FORWARDED_ALLOW_IPS`
   lists, none by default, so the client is the TCP peer and uvicorn rewrites it from `X-Forwarded-For` only for a
   listed peer; no process on the API's loopback can name another address. (Before, uvicorn's own default trusted
   127.0.0.1 and ::1.) Behind a proxy that isn't listed every client shares one count, and a listed proxy must be the
