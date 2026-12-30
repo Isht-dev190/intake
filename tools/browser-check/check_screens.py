@@ -2913,6 +2913,10 @@ def _step_failed(screen: Screen, name: str, err: BaseException, after: tuple[str
     _not_reached(screen, after, f"{name!r} broke")
 
 
+# How long an open task's Approve may stay disabled while the claim settles (a first value).
+APPROVE_SETTLE_S = 10
+
+
 def check_superseded(
     context: BrowserContext, page: Page, screen: Screen, base: str, own: str
 ) -> None:
@@ -2935,6 +2939,14 @@ def check_superseded(
             "the claimed task is for another document, not the run's own upload; nothing pressed",
         )
         return
+    if state["mark"] == "Open" and not state["approve"]:
+        # The claim (Next task) can still be settling when the heading appears: the workbench
+        # keeps Approve disabled while its transition is pending. Wait for it, bounded, before
+        # deciding there is nothing to supersede (seen live in browser-check-20261230-021337-ebba).
+        deadline = time.monotonic() + APPROVE_SETTLE_S
+        while not state["approve"] and time.monotonic() < deadline:
+            page.wait_for_timeout(250)
+            state = _task_state(page)
     if state["mark"] != "Open" or not state["approve"]:
         _not_reached(
             screen,

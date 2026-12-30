@@ -14,7 +14,8 @@
      "fixture-approved"), which the check must never cause.
      ?approve-wins: Approve goes through even after the reprocess. ?stale: the 409 is the stale
      generation one. ?no-reload: the notice offers no Reload task. ?colour-only: the outcome's
-     mark has its symbol only. ?decided: the task shown is already approved. ?approve-gone: the
+     mark has its symbol only. ?decided: the task shown is already approved. ?approve-late: Approve is disabled for 1.5 s, as while the claim settles. ?approve-never: it
+     stays disabled. ?approve-gone: the
      Approve button goes away once the reprocess is stored (another tab's localStorage write), so
      the Approve click after a sent reprocess breaks. -->
 <main>
@@ -72,6 +73,11 @@ function onApprove() {
   }, 200);
 }
 render(q.includes("decided") ? "approved" : "open");
+if (q.includes("approve-late") || q.includes("approve-never")) {
+  // A claim still settling: Approve shows disabled at first (the workbench's pending transition).
+  const a = document.getElementById("approve");
+  if (a) { a.disabled = true; if (q.includes("approve-late")) setTimeout(() => { a.disabled = false; }, 1500); }
+}
 if (q.includes("approve-gone")) {
   window.addEventListener("storage", () => { const a = document.getElementById("approve"); if (a) a.remove(); });
 }

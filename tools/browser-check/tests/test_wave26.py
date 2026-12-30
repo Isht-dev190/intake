@@ -596,3 +596,20 @@ def test_source_check_sign_out_failed_copy_in_apps_web_src() -> None:
     assert si.SIGN_OUT_FAILED_TEXT in " ".join(page.split())
     actions = _src("app", "sign-in", "actions.ts")
     assert f'"{si.SIGN_OUT_FAILED_PATH}"' in actions
+
+
+def test_an_approve_still_settling_is_waited_for(browser: Browser, base_url: str) -> None:
+    """Approve disabled while the claim settles, then enabled: the flow goes on (seen live)."""
+    screen, _ = _supersede(browser, base_url, "?approve-late")
+    assert status(screen, cs.REPROCESS_CHECK) == "pass"
+    _once_each(screen)
+
+
+def test_an_approve_that_stays_disabled_is_three_skips_after_the_wait(
+    browser: Browser, base_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cs, "APPROVE_SETTLE_S", 2)
+    screen, _ = _supersede(browser, base_url, "?approve-never")
+    for name in cs.SUPERSEDE_CHECKS:
+        assert status(screen, name) == "skip"
+    assert "not enabled" in detail(screen, cs.REPROCESS_CHECK)
