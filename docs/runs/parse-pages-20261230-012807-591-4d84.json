@@ -1,0 +1,118 @@
+{
+  "record_format": "parse-pages-v2",
+  "run_id": "parse-pages-20261230-012807-591-4d84",
+  "date": "2026-12-30T01:28:07.591471+00:00",
+  "git_sha": "987facc",
+  "working_tree_dirty": false,
+  "working_tree": {
+    "verified": true,
+    "dirty": false,
+    "dirty_tracked": false,
+    "untracked_count": 0,
+    "untracked_other_count": 0,
+    "untracked_records": []
+  },
+  "purpose": "follow-up 362: wall time and memory of one synthetic long PDF through the running parser, sent as the parse driver sends it",
+  "input": {
+    "kind": "synthetic plain-text receipts, one per page, hand-built PDF, Helvetica",
+    "pages": 25,
+    "expect": "parsed",
+    "bytes": 46822,
+    "sha256": "1b780edfe8dcf7624b66ae168df4d41a5a1d1c5a0073f7e2944833c9729fc151",
+    "seed": 362,
+    "page_size_pt": [
+      300,
+      500
+    ]
+  },
+  "images": {
+    "parser": {
+      "image": "intake-parser:dev",
+      "image_id": "sha256:d702404aceba156cda0819202a9abac8f456bb2b31dd55deb65e0cf08bb3d4c8",
+      "label": "987facce551cca7f597ef9e4ef96d6fa01091b14",
+      "commit": "987facce551cca7f597ef9e4ef96d6fa01091b14",
+      "matches_commit": true,
+      "note": null
+    },
+    "parse-driver": {
+      "image": "intake-api:dev",
+      "image_id": "sha256:a97c2b239c364296e0d1cbb2614719bf6cce15b5ebf91baf7e4045dd5c6d5c0a",
+      "label": "987facce551cca7f597ef9e4ef96d6fa01091b14",
+      "commit": "987facce551cca7f597ef9e4ef96d6fa01091b14",
+      "matches_commit": true,
+      "note": null
+    }
+  },
+  "parser_limits": {
+    "memory_bytes": 3221225472,
+    "cpus": 2.0,
+    "pids_limit": 128,
+    "env": {
+      "INTAKE_PARSER_TIMEOUT_S": {
+        "value": "120",
+        "source": "default in apps/parser/src/intake_parser/supervisor.py at this commit"
+      },
+      "INTAKE_PARSER_MAX_BYTES": {
+        "value": "20971520",
+        "source": "default in apps/parser/src/intake_parser/supervisor.py at this commit"
+      },
+      "OMP_NUM_THREADS": {
+        "value": "2",
+        "source": "container environment"
+      }
+    }
+  },
+  "exec_timeout_s": 1050.0,
+  "result": {
+    "ok": true,
+    "bytes_sent": 46822,
+    "timeout_s": 150.0,
+    "ready_timeout_s": 120.0,
+    "ready_wait_s": 0.067,
+    "parse_s": 103.047,
+    "pages": 25,
+    "lines": 546,
+    "text_chars": 7626,
+    "page_images": 25,
+    "image_b64_chars": 1581748,
+    "image_notes": {},
+    "visibility_checked_pages": 25,
+    "parser_version": "2.159.2+models.f3c78ababc3d+child.8+src.0225558abdc6+tess.ef471e75a235",
+    "parser_ocr": "tesseract 5.5.0 (eng)"
+  },
+  "wall_s": 108.328,
+  "memory": {
+    "cgroup_peak_before_bytes": 37040128,
+    "cgroup_peak_after_bytes": 1168715776,
+    "peak_raised_during_probe": true,
+    "stats_max_bytes": 1104880336,
+    "stats_samples": 49,
+    "limit_bytes": 3221225472,
+    "peak_share_of_limit": 0.3628
+  },
+  "checks": [
+    {
+      "name": "the parse succeeded",
+      "result": "pass",
+      "detail": "parsed"
+    },
+    {
+      "name": "every page came back",
+      "result": "pass",
+      "detail": {
+        "sent": 25,
+        "returned": 25
+      }
+    }
+  ],
+  "setup_error": null,
+  "overall": "pass",
+  "limits": [
+    "One synthetic PDF of plain-text receipts in a standard font: no images, no embedded fonts, no scanned pages. A real long PDF may take longer or use more memory.",
+    "One parse on one Docker host, as found; no repeats, so no spread.",
+    "The parse stage's own worker is not paused: a document it picks up may wait for the parser ahead of the probe (counted in ready_wait_s) or overlap its memory readings.",
+    "memory.peak is the parser cgroup's high-water mark since the container started: `peak_raised_during_probe` says the mark rose while the probe ran, which is this parse's peak only if no other parse overlapped; otherwise the reading is an upper bound.",
+    "docker stats samples about once a second and can miss a short spike.",
+    "The parse driver's timeouts are the worker's defaults, not read from a running worker; unset parser settings are recorded with this commit's supervisor.py defaults, which an image built from another tree may not share."
+  ]
+}
