@@ -446,10 +446,40 @@ async def handle_stalled(
             report(exc, job.job_id, document_id=job.document_id, stage=job.stage)
         else:
             handled += 1
+    for export_job in await queue.stalled_export_jobs(app, seconds_since_heartbeat):
+        try:
+            await _handle_stalled_export(app, policy, export_job)
+        except Exception as exc:
+            log.exception("stalled export job not handled; left for the next pass")
+            report(exc, export_job.job_id, job_id=export_job.job_id)
+        else:
+            handled += 1
     # Only a pass that ran to the end replaces the streaks: one that raised out of itself (a
     # listing failed; `worker.reported_task` reports that) keeps those it began with.
     _STALLED_FAILING[app] = frozenset(failing)
     return handled
+
+
+async def _handle_stalled_export(
+    app: procrastinate.App, policy: queue.RetryPolicy | None, job: queue.StalledExport
+) -> None:
+    """A stalled export job (6.6, `intake_api.exports`) is retried under the deliver stage's
+    policy, which uses up an attempt; out of attempts it is ended. Running it again is safe: it
+    hands off once and sends only an undelivered row. Its outbox row keeps its own status, and
+    another push of the document sends an undelivered one again."""
+    if policy is None:
+        policy = queue.retry_policy("deliver")
+    ctx = {"job_id": job.job_id}
+    attempt = job.attempts + 1
+    if attempt < policy.max_attempts:
+        at = datetime.now(UTC) + timedelta(seconds=policy.wait_s(attempt))
+        status = await queue.retry_stalled(app, job.job_id, at)
+        log.warning(
+            "stalled export job %s", "ended" if status == "failed" else "retried", extra=ctx
+        )
+        return
+    await queue.fail_stalled(app, job.job_id)
+    log.error("stalled export job out of attempts; ended", extra=ctx)
 
 
 async def _handle_stalled_job(

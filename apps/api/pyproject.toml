@@ -18,12 +18,18 @@ dependencies = [
     "uvicorn[standard]>=0.58.0",
 ]
 
+[project.optional-dependencies]
+# The Intake MCP server (`intake-mcp`, 6.6; ADR 0026): a client of the API, run by the person
+# whose MCP client starts it. Left out of the service images (`uv sync --no-dev`, no extras).
+mcp = ["mcp>=2.4.1"]
+
 [project.scripts]
 intake-api = "intake_api:main"
 intake-db = "intake_api.dbadmin:main"
 intake-dev = "intake_api.devsetup:main"
 intake-import = "intake_api.importer:main"
 intake-keys = "intake_api.apikeys:main"
+intake-mcp = "intake_api.mcp_server:main"
 intake-tenants = "intake_api.tenants:main"
 intake-users = "intake_api.sessions:main"
 intake-worker = "intake_api.worker:main"
@@ -39,6 +45,7 @@ intake-evals = { path = "../../evals", editable = true }
 [dependency-groups]
 dev = [
     "intake-evals",
+    "mcp>=2.4.1",
     "mypy>=2.5.0",
     "pytest>=9.2.0",
     "ruff>=0.17.8",

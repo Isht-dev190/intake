@@ -735,3 +735,64 @@ reaches it only through its claim, `intake_sheets_claim_revoke`, and it is clear
 - **I (what leaves)**: the receipt values and their provenance (document ID, generation, rules, schema and pipeline
   versions), never the filename, bytes or parsed text. **Residual:** the spreadsheet's sharing is the person's
   choice in Google; a sheet shared by link exposes every exported receipt.
+
+## 10. Section 6.6 (2026-12-31): MCP access and pushing a delivered output (MCP client → `intake-mcp` → API → deliver service; ADR 0026 proposed)
+Boundary: the person's MCP client (Claude Desktop, Claude Code) and its model; `intake-mcp`
+(`apps/api/src/intake_api/mcp_server.py`), a stdio process the client starts on the person's machine; the API routes
+it calls, including the push route `POST /documents/{id}/exports` (`apps/api/src/intake_api/exports.py`); and the
+export job in the deliver worker. Assets: the API key `intake-mcp` holds (ADR 0019), the tenant's documents and
+results it can read, and the destinations a push reaches. Never run against a real MCP client.
+- **T/E (prompt injection reaching the client's model)**: a document's filename, extracted values, verdict, parsed
+  text, page image and a reviewer's free text all reach the client's model. They come back under
+  `untrusted_document_data`, never beside Intake's fields, with a notice in every answer, every tool description and
+  the server's instructions (`api/test_mcp_server.py::test_document_strings_come_back_only_as_untrusted_data`,
+  `::test_parsed_text_is_the_visible_text_returned_as_untrusted`,
+  `::test_review_reasons_are_untrusted_and_eval_results_pass_through`,
+  `::test_the_tools_are_the_reads_and_one_push_each_saying_its_data_is_untrusted`). Parsed text is the visible text
+  the layout route serves, so hidden text (§7) is not handed to the model. **Residual:** labelling is a request to
+  the model, not a control; an injected document can still steer the model into a tool call. What that call can do
+  is bounded on the server: the tools are reads plus one push; there is no upload, approve, reject, retry or
+  reprocess tool.
+- **I (exfiltration through push)**: an injected model could try to send data out. A push sends only a `delivered`
+  document's accepted receipt and provenance (never the file, its text or its filename), only to a destination the
+  tenant registered itself (an enabled webhook endpoint or its own Sheets target), refused as a 404 for anything
+  else and a 409 for a document not delivered or a disabled endpoint
+  (`api/test_exports.py::test_refusals_another_tenant_unknown_not_delivered_disabled_and_no_key`). The model can't
+  name a new URL: endpoints are created through `POST /webhooks` only, which has no MCP tool. **Residual:** a model
+  can push any delivered document of the tenant to any of its registered destinations; that data was going there at
+  delivery anyway, unless the destination was added later. Clients that ask the person before a tool call are the
+  only check on which document goes where.
+- **S/E (key scope)**: the key is the API's ordinary per-tenant key: RLS and the routes decide what it reaches, and
+  another tenant's document is a 404
+  (`api/test_mcp_server.py::test_another_tenants_document_is_not_found_and_the_error_carries_no_key`). It is read from
+  the environment or a file, sent only as the `Authorization` header to `INTAKE_MCP_API_URL` (https, or plain http to
+  loopback only), with no redirect followed and no proxy from the environment, and never appears in a tool's output,
+  error or log line (`::test_push_document_queues_once_replays_the_same_call_and_requeues_on_a_new_request_id`,
+  `::test_a_refused_key_is_reported_without_the_key`, `::test_settings_refuse_plain_http_off_loopback_and_bad_keys`,
+  `::test_main_refuses_a_bad_key_without_printing_it`). **Residual:** API keys have one scope, so a key handed to an
+  MCP client can also upload, review and retry through the REST API if it leaks; anything that can read the client's
+  configuration file can read the key. A read-only scope is the fix (ADR 0026, revisit).
+- **I (credentials in the push path)**: the API writes the request and its job only; the deliver service builds the
+  body or cells and holds the webhook secrets and Sheets tokens, as before. The `api` role can't read a secret or a
+  token, write an outbox row or change an export
+  (`api/test_exports.py::test_the_api_role_gains_no_credential_and_writes_no_outbox`,
+  `api/test_catalog.py::test_grants_match_the_committed_list`). `GET /destinations` names a webhook by its host only,
+  never a path or query that could carry a receiver's token
+  (`::test_destinations_name_webhooks_by_host_only_and_list_the_sheet`).
+- **T/D (replay and duplicates)**: `Idempotency-Key` is required and unique per tenant; a replay returns the first
+  export and queues no second job, and a reused key for another document or destination is a 422
+  (`::test_a_push_queues_one_export_and_one_job_and_a_replay_queues_nothing`). The MCP tool derives its key from the
+  document, generation and destination, so a model that repeats a call queues one push. Every push of one document
+  generation to one destination shares one outbox row, so a receiver gets the same `webhook-id` and a sheet the same
+  row key (`::test_a_second_push_reuses_the_delivery_row_and_sends_an_undelivered_one_again`,
+  `::test_the_job_hands_off_once_and_sends_one_signed_event`,
+  `::test_a_sheet_push_writes_one_pending_row_and_a_later_push_rearms_a_dead_one`). A push is a write, counted
+  against the caller's and the tenant's write limits (`::test_a_push_counts_against_the_write_limit`). **Residual:**
+  with a fresh `request_id` per call a model can push a dead delivery again as often as the write limits allow; each
+  attempt goes to the tenant's own receiver.
+- **D (the send)**: the export job runs on its own queue in the deliver worker with the deliver stage's sender (SSRF
+  checks, signing, no redirects, per-attempt deadline) and retry policy; its last attempt marks the row `dead`
+  (`::test_a_transient_failure_raises_for_the_queue_and_the_last_attempt_buries`); a reprocess before the hand-off
+  supersedes it (`::test_a_reprocess_supersedes_and_a_disabled_endpoint_refuses_before_the_hand_off`); a stalled job
+  is retried by maintenance (`::test_a_stalled_export_job_is_retried_while_attempts_remain_then_ended`).
+  **Residual:** the queue-age alert doesn't watch the `export` queue yet.

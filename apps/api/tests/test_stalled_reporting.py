@@ -56,6 +56,9 @@ class _Fake:
                 raise RuntimeError("database went away")
             return list(self.stage_jobs)
 
+        async def stalled_export_jobs(app: object, seconds: float) -> list[queue.StalledExport]:
+            return []  # 6.6: none here (tests/test_exports.py covers them)
+
         async def fail_stalled(app: object, job_id: int) -> None:
             if job_id in self.broken:
                 raise RuntimeError("not ended")
@@ -69,6 +72,7 @@ class _Fake:
 
         monkeypatch.setattr(queue, "stalled_maintenance_jobs", stalled_maintenance_jobs)
         monkeypatch.setattr(queue, "stalled_jobs", stalled_jobs)
+        monkeypatch.setattr(queue, "stalled_export_jobs", stalled_export_jobs)
         monkeypatch.setattr(queue, "fail_stalled", fail_stalled)
         monkeypatch.setattr(maintenance, "_handle_stalled_job", handle)
         monkeypatch.setattr(observability, "capture_task_failure", capture)

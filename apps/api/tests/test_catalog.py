@@ -406,6 +406,21 @@ EXPECTED_UPDATE_COLUMNS[("deliver", "sheets_revokes")] = {
     "finished_at",
 }
 FORCED_RLS_TABLES |= {"sheets_revokes"}
+# Migration 0035 (6.6, ADR 0026): a push request. The API writes it and reads it back, never an
+# outbox row; `deliver` hands it off and records which row, or why not.
+EXPECTED_TABLE |= {
+    ("api", "exports", "SELECT"),
+    ("api", "exports", "INSERT"),
+    ("deliver", "exports", "SELECT"),
+}
+EXPECTED_UPDATE_COLUMNS[("deliver", "exports")] = {
+    "status",
+    "delivery_id",
+    "sheet_export_id",
+    "error_class",
+    "updated_at",
+}
+FORCED_RLS_TABLES |= {"exports"}
 
 
 @pytest.fixture
@@ -569,6 +584,7 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "intake_current_tenant_name()",  # migration 0026 (follow-up 273)
         "intake_drive_due(integer)",  # migration 0019 (Drive poller)
         "intake_drive_shares_grant()",  # migration 0033 (follow-up 168)
+        "intake_enqueue_export(uuid)",  # migration 0035 (6.6)
         "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
         "intake_expire_drive_revokes()",  # migration 0034 (follow-up 174; 0033's took a deadline)
         "intake_imap_due_age()",  # migration 0025 (follow-up 197)
@@ -645,7 +661,11 @@ def test_the_public_sample_retry_starts_each_stage_where_the_api_retry_does(
 
 @pytest.mark.parametrize(
     "signature",
-    ["intake_cancel_superseded_jobs(uuid, integer)", "intake_release_idempotency_key(text)"],
+    [
+        "intake_cancel_superseded_jobs(uuid, integer)",
+        "intake_release_idempotency_key(text)",
+        "intake_enqueue_export(uuid)",  # migration 0035
+    ],
 )
 def test_only_api_may_call_the_intake_definer_functions(
     admin: psycopg.Connection, signature: str
@@ -672,6 +692,7 @@ def test_the_inbox_indexes_end_with_the_keyset_order(admin: psycopg.Connection) 
         "documents_inbox_position": '(tenant_id, "position", created_at DESC, id DESC)',
         "documents_inbox_stage_status": "(tenant_id, stage_status, created_at DESC, id DESC)"
         " WHERE (stage_status <> 'ok'::text)",
+        "documents_inbox_source": "(tenant_id, source, created_at DESC, id DESC)",  # 0035
     }
 
 

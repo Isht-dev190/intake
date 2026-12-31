@@ -42,3 +42,4 @@ from; when the code changes, the runbook changes in the same PR. Incidents and d
 | [imap.md](imap.md) | pointing the IMAP poller at a test mailbox (`intake-worker imap`, Compose profile `imap`), the config folder, the sender allow-list, status, dead letters and retry |
 | [ollama.md](ollama.md) | the GPU machine for eval batches (ADR 0004): driver, Tailscale, Ollama bound to its Tailscale address, the firewall rule, the tailnet policy and tags (set by hand: bootstrap), the laptop's URL file, the exposure probe (`scripts/probe_ollama.py`) and the digest pin |
 | [google-sheets.md](google-sheets.md) | the Sheets callback URI and the client file for the deliver service, the exporter (`intake-worker sheets`), connecting, a failed or reconnect-needed target, a new sheet, disconnecting |
+| [mcp.md](mcp.md) | running `intake-mcp` (the Intake MCP server) for Claude Desktop or Claude Code with its own API key, and what `push_document` needs |

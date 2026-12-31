@@ -1,0 +1,481 @@
+"""Pushing a delivered document's output to one destination (6.6; ADR 0026, migration 0035),
+against real Postgres: the API route (`POST /documents/{id}/exports`, `GET /destinations`) and
+the deliver worker's export job, with webhooks sent to a local receiver on 127.0.0.1. Documents
+are arranged at `delivered` (or not) with the rows the deliver stage reads, as admin."""
+
+import asyncio
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID, uuid4
+
+import httpx
+import psycopg
+import pytest
+from psycopg import errors
+
+from intake_api import maintenance, queue
+from intake_api.dbadmin import libpq_dsn
+from intake_api.deliver import (
+    DeliveryFailed,
+    WebhookSender,
+    WebhookSettings,
+    event_id,
+    new_client,
+    new_secret,
+)
+from intake_api.exports import ExportJob
+from intake_api.queue import JobInfo, RetryPolicy
+from intake_api.sheets import row_key
+from tests.conftest import ClientFor, Db, SessionsFor, api_settings
+from tests.test_deliver import Receiver, receiver, verify  # noqa: F401 (fixture)
+
+pytestmark = pytest.mark.anyio
+
+RECEIPT = {"total": "12.50", "subtotal": "11.00", "tax": "1.50", "line_items": []}
+
+
+def _one(sql: psycopg.Connection, query: str, params: tuple[Any, ...]) -> UUID:
+    row = sql.execute(query, params).fetchone()
+    assert row is not None
+    return UUID(str(row[0]))
+
+
+def seed_document(
+    sql: psycopg.Connection, tenant: UUID, position: str = "delivered", filename: str = "r.png"
+) -> UUID:
+    """A document at `position` with the extract and validate runs the deliver stage reads: an
+    accepted verdict on a valid extraction of `RECEIPT`."""
+    sha = uuid4().hex * 2
+    doc = _one(
+        sql,
+        "INSERT INTO documents (tenant_id, source, filename, content_type, size_bytes, sha256,"
+        " object_key, position) VALUES (%s, 'upload', %s, 'image/png', 10, %s, %s, %s)"
+        " RETURNING id",
+        (tenant, filename, sha, f"{tenant}/{sha}", position),
+    )
+    extract = _one(
+        sql,
+        "INSERT INTO stage_runs (tenant_id, document_id, generation, stage, attempt, outcome,"
+        " finished_at) VALUES (%s, %s, 1, 'extract', 1, 'succeeded', now()) RETURNING id",
+        (tenant, doc),
+    )
+    call = _one(
+        sql,
+        "INSERT INTO extraction_runs (tenant_id, document_id, generation, stage_run_id, provider,"
+        " model_requested, model_served, input_mode, thinking, prompt_hash, schema_version,"
+        " pipeline_version, output, outcome, latency_ms, cost_usd) VALUES (%s, %s, 1, %s,"
+        " 'fake', 'fake-model:1', 'fake-model:1', 'text', false, %s, 'receipt-v2', 'test', %s,"
+        " 'valid', 400, 0) RETURNING id",
+        (tenant, doc, extract, "a" * 64, json.dumps(RECEIPT)),
+    )
+    check = _one(
+        sql,
+        "INSERT INTO stage_runs (tenant_id, document_id, generation, stage, attempt, outcome,"
+        " finished_at) VALUES (%s, %s, 1, 'validate', 1, 'succeeded', now()) RETURNING id",
+        (tenant, doc),
+    )
+    verdict = {"version": "rules-test", "decision": "accepted", "fields": {}, "rules": []}
+    sql.execute(
+        "INSERT INTO validation_results (tenant_id, document_id, generation, stage_run_id,"
+        " extraction_run_id, rules_version, decision, verdict) VALUES (%s, %s, 1, %s, %s,"
+        " 'rules-test', 'accepted', %s)",
+        (tenant, doc, check, call, json.dumps(verdict)),
+    )
+    return doc
+
+
+def seed_endpoint(
+    sql: psycopg.Connection, tenant: UUID, url: str, enabled: bool = True
+) -> tuple[UUID, str]:
+    secret = new_secret()
+    endpoint = _one(
+        sql,
+        "INSERT INTO webhook_endpoints (tenant_id, url, enabled, disabled_at)"
+        " VALUES (%s, %s, %s, CASE WHEN %s THEN NULL ELSE now() END) RETURNING id",
+        (tenant, url, enabled, enabled),
+    )
+    sql.execute(
+        "INSERT INTO webhook_secrets (endpoint_id, tenant_id, secret) VALUES (%s, %s, %s)",
+        (endpoint, tenant, secret),
+    )
+    return endpoint, secret
+
+
+def seed_sheet(sql: psycopg.Connection, tenant: UUID) -> UUID:
+    return _one(
+        sql,
+        "INSERT INTO sheets_targets (tenant_id, status, spreadsheet_id, sheet_title,"
+        " connected_by) VALUES (%s, 'active', 'sheet-1', 'Receipts 2026', 'dev') RETURNING id",
+        (tenant,),
+    )
+
+
+def _jobs(sql: psycopg.Connection, export_id: str) -> list[tuple[Any, ...]]:
+    return sql.execute(
+        "SELECT queue_name, task_name, args->>'tenant_id', status::text FROM procrastinate_jobs"
+        " WHERE args->>'export_id' = %s",
+        (export_id,),
+    ).fetchall()
+
+
+@dataclass
+class Tenant:
+    id: UUID
+    sql: psycopg.Connection
+
+
+@pytest.fixture
+def tenant(new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection) -> Tenant:
+    return Tenant(new_tenant(), admin_sql)
+
+
+async def _push(
+    client: httpx.AsyncClient, doc: UUID, destination: UUID, key: str | None = None
+) -> httpx.Response:
+    headers = {} if key is None else {"Idempotency-Key": key}
+    return await client.post(
+        f"/documents/{doc}/exports", json={"destination_id": str(destination)}, headers=headers
+    )
+
+
+# -- the API ----------------------------------------------------------------------------------
+
+
+async def test_destinations_name_webhooks_by_host_only_and_list_the_sheet(
+    client_for: ClientFor, tenant: Tenant
+) -> None:
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in?token=s3cr3t")
+    seed_endpoint(tenant.sql, tenant.id, "https://off.example.com/", enabled=False)
+    sheet = seed_sheet(tenant.sql, tenant.id)
+    async with client_for(api_settings(dev_tenant_id=tenant.id)) as client:
+        response = await client.get("/destinations")
+    assert response.status_code == 200, response.text
+    assert response.json() == [
+        {"id": str(hook), "kind": "webhook", "label": "hooks.example.com", "status": None},
+        {"id": str(sheet), "kind": "sheets", "label": "Receipts 2026", "status": "active"},
+    ]
+    assert "s3cr3t" not in response.text and "/in" not in response.text
+
+
+async def test_a_push_queues_one_export_and_one_job_and_a_replay_queues_nothing(
+    client_for: ClientFor, tenant: Tenant
+) -> None:
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    async with client_for(api_settings(dev_tenant_id=tenant.id)) as client:
+        first = await _push(client, doc, hook, "push-1")
+        assert first.status_code == 202, first.text
+        export = first.json()
+        assert export["status"] == "queued"
+        assert (export["document_id"], export["generation"]) == (str(doc), 1)
+        assert (export["destination_kind"], export["destination_id"]) == ("webhook", str(hook))
+        assert export["requested_by"] == "dev"
+        assert _jobs(tenant.sql, export["id"]) == [
+            ("export", "intake.export", str(tenant.id), "todo")
+        ]
+        again = await _push(client, doc, hook, "push-1")
+        assert again.status_code == 200, again.text
+        assert again.headers["Idempotent-Replayed"] == "true"
+        assert again.json()["id"] == export["id"]
+        assert len(_jobs(tenant.sql, export["id"])) == 1
+        # The same key for another destination is refused, as for uploads.
+        sheet = seed_sheet(tenant.sql, tenant.id)
+        reused = await _push(client, doc, sheet, "push-1")
+        assert reused.status_code == 422, reused.text
+        listed = await client.get(f"/documents/{doc}/exports")
+    assert [e["id"] for e in listed.json()] == [export["id"]]
+    count = tenant.sql.execute("SELECT count(*) FROM exports WHERE document_id = %s", (doc,))
+    assert count.fetchone() == (1,)
+
+
+async def test_refusals_another_tenant_unknown_not_delivered_disabled_and_no_key(
+    client_for: ClientFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    mine, theirs = new_tenant(), new_tenant()
+    my_doc = seed_document(admin_sql, mine)
+    their_doc = seed_document(admin_sql, theirs)
+    reviewing = seed_document(admin_sql, mine, position="needs_review")
+    my_hook, _ = seed_endpoint(admin_sql, mine, "https://hooks.example.com/a")
+    their_hook, _ = seed_endpoint(admin_sql, theirs, "https://hooks.example.com/b")
+    off_hook, _ = seed_endpoint(admin_sql, mine, "https://hooks.example.com/c", enabled=False)
+    async with client_for(api_settings(dev_tenant_id=mine)) as client:
+        cases = [
+            (their_doc, my_hook, 404, "document not found"),
+            (uuid4(), my_hook, 404, "document not found"),
+            (my_doc, their_hook, 404, "destination not found"),
+            (my_doc, uuid4(), 404, "destination not found"),
+            (reviewing, my_hook, 409, "only a delivered document is pushed"),
+            (my_doc, off_hook, 409, "destination is disabled"),
+        ]
+        for doc, hook, code, detail in cases:
+            response = await _push(client, doc, hook, f"k-{uuid4()}")
+            assert response.status_code == code, (doc, hook, response.text)
+            assert response.json()["detail"].startswith(detail)
+        missing_key = await _push(client, my_doc, my_hook)
+        assert missing_key.status_code == 422
+        their_list = await client.get(f"/documents/{their_doc}/exports")
+        assert their_list.status_code == 404
+    assert admin_sql.execute(
+        "SELECT count(*) FROM exports WHERE tenant_id IN (%s, %s)", (mine, theirs)
+    ).fetchone() == (0,)
+
+
+async def test_a_push_counts_against_the_write_limit(client_for: ClientFor, tenant: Tenant) -> None:
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    # 10 is the lowest caller limit the settings take (an email charges up to 10 writes).
+    settings = api_settings(dev_tenant_id=tenant.id, rate_limit_caller_writes=10)
+    async with client_for(settings) as client:
+        for n in range(10):
+            assert (await _push(client, doc, hook, f"w-{n}")).status_code == 202
+        limited = await _push(client, doc, hook, "w-10")
+    assert limited.status_code == 429, limited.text
+    assert "retry-after" in limited.headers
+
+
+def test_the_api_role_gains_no_credential_and_writes_no_outbox(db: Db) -> None:
+    """The push route adds no grant to read a webhook secret or a Sheets token, or to write an
+    outbox row: only the request and its job (CLAUDE.md §8, migration 0035)."""
+    statements = [
+        "SELECT secret FROM webhook_secrets",
+        "SELECT refresh_token FROM sheets_tokens",
+        "INSERT INTO deliveries (tenant_id) VALUES (gen_random_uuid())",
+        "INSERT INTO sheet_exports (tenant_id) VALUES (gen_random_uuid())",
+        "UPDATE exports SET status = 'handed_off'",
+        "SELECT * FROM procrastinate_jobs",
+    ]
+    with psycopg.connect(libpq_dsn(db.url("api"))) as conn:
+        for statement in statements:
+            with pytest.raises(errors.InsufficientPrivilege):
+                conn.execute(statement)
+            conn.rollback()
+
+
+# -- the job, in the deliver worker -----------------------------------------------------------
+
+
+@pytest.fixture
+def sender(receiver: Receiver) -> Callable[[], WebhookSender]:  # noqa: F811
+    def make() -> WebhookSender:
+        settings = WebhookSettings(allow_loopback=True, loopback_ports=frozenset({receiver.port}))
+        return WebhookSender(
+            new_client(settings), allow_loopback=True, loopback_ports=frozenset({receiver.port})
+        )
+
+    return make
+
+
+async def _queued(client_for: ClientFor, tenant: Tenant, doc: UUID, destination: UUID) -> UUID:
+    async with client_for(api_settings(dev_tenant_id=tenant.id)) as client:
+        response = await _push(client, doc, destination, f"k-{uuid4()}")
+    assert response.status_code == 202, response.text
+    return UUID(response.json()["id"])
+
+
+def _export(sql: psycopg.Connection, export_id: UUID) -> tuple[Any, ...]:
+    row = sql.execute(
+        "SELECT status, error_class, delivery_id, sheet_export_id FROM exports WHERE id = %s",
+        (export_id,),
+    ).fetchone()
+    assert row is not None
+    return tuple(row)
+
+
+async def test_the_job_hands_off_once_and_sends_one_signed_event(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, secret = seed_endpoint(tenant.sql, tenant.id, receiver.url("/hook"))
+    export_id = await _queued(client_for, tenant, doc, hook)
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy(max_attempts=3))
+    assert await job.run(JobInfo(None, 1), tenant.id, export_id) == "delivered"
+    [hit] = receiver.hits("/hook")
+    assert hit.headers["webhook-id"] == event_id(doc, 1)
+    assert verify(secret, hit.headers, hit.body)
+    event = json.loads(hit.body)
+    assert event["data"]["receipt"]["total"] == "12.50"
+    assert event["data"]["document_id"] == str(doc)
+    status, error, delivery_id, sheet_row = _export(tenant.sql, export_id)
+    assert (status, error, sheet_row) == ("handed_off", None, None)
+    assert delivery_id is not None
+    # Run again (a stalled job, a second push replayed): nothing more is sent.
+    assert await job.run(JobInfo(None, 2), tenant.id, export_id) == "delivered"
+    assert len(receiver.hits("/hook")) == 1
+    async with client_for(api_settings(dev_tenant_id=tenant.id)) as client:
+        [listed] = (await client.get(f"/documents/{doc}/exports")).json()
+    assert (listed["destination_status"], listed["attempts"]) == ("delivered", 1)
+    assert listed["sent_at"] is not None
+
+
+async def test_a_second_push_reuses_the_delivery_row_and_sends_an_undelivered_one_again(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/flaky"))
+    receiver.script["/flaky"] = [500, 204]
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy(max_attempts=1))
+    first = await _queued(client_for, tenant, doc, hook)
+    # One attempt allowed: the 500 makes the row dead (the dead letter).
+    assert await job.run(JobInfo(None, 1), tenant.id, first) == "dead"
+    second = await _queued(client_for, tenant, doc, hook)
+    assert await job.run(JobInfo(None, 1), tenant.id, second) == "delivered"
+    assert _export(tenant.sql, first)[2] == _export(tenant.sql, second)[2]
+    rows = tenant.sql.execute(
+        "SELECT status, attempts FROM deliveries WHERE document_id = %s", (doc,)
+    ).fetchall()
+    assert rows == [("delivered", 2)]
+    assert len({h.headers["webhook-id"] for h in receiver.hits("/flaky")}) == 1
+
+
+async def test_a_transient_failure_raises_for_the_queue_and_the_last_attempt_buries(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/down"))
+    receiver.script["/down"] = [503]
+    export_id = await _queued(client_for, tenant, doc, hook)
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy(max_attempts=2))
+    with pytest.raises(DeliveryFailed):
+        await job.run(JobInfo(None, 1), tenant.id, export_id)
+    assert tenant.sql.execute(
+        "SELECT status FROM deliveries WHERE document_id = %s", (doc,)
+    ).fetchone() == ("failed",)
+    assert await job.run(JobInfo(None, 2), tenant.id, export_id) == "dead"
+    assert tenant.sql.execute(
+        "SELECT status, attempts FROM deliveries WHERE document_id = %s", (doc,)
+    ).fetchone() == ("dead", 2)
+
+
+async def test_a_reprocess_supersedes_and_a_disabled_endpoint_refuses_before_the_hand_off(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    doc = seed_document(tenant.sql, tenant.id)
+    other = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/hook"))
+    stale = await _queued(client_for, tenant, doc, hook)
+    refused = await _queued(client_for, tenant, other, hook)
+    tenant.sql.execute(
+        "UPDATE documents SET generation = 2, position = 'received' WHERE id = %s", (doc,)
+    )
+    tenant.sql.execute(
+        "UPDATE webhook_endpoints SET enabled = false, disabled_at = now() WHERE id = %s", (hook,)
+    )
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy())
+    assert await job.run(JobInfo(None, 1), tenant.id, stale) == "superseded"
+    assert await job.run(JobInfo(None, 1), tenant.id, refused) == "refused"
+    assert _export(tenant.sql, stale)[:2] == ("superseded", None)
+    assert _export(tenant.sql, refused)[:2] == ("refused", "DestinationDisabled")
+    assert receiver.hits("/hook") == []
+    count = tenant.sql.execute(
+        "SELECT count(*) FROM deliveries WHERE document_id IN (%s, %s)", (doc, other)
+    )
+    assert count.fetchone() == (0,)
+
+
+async def test_a_sheet_push_writes_one_pending_row_and_a_later_push_rearms_a_dead_one(
+    client_for: ClientFor,
+    tenant: Tenant,
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    doc = seed_document(tenant.sql, tenant.id, filename="=HYPERLINK(evil).png")
+    sheet = seed_sheet(tenant.sql, tenant.id)
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy())
+    first = await _queued(client_for, tenant, doc, sheet)
+    assert await job.run(JobInfo(None, 1), tenant.id, first) == "pending"
+    rows = tenant.sql.execute(
+        "SELECT id, status, row_key, cells FROM sheet_exports WHERE document_id = %s", (doc,)
+    ).fetchall()
+    [(row_id, status, key, cells)] = rows
+    assert (status, key) == ("pending", row_key(doc, 1))
+    assert "HYPERLINK" not in json.dumps(cells)  # no filename in a row (sheets.row_cells)
+    assert _export(tenant.sql, first) == ("handed_off", None, None, row_id)
+    tenant.sql.execute("UPDATE sheet_exports SET status = 'dead' WHERE id = %s", (row_id,))
+    second = await _queued(client_for, tenant, doc, sheet)
+    assert await job.run(JobInfo(None, 1), tenant.id, second) == "pending"
+    assert tenant.sql.execute(
+        "SELECT id, status FROM sheet_exports WHERE document_id = %s", (doc,)
+    ).fetchall() == [(row_id, "pending")]
+
+
+async def test_the_deliver_worker_runs_a_queued_export_through_the_queue(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+    db: Db,
+) -> None:
+    """The job `intake_enqueue_export` writes is the task the deliver worker registers: same
+    name, queue and arguments (migration 0035, `queue.register_export`)."""
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/queued"))
+    export_id = await _queued(client_for, tenant, doc, hook)
+    # Other tests' export jobs are not this test's to run.
+    tenant.sql.execute(
+        "UPDATE procrastinate_jobs SET status = 'cancelled' WHERE queue_name = 'export'"
+        " AND status = 'todo' AND args->>'export_id' <> %s",
+        (str(export_id),),
+    )
+    app = queue.create_app(libpq_dsn(db.url("deliver")))
+    policy = RetryPolicy(max_attempts=2)
+    queue.register_export(app, ExportJob(sessions_for("deliver"), sender(), policy), policy)
+    await asyncio.wait_for(queue.run_worker(app, [queue.EXPORT_QUEUE], wait=False), timeout=60)
+    assert len(receiver.hits("/queued")) == 1
+    assert _jobs(tenant.sql, str(export_id)) == [
+        ("export", "intake.export", str(tenant.id), "succeeded")
+    ]
+
+
+async def test_a_stalled_export_job_is_retried_while_attempts_remain_then_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    retried: list[int] = []
+    ended: list[int] = []
+
+    async def nothing(*_: object) -> list[object]:
+        return []
+
+    async def stalled(*_: object) -> list[queue.StalledExport]:
+        return [
+            queue.StalledExport(job_id=1, attempts=0),
+            queue.StalledExport(job_id=2, attempts=9),
+        ]
+
+    async def retry(_: object, job_id: int, at: object) -> str:
+        retried.append(job_id)
+        return "todo"
+
+    async def fail(_: object, job_id: int) -> None:
+        ended.append(job_id)
+
+    monkeypatch.setattr(queue, "stalled_maintenance_jobs", nothing)
+    monkeypatch.setattr(queue, "stalled_jobs", nothing)
+    monkeypatch.setattr(queue, "stalled_export_jobs", stalled)
+    monkeypatch.setattr(queue, "retry_stalled", retry)
+    monkeypatch.setattr(queue, "fail_stalled", fail)
+
+    class FakeApp:  # weak-referenceable, as the stalled-job streaks need
+        pass
+
+    app: Any = FakeApp()
+    handled = await maintenance.handle_stalled(app, None, RetryPolicy(max_attempts=10))  # type: ignore[arg-type]
+    assert (handled, retried, ended) == (2, [1], [2])

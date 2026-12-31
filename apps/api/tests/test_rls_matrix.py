@@ -1623,7 +1623,44 @@ def _check_prune_sheets_revokes(world: World, function: str) -> list[str]:
     return problems
 
 
+def _check_enqueue_export(world: World, function: str) -> list[str]:
+    """Migration 0035 (6.6, ADR 0026): only `api` may call it; it enqueues only a queued export
+    of the tenant the caller set, and refuses with no tenant set and for public-samples."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["api"]:
+        problems.append(f"callers: {callers}")
+    a_export = world.rows.row("exports", world.a)
+    b_export = world.rows.row("exports", world.b)
+    if a_export["status"] != "queued":
+        problems.append(f"the matrix's export row is {a_export['status']}, not queued")
+    conn = world.conns["api"]
+    call = "SELECT intake_enqueue_export(%s)"
+    with as_tenant(conn, world.a):
+        try:
+            conn.execute(call, (b_export["id"],))
+            problems.append("enqueued B's export under A")
+        except errors.NoDataFound:
+            pass
+    for tenant, what in (
+        (NO_TENANT, "no tenant set"),
+        (PUBLIC_SAMPLES_TENANT_ID, "public-samples"),
+    ):
+        with as_tenant(conn, tenant):
+            try:
+                conn.execute(call, (a_export["id"],))
+                problems.append(f"enqueued with {what}")
+            except errors.InsufficientPrivilege:
+                pass
+    with as_tenant(conn, world.a):  # the positive control, rolled back
+        row = conn.execute(call, (a_export["id"],)).fetchone()
+        if row is None or row[0] is None:
+            problems.append("A's own export was not enqueued")
+    return problems
+
+
 DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
+    "intake_enqueue_export": _check_enqueue_export,  # migration 0035
     "intake_current_tenant_name": _check_tenant_name,  # migration 0026
     "intake_enqueue_stage": _check_enqueue,
     "intake_model_spend_today": _check_spend,

@@ -112,8 +112,13 @@ async def test_filters_apply_before_the_page_is_cut(
         assert sorted(both) == sorted(dead)
         none, _ = await _all_pages(client, 5, position="delivered")
         assert none == []
+        # 6.6: by source (every document here came in by upload).
+        uploads, _ = await _all_pages(client, 20, source="upload")
+        assert len(uploads) == 10
+        emails, _ = await _all_pages(client, 5, source="email")
+        assert emails == []
         # Negative: values outside the column's states are refused, not ignored.
-        for params in ({"position": "nowhere"}, {"stage_status": "lost"}):
+        for params in ({"position": "nowhere"}, {"stage_status": "lost"}, {"source": "fax"}):
             assert (await client.get("/documents", params=params)).status_code == 422
 
 
@@ -127,6 +132,7 @@ _PAGES = [
     ({}, "documents_inbox"),
     ({"position": "needs_review"}, "documents_inbox_position"),
     ({"stage_status": "dead"}, "documents_inbox_stage_status"),
+    ({"source": "email"}, "documents_inbox_source"),  # migration 0035
 ]
 
 
@@ -147,7 +153,12 @@ async def test_each_list_order_is_read_from_its_index_under_rls(
     _insert(admin_sql, tenant, 200, position="parsed")
     admin_sql.execute("ANALYZE documents")
     query = _sql(
-        list_query(51, position=filters.get("position"), stage_status=filters.get("stage_status"))
+        list_query(
+            51,
+            position=filters.get("position"),
+            stage_status=filters.get("stage_status"),
+            source=filters.get("source"),
+        )
     )
     async with tenant_session(sessions_for("api"), tenant) as session, session.begin():
         for setting in ("enable_seqscan", "enable_sort", "enable_incremental_sort"):

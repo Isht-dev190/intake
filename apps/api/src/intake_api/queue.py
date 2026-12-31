@@ -53,6 +53,11 @@ _ENQUEUE = text(
 # Under the caller's tenant (RLS); no row (another tenant's document) leaves the refusal to
 # `intake_enqueue_stage`.
 _HELD = text("SELECT hold_at_parsed FROM documents WHERE id = :document_id")
+# A push of a delivered document's output to one destination (6.6; ADR 0026, migration 0035):
+# not a stage. Its jobs run in the deliver worker, on their own queue.
+EXPORT_QUEUE: Final = "export"
+EXPORT_TASK: Final = "intake.export"
+_ENQUEUE_EXPORT = text("SELECT intake_enqueue_export(:export_id)")
 
 
 async def enqueue(
@@ -86,6 +91,20 @@ async def enqueue(
     log.info(
         "stage enqueued" if job_id else "stage already queued",
         extra={"document_id": str(document_id), "stage": stage, "generation": generation},
+    )
+    return job_id
+
+
+async def enqueue_export(session: AsyncSession, export_id: UUID) -> int | None:
+    """Create the job of one queued export (`intake_api.exports`), in the session's transaction
+    and under its tenant, through `intake_enqueue_export` (migration 0035). Returns the job ID,
+    or None when that export's job is already waiting (its queueing lock)."""
+    job_id: int | None = (
+        await session.execute(_ENQUEUE_EXPORT, {"export_id": export_id})
+    ).scalar_one()
+    log.info(
+        "export enqueued" if job_id else "export already queued",
+        extra={"export_id": str(export_id)},
     )
     return job_id
 
@@ -311,6 +330,22 @@ def register_stage(
     )
 
 
+ExportHandler = Callable[[JobInfo, UUID, UUID], Awaitable[None]]
+
+
+def register_export(app: procrastinate.App, handler: ExportHandler, policy: RetryPolicy) -> None:
+    """Register the worker side of the export task: the name and queue `intake_enqueue_export`
+    writes. The deliver worker runs it, with the deliver stage's policy."""
+
+    async def task(context: procrastinate.JobContext, tenant_id: str, export_id: str) -> None:
+        info = JobInfo(job_id=context.job.id, attempt=context.job.attempts + 1)
+        await handler(info, UUID(tenant_id), UUID(export_id))
+
+    app.task(name=EXPORT_TASK, queue=EXPORT_QUEUE, pass_context=True, retry=_JitterRetry(policy))(
+        task
+    )
+
+
 async def run_worker(
     app: procrastinate.App,
     queues: list[str],
@@ -361,6 +396,26 @@ async def stalled_jobs(app: procrastinate.App, seconds_since_heartbeat: float) -
             )
         )
     return found
+
+
+@dataclass(frozen=True)
+class StalledExport:
+    job_id: int
+    attempts: int  # finished attempts before this one
+
+
+async def stalled_export_jobs(
+    app: procrastinate.App, seconds_since_heartbeat: float
+) -> list[StalledExport]:
+    """Export jobs still `doing` whose worker stopped sending heartbeats. An export job is safe
+    to run again (`intake_api.exports`: it hands off once and sends only an undelivered row)."""
+    return [
+        StalledExport(job_id=job.id, attempts=job.attempts)
+        for job in await app.job_manager.get_stalled_jobs(
+            queue=EXPORT_QUEUE, seconds_since_heartbeat=seconds_since_heartbeat
+        )
+        if job.id is not None and job.task_name == EXPORT_TASK
+    ]
 
 
 async def stalled_maintenance_jobs(

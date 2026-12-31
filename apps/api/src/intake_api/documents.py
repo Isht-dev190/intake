@@ -116,6 +116,8 @@ Position = Literal[
     "delivered",
 ]
 StageStatus = Literal["ok", "retrying", "waiting", "dead"]
+# Migration 0001's CHECK on `documents.source`.
+Source = Literal["upload", "api", "email", "drive", "dataset"]
 
 _LABELS = {
     "received": "Received",
@@ -637,6 +639,7 @@ def list_query(
     before: tuple[datetime, UUID] | None = None,
     position: str | None = None,
     stage_status: str | None = None,
+    source: str | None = None,
 ) -> Select[Any]:
     """One inbox page: newest first, older than the cursor, filtered."""
     query = (
@@ -648,6 +651,8 @@ def list_query(
         query = query.where(documents.c.position == position)
     if stage_status is not None:
         query = query.where(documents.c.stage_status == stage_status)
+    if source is not None:
+        query = query.where(documents.c.source == source)
     if before is not None:
         query = query.where(tuple_(documents.c.created_at, documents.c.id) < before)
     return query
@@ -731,15 +736,19 @@ async def list_documents(
     stage_status: Annotated[
         StageStatus | None, Query(description="only documents whose stage is in this state")
     ] = None,
+    source: Annotated[
+        Source | None, Query(description="only documents that came in this way")
+    ] = None,
 ) -> DocumentPage:
     """Newest first (the inbox index, ADR 0017). Keyset pagination on (created_at, id), so
     documents created in one transaction (same timestamp) are neither skipped nor repeated.
     `position` and `stage_status` filter before the page is cut (follow-up 91), so a page holds
     `limit` matches while there are more and `next_before` pages through the filtered set; a
     cursor is only meaningful with the filters it was issued under. Each order is served by an
-    index (migration 0017; EXPLAIN checks in tests/test_document_list.py)."""
+    index (migration 0017; EXPLAIN checks in tests/test_document_list.py); `source` by
+    `documents_inbox_source` (migration 0035)."""
     cursor = None if before is None else _parse_cursor(before)
-    query = list_query(limit + 1, cursor, position, stage_status)
+    query = list_query(limit + 1, cursor, position, stage_status, source)
     try:
         async with tenant_session(request.app.state.sessions, tenant_id) as session:
             rows = (await session.execute(query)).all()

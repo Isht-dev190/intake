@@ -12,6 +12,7 @@ from intake_api import (
     __version__,
     documents,
     email_intake,
+    exports,
     health,
     imap,
     logs,
@@ -71,6 +72,7 @@ def create_app(settings: Settings | None = None, *, blobstore: BlobStore | None 
     app.include_router(results.router)
     app.include_router(review.router)
     app.include_router(webhooks.router)
+    app.include_router(exports.router)  # 6.6 output push on request (ADR 0026)
     app.include_router(email_intake.router)
     app.include_router(runs.router)
     app.include_router(sessions_router)

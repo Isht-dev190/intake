@@ -96,7 +96,10 @@ async def list_stage_runs(
     outcome: StageOutcome | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     before: Annotated[str | None, Query(description="next_before from the last page")] = None,
+    document_id: Annotated[UUID | None, Query(description="one document's runs only")] = None,
 ) -> StageRunPage:
+    """Newest first. With `document_id`, that document's timeline across its generations (6.6:
+    the MCP server's `get_document`), served by `stage_runs_document` (migration 0001)."""
     query = (
         select(
             stage_runs.c.id,
@@ -125,6 +128,8 @@ async def list_stage_runs(
         query = query.where(stage_runs.c.stage == stage)
     if outcome is not None:
         query = query.where(stage_runs.c.outcome == outcome)
+    if document_id is not None:
+        query = query.where(stage_runs.c.document_id == document_id)
     if before is not None:
         at, row_id = _parse_cursor(before)
         query = query.where(tuple_(stage_runs.c.started_at, stage_runs.c.id) < (at, row_id))

@@ -566,3 +566,26 @@ sheets_revokes = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
     Column("finished_at", DateTime(timezone=True)),
 )
+
+# -- migration 0035 (pushing a delivered document's output on request, 6.6; ADR 0026) ---------
+# One push request: the API writes it, the deliver service hands it off to the outbox
+# (`deliveries` or `sheet_exports`) and records which row, or why not (`intake_api.exports`).
+exports = Table(
+    "exports",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, ForeignKey("tenants.id"), nullable=False),
+    Column("document_id", Uuid, nullable=False),
+    Column("generation", Integer, nullable=False),
+    Column("destination_kind", Text, nullable=False),
+    Column("destination_id", Uuid, nullable=False),
+    Column("idempotency_key", Text, nullable=False),
+    Column("requested_by", Text, nullable=False),
+    Column("status", Text, nullable=False, server_default=FetchedValue()),
+    Column("delivery_id", Uuid),
+    Column("sheet_export_id", Uuid),
+    Column("error_class", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    ForeignKeyConstraint(["tenant_id", "document_id"], ["documents.tenant_id", "documents.id"]),
+)

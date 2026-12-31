@@ -19,7 +19,7 @@ from intake_api import containment, logs, maintenance, observability, queue
 from intake_api.blobstore import open_inventory, open_s3
 from intake_api.db import create_engine
 from intake_api.dbadmin import libpq_dsn
-from intake_api.deliver import WebhookSender, WebhookSettings, new_client
+from intake_api.deliver import DeliverStage, WebhookSender, WebhookSettings, new_client
 from intake_api.extract import ExtractStage, spent_today
 from intake_api.parse import ParserClient, ParseStage
 from intake_api.providers import (
@@ -317,6 +317,7 @@ async def run(name: str, concurrency: int) -> None:
     engine = create_engine(settings.database_url)
     sessions = session_factory(engine)
     app = queue.create_app(libpq_dsn(settings.database_url), pool_max=concurrency + 2)
+    queues = [name]
     async with AsyncExitStack() as stack:
         stack.push_async_callback(engine.dispose)
         if name == "maintenance":
@@ -340,8 +341,15 @@ async def run(name: str, concurrency: int) -> None:
             runner = ReportingStageRunner(name, work, sessions, policy)
             # One policy for the handler's retrying/dead decision and the queue's retry (L6).
             queue.register_stage(app, name, runner, runner.policy)
+            if name == "deliver" and isinstance(work, DeliverStage):
+                # 6.6 (ADR 0026): pushes of a delivered document's output, on their own queue,
+                # with the deliver stage's sender, role and policy (`intake_api.exports`).
+                from intake_api.exports import ExportJob
+
+                queue.register_export(app, ExportJob(sessions, work.sender, policy), policy)
+                queues.append(queue.EXPORT_QUEUE)
         log.info("worker starting", extra={"queue": name, "role": role})
-        await queue.run_worker(app, [name], concurrency=concurrency)
+        await queue.run_worker(app, queues, concurrency=concurrency)
 
 
 # `intake-worker drive` (S6.2, ADR 0024 P4; follow-up 146): the Google Drive poller. It is the
