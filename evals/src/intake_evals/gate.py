@@ -358,6 +358,22 @@ def _date(record: Mapping[str, Any]) -> datetime:
     return datetime.fromisoformat(record["date"])
 
 
+def current_prompt_sha256(config: Mapping[str, Any]) -> str | None:
+    """The prompt hash the checked-out code records for a run of `config`'s input mode: the rules
+    baseline's config hash for `rules`, else the extract stage's prompt hash of the mode
+    (`extract.prompt_hash`, which covers the prompt, schema and limits). None for an input mode
+    the code doesn't know, which no record can then match."""
+    from intake_api import baseline
+    from intake_api.extract import prompt_hash
+    from intake_evals.adapters import MODEL_INPUT_MODES
+
+    mode = config.get("input_mode")
+    if mode == "rules":
+        return baseline.config_hash()
+    model_mode = MODEL_INPUT_MODES.get(str(mode))
+    return None if model_mode is None else prompt_hash(model_mode)
+
+
 def _dataset_root() -> Path | None:
     """The unpacked CORD snapshot if this machine has it, else None."""
     from intake_evals.adapters import snapshot_dir
@@ -545,7 +561,23 @@ def run_ci(
                 print(warning)
                 _warning(warning)
             continue
-        candidate = max(later, key=lambda r: (_date(r), r["run_id"]))
+        # The candidate is a run of the code as checked out: a later run recorded under another
+        # prompt (a control run of the old prompt, say) is not what this commit extracts with,
+        # so gating it would certify the wrong record (review of 2026-12-31, M1).
+        current = current_prompt_sha256(base["configuration"])
+        current_runs = [r for r in later if r["configuration"].get("prompt_sha256") == current]
+        if not current_runs:
+            others = ", ".join(sorted(r["run_id"] for r in later))
+            message = (
+                f"eval gate: baseline {base['run_id']} ({base['configuration']['name']}, "
+                f"{base['configuration']['split']}): no later run under the current prompt "
+                f"(sha256 {(current or 'unknown')[:12]}); {len(later)} later run(s) under another "
+                f"prompt not gated ({others}); re-scored only"
+            )
+            print(message)
+            _notice(message)
+            continue
+        candidate = max(current_runs, key=lambda r: (_date(r), r["run_id"]))
         try:
             # Before the truth check, which reads stored truth with the current schema.
             check_current([base, candidate])

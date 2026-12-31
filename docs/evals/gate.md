@@ -80,8 +80,12 @@ records may come from different models or modes. The gate also needs at least 3 
    - if `evals/configs/gate.json` pins no baseline, prints **`eval gate: skipped: no recorded baseline`** and a
      workflow notice. CI printed this until 2026-12-28, when the first baselines were pinned (the rules baseline under
      `receipt-rules-v7` and Ollama hybrid and image-first on dev; `evals/configs/gate.json`);
-   - otherwise, for each pinned baseline, gates the newest later record with the same configuration name and split.
-     A baseline with no later run is re-scored only, and says so.
+   - otherwise, for each pinned baseline, gates the newest later record with the same configuration name and split
+     **and the checked-out code's prompt hash** (`gate.current_prompt_sha256`: `extract.prompt_hash` of the input
+     mode, or the rules baseline's config hash): a later run under another prompt, such as a control run of an older
+     prompt, is never the candidate. A baseline with no later run is re-scored only, and says so; one whose later runs
+     are all under another prompt prints `no later run under the current prompt`, names them, adds a workflow
+     notice, and is re-scored only.
 
 ### The dataset
 CI has no CORD snapshot (it is gitignored and never downloaded in CI). The records are self-contained: they store

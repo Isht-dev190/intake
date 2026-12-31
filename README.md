@@ -12,7 +12,7 @@ accuracy on a public dataset and gates changes in CI. Prior art exists (Unstract
 pipelines); the work here is in the reliability engineering and in measuring what it does.
 
 Status: early development; see [`docs/STATUS.md`](docs/STATUS.md). **First published (test-split) results, labels
-unaudited:** on all 100 CORD v2 test receipts, a local `qwen3.5:9b` in hybrid mode scored field accuracy 0.8552 with
+unaudited:** on all 100 CORD v2 test receipts, a local `qwen3.5:9b` in hybrid mode, under the prompt before the field rules, scored field accuracy 0.8552 with
 32 of 100 receipts fully correct (`eval-20261229-185722-031-075b`), against 0.1831 for the rules baseline
 (`eval-20261229-172103-830-4cbd`); write-up in [`docs/evals/0.md`](docs/evals/0.md), every run in the results registry
 (`docs/PROJECT.md` §12; see [Evals](#evals-and-the-ci-gate)).

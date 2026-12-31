@@ -37,6 +37,7 @@ from intake_evals.gate import (
     GateConfig,
     GateRefused,
     compare,
+    current_prompt_sha256,
     parse_tolerance,
     run_ci,
 )
@@ -276,7 +277,10 @@ def test_fewer_than_three_repeats_is_refused() -> None:
 
 
 def _real(run_id: str, schedule: Schedule, hours: int = 0, **config: Any) -> dict[str, Any]:
-    """A stand-in for a recorded run: not a fixture by its fields, so only ever in tmp_path."""
+    """A stand-in for a recorded run: not a fixture by its fields, so only ever in tmp_path. Its
+    prompt hash is the checked-out code's for its input mode unless `prompt_sha256` is given."""
+    mode = config.get("input_mode", CONFIG.input_mode)
+    config.setdefault("prompt_sha256", current_prompt_sha256({"input_mode": mode}))
     record = scripted_record(
         run_id,
         schedule,
@@ -339,6 +343,52 @@ def test_ci_gates_the_newest_later_run_of_each_baseline(
     _write(runs, _real("eval-newest", _errors((3, 3, 3)), hours=3))
     assert run_ci(_config(tmp_path, "eval-base"), runs, dataset_root=_no_dataset) == 1
     assert "candidate: eval-newest" in capsys.readouterr().out
+
+
+OTHER_PROMPT = "0" * 64
+
+
+def test_ci_never_gates_a_newer_run_under_another_prompt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review of 2026-12-31 (M1): a control run of an older prompt, recorded after the run of the
+    current prompt, was taken as the candidate. It is not the code as checked out."""
+    runs = tmp_path / "runs"
+    base = _real("eval-base", BASELINE, prompt_sha256=OTHER_PROMPT)
+    current = _real("eval-current", {}, hours=1)
+    control = _real("eval-control", _errors((3, 3, 3)), hours=2, prompt_sha256=OTHER_PROMPT)
+    _write(runs, base, current, control)
+    assert run_ci(_config(tmp_path, "eval-base"), runs, dataset_root=_no_dataset) == 0
+    out = capsys.readouterr().out
+    assert "candidate: eval-current" in out and "eval gate: PASS" in out
+    assert "candidate: eval-control" not in out
+
+
+def test_ci_says_so_when_no_later_run_is_under_the_current_prompt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    runs = tmp_path / "runs"
+    base = _real("eval-base", BASELINE)
+    control = _real("eval-control", _errors((3, 3, 3)), hours=2, prompt_sha256=OTHER_PROMPT)
+    _write(runs, base, control)
+    # A regression in a run of another prompt neither fails nor passes this commit's gate.
+    assert run_ci(_config(tmp_path, "eval-base"), runs, dataset_root=_no_dataset) == 0
+    out = capsys.readouterr().out
+    assert "no later run under the current prompt" in out
+    assert "1 later run(s) under another prompt not gated (eval-control)" in out
+    assert "::notice title=eval gate::" in out and "candidate:" not in out
+
+
+def test_current_prompt_hash_follows_the_input_mode() -> None:
+    from intake_api import baseline
+    from intake_api.extract import prompt_hash
+
+    assert current_prompt_sha256({"input_mode": "rules"}) == baseline.config_hash()
+    assert current_prompt_sha256({"input_mode": "hybrid"}) == prompt_hash("hybrid")
+    assert current_prompt_sha256({"input_mode": "text-first"}) == prompt_hash("text")
+    assert current_prompt_sha256({"input_mode": "image-first"}) == prompt_hash("image")
+    assert current_prompt_sha256({"input_mode": "unknown"}) is None
 
 
 def test_ci_baseline_without_a_later_run_is_rescored_only(
@@ -413,6 +463,7 @@ def test_ci_checks_stored_truth_against_the_snapshot(
             "dataset_revision": cord.revision,
             "overlay_version": cord.overlay_version,
             "overlay_sha256": cord.overlay_sha256,
+            "prompt_sha256": current_prompt_sha256({"input_mode": CONFIG.input_mode}),
         }
     )
 
