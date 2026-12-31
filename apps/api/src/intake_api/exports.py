@@ -449,8 +449,23 @@ class ExportJob:
                 return handed
             if handed.kind != "webhook" or handed.delivery_id is None:
                 return "pending"
-            with logs.bound(document_id=handed.document.id):
-                return await self._send(job, handed.document, handed.delivery_id)
+            doc, delivery_id = handed.document, handed.delivery_id
+            with logs.bound(document_id=doc.id):
+                try:
+                    sent = await self._send(doc, delivery_id)
+                except BaseException as error:
+                    # Whatever failed, a database write around the send too: when the queue
+                    # won't run it again, the row is dead, as the deliver stage does.
+                    if not self.policy.will_retry(error, job.attempt):
+                        await self._end(doc, delivery_id, error)
+                    raise
+                if isinstance(sent, str):
+                    return sent
+                if self.policy.will_retry(sent, job.attempt):
+                    raise sent
+                if not await self._end(doc, delivery_id, sent):
+                    raise sent  # not recorded as dead: the job at least ends `failed`
+                return "dead"
 
     async def _hand_off(self, tenant_id: UUID, export_id: UUID) -> _HandedOff | str:
         async with tenant_session(self.sessions, tenant_id) as session, session.begin():
@@ -543,9 +558,9 @@ class ExportJob:
         )
         return _HandedOff(export.destination_kind, doc, handed.row_id if handed.send_now else None)
 
-    async def _send(self, job: JobInfo, doc: Document, delivery_id: UUID) -> str:
+    async def _send(self, doc: Document, delivery_id: UUID) -> str | Exception:
         """One attempt at the delivery row, if it isn't delivered: recorded as the deliver stage
-        records its attempts."""
+        records its attempts. The outcome, or the error a failed attempt counts as."""
         async with tenant_session(self.sessions, doc.tenant_id) as session:
             row = (
                 await session.execute(
@@ -568,9 +583,7 @@ class ExportJob:
             ).one_or_none()
         ctx = {"document_id": str(doc.id), "delivery_id": str(delivery_id)}
         if row is None:
-            gone = PermanentError("the delivery row or its endpoint is gone")
-            self._report_dead(gone)
-            raise gone
+            raise PermanentError("the delivery row or its endpoint is gone")
         if row.status == "delivered":
             return "delivered"
         if row.current_generation != doc.generation:
@@ -579,22 +592,16 @@ class ExportJob:
             return "superseded"
         stage = DeliverStage(self.sessions, self.sender, self.policy)
         if row.secret is None:
-            unsigned = PermanentError("the endpoint has no signing secret")
-            self._report_dead(unsigned)
-            raise unsigned
+            raise PermanentError("the endpoint has no signing secret")
         if not row.enabled:
             await stage._record(doc, delivery_id, SendResult(False, error_class="EndpointDisabled"))
             log.info("export not sent: endpoint disabled", extra=ctx)
             return "dead"
         try:
             result = await self.sender.send(row.url, row.secret, row.event_id, row.body.encode())
-        except BaseException as error:
+        except BaseException:
             interrupted = SendResult(False, error_class="Interrupted")
             await stage._quietly(doc, "record", stage._record(doc, delivery_id, interrupted))
-            # As the deliver stage: when the queue won't run it again, the row is dead.
-            if not self.policy.will_retry(error, job.attempt):
-                await stage._quietly(doc, "bury", self._bury(doc, delivery_id))
-                self._report_dead(error)
             raise
         await stage._record(doc, delivery_id, result)
         log.info(
@@ -606,22 +613,30 @@ class ExportJob:
         )
         if result.delivered:
             return "delivered"
-        exc: Exception
         if result.permanent:
-            exc = PermanentError("the endpoint refused the delivery")
-        else:
-            exc = DeliveryFailed("the endpoint failed")
-        if not self.policy.will_retry(exc, job.attempt):
-            await self._bury(doc, delivery_id)
+            return PermanentError("the endpoint refused the delivery")
+        return DeliveryFailed("the endpoint failed")
+
+    async def _end(self, doc: Document, delivery_id: UUID, exc: BaseException) -> bool:
+        """The push won't be retried: its row `dead`, and one report, also when the row can't be
+        written (a later push still sends it). No report when a concurrent run delivered the row
+        meanwhile. False when the row could not be written."""
+        ctx = {"document_id": str(doc.id), "delivery_id": str(delivery_id)}
+        try:
+            buried = await self._bury(doc, delivery_id)
+        except Exception as error:  # logged; the push's own error is the one reported
+            log.error("export delivery not marked dead: %s", type(error).__name__, extra=ctx)
+            self._report_dead(exc)
+            return False
+        if buried:
             log.warning("export delivery dead", extra=ctx)
             self._report_dead(exc)
-            return "dead"
-        raise exc
+        return True
 
-    async def _bury(self, doc: Document, delivery_id: UUID) -> None:
+    async def _bury(self, doc: Document, delivery_id: UUID) -> bool:
         async with asyncio.timeout(10.0):
             async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
-                await session.execute(
+                result = await session.execute(
                     update(deliveries)
                     .where(
                         deliveries.c.id == delivery_id,
@@ -629,3 +644,4 @@ class ExportJob:
                     )
                     .values(status="dead", updated_at=func.now())
                 )
+        return bool(result.rowcount)  # type: ignore[attr-defined]

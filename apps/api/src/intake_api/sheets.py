@@ -80,7 +80,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import Row, case, exists, func, or_, select, text, update
+from sqlalchemy import Row, Update, case, exists, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -410,8 +410,10 @@ async def rearm_dead_row(session: AsyncSession, target_id: UUID, row_id: UUID) -
     short, so the exporter takes it on its next tick (follow-up 960). The failure count stays,
     so a target still failing backs off further; one that needs a reconnect or has `failed`
     holds the row until the person acts (ADR 0025), and one an exporter is running is left to
-    it. Only a dead row wakes the target, so repeated pushes can't defeat its back-off. The
-    target is written first, the order `_rearm` locks in."""
+    it. Each dead row wakes the target once, so pushing one row again and again can't defeat the
+    back-off; pushing several dead rows can cut it short once each, which the kept failure count
+    bounds: the target ends `failed` sooner. The target is written first, the order `_rearm`
+    locks in."""
     await session.execute(
         update(sheets_targets)
         .where(
@@ -1620,14 +1622,27 @@ class Exporter:
             refresh_token="" if token is None else token.refresh_token,
         )
 
-    async def _fenced(self, tenant_id: UUID, target_id: UUID, lease: UUID, **values: Any) -> bool:
+    async def _fenced(
+        self,
+        tenant_id: UUID,
+        target_id: UUID,
+        lease: UUID,
+        *,
+        rows: Update | None = None,
+        **values: Any,
+    ) -> bool:
+        """Write the target's state if this run still holds its lease, and `rows` in the same
+        transaction: a retry between two would leave dead rows under a re-armed target."""
         async with tenant_session(self.sessions, tenant_id) as session, session.begin():
             result = await session.execute(
                 update(sheets_targets)
                 .where(sheets_targets.c.id == target_id, sheets_targets.c.run_lease == lease)
                 .values(updated_at=func.now(), **values)
             )
-        if result.rowcount != 1:  # type: ignore[attr-defined]
+            fenced: bool = result.rowcount == 1  # type: ignore[attr-defined]
+            if fenced and rows is not None:
+                await session.execute(rows)
+        if not fenced:
             log.warning("google sheets run: lease lost (target %s)", target_id)
             return False
         return True
@@ -1936,24 +1951,24 @@ class Exporter:
                 failures,
                 wait,
             )
-        fenced = await self._fenced(tenant_id, target_id, claim.lease, **values)
-        if report.in_flight:
-            row_values: dict[str, Any] = {
-                "last_error_class": error_class,
-                "last_status_code": status_code,
-                "updated_at": func.now(),
-            }
-            if dead and fenced:
-                row_values["status"] = "dead"
+        in_flight = (
+            update(sheet_exports)
+            .where(sheet_exports.c.id.in_(report.in_flight), sheet_exports.c.status == "pending")
+            .values(
+                last_error_class=error_class, last_status_code=status_code, updated_at=func.now()
+            )
+        )
+        fenced = await self._fenced(
+            tenant_id,
+            target_id,
+            claim.lease,
+            rows=in_flight.values(status="dead") if dead else in_flight,
+            **values,
+        )
+        if not fenced and report.in_flight:
+            # Another exporter has the target: the attempt's error only.
             async with tenant_session(self.sessions, tenant_id) as session, session.begin():
-                await session.execute(
-                    update(sheet_exports)
-                    .where(
-                        sheet_exports.c.id.in_(report.in_flight),
-                        sheet_exports.c.status == "pending",
-                    )
-                    .values(**row_values)
-                )
+                await session.execute(in_flight)
         if dead and fenced:
             # Once per transition: a failed target is never claimed again until a retry.
             observability.capture_dead(SheetsDeadLetter(error_class))

@@ -76,7 +76,8 @@ The receipt inside it has its own schema,
   schema (`$ref: receipt.schema.json`, resolved beside the event schema; the `$id` host `intake.invalid` is not
   served, so load both files locally). Under event version 1 a new receipt version only adds fields (a test compares
   the published versions); a receipt change that removes, renames or retypes one, or stops always sending it, comes
-  with a new event version.
+  with a new event version. The test sees names, types and what is always sent, not meaning: a field whose
+  description changes is a person's call in review.
 - `data.receipt_schema_version` names the version of the receipt as sent. A receipt extracted under an earlier version
   is sent in the current shape (a `receipt-v2` one with empty `add_ons`), and `provenance.schema_version` keeps the
   version it was extracted under, so the two can differ. Empty `add_ons` on such a receipt can mean they were never looked for.

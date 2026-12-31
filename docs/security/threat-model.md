@@ -801,9 +801,11 @@ on a development machine on 2026-12-31 (reads only; observed, no record); not ye
   `::test_two_export_jobs_of_one_document_never_run_at_once` runs two workers against it), and two requests racing
   with one key make one export and one job
   (`::test_a_push_that_loses_the_race_for_its_key_replays_and_queues_nothing`). A push of a dead sheet row or Drive
-  file cuts a back-off short once per death, never the failure count, and never restarts a target that needs a
+  file cuts a back-off short once per death and never resets the failure count, so pushing many dead rows in an outage
+  only makes the target fail sooner, and never restarts a target that needs a
   person (`::test_pushing_a_dead_row_wakes_a_target_that_is_backing_off_once`,
-  `::test_a_push_to_a_stopped_target_waits_for_a_person_and_says_so`). **Residual:**
+  `::test_a_push_to_a_stopped_target_waits_for_a_person_and_says_so`,
+  `::test_a_push_that_races_an_exporters_claim_leaves_its_lease_alone`). **Residual:**
   with a fresh `request_id` per call a model can push a dead delivery again as often as the write limits allow; each
   attempt goes to the tenant's own receiver.
 - **D (the send)**: the export job runs on its own queue in the deliver worker with the deliver stage's sender (SSRF
@@ -819,7 +821,9 @@ on a development machine on 2026-12-31 (reads only; observed, no record); not ye
   own job is `doing` under the tenant set (migration 0038;
   `::test_ending_a_stalled_export_job_closes_its_export_and_buries_its_delivery`, `api/test_rls_matrix.py`).
   A push that ends without a retry is reported once
-  (`::test_a_push_that_ends_without_a_retry_is_reported_once_and_a_retry_never`), and the queue-age alert watches the
+  (`::test_a_push_that_ends_without_a_retry_is_reported_once_and_a_retry_never`), also when a
+  database write around its last send failed
+  (`::test_a_database_error_around_the_last_send_still_ends_and_reports_the_push`), and the queue-age alert watches the
   `export` queue (`api/test_containment.py::test_queue_age_watches_the_export_queue`). **Residual:** export jobs share
   the deliver worker's concurrency with stage jobs, and nothing watches the age of a waiting Drive file (follow-up
   961).

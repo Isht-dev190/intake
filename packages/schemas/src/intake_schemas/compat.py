@@ -4,7 +4,9 @@ follow-up 965): within an event version a new receipt version only adds fields.
 Each version's schema is published once, as `receipt.vN.schema.json` beside this file, and then
 frozen; `receipt.schema.json` is always the current one. tests/test_schemas.py runs
 `additive_problems` over consecutive versions in CI, so removing, renaming or retyping a receipt
-field fails until the event's `CONTRACT_VERSION` is bumped, with a new entry here.
+field fails until the event's `CONTRACT_VERSION` is bumped, with a new entry here. It can't see
+a change of meaning: a field that keeps its name and type but gets another `description` passes,
+and is for the reviewer to catch.
 """
 
 from __future__ import annotations

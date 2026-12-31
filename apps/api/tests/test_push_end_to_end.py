@@ -34,7 +34,14 @@ from intake_api.stages import Outcome, StageRunner
 from intake_schemas.events import DocumentAcceptedEvent
 from tests.conftest import Db, SecretUrl, SessionsFor, api_settings
 from tests.test_deliver import Receiver, receiver, verify  # noqa: F401 (fixture)
-from tests.test_exports import ADD_ON_ITEM, ADD_ON_RECEIPT, _jobs, seed_document, seed_endpoint
+from tests.test_exports import (
+    ADD_ON_ITEM,
+    ADD_ON_RECEIPT,
+    _jobs,
+    only_these_jobs,
+    seed_document,
+    seed_endpoint,
+)
 from tests.test_mcp_server import payload
 from tests.test_queue import NO_WAIT
 
@@ -85,11 +92,7 @@ async def test_a_push_through_intake_mcp_reaches_a_receiver_signed_and_only_once
     key, _ = create_key(SecretUrl(libpq_dsn(db.url("migrator"))), tenant, "e2e", ("mcp",))
     key_file, stderr = tmp_path / "mcp.key", tmp_path / "mcp.stderr"
     key_file.write_text(key + "\n", encoding="utf-8")
-    # Other tests' export jobs are not this test's to run.
-    admin_sql.execute(
-        "UPDATE procrastinate_jobs SET status = 'cancelled' WHERE queue_name = 'export'"
-        " AND status = 'todo'"
-    )
+    only_these_jobs(admin_sql)
     ports = frozenset({receiver.port})
     async with new_client(WebhookSettings(allow_loopback=True, loopback_ports=ports)) as http:
         sender = WebhookSender(http, allow_loopback=True, loopback_ports=ports)

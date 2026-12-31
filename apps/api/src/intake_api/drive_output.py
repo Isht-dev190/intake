@@ -46,7 +46,7 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, SecretStr
-from sqlalchemy import exists, func, or_, select, text, update
+from sqlalchemy import Update, exists, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -454,14 +454,27 @@ class OutputExporter:
             ).one_or_none()
         return None if token is None else (token.id, token.refresh_token)
 
-    async def _fenced(self, tenant_id: UUID, output_id: UUID, lease: UUID, **values: Any) -> bool:
+    async def _fenced(
+        self,
+        tenant_id: UUID,
+        output_id: UUID,
+        lease: UUID,
+        *,
+        rows: Update | None = None,
+        **values: Any,
+    ) -> bool:
+        """Write the output's state if this run still holds its lease, and `rows` in the same
+        transaction: a retry between two would leave dead rows under a re-armed output."""
         async with tenant_session(self.sessions, tenant_id) as session, session.begin():
             result = await session.execute(
                 update(drive_outputs)
                 .where(drive_outputs.c.id == output_id, drive_outputs.c.run_lease == lease)
                 .values(updated_at=func.now(), **values)
             )
-        if result.rowcount != 1:  # type: ignore[attr-defined]
+            fenced: bool = result.rowcount == 1  # type: ignore[attr-defined]
+            if fenced and rows is not None:
+                await session.execute(rows)
+        if not fenced:
             log.warning("drive output run: lease lost (output %s)", output_id)
             return False
         return True
@@ -653,23 +666,24 @@ class OutputExporter:
                 failures,
                 wait,
             )
-        fenced = await self._fenced(tenant_id, output_id, claim.lease, **values)
-        if report.in_flight:
-            row_values: dict[str, Any] = {
-                "last_error_class": error_class,
-                "last_status_code": status_code,
-                "updated_at": func.now(),
-            }
-            if dead and fenced:
-                row_values["status"] = "dead"
+        in_flight = (
+            update(drive_files)
+            .where(drive_files.c.id.in_(report.in_flight), drive_files.c.status == "pending")
+            .values(
+                last_error_class=error_class, last_status_code=status_code, updated_at=func.now()
+            )
+        )
+        fenced = await self._fenced(
+            tenant_id,
+            output_id,
+            claim.lease,
+            rows=in_flight.values(status="dead") if dead else in_flight,
+            **values,
+        )
+        if not fenced and report.in_flight:
+            # Another exporter has the output: the attempt's error only.
             async with tenant_session(self.sessions, tenant_id) as session, session.begin():
-                await session.execute(
-                    update(drive_files)
-                    .where(
-                        drive_files.c.id.in_(report.in_flight), drive_files.c.status == "pending"
-                    )
-                    .values(**row_values)
-                )
+                await session.execute(in_flight)
         if dead and fenced:
             # Once per transition, as `sheets.Exporter` (follow-up 961).
             observability.capture_dead(DriveOutputDeadLetter(error_class))

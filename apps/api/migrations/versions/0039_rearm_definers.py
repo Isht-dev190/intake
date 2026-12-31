@@ -13,8 +13,10 @@ also let it mark a pending row `exported`, so it would never be sent, or an expo
 - Same definer hygiene as migration 0002: qualified names, `pg_temp` last, EXECUTE revoked from
   PUBLIC.
 
-An API process on the code before this migration gets a 503 from the two retry routes once it
-is applied (permission denied): restart it on the new code.
+Code and schema change together for the two retry routes and
+`POST /integrations/google-sheets/sheet` (which re-arms too): each answers 503 on older code after
+this migration (permission denied) and on newer code before it (no such function). Apply it, then
+restart the API on the new code (docs/runbooks/google-sheets.md). No other route is affected.
 
 Revision ID: 0039
 Revises: 0038
