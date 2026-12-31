@@ -142,3 +142,18 @@ O3 and A2.
   or receiver-specific plug is needed.
 - An MCP server over HTTP is needed (a hosted Intake): then A3's auth questions have to be answered.
 - A real MCP client shows that it ignores the instructions or the annotations in a way that changes the risk.
+
+## Update 2026-12-31: gaps closed after the first build
+The decision above is unchanged; these sentences in it and in the Consequences are out of date:
+- **The additive rule for receipts is tested** (follow-up 965): each receipt version the event has carried is kept as
+  a fixed file (`receipt.v2.schema.json`, `receipt.v3.schema.json`), and `tests/test_schemas.py` fails when a version
+  under one event version does more than add fields (`intake_schemas.compat`).
+- **One writer per outbox** (follow-up 966): the delivery-time step and `Connector.send` write a new row through the
+  same function (`deliver.add_deliveries`, `sheets.add_row`, `drive_output.hand_off`), with a test that both find one
+  row for every plug. The delivery-time step stays apart from `send`: it decides what a delivery writes (each
+  destination once, the webhook endpoints fixed by the first run, no dead row re-armed).
+- **The queue-age alert watches `export`**, and a push that ends without a retry is reported (follow-up 961).
+- **A push of a dead sheet row or Drive file** also cuts the target's back-off short (follow-up 960); `GET
+  /documents/{id}/exports` shows the target's status and the wait.
+- **The API role can't write `sheet_exports` or `drive_files`** (follow-up 968, migration 0039): a retry re-arms dead
+  rows through two definers.

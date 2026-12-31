@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+from collections.abc import Callable
+from itertools import pairwise
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from intake_schemas import SCHEMA_VERSION, AddOn, LineItem, Receipt, receipt_json_schema
+from intake_schemas.compat import RECEIPT_VERSIONS, additive_problems, receipt_schema_file
+from intake_schemas.events import CONTRACT_VERSION
 from intake_schemas.receipt import (
     CORD_V2_ADD_ON_FIELDS,
     CORD_V2_FIELDS,
@@ -94,6 +99,93 @@ PROBES: list[object] = [
     "=HYPERLINK(1)",
     5,
 ]
+
+
+# Each published receipt schema, frozen (follow-up 965). Never edit a pin or its file: a receiver
+# may hold a copy. A new version gets a new file (`python -m intake_schemas`) and a new pin.
+PUBLISHED_RECEIPT_SCHEMAS = {
+    "receipt-v2": "7fa5c741a0027af4b1d25463aaa4c5b444af4bc1fbae701186298f4e81d63a96",
+    "receipt-v3": "a4b67688cb46784cba43ed931efb823a1740897499b6910893a720ed23a1d593",
+}
+
+
+def _published(version: str) -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(receipt_schema_file(version).read_text(encoding="utf-8"))
+    return loaded
+
+
+def test_every_published_receipt_schema_is_frozen_and_the_last_is_the_current_one() -> None:
+    listed = [version for versions in RECEIPT_VERSIONS.values() for version in versions]
+    assert set(listed) == set(PUBLISHED_RECEIPT_SCHEMAS)
+    for version, pin in PUBLISHED_RECEIPT_SCHEMAS.items():
+        text = receipt_schema_file(version).read_text(encoding="utf-8")
+        assert hashlib.sha256(text.encode("utf-8")).hexdigest() == pin, version
+    current = RECEIPT_VERSIONS[CONTRACT_VERSION][-1]
+    assert current == SCHEMA_VERSION, "publish the new version (intake_schemas.compat)"
+    assert _published(current) == receipt_json_schema()
+
+
+def test_a_receipt_version_under_one_event_version_only_adds_fields() -> None:
+    """The contract's promise to receivers (docs/outputs.md, ADR 0026). When this fails, the
+    receipt change needs a new `CONTRACT_VERSION`, not an edit here."""
+    for versions in RECEIPT_VERSIONS.values():
+        for older, newer in pairwise(versions):
+            assert additive_problems(_published(older), _published(newer)) == [], (older, newer)
+
+
+def _item(schema: dict[str, Any]) -> dict[str, Any]:
+    found: dict[str, Any] = schema["properties"]["line_items"]["items"]
+    return found
+
+
+def _removed(s: dict[str, Any]) -> None:
+    del s["properties"]["tax"]
+    s["required"].remove("tax")
+
+
+def _renamed(s: dict[str, Any]) -> None:
+    _item(s)["properties"]["label"] = _item(s)["properties"].pop("name")
+
+
+def _retyped(s: dict[str, Any]) -> None:
+    s["properties"]["total"]["anyOf"][0] = {"type": "number"}
+
+
+def _widened(s: dict[str, Any]) -> None:
+    _item(s)["properties"]["price"]["anyOf"].append({"type": "number"})
+
+
+def _optional(s: dict[str, Any]) -> None:
+    s["required"].remove("total")
+
+
+def _nested(s: dict[str, Any]) -> None:
+    del _item(s)["properties"]["add_ons"]["items"]["properties"]["quantity"]
+
+
+def _narrowed(s: dict[str, Any]) -> None:
+    s["properties"]["total"]["maxLength"] = 5
+
+
+@pytest.mark.parametrize(
+    ("change", "problems"),
+    [
+        (_removed, ["receipt.tax: removed or renamed", "receipt.tax: no longer always sent"]),
+        (_renamed, ["receipt.line_items[].name: removed or renamed"]),
+        (_retyped, ["receipt.total: anyOf changed"]),
+        (_widened, ["receipt.line_items[].price: anyOf changed"]),
+        (_optional, ["receipt.total: no longer always sent"]),
+        (_nested, ["receipt.line_items[].add_ons[].quantity: removed or renamed"]),
+        (_narrowed, ["receipt.total: maxLength changed"]),
+    ],
+)
+def test_a_receipt_change_that_breaks_a_receiver_is_found(
+    change: Callable[[dict[str, Any]], None], problems: list[str]
+) -> None:
+    old, new = receipt_json_schema(), copy.deepcopy(receipt_json_schema())
+    assert additive_problems(old, new) == []
+    change(new)
+    assert additive_problems(old, new) == problems
 
 
 def _validator_fingerprint() -> str:

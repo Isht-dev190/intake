@@ -4,6 +4,7 @@ the deliver worker's export job, with webhooks sent to a local receiver on 127.0
 are arranged at `delivered` (or not) with the rows the deliver stage reads, as admin."""
 
 import asyncio
+import contextlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -14,12 +15,16 @@ import httpx
 import psycopg
 import pytest
 from psycopg import errors
+from sqlalchemy.exc import OperationalError
 
+from intake_api import connectors, logs, maintenance, observability, queue, worker
 from intake_api import exports as exports_module
-from intake_api import maintenance, queue
+from intake_api.connectors import DeliverStageWithConnectors
 from intake_api.dbadmin import libpq_dsn
 from intake_api.deliver import (
+    DeliverStage,
     DeliveryFailed,
+    SendResult,
     WebhookSender,
     WebhookSettings,
     event_id,
@@ -28,10 +33,12 @@ from intake_api.deliver import (
 )
 from intake_api.exports import ExportJob
 from intake_api.queue import JobInfo, PermanentError, RetryPolicy
-from intake_api.sheets import row_key
+from intake_api.sheets import row_cells, row_key
+from intake_api.stages import Document, StageJob
 from intake_schemas.receipt import SCHEMA_VERSION
 from tests.conftest import ClientFor, Db, SessionsFor, api_settings
 from tests.test_deliver import Receiver, receiver, verify  # noqa: F401 (fixture)
+from tests.test_observability import start
 
 pytestmark = pytest.mark.anyio
 
@@ -102,6 +109,16 @@ def seed_document(
         (tenant, doc, check, call, json.dumps(verdict)),
     )
     return doc
+
+
+def _document(sql: psycopg.Connection, tenant: UUID, doc: UUID) -> Document:
+    row = sql.execute(
+        "SELECT id, tenant_id, generation, position, stage_status, failed_stage, filename,"
+        " content_type, size_bytes, sha256, object_key FROM documents WHERE id = %s",
+        (doc,),
+    ).fetchone()
+    assert row is not None and row[1] == tenant
+    return Document(*row, is_public_sample=False)
 
 
 def seed_endpoint(
@@ -213,6 +230,72 @@ async def test_a_push_queues_one_export_and_one_job_and_a_replay_queues_nothing(
     assert count.fetchone() == (1,)
 
 
+async def _blocked(sql: psycopg.Connection, role: str, statement: str) -> None:
+    """Wait until `role`'s statement starting so waits on another transaction's row."""
+    for _ in range(200):
+        row = sql.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+            " AND usename = %s AND wait_event_type = 'Lock' AND starts_with(query, %s)",
+            (role, statement),
+        ).fetchone()
+        if row is not None and row[0] == 1:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"{role} never waited on: {statement}")
+
+
+@pytest.mark.parametrize("first_commits", [True, False])
+async def test_a_push_that_loses_the_race_for_its_key_replays_and_queues_nothing(
+    client_for: ClientFor, tenant: Tenant, db: Db, first_commits: bool
+) -> None:
+    """Follow-up 963: both requests looked the key up before either wrote it. The other
+    request is a transaction held open here, so the interleaving is the same on every run: the
+    second one waits on the key, then replays the first (committed) or goes ahead (rolled
+    back)."""
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    async with client_for(api_settings(dev_tenant_id=tenant.id)) as client:
+        with psycopg.connect(libpq_dsn(db.admin)) as other:
+            first = _one(
+                other,
+                "INSERT INTO exports (tenant_id, document_id, generation, destination_kind,"
+                " destination_id, idempotency_key, requested_by)"
+                " VALUES (%s, %s, 1, 'webhook', %s, 'raced', 'dev') RETURNING id",
+                (tenant.id, doc, hook),
+            )
+            second = asyncio.create_task(_push(client, doc, hook, "raced"))
+            await _blocked(tenant.sql, "api", "INSERT INTO exports")
+            if first_commits:
+                other.commit()
+            else:
+                other.rollback()
+            response = await asyncio.wait_for(second, timeout=20)
+    if first_commits:
+        assert response.status_code == 200, response.text
+        assert response.headers["Idempotent-Replayed"] == "true"
+        assert response.json()["id"] == str(first)
+        assert _jobs(tenant.sql, str(first)) == []  # the replay queued nothing itself
+    else:
+        assert response.status_code == 202, response.text
+        assert response.json()["id"] != str(first)
+        assert len(_jobs(tenant.sql, response.json()["id"])) == 1
+    assert tenant.sql.execute(
+        "SELECT count(*) FROM exports WHERE document_id = %s", (doc,)
+    ).fetchone() == (1,)
+
+
+async def test_simultaneous_pushes_with_one_key_make_one_export_and_one_job(
+    client_for: ClientFor, tenant: Tenant
+) -> None:
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    async with client_for(api_settings(dev_tenant_id=tenant.id)) as client:
+        responses = await asyncio.gather(*(_push(client, doc, hook, "same") for _ in range(4)))
+    assert sorted(r.status_code for r in responses) == [200, 200, 200, 202]
+    [export_id] = {r.json()["id"] for r in responses}
+    assert len(_jobs(tenant.sql, export_id)) == 1
+
+
 async def test_refusals_another_tenant_unknown_not_delivered_disabled_and_no_key(
     client_for: ClientFor, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
 ) -> None:
@@ -300,6 +383,16 @@ async def _queued(client_for: ClientFor, tenant: Tenant, doc: UUID, destination:
         response = await _push(client, doc, destination, f"k-{uuid4()}")
     assert response.status_code == 202, response.text
     return UUID(response.json()["id"])
+
+
+def only_these_jobs(sql: psycopg.Connection, *exports: UUID) -> None:
+    """Before a test drains the `export` queue: other tests' waiting jobs are cancelled, so it
+    never runs one (their endpoints name hosts outside this machine)."""
+    sql.execute(
+        "UPDATE procrastinate_jobs SET status = 'cancelled' WHERE queue_name = 'export'"
+        " AND status = 'todo' AND NOT args->>'export_id' = ANY(%s)",
+        ([str(e) for e in exports],),
+    )
 
 
 def _export(sql: psycopg.Connection, export_id: UUID) -> tuple[Any, ...]:
@@ -444,6 +537,179 @@ async def test_a_sheet_push_writes_one_pending_row_and_a_later_push_rearms_a_dea
     ).fetchall() == [(row_id, "pending")]
 
 
+def _target_state(sql: psycopg.Connection, sheet: UUID) -> tuple[Any, ...]:
+    row = sql.execute(
+        "SELECT status, consecutive_failures, next_run_at > now(), run_lease FROM sheets_targets"
+        " WHERE id = %s",
+        (sheet,),
+    ).fetchone()
+    assert row is not None
+    return tuple(row)
+
+
+async def _dead_row_pushed(
+    client_for: ClientFor, tenant: Tenant, job: ExportJob, target: str
+) -> tuple[UUID, UUID, dict[str, Any]]:
+    """A dead sheet row on a target set by the SQL `target`, then pushed again: the document,
+    the sheet and the push as the API lists it."""
+    doc, sheet = seed_document(tenant.sql, tenant.id), seed_sheet(tenant.sql, tenant.id)
+    await job.run(JobInfo(None, 1), tenant.id, await _queued(client_for, tenant, doc, sheet))
+    tenant.sql.execute("UPDATE sheet_exports SET status = 'dead' WHERE document_id = %s", (doc,))
+    tenant.sql.execute(f"UPDATE sheets_targets SET {target} WHERE id = %s", (sheet,))  # noqa: S608
+    return doc, sheet, await _push_again(client_for, tenant, job, doc, sheet)
+
+
+async def _push_again(
+    client_for: ClientFor, tenant: Tenant, job: ExportJob, doc: UUID, destination: UUID
+) -> dict[str, Any]:
+    export_id = await _queued(client_for, tenant, doc, destination)
+    assert await job.run(JobInfo(None, 1), tenant.id, export_id) == "pending"
+    async with client_for(api_settings(dev_tenant_id=tenant.id)) as client:
+        listed = (await client.get(f"/documents/{doc}/exports")).json()
+    [mine] = [e for e in listed if e["id"] == str(export_id)]
+    assert (mine["status"], mine["destination_status"]) == ("handed_off", "pending")
+    found: dict[str, Any] = mine
+    return found
+
+
+BACKING_OFF = "consecutive_failures = 3, next_run_at = now() + interval '1 hour'"
+
+
+async def test_pushing_a_dead_row_wakes_a_target_that_is_backing_off_once(
+    client_for: ClientFor,
+    tenant: Tenant,
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    """Follow-up 960: the row is due at once, the failure count stays, and a push of a row that
+    is already pending leaves the back-off alone but shows until when it waits."""
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy())
+    doc, sheet, pushed = await _dead_row_pushed(client_for, tenant, job, BACKING_OFF)
+    assert _target_state(tenant.sql, sheet) == ("active", 3, False, None)
+    assert (pushed["connection_status"], pushed["waits_until"]) == ("active", None)
+    tenant.sql.execute(
+        f"UPDATE sheets_targets SET {BACKING_OFF} WHERE id = %s",  # noqa: S608
+        (sheet,),
+    )
+    again = await _push_again(client_for, tenant, job, doc, sheet)
+    assert _target_state(tenant.sql, sheet) == ("active", 3, True, None)
+    assert again["connection_status"] == "active" and again["waits_until"] is not None
+
+
+@pytest.mark.parametrize("status", ["failed", "reconnect_needed"])
+async def test_a_push_to_a_stopped_target_waits_for_a_person_and_says_so(
+    client_for: ClientFor,
+    tenant: Tenant,
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+    status: str,
+) -> None:
+    """Negative: a push never restarts a target that needs a retry or a reconnect (ADR 0025)."""
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy())
+    stopped = f"status = '{status}', {BACKING_OFF}"
+    _, sheet, pushed = await _dead_row_pushed(client_for, tenant, job, stopped)
+    assert _target_state(tenant.sql, sheet) == (status, 3, True, None)
+    assert (pushed["connection_status"], pushed["waits_until"]) == (status, None)
+
+
+async def test_a_push_leaves_the_lease_of_a_run_in_flight_alone(
+    client_for: ClientFor,
+    tenant: Tenant,
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    """Negative: `next_run_at` is then when the lease lapses; moving it would let a second
+    exporter claim the target (review of 2026-12-26)."""
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy())
+    lease = uuid4()
+    running = f"run_lease = '{lease}', next_run_at = now() + interval '10 minutes'"
+    _, sheet, pushed = await _dead_row_pushed(client_for, tenant, job, running)
+    assert _target_state(tenant.sql, sheet) == ("active", 0, True, lease)
+    assert pushed["waits_until"] is None
+
+
+async def test_a_push_that_races_an_exporters_claim_leaves_its_lease_alone(
+    client_for: ClientFor,
+    tenant: Tenant,
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+    db: Db,
+) -> None:
+    """The claim is a transaction held open: the push found the target backing off, waits on
+    its row, and sees the committed lease when it goes on."""
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy())
+    doc, sheet, _ = await _dead_row_pushed(client_for, tenant, job, BACKING_OFF)
+    tenant.sql.execute("UPDATE sheet_exports SET status = 'dead' WHERE document_id = %s", (doc,))
+    tenant.sql.execute(
+        f"UPDATE sheets_targets SET {BACKING_OFF} WHERE id = %s",  # noqa: S608
+        (sheet,),
+    )
+    lease = uuid4()
+    with psycopg.connect(libpq_dsn(db.admin)) as exporter:
+        exporter.execute(
+            "UPDATE sheets_targets SET run_lease = %s, next_run_at = now() + interval '10 minutes'"
+            " WHERE id = %s",
+            (lease, sheet),
+        )
+        pushed = asyncio.create_task(_push_again(client_for, tenant, job, doc, sheet))
+        await _blocked(tenant.sql, "deliver", "UPDATE sheets_targets")
+        exporter.commit()
+        found = await asyncio.wait_for(pushed, timeout=20)
+    assert _target_state(tenant.sql, sheet) == ("active", 3, True, lease)
+    assert (found["destination_status"], found["waits_until"]) == ("pending", None)
+
+
+async def test_the_deliver_stage_and_a_push_write_the_same_delivery_and_sheet_row(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    """Follow-up 966, for the webhook and Sheets (Drive: tests/test_drive_output.py): whichever
+    writes first, the other finds that row, and both write the same contents."""
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/both"))
+    sheet = seed_sheet(tenant.sql, tenant.id)
+    sessions = sessions_for("deliver")
+    stage = DeliverStageWithConnectors(sessions, sender(), RetryPolicy())
+    push = ExportJob(sessions, sender(), RetryPolicy())
+    written = []
+    for stage_first in (True, False):
+        doc = seed_document(tenant.sql, tenant.id, receipt=ADD_ON_RECEIPT)
+        document = _document(tenant.sql, tenant.id, doc)
+        exports = [await _queued(client_for, tenant, doc, d) for d in (hook, sheet)]
+        steps: list[Callable[[], Any]] = [
+            lambda d=document: stage(StageJob("deliver", d, JobInfo(None, 1), 1)),
+            lambda ids=exports: _run_all(push, tenant.id, ids),
+        ]
+        for step in steps if stage_first else reversed(steps):
+            await step()
+        rows = tenant.sql.execute(
+            "SELECT d.id, s.id, d.event_id, d.event_type, d.body::jsonb, s.row_key, s.cells,"
+            " d.status, d.attempts, s.status FROM deliveries d"
+            " JOIN sheet_exports s USING (document_id) WHERE d.document_id = %s",
+            (doc,),
+        ).fetchall()
+        assert len(rows) == 1
+        [(delivery, row, event, kind, body, key, cells, *state)] = rows
+        assert (event, key) == (event_id(doc, 1), row_key(doc, 1))
+        assert state == ["delivered", 1, "pending"]
+        assert [_export(tenant.sql, e)[2:] for e in exports] == [(delivery, None), (None, row)]
+        # What differs between two documents or two moments, taken out.
+        for name in ("document_id", "sha256", "provenance"):
+            del body["data"][name]
+        sent = json.loads(receiver.hits("/both")[-1].body)
+        assert cells == row_cells({**sent, "timestamp": cells[4]})
+        written.append((kind, {**body, "id": "", "timestamp": ""}, cells[2:4] + cells[5:]))
+    assert written[0] == written[1]
+    assert len(receiver.hits("/both")) == 2
+
+
+async def _run_all(job: ExportJob, tenant: UUID, export_ids: list[UUID]) -> None:
+    for export_id in export_ids:
+        await job.run(JobInfo(None, 1), tenant, export_id)
+
+
 async def test_the_deliver_worker_runs_a_queued_export_through_the_queue(
     client_for: ClientFor,
     tenant: Tenant,
@@ -457,20 +723,108 @@ async def test_the_deliver_worker_runs_a_queued_export_through_the_queue(
     doc = seed_document(tenant.sql, tenant.id)
     hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/queued"))
     export_id = await _queued(client_for, tenant, doc, hook)
-    # Other tests' export jobs are not this test's to run.
-    tenant.sql.execute(
-        "UPDATE procrastinate_jobs SET status = 'cancelled' WHERE queue_name = 'export'"
-        " AND status = 'todo' AND args->>'export_id' <> %s",
-        (str(export_id),),
-    )
+    only_these_jobs(tenant.sql, export_id)
     app = queue.create_app(libpq_dsn(db.url("deliver")))
     policy = RetryPolicy(max_attempts=2)
-    queue.register_export(app, ExportJob(sessions_for("deliver"), sender(), policy), policy)
+    worker.register_exports(app, sessions_for("deliver"), sender(), policy)
     await asyncio.wait_for(queue.run_worker(app, [queue.EXPORT_QUEUE], wait=False), timeout=60)
     assert len(receiver.hits("/queued")) == 1
     assert _jobs(tenant.sql, str(export_id)) == [
         ("export", "intake.export", str(tenant.id), "succeeded")
     ]
+
+
+class _Overlap(WebhookSender):
+    """A slow sender that records which URLs were being sent at the same moment. Until two
+    were, each send waits for a second one, so a slow worker start can't hide the overlap."""
+
+    sending: list[str]
+    together: set[frozenset[str]]
+    sent: list[str]
+    met: asyncio.Event
+
+    def __init__(self) -> None:  # the base is a frozen dataclass
+        self.__dict__.update(sending=[], together=set(), sent=[], met=asyncio.Event())
+
+    async def send(self, url: str, *_: object, **__: object) -> SendResult:
+        self.sending.append(url)
+        self.together.add(frozenset(self.sending))
+        if len(self.sending) > 1:
+            self.met.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self.met.wait(), timeout=20)
+        await asyncio.sleep(0.3)  # time for a send that should not start to start
+        self.sending.remove(url)
+        self.sent.append(url)
+        return SendResult(True, status_code=200)
+
+
+async def test_two_export_jobs_of_one_document_never_run_at_once(
+    client_for: ClientFor, tenant: Tenant, sessions_for: SessionsFor, db: Db
+) -> None:
+    """Follow-up 963: the document's queue lock (migration 0035), exercised with two workers.
+    A push of another document does overlap, so the workers were really running in parallel."""
+    doc, other = seed_document(tenant.sql, tenant.id), seed_document(tenant.sql, tenant.id)
+    urls = [f"https://hooks.example.com/{name}" for name in ("one", "two", "other")]
+    hooks = [seed_endpoint(tenant.sql, tenant.id, url)[0] for url in urls]
+    exports = [
+        await _queued(client_for, tenant, d, h)
+        for d, h in zip((doc, doc, other), hooks, strict=True)
+    ]
+    only_these_jobs(tenant.sql, *exports)
+    sender, policy = _Overlap(), RetryPolicy(max_attempts=1)
+
+    async def worker() -> None:
+        app = queue.create_app(libpq_dsn(db.url("deliver")))
+        queue.register_export(app, ExportJob(sessions_for("deliver"), sender, policy), policy)
+        await queue.run_worker(app, [queue.EXPORT_QUEUE], wait=False)
+
+    for _ in range(3):  # a worker that finds only a locked job ends; the job waits for the next
+        await asyncio.wait_for(asyncio.gather(worker(), worker()), timeout=60)
+    assert sorted(sender.sent) == sorted(urls)
+    assert not any({urls[0], urls[1]} <= group for group in sender.together)
+    assert any(len(group) == 2 for group in sender.together)
+    assert [_jobs(tenant.sql, str(e))[0][3] for e in exports] == ["succeeded"] * 3
+
+
+class _Delivers(WebhookSender):
+    def __init__(self) -> None:
+        pass
+
+    async def send(self, *_: object, **__: object) -> SendResult:
+        return SendResult(True, status_code=200)
+
+
+async def test_two_hand_offs_at_once_write_one_delivery_row(
+    client_for: ClientFor,
+    tenant: Tenant,
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the queue's lock (a stalled job run again while its first worker still lives):
+    the outbox's unique key makes it one row, whichever export wrote it. Both have looked for
+    the row and found none before either writes it."""
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    ids = [await _queued(client_for, tenant, doc, hook) for _ in range(2)]
+    both, real = asyncio.Barrier(2), connectors.add_deliveries
+
+    async def together(*args: Any) -> None:
+        await both.wait()
+        await real(*args)
+
+    monkeypatch.setattr(connectors, "add_deliveries", together)
+    jobs = [ExportJob(sessions_for("deliver"), _Delivers(), RetryPolicy()) for _ in ids]
+    async with asyncio.timeout(30):
+        outcomes = await asyncio.gather(
+            *(job.run(JobInfo(None, 1), tenant.id, e) for job, e in zip(jobs, ids, strict=True))
+        )
+    assert outcomes == ["delivered", "delivered"]
+    rows = tenant.sql.execute(
+        "SELECT id, status FROM deliveries WHERE document_id = %s", (doc,)
+    ).fetchall()
+    assert [status for _, status in rows] == ["delivered"]
+    assert {_export(tenant.sql, e)[2] for e in ids} == {rows[0][0]}
 
 
 async def test_a_stalled_export_job_is_retried_while_attempts_remain_then_ended(
@@ -574,6 +928,173 @@ class _CutOff(WebhookSender):
         raise TimeoutError
 
 
+async def test_a_push_that_ends_without_a_retry_is_reported_once_and_a_retry_never(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Follow-up 961: a delivery out of attempts, one refused for good, one cut off on the last
+    attempt, and a hand-off that can't be done."""
+    doc = seed_document(tenant.sql, tenant.id)
+    policy, reported = RetryPolicy(max_attempts=2), list[str]()
+
+    def job(by: WebhookSender) -> ExportJob:
+        hook = lambda exc: reported.append(type(exc).__name__)  # noqa: E731
+        return ExportJob(sessions_for("deliver"), by, policy, on_dead=hook)
+
+    async def push(path: str) -> UUID:
+        hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url(path))
+        return await _queued(client_for, tenant, doc, hook)
+
+    receiver.script["/flaky"] = [503, 503]
+    flaky = await push("/flaky")
+    with pytest.raises(DeliveryFailed):
+        await job(sender()).run(JobInfo(None, 1), tenant.id, flaky)
+    assert reported == []  # the queue retries it
+    assert await job(sender()).run(JobInfo(None, 2), tenant.id, flaky) == "dead"
+    assert reported == ["DeliveryFailed"]
+
+    receiver.script["/refuses"] = [410]
+    assert await job(sender()).run(JobInfo(None, 1), tenant.id, await push("/refuses")) == "dead"
+    cut = await push("/cut-off")
+    for attempt in (1, 2):
+        with pytest.raises(TimeoutError):
+            await job(_CutOff()).run(JobInfo(None, attempt), tenant.id, cut)
+    assert reported[1:] == ["PermanentError", "TimeoutError"]
+
+    # Not failures of the push: a delivered row, and an endpoint disabled after the hand-off.
+    delivered = await push("/fine")
+    assert await job(sender()).run(JobInfo(None, 1), tenant.id, delivered) == "delivered"
+    receiver.script["/disabled"] = [503]
+    disabled = await push("/disabled")
+    with pytest.raises(DeliveryFailed):
+        await job(sender()).run(JobInfo(None, 1), tenant.id, disabled)
+    tenant.sql.execute(
+        "UPDATE webhook_endpoints SET enabled = false, disabled_at = now() WHERE tenant_id = %s",
+        (tenant.id,),
+    )
+    assert await job(sender()).run(JobInfo(None, 2), tenant.id, disabled) == "dead"
+    assert len(reported) == 3
+
+    async def broken(*_: object) -> None:
+        raise PermanentError("the stored receipt fails today's schema")
+
+    unbuilt = await push("/never")
+    monkeypatch.setattr(exports_module, "build_event", broken)
+
+    def broken_hook(exc: BaseException) -> None:
+        reported.append("hook")
+        raise RuntimeError("sentry down")
+
+    failing = ExportJob(sessions_for("deliver"), sender(), policy, on_dead=broken_hook)
+    with pytest.raises(PermanentError):  # the hook's own error changes nothing
+        await failing.run(JobInfo(None, 1), tenant.id, unbuilt)
+    assert reported[3:] == ["hook"]
+    assert _export(tenant.sql, unbuilt)[0] == "failed"
+
+
+@pytest.mark.parametrize("broken", ["_record", "_bury", "both"])
+async def test_a_database_error_around_the_last_send_still_ends_and_reports_the_push(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+    broken: str,
+) -> None:
+    """Review of 2026-12-31, M1: a failed write outside the send itself used to leave the row
+    waiting for a retry that never came, with nothing reported."""
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/down"))
+    receiver.script["/down"] = [503]
+    export_id = await _queued(client_for, tenant, doc, hook)
+    reported: list[str] = []
+    job = ExportJob(
+        sessions_for("deliver"),
+        sender(),
+        RetryPolicy(max_attempts=2),
+        on_dead=lambda exc: reported.append(type(exc).__name__),
+    )
+
+    async def fails(*_: object) -> None:
+        raise OperationalError("UPDATE synthetic", {}, ConnectionError("synthetic"))
+
+    if broken in ("_record", "both"):
+        monkeypatch.setattr(DeliverStage, "_record", fails)
+    if broken in ("_bury", "both"):
+        monkeypatch.setattr(ExportJob, "_bury", fails)
+    error = DeliveryFailed if broken == "_bury" else OperationalError
+    with pytest.raises(error):
+        await job.run(JobInfo(None, 1), tenant.id, export_id)
+    assert reported == []  # the queue retries it
+    with pytest.raises(error):
+        await job.run(JobInfo(None, 2), tenant.id, export_id)
+    assert reported == [error.__name__]
+    row = tenant.sql.execute(
+        "SELECT status FROM deliveries WHERE document_id = %s", (doc,)
+    ).fetchone()
+    # With the last write failing too, only the report says so; another push sends the row.
+    assert row == ({"_record": "dead", "_bury": "failed", "both": "pending"}[broken],)
+
+
+async def test_a_failed_push_whose_row_another_run_delivered_is_not_reported(
+    client_for: ClientFor, tenant: Tenant, sessions_for: SessionsFor
+) -> None:
+    """Negative: the receiver has the event, so there is no dead push to report."""
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    export_id = await _queued(client_for, tenant, doc, hook)
+    reported: list[BaseException] = []
+
+    class Late(_Delivers):
+        async def send(self, *_: object, **__: object) -> SendResult:
+            tenant.sql.execute(
+                "UPDATE deliveries SET status = 'delivered', delivered_at = now()"
+                " WHERE document_id = %s",
+                (doc,),
+            )
+            return SendResult(False, status_code=410, error_class="HTTPStatus", permanent=True)
+
+    job = ExportJob(sessions_for("deliver"), Late(), RetryPolicy(), on_dead=reported.append)
+    assert await job.run(JobInfo(None, 1), tenant.id, export_id) == "dead"
+    assert reported == []
+
+
+async def test_a_dead_push_reaches_sentry_with_ids_only(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+    db: Db,
+) -> None:
+    """The worker's own wiring (`worker.register_exports`), through the queue."""
+    receiver.script["/gone"] = [410]
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/gone"))
+    export_id = await _queued(client_for, tenant, doc, hook)
+    only_these_jobs(tenant.sql, export_id)
+    app, policy = queue.create_app(libpq_dsn(db.url("deliver"))), RetryPolicy()
+    worker.register_exports(app, sessions_for("deliver"), sender(), policy)
+    captured = start("worker")
+    try:
+        await asyncio.wait_for(queue.run_worker(app, [queue.EXPORT_QUEUE], wait=False), 60)
+        mine = [e for e in captured.events() if e["tags"].get("document_id") == str(doc)]
+        everything = captured.everything()
+    finally:
+        observability.reset_for_tests()
+    assert len(mine) == 1
+    tags = mine[0]["tags"]
+    assert (tags["task"], tags["outcome"]) == ("export", "dead")
+    assert tags["job_id"] and "stage" not in tags
+    assert receiver.url("/gone") not in everything
+    assert _export(tenant.sql, export_id)[0] == "handed_off"
+
+
 async def test_an_interrupted_last_attempt_buries_the_row(
     client_for: ClientFor, tenant: Tenant, sessions_for: SessionsFor
 ) -> None:
@@ -653,6 +1174,12 @@ async def test_ending_a_stalled_export_job_closes_its_export_and_buries_its_deli
     async def fail(_: object, job_id: int) -> None:
         ended.append(job_id)
 
+    reported: list[tuple[str, object, str | None]] = []
+
+    def capture(exc: BaseException, tags: object = None) -> None:
+        reported.append((type(exc).__name__, tags, logs.current().get("job_id")))
+
+    monkeypatch.setattr(observability, "capture_dead", capture)
     monkeypatch.setattr(queue, "stalled_maintenance_jobs", nothing)
     monkeypatch.setattr(queue, "stalled_jobs", nothing)
     monkeypatch.setattr(queue, "stalled_export_jobs", stalled)
@@ -665,6 +1192,8 @@ async def test_ending_a_stalled_export_job_closes_its_export_and_buries_its_deli
     sessions = sessions_for("maintenance")
     assert await maintenance.handle_stalled(app, sessions, RetryPolicy(max_attempts=10)) == 3
     assert ended == [0, 1, 2]
+    # Each ended export once (follow-up 961).
+    assert reported == [("WorkerLost", {"task": "export"}, str(i)) for i in range(3)]
     assert _export(tenant.sql, queued)[:2] == ("failed", "StalledOutOfAttempts")
     assert _export(tenant.sql, handed)[:2] == ("handed_off", None)
     assert tenant.sql.execute(

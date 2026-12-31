@@ -815,3 +815,24 @@ async def test_queue_age_alerts_on_the_oldest_due_job_not_on_scheduled_ones(
     late = await alert_queue_age(maintenance, threshold=timedelta(minutes=30))
     assert all(a.oldest < timedelta(minutes=30) for a in await queue_ages(maintenance))
     assert late == []
+
+
+async def test_queue_age_watches_the_export_queue(
+    sessions_for: SessionsFor, admin_sql: psycopg.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Follow-up 961: a push waiting with no deliver worker running alerts as a stage job does."""
+    row = admin_sql.execute(
+        "INSERT INTO procrastinate_jobs (queue_name, task_name, args, scheduled_at)"
+        " VALUES ('export', 'intake.export', '{}', now() - interval '3000 days') RETURNING id"
+    ).fetchone()
+    assert row is not None
+    maintenance, threshold = sessions_for("maintenance"), timedelta(days=2999)
+    try:
+        with caplog.at_level(logging.WARNING, logger="intake_api.containment"):
+            late = await alert_queue_age(maintenance, threshold=threshold)
+    finally:
+        admin_sql.execute("DELETE FROM procrastinate_jobs WHERE id = %s", row)
+    assert [a.stage for a in late] == ["export"]
+    assert "queue age alert: oldest due export job" in caplog.text
+    # Negative: with the job gone nothing is late.
+    assert await alert_queue_age(maintenance, threshold=threshold) == []

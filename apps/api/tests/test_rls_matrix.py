@@ -1742,9 +1742,59 @@ def _check_end_stalled_export(world: World, function: str) -> list[str]:
     return problems
 
 
+def _check_rearm(world: World, function: str) -> list[str]:
+    """Migration 0039 (follow-up 968): only `api` may call it; it sets `dead` rows of one of the
+    caller's own targets `pending`, no other status, and refuses with no tenant set."""
+    table, column = {
+        "intake_rearm_sheet_exports": ("sheet_exports", "target_id"),
+        "intake_rearm_drive_files": ("drive_files", "output_id"),
+    }[function.partition("(")[0]]
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["api"]:
+        problems.append(f"callers: {callers}")
+    row = world.rows.row(table, world.b)
+    conn = world.conns["api"]
+    call = f"SELECT {function.partition('(')[0]}(%s)"
+    set_status = f"UPDATE {table} SET status = %s WHERE id = %s"  # noqa: S608 (fixed names)
+    read_status = f"SELECT status FROM {table} WHERE id = %s"  # noqa: S608
+
+    def called(tenant: Any) -> Any:
+        with as_tenant(conn, tenant):  # rolled back
+            found = conn.execute(call, (row[column],)).fetchone()
+            now = conn.execute(read_status, (row["id"],)).fetchone()
+        return found, now
+
+    try:
+        world.admin.execute(set_status, ("dead", row["id"]))
+        if (got := called(world.a)) != ((0,), None):
+            problems.append(f"B's dead row under A: {got}")
+        if (got := called(world.b)) != ((1,), ("pending",)):
+            problems.append(f"B's own dead row: {got}")
+        try:
+            called(NO_TENANT)
+            problems.append("ran with no tenant set")
+        except errors.InsufficientPrivilege:
+            pass
+        world.admin.execute(set_status, ("pending", row["id"]))
+        if (got := called(world.b)) != ((0,), ("pending",)):
+            problems.append(f"a pending row: {got}")
+        with as_tenant(conn, world.b):
+            try:  # what the grant used to allow
+                conn.execute(set_status, ("exported", row["id"]))
+                problems.append("api still writes the status directly")
+            except errors.InsufficientPrivilege:
+                pass
+    finally:
+        world.admin.execute(set_status, (row["status"], row["id"]))
+    return problems
+
+
 DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_end_stalled_export": _check_end_stalled_export,  # migration 0038
     "intake_enqueue_export": _check_enqueue_export,  # migration 0035
+    "intake_rearm_sheet_exports": _check_rearm,  # migration 0039
+    "intake_rearm_drive_files": _check_rearm,  # migration 0039
     "intake_current_tenant_name": _check_tenant_name,  # migration 0026
     "intake_enqueue_stage": _check_enqueue,
     "intake_model_spend_today": _check_spend,

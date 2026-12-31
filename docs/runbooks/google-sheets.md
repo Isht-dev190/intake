@@ -85,6 +85,14 @@ connect are not exported.
 | `failed`, "export stopped (UnexpectedError)" | a run raised an exception of a class no check expects (a bug, or a Google answer of an unknown shape); the exporter log names the class | report it; `POST /integrations/google-sheets/retry` re-arms the target |
 | callback: 429 "too many callback requests" | more than `callback_limit` (20, a first value) callbacks from one address within `callback_window_s` (60 s) in this API process; with `INTAKE_SHEETS_CALLBACK_SHARED` on (off by default; ADR 0025 amendment of 2026-12-29, proposed) also across API processes, counted in `rate_limits` under the tenant the state names | wait the `Retry-After` seconds, then connect again |
 
+Pushing a document whose row is `dead` (`POST /documents/{id}/exports`) sets that row waiting again and runs a target
+that is backing off at once, without resetting its failure count: pushing several dead rows during an outage at Google
+makes the target reach `failed` sooner. Dead rows under a working target are those a reconnect left behind (it doesn't
+re-arm them; retry does). A push doesn't restart a `failed` or `reconnect_needed` target: use the table above.
+
+Upgrading a database to migration 0039: apply it, then restart the API on the matching code at once. While the two
+differ, in either order, `retry` and `sheet` here and the Drive output's `retry` answer 503; nothing else is affected.
+
 Logs (`logs.md`) carry the target ID and an error class (`SheetsRateLimited`, `GoogleTimeout`, ...), never a token,
 a cell or a response body.
 
@@ -129,6 +137,8 @@ connection. Never run against Google yet (scripted transport only).
   deleted shows `DriveFolderNotFound`; `POST /integrations/google-drive-output/retry` re-arms the output and its dead
   files, and a missing folder is made again. `InvalidGrant` means the Sheets connection needs a reconnect (section 4);
   the output waits for it.
+- An output that stops (`failed`) is reported to Sentry once, as a stopped Sheets target is. Its dead files
+  wait for the retry: a push sets one waiting again but doesn't restart the output.
 - **Remove:** `DELETE /integrations/google-drive-output`. Disconnecting Sheets removes it too. The folder and its
   files stay in Drive.
 - Intake never reads the files back: an edit changes nothing in Intake, and a file you delete is not written again

@@ -46,13 +46,13 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, SecretStr
-from sqlalchemy import exists, func, or_, select, text, update
+from sqlalchemy import Update, exists, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from intake_api import logs
-from intake_api.deliver import _event_body
+from intake_api import logs, observability
+from intake_api.deliver import build_event
 from intake_api.documents import RunTenant, Tenant, _db_error
 from intake_api.drive import (
     BudgetSpent,
@@ -67,6 +67,7 @@ from intake_api.schema import drive_files, drive_outputs, sheets_targets, sheets
 from intake_api.sheets import (
     DRIVE_FILES,
     SheetsClient,
+    SheetsDeadLetter,
     SheetsError,
     SheetsRuntime,
     SheetsSettings,
@@ -76,6 +77,7 @@ from intake_api.sheets import (
 )
 from intake_api.stages import Document
 from intake_api.tenancy import tenant_session
+from intake_schemas.events import event_json
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/integrations/google-drive-output", tags=["integrations"])
@@ -93,6 +95,10 @@ _MAX_RESPONSE: Final = 64 * 1024
 FOLDER_GONE: Final = "DriveFolderNotFound"
 
 
+class DriveOutputDeadLetter(SheetsDeadLetter):
+    """Reported to Sentry when a tenant's Drive output stops (`failed`); the error class only."""
+
+
 def file_key(document_id: UUID, generation: int) -> str:
     """The file's private app property and idempotency key (migration 0036's FILE_KEY)."""
     return f"{document_id.hex}-{generation}"
@@ -108,7 +114,9 @@ def file_name(document_id: UUID, generation: int) -> str:
 
 async def hand_off(session: AsyncSession, output_id: UUID, doc: Document, body: str) -> UUID:
     """The `drive_files` row of this document generation for the output, written once with the
-    event `body`; a `dead` row is set `pending` again (a push re-arms it). Returns its ID."""
+    event `body`; a `dead` row is set `pending` again (a push re-arms it) and the output's
+    back-off cut short, by the rules of `sheets.rearm_dead_row` (follow-up 960). Returns its
+    ID."""
     mine = [
         drive_files.c.output_id == output_id,
         drive_files.c.document_id == doc.id,
@@ -134,6 +142,16 @@ async def hand_off(session: AsyncSession, output_id: UUID, doc: Document, body: 
             await session.execute(select(drive_files.c.id, drive_files.c.status).where(*mine))
         ).one()
     if existing.status == "dead":
+        await session.execute(  # the output first, the order `retry` locks in
+            update(drive_outputs)
+            .where(
+                drive_outputs.c.id == output_id,
+                drive_outputs.c.status.in_(["creating", "active"]),
+                drive_outputs.c.run_lease.is_(None),
+                drive_outputs.c.next_run_at > func.now(),
+            )
+            .values(next_run_at=func.now(), updated_at=func.now())
+        )
         await session.execute(
             update(drive_files)
             .where(drive_files.c.id == existing.id, drive_files.c.status == "dead")
@@ -164,7 +182,7 @@ async def write_outbox(sessions: async_sessionmaker[AsyncSession], doc: Document
             )
         ).first()
         if done is None:
-            await hand_off(session, output_id, doc, await _event_body(session, doc))
+            await hand_off(session, output_id, doc, event_json(await build_event(session, doc)))
             log.info("drive output file queued", extra={"document_id": str(doc.id)})
     return True
 
@@ -436,14 +454,27 @@ class OutputExporter:
             ).one_or_none()
         return None if token is None else (token.id, token.refresh_token)
 
-    async def _fenced(self, tenant_id: UUID, output_id: UUID, lease: UUID, **values: Any) -> bool:
+    async def _fenced(
+        self,
+        tenant_id: UUID,
+        output_id: UUID,
+        lease: UUID,
+        *,
+        rows: Update | None = None,
+        **values: Any,
+    ) -> bool:
+        """Write the output's state if this run still holds its lease, and `rows` in the same
+        transaction: a retry between two would leave dead rows under a re-armed output."""
         async with tenant_session(self.sessions, tenant_id) as session, session.begin():
             result = await session.execute(
                 update(drive_outputs)
                 .where(drive_outputs.c.id == output_id, drive_outputs.c.run_lease == lease)
                 .values(updated_at=func.now(), **values)
             )
-        if result.rowcount != 1:  # type: ignore[attr-defined]
+            fenced: bool = result.rowcount == 1  # type: ignore[attr-defined]
+            if fenced and rows is not None:
+                await session.execute(rows)
+        if not fenced:
             log.warning("drive output run: lease lost (output %s)", output_id)
             return False
         return True
@@ -635,23 +666,27 @@ class OutputExporter:
                 failures,
                 wait,
             )
-        fenced = await self._fenced(tenant_id, output_id, claim.lease, **values)
-        if report.in_flight:
-            row_values: dict[str, Any] = {
-                "last_error_class": error_class,
-                "last_status_code": status_code,
-                "updated_at": func.now(),
-            }
-            if dead and fenced:
-                row_values["status"] = "dead"
+        in_flight = (
+            update(drive_files)
+            .where(drive_files.c.id.in_(report.in_flight), drive_files.c.status == "pending")
+            .values(
+                last_error_class=error_class, last_status_code=status_code, updated_at=func.now()
+            )
+        )
+        fenced = await self._fenced(
+            tenant_id,
+            output_id,
+            claim.lease,
+            rows=in_flight.values(status="dead") if dead else in_flight,
+            **values,
+        )
+        if not fenced and report.in_flight:
+            # Another exporter has the output: the attempt's error only.
             async with tenant_session(self.sessions, tenant_id) as session, session.begin():
-                await session.execute(
-                    update(drive_files)
-                    .where(
-                        drive_files.c.id.in_(report.in_flight), drive_files.c.status == "pending"
-                    )
-                    .values(**row_values)
-                )
+                await session.execute(in_flight)
+        if dead and fenced:
+            # Once per transition, as `sheets.Exporter` (follow-up 961).
+            observability.capture_dead(DriveOutputDeadLetter(error_class))
         return report
 
 
@@ -806,11 +841,8 @@ async def retry(request: Request, tenant_id: RunTenant) -> OutputStatus:
                     updated_at=func.now(),
                 )
             )
-            await session.execute(
-                update(drive_files)
-                .where(drive_files.c.output_id == row.id, drive_files.c.status == "dead")
-                .values(status="pending", updated_at=func.now())
-            )
+            # `api` can't write `drive_files`: a definer sets dead rows pending (follow-up 968).
+            await session.execute(text("SELECT intake_rearm_drive_files(:id)"), {"id": row.id})
             return await _status(session)
     except DBAPIError as exc:
         raise _db_error(exc, "retry the Drive output") from exc

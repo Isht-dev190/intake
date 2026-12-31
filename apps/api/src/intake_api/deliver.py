@@ -28,7 +28,7 @@ import re
 import secrets
 import socket
 import time
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Self
@@ -522,29 +522,7 @@ class DeliverStage:
                     ).scalars()
                 )
                 if endpoints:
-                    body = await _event_body(session, doc)
-                    msg_id = event_id(doc.id, doc.generation)
-                    await session.execute(
-                        insert(deliveries)
-                        .values(
-                            [
-                                {
-                                    "tenant_id": doc.tenant_id,
-                                    "document_id": doc.id,
-                                    "generation": doc.generation,
-                                    "endpoint_id": endpoint_id,
-                                    "event_id": msg_id,
-                                    "event_type": EVENT_TYPE,
-                                    "body": body,
-                                }
-                                for endpoint_id in endpoints
-                            ]
-                        )
-                        # A concurrent run (a stalled job run again) wrote them already.
-                        .on_conflict_do_nothing(
-                            index_elements=["document_id", "generation", "endpoint_id"]
-                        )
-                    )
+                    await add_deliveries(session, doc, endpoints, await build_event(session, doc))
                 log.info(
                     "outbox written: %d endpoint(s)",
                     len(endpoints),
@@ -609,9 +587,33 @@ class DeliverStage:
             )
 
 
-async def _event_body(session: AsyncSession, doc: Document) -> str:
-    """The event as every connector carries it (`intake_schemas.events.event_json`)."""
-    return events.event_json(await build_event(session, doc))
+async def add_deliveries(
+    session: AsyncSession,
+    doc: Document,
+    endpoint_ids: Sequence[UUID],
+    event: events.DocumentAcceptedEvent,
+) -> None:
+    """The one writer of new `deliveries` rows, for the deliver stage and a push alike
+    (follow-up 966): a `pending` row per endpoint holding the event as sent. A row the endpoint
+    already has for this generation (a concurrent run, an earlier push) is left as it is."""
+    await session.execute(
+        insert(deliveries)
+        .values(
+            [
+                {
+                    "tenant_id": doc.tenant_id,
+                    "document_id": doc.id,
+                    "generation": doc.generation,
+                    "endpoint_id": endpoint_id,
+                    "event_id": event.id,
+                    "event_type": EVENT_TYPE,
+                    "body": events.event_json(event),
+                }
+                for endpoint_id in endpoint_ids
+            ]
+        )
+        .on_conflict_do_nothing(index_elements=["document_id", "generation", "endpoint_id"])
+    )
 
 
 async def build_event(session: AsyncSession, doc: Document) -> events.DocumentAcceptedEvent:

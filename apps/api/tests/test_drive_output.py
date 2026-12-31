@@ -2,6 +2,7 @@
 replaced by a scripted httpx transport: no request leaves the machine. Tokens and IDs are
 synthetic and made at run time."""
 
+import asyncio
 import json
 import logging
 import re
@@ -19,22 +20,22 @@ import httpx
 import psycopg
 import pytest
 
-from intake_api import drive_output
+from intake_api import drive_output, observability
 from intake_api.drive_output import (
     FILE_PROPERTY,
     FOLDER_MIME,
     FOLDER_PROPERTY,
+    DriveOutputDeadLetter,
     OutputExporter,
     file_key,
 )
 from intake_api.exports import ExportJob
 from intake_api.queue import JobInfo, RetryPolicy
 from intake_api.sheets import SCOPE, SheetsRuntime, SheetsSettings
-from intake_api.stages import Document
 from intake_schemas.events import DocumentAcceptedEvent
 from tests.conftest import ClientFor, SessionsFor, api_settings
-from tests.test_exports import ADD_ON_ITEM, ADD_ON_RECEIPT, _queued, seed_document
-from tests.test_sheets import ACCESS, REFRESH, _oauth, _target
+from tests.test_exports import ADD_ON_ITEM, ADD_ON_RECEIPT, _document, _queued, seed_document
+from tests.test_sheets import ACCESS, REFRESH, FakeGoogle, _api, _oauth, _target
 
 pytestmark = pytest.mark.anyio
 
@@ -50,6 +51,14 @@ class FakeDrive:
     # Each upload answers with the next entry: a status, or "stored_then_timeout" (Drive keeps
     # the file, the answer never arrives). Empty: 200.
     upload_script: list[int | str] = field(default_factory=list)
+    # The next folder create is stored, but its answer never arrives.
+    create_then_timeout: bool = False
+    # The refresh token Google takes now; with `rotates_to`, a refresh returns that one instead,
+    # and only it is taken from then on.
+    accepts: str = REFRESH
+    rotates_to: str | None = None
+    # Called at each upload, before Drive stores the file.
+    on_upload: Callable[[], None] | None = None
     requests: list[httpx.Request] = field(default_factory=list)
 
     def uploads(self) -> list[httpx.Request]:
@@ -66,9 +75,13 @@ class FakeDrive:
         host, path = request.url.host, request.url.path
         if host == "oauth2.googleapis.com" and path == "/token":
             form = dict(parse_qsl(request.content.decode()))
-            if self.refresh_error is not None or form.get("refresh_token") != REFRESH:
+            if self.refresh_error is not None or form.get("refresh_token") != self.accepts:
                 return httpx.Response(400, json={"error": self.refresh_error or "invalid_grant"})
-            return httpx.Response(200, json={"access_token": ACCESS, "scope": SCOPE})
+            answer = {"access_token": ACCESS, "scope": SCOPE}
+            if self.rotates_to is not None:
+                self.accepts = answer["refresh_token"] = self.rotates_to
+                self.rotates_to = None
+            return httpx.Response(200, json=answer)
         if request.headers.get("authorization") != f"Bearer {ACCESS}":
             return httpx.Response(401, json={"error": {"code": 401}})
         if path == "/drive/v3/files" and request.method == "GET":
@@ -77,6 +90,9 @@ class FakeDrive:
             meta = json.loads(request.content)
             new_id = f"synthId{len(self.files):04d}"
             self.files[new_id] = meta
+            if self.create_then_timeout:
+                self.create_then_timeout = False
+                raise httpx.ReadTimeout("synthetic", request=request)
             return httpx.Response(200, json={"id": new_id})
         if path == "/upload/drive/v3/files":
             return self._upload(request)
@@ -113,6 +129,8 @@ class FakeDrive:
         return httpx.Response(200, json={"files": [{"id": i} for i in hits]})
 
     def _upload(self, request: httpx.Request) -> httpx.Response:
+        if self.on_upload is not None:
+            self.on_upload()
         assert request.url.params["uploadType"] == "multipart"
         header = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
         message = BytesParser(policy=email_policy).parsebytes(header + request.content)
@@ -175,16 +193,6 @@ def _due(sql: psycopg.Connection, output: UUID) -> None:
         "UPDATE drive_outputs SET next_run_at = now() - interval '1 second' WHERE id = %s",
         (output,),
     )
-
-
-def _document(sql: psycopg.Connection, tenant: UUID, doc: UUID) -> Document:
-    row = sql.execute(
-        "SELECT id, tenant_id, generation, position, stage_status, failed_stage, filename,"
-        " content_type, size_bytes, sha256, object_key FROM documents WHERE id = %s",
-        (doc,),
-    ).fetchone()
-    assert row is not None
-    return Document(*row, is_public_sample=False)
 
 
 @pytest.fixture
@@ -253,6 +261,53 @@ async def test_a_sheets_disconnect_removes_the_output_and_its_files(
     ).fetchone() == (0,)
 
 
+async def test_a_disconnect_through_the_api_cascades_over_existing_files(
+    tenant: UUID, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection
+) -> None:
+    """Follow-up 969: as the `api` role, which holds no DELETE on `drive_files`; another
+    tenant's output and files stay."""
+    other = new_tenant()
+    mine, theirs = _output(admin_sql, tenant, FOLDER), _output(admin_sql, other, FOLDER)
+    _pending_file(admin_sql, tenant, mine)
+    exported = _pending_file(admin_sql, tenant, mine)
+    admin_sql.execute(
+        "UPDATE drive_files SET status = 'exported', file_id = 'synthFile01'"
+        " WHERE document_id = %s",
+        (exported,),
+    )
+    _pending_file(admin_sql, other, theirs)
+    async with _api(tenant, FakeGoogle()) as client:
+        gone = await client.delete("/integrations/google-sheets")
+        assert gone.status_code == 204, gone.text
+        status = (await client.get("/integrations/google-drive-output")).json()
+    assert status["output"] is None and status["sheets_status"] is None
+    assert status["files"] == {"pending": 0, "exported": 0, "dead": 0}
+    assert _files(admin_sql, mine) == []
+    assert len(_files(admin_sql, theirs)) == 1
+
+
+async def test_a_tenants_delete_never_removes_another_tenants_output(
+    client_for: ClientFor,
+    tenant: UUID,
+    new_tenant: Callable[[], UUID],
+    admin_sql: psycopg.Connection,
+) -> None:
+    """Negative (follow-up 969): the route's DELETE names no output; RLS scopes it."""
+    theirs = _output(admin_sql, tenant, FOLDER)
+    _pending_file(admin_sql, tenant, theirs)
+    other = new_tenant()
+    mine = _output(admin_sql, other, FOLDER)
+    for attacker in (new_tenant(), other):  # one with no output of its own, one with
+        async with client_for(api_settings(dev_tenant_id=attacker)) as client:
+            removed = await client.delete("/integrations/google-drive-output")
+            assert removed.status_code == 204, removed.text
+    assert _state(admin_sql, theirs)["status"] == "active"
+    assert [r[1] for r in _files(admin_sql, theirs)] == ["pending"]
+    assert admin_sql.execute(
+        "SELECT count(*) FROM drive_outputs WHERE id = %s", (mine,)
+    ).fetchone() == (0,)
+
+
 # -- the outbox -------------------------------------------------------------------------------
 
 
@@ -289,6 +344,44 @@ async def test_the_deliver_stage_and_a_push_write_one_file_row_holding_the_event
     async with client_for(api_settings(dev_tenant_id=tenant)) as client:
         [listed] = (await client.get(f"/documents/{doc}/exports")).json()
     assert (listed["destination_kind"], listed["destination_status"]) == ("drive", "pending")
+
+
+@pytest.mark.parametrize(
+    ("output_state", "woken", "waits"),
+    [
+        ("status = 'active'", True, False),
+        ("status = 'failed'", False, False),
+        ("status = 'active', run_lease = gen_random_uuid()", False, False),
+    ],
+)
+async def test_a_push_of_a_dead_file_wakes_only_an_output_that_is_backing_off(
+    client_for: ClientFor,
+    tenant: UUID,
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    output_state: str,
+    woken: bool,
+    waits: bool,
+) -> None:
+    """Follow-up 960, as `tests/test_exports.py` checks for a sheet."""
+    output = _output(admin_sql, tenant, FOLDER)
+    doc = _pending_file(admin_sql, tenant, output)
+    admin_sql.execute("UPDATE drive_files SET status = 'dead' WHERE output_id = %s", (output,))
+    admin_sql.execute(
+        f"UPDATE drive_outputs SET {output_state}, consecutive_failures = 3,"  # noqa: S608
+        " next_run_at = now() + interval '1 hour' WHERE id = %s",
+        (output,),
+    )
+    export_id = await _queued(client_for, _Tenant(tenant, admin_sql), doc, output)
+    job = ExportJob(sessions_for("deliver"), _NoSender(), RetryPolicy())
+    assert await job.run(JobInfo(None, 1), tenant, export_id) == "pending"
+    state = _state(admin_sql, output)
+    assert (state["later"], state["consecutive_failures"]) == (not woken, 3)
+    assert [r[1] for r in _files(admin_sql, output)] == ["pending"]
+    async with client_for(api_settings(dev_tenant_id=tenant)) as client:
+        [listed] = (await client.get(f"/documents/{doc}/exports")).json()
+    assert listed["connection_status"] == state["status"]
+    assert (listed["waits_until"] is not None) == waits
 
 
 @dataclass
@@ -405,6 +498,156 @@ async def test_a_timeout_after_drive_stored_the_file_is_looked_up_before_a_secon
     [(_, status, attempts, file_id, _)] = _files(admin_sql, output)
     assert (status, attempts) == ("exported", 2)  # the second attempt found it
     assert file_id in google.files
+
+
+async def test_a_timeout_after_drive_made_the_folder_is_looked_up_before_a_second_create(
+    tenant: UUID, admin_sql: psycopg.Connection, sessions_for: SessionsFor
+) -> None:
+    """Follow-up 969, against a fake that lists a new folder at once (967)."""
+    output = _output(admin_sql, tenant)
+    _pending_file(admin_sql, tenant, output)
+    google = FakeDrive(create_then_timeout=True)
+    async with _exporter(sessions_for, google) as exporter:
+        first = await exporter.run(tenant, output)
+        assert (first.outcome, first.error_class) == ("retrying", "GoogleTimeout")
+        state = _state(admin_sql, output)
+        assert (state["status"], state["folder_id"]) == ("creating", None)
+        assert google.uploads() == []
+        _due(admin_sql, output)
+        second = await exporter.run(tenant, output)
+    assert (second.outcome, second.created_folder, second.written) == ("ok", False, 1)
+    assert len(google.folders()) == 1
+    [file] = google.json_files()
+    assert google.files[file["parents"][0]] is google.folders()[0]
+
+
+def _steal_lease(sql: psycopg.Connection, output: UUID) -> UUID:
+    """Another exporter claimed the output (this run's lease had lapsed)."""
+    thief = uuid4()
+    sql.execute(
+        "UPDATE drive_outputs SET run_lease = %s, next_run_at = now() + interval '10 minutes'"
+        " WHERE id = %s",
+        (thief, output),
+    )
+    return thief
+
+
+def _lease(sql: psycopg.Connection, output: UUID) -> UUID | None:
+    row = sql.execute("SELECT run_lease FROM drive_outputs WHERE id = %s", (output,)).fetchone()
+    assert row is not None
+    return None if row[0] is None else UUID(str(row[0]))
+
+
+async def test_a_run_that_lost_its_lease_stops_and_leaves_the_new_holders_state(
+    tenant: UUID, admin_sql: psycopg.Connection, sessions_for: SessionsFor
+) -> None:
+    output = _output(admin_sql, tenant, FOLDER)
+    for _ in range(2):
+        _pending_file(admin_sql, tenant, output)
+    google = FakeDrive(files={FOLDER: {"mimeType": FOLDER_MIME}})
+    thieves: list[UUID] = []
+    google.on_upload = lambda: thieves.append(_steal_lease(admin_sql, output))
+    async with _exporter(sessions_for, google) as exporter:
+        report = await exporter.run(tenant, output)
+    assert (report.outcome, report.written) == ("partial", 1)
+    # The file in flight did reach Drive, which stays true; the next one was never attempted.
+    assert [r[1:3] for r in _files(admin_sql, output)] == [("exported", 1), ("pending", 0)]
+    assert len(google.uploads()) == 1
+    assert _lease(admin_sql, output) == thieves[0]
+    state = _state(admin_sql, output)
+    assert (state["later"], state["files_written"]) == (True, 0)
+
+
+@pytest.fixture
+def reported(monkeypatch: pytest.MonkeyPatch) -> list[BaseException]:
+    seen: list[BaseException] = []
+    monkeypatch.setattr(observability, "capture_dead", seen.append)
+    return seen
+
+
+async def test_an_output_that_stops_is_reported_once_and_a_retry_never(
+    tenant: UUID,
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    reported: list[BaseException],
+) -> None:
+    """Follow-up 961, as the Sheets exporter does."""
+    output = _output(admin_sql, tenant, FOLDER)
+    _pending_file(admin_sql, tenant, output)
+    google = FakeDrive(files={FOLDER: {"mimeType": FOLDER_MIME}}, upload_script=[503, 503])
+    async with _exporter(sessions_for, google, max_failures=2) as exporter:
+        assert (await exporter.run(tenant, output)).outcome == "retrying"
+        assert reported == []
+        _due(admin_sql, output)
+        report = await exporter.run(tenant, output)
+        assert (await exporter.run(tenant, output)).outcome == "not_due"
+    assert report.outcome == "failed"
+    [event] = reported
+    assert isinstance(event, DriveOutputDeadLetter) and str(event) == report.error_class
+
+
+async def test_a_failure_after_the_lease_was_lost_dead_letters_nothing(
+    tenant: UUID,
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    reported: list[BaseException],
+) -> None:
+    """Negative: the last allowed failure of a run whose lease another exporter holds neither
+    fails the output nor buries the file that exporter may be sending."""
+    output = _output(admin_sql, tenant, FOLDER)
+    _pending_file(admin_sql, tenant, output)
+    google = FakeDrive(files={FOLDER: {"mimeType": FOLDER_MIME}}, upload_script=[503])
+    thieves: list[UUID] = []
+    google.on_upload = lambda: thieves.append(_steal_lease(admin_sql, output))
+    async with _exporter(sessions_for, google, max_failures=1) as exporter:
+        await exporter.run(tenant, output)
+    state = _state(admin_sql, output)
+    assert (state["status"], state["consecutive_failures"], state["last_error_class"]) == (
+        "active",
+        0,
+        None,
+    )
+    assert _lease(admin_sql, output) == thieves[0]
+    assert [r[1] for r in _files(admin_sql, output)] == ["pending"]
+    assert reported == []
+
+
+async def test_two_exporters_at_once_run_an_output_once(
+    tenant: UUID, admin_sql: psycopg.Connection, sessions_for: SessionsFor
+) -> None:
+    output = _output(admin_sql, tenant)
+    for _ in range(2):
+        _pending_file(admin_sql, tenant, output)
+    google = FakeDrive()
+    async with _exporter(sessions_for, google) as one, _exporter(sessions_for, google) as two:
+        reports = await asyncio.gather(one.run(tenant, output), two.run(tenant, output))
+    assert sorted(r.outcome for r in reports) == ["not_due", "ok"]
+    assert len(google.folders()) == 1 and len(google.uploads()) == 2
+    assert [r[1:3] for r in _files(admin_sql, output)] == [("exported", 1), ("exported", 1)]
+
+
+async def test_a_rotated_refresh_token_is_stored_and_used_by_the_next_run(
+    tenant: UUID,
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    output = _output(admin_sql, tenant)
+    _pending_file(admin_sql, tenant, output)
+    rotated = "synthetic-rotated-" + secrets.token_hex(8)
+    google = FakeDrive(rotates_to=rotated)
+    async with _exporter(sessions_for, google) as exporter:
+        assert (await exporter.run(tenant, output)).written == 1
+        stored = admin_sql.execute(
+            "SELECT refresh_token FROM sheets_tokens WHERE tenant_id = %s", (tenant,)
+        ).fetchall()
+        assert stored == [(rotated,)]
+        # Google no longer takes the old token, so the next run works only with the stored one.
+        _pending_file(admin_sql, tenant, output)
+        again = await exporter.run(tenant, output)
+    assert (again.outcome, again.written) == ("ok", 1)
+    assert rotated not in caplog.text and REFRESH not in caplog.text
 
 
 async def test_a_deleted_folder_fails_the_output_and_a_retry_makes_a_new_one(

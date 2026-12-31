@@ -32,13 +32,14 @@ from intake_schemas.events import (
 from intake_schemas.receipt import SCHEMA_FILE, SCHEMA_VERSION, Receipt
 from tests.conftest import ClientFor, SessionsFor
 from tests.test_deliver import Receiver, receiver  # noqa: F401 (fixture)
-from tests.test_drive_output import _document, _output
+from tests.test_drive_output import _output
 from tests.test_exports import (
     ADD_ON_ITEM,
     ADD_ON_NAME,
     ADD_ON_RECEIPT,
     RECEIPT,
     Tenant,
+    _document,
     _queued,
     seed_document,
     seed_endpoint,
@@ -200,6 +201,10 @@ async def test_a_receipt_extracted_before_add_ons_is_sent_with_empty_lists(
     assert data["receipt"]["line_items"] == [{**item, "add_ons": []}]
     assert data["receipt_schema_version"] == SCHEMA_VERSION
     assert data["provenance"]["schema_version"] == "receipt-v2"
+    # The sheet's column names the schema its own cells follow (follow-up 983).
+    cells = row_cells(event)
+    assert cells[HEADER.index("Schema version")] == SCHEMA_VERSION
+    assert '"add_ons":[]' in cells[HEADER.index("Items (JSON)")]
 
 
 def test_each_connector_names_its_kind_config_and_where_its_credential_lives() -> None:

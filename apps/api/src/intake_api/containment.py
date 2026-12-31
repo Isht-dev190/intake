@@ -136,7 +136,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
 from intake_api.providers import ProviderConfig, ProviderUnavailableError
-from intake_api.queue import STAGES, Deferred
+from intake_api.queue import EXPORT_QUEUE, STAGES, Deferred
 from intake_api.tenancy import tenant_session
 
 log = logging.getLogger(__name__)
@@ -775,7 +775,10 @@ async def provider_states(conn: AsyncConnection | AsyncSession) -> list[Provider
 
 # --- Queue age --------------------------------------------------------------------------------
 
-# Per stage queue: jobs due (no schedule, or a schedule already passed) and not started. A job is
+# The queues the alert watches: each stage's, and the pushes' (6.6, follow-up 961).
+_WATCHED: Final = (*STAGES, EXPORT_QUEUE)
+
+# Per watched queue: jobs due (no schedule, or a schedule already passed) and not started. A job is
 # due from its schedule time, or else from when it was deferred (queued).
 _QUEUE_AGES = text("""
     SELECT j.queue_name AS stage, count(*) AS due,
@@ -793,18 +796,19 @@ _QUEUE_AGES = text("""
 
 @dataclass(frozen=True)
 class QueueAge:
-    stage: str
+    stage: str  # or `export`, the pushes' queue
     due: int
     oldest: timedelta
 
 
 async def queue_ages(sessions: async_sessionmaker[AsyncSession]) -> list[QueueAge]:
-    """Each stage with due jobs waiting: how many, and how long the oldest has waited. Runs as
-    `maintenance` (it reads the job tables)."""
+    """Each stage, and the `export` queue, with due jobs waiting: how many, and how long the
+    oldest has waited. Runs as `maintenance` (it reads the job tables)."""
     async with sessions() as session, session.begin():
-        rows = (await session.execute(_QUEUE_AGES, {"stages": list(STAGES)})).all()
+        rows = (await session.execute(_QUEUE_AGES, {"stages": list(_WATCHED)})).all()
     return sorted(
-        (QueueAge(r.stage, int(r.due), r.oldest) for r in rows), key=lambda a: STAGES.index(a.stage)
+        (QueueAge(r.stage, int(r.due), r.oldest) for r in rows),
+        key=lambda a: _WATCHED.index(a.stage),
     )
 
 

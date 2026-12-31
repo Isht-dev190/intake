@@ -66,7 +66,7 @@ import random
 import re
 import secrets
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -80,13 +80,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import case, exists, func, or_, select, text, update
+from sqlalchemy import Row, Update, case, exists, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import logs, observability
-from intake_api.deliver import DeliverStage, _event_body
+from intake_api.deliver import DeliverStage, build_event
 from intake_api.documents import RunTenant, Tenant
 from intake_api.drive import (
     SCOPE_FILE,
@@ -119,6 +119,7 @@ from intake_api.schema import (
 from intake_api.settings import Settings
 from intake_api.stages import Document, StageJob, StageResult
 from intake_api.tenancy import tenant_session
+from intake_schemas.events import DocumentAcceptedEvent, event_json
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/integrations/google-sheets", tags=["integrations"])
@@ -339,8 +340,10 @@ def _text(value: object) -> str:
 
 
 def row_cells(event: dict[str, Any]) -> list[Cell]:
-    """The row for one `document.accepted` event (`deliver._event_body`): the same receipt and
-    provenance a webhook receives, in `HEADER` order. No filename, bytes or parsed text."""
+    """The row for one `document.accepted` event (`deliver.build_event`): the same receipt and
+    provenance a webhook receives, in `HEADER` order. No filename, bytes or parsed text. The
+    schema version is the one the row's own cells follow (`receipt_schema_version`), as the
+    items cell does, not the one the receipt was extracted under (follow-up 983)."""
     data = event["data"]
     receipt = data["receipt"]
     provenance = data["provenance"]
@@ -360,12 +363,72 @@ def row_cells(event: dict[str, Any]) -> list[Cell]:
         len(items),
         guard_cell(json.dumps(items, ensure_ascii=False, separators=(",", ":"))),
         _text(provenance.get("rules_version")),
-        _text(provenance.get("schema_version")),
+        _text(data.get("receipt_schema_version")),
         _text(provenance.get("pipeline_version")),
     ]
 
 
 # -- the outbox, in the deliver stage -------------------------------------------------------
+
+
+async def find_row(session: AsyncSession, target_id: UUID, doc: Document) -> Row[Any, Any] | None:
+    """The target's `sheet_exports` row (`id`, `status`) of this document generation."""
+    return (
+        await session.execute(
+            select(sheet_exports.c.id, sheet_exports.c.status).where(
+                sheet_exports.c.target_id == target_id,
+                sheet_exports.c.document_id == doc.id,
+                sheet_exports.c.generation == doc.generation,
+            )
+        )
+    ).one_or_none()
+
+
+async def add_row(
+    session: AsyncSession, target_id: UUID, doc: Document, event: DocumentAcceptedEvent
+) -> bool:
+    """The one writer of new `sheet_exports` rows, for the deliver stage and a push alike
+    (follow-up 966): a `pending` row with the event's cells. False when the generation has its
+    row already (a concurrent writer), which is left as it is."""
+    result = await session.execute(
+        insert(sheet_exports)
+        .values(
+            tenant_id=doc.tenant_id,
+            target_id=target_id,
+            document_id=doc.id,
+            generation=doc.generation,
+            row_key=row_key(doc.id, doc.generation),
+            cells=row_cells(json.loads(event_json(event))),
+        )
+        .on_conflict_do_nothing(index_elements=["target_id", "document_id", "generation"])
+    )
+    return bool(result.rowcount)  # type: ignore[attr-defined]
+
+
+async def rearm_dead_row(session: AsyncSession, target_id: UUID, row_id: UUID) -> None:
+    """A push of a `dead` row (its dead letter): `pending` again, and the target's back-off cut
+    short, so the exporter takes it on its next tick (follow-up 960). The failure count stays,
+    so a target still failing backs off further; one that needs a reconnect or has `failed`
+    holds the row until the person acts (ADR 0025), and one an exporter is running is left to
+    it. Each dead row wakes the target once, so pushing one row again and again can't defeat the
+    back-off; pushing several dead rows can cut it short once each, which the kept failure count
+    bounds: the target ends `failed` sooner. The target is written first, the order `_rearm`
+    locks in."""
+    await session.execute(
+        update(sheets_targets)
+        .where(
+            sheets_targets.c.id == target_id,
+            sheets_targets.c.status.in_(["creating", "active"]),
+            sheets_targets.c.run_lease.is_(None),
+            sheets_targets.c.next_run_at > func.now(),
+        )
+        .values(next_run_at=func.now(), updated_at=func.now())
+    )
+    await session.execute(
+        update(sheet_exports)
+        .where(sheet_exports.c.id == row_id, sheet_exports.c.status == "dead")
+        .values(status="pending", updated_at=func.now())
+    )
 
 
 async def write_outbox(sessions: async_sessionmaker[AsyncSession], doc: Document) -> bool:
@@ -379,27 +442,9 @@ async def write_outbox(sessions: async_sessionmaker[AsyncSession], doc: Document
         ).scalar_one_or_none()
         if target_id is None:
             return False
-        mine = [
-            sheet_exports.c.target_id == target_id,
-            sheet_exports.c.document_id == doc.id,
-            sheet_exports.c.generation == doc.generation,
-        ]
-        if (await session.execute(select(sheet_exports.c.id).where(*mine))).first() is not None:
+        if await find_row(session, target_id, doc) is not None:
             return False
-        cells = row_cells(json.loads(await _event_body(session, doc)))
-        result = await session.execute(
-            insert(sheet_exports)
-            .values(
-                tenant_id=doc.tenant_id,
-                target_id=target_id,
-                document_id=doc.id,
-                generation=doc.generation,
-                row_key=row_key(doc.id, doc.generation),
-                cells=cells,
-            )
-            .on_conflict_do_nothing(index_elements=["target_id", "document_id", "generation"])
-        )
-    written = bool(result.rowcount)  # type: ignore[attr-defined]
+        written = await add_row(session, target_id, doc, await build_event(session, doc))
     if written:
         log.info("sheet export queued (target %s)", target_id, extra={"document_id": str(doc.id)})
     return written
@@ -1226,10 +1271,10 @@ async def _rearm(
                 await session.execute(
                     update(sheets_targets).where(sheets_targets.c.id == current.id).values(**values)
                 )
+                # `api` can't write `sheet_exports`: a definer sets dead rows pending
+                # (follow-up 968).
                 await session.execute(
-                    update(sheet_exports)
-                    .where(sheet_exports.c.status == "dead")
-                    .values(status="pending", updated_at=func.now())
+                    text("SELECT intake_rearm_sheet_exports(:id)"), {"id": current.id}
                 )
             target = await _target(session)
             counts = await _counts(session)
@@ -1577,14 +1622,27 @@ class Exporter:
             refresh_token="" if token is None else token.refresh_token,
         )
 
-    async def _fenced(self, tenant_id: UUID, target_id: UUID, lease: UUID, **values: Any) -> bool:
+    async def _fenced(
+        self,
+        tenant_id: UUID,
+        target_id: UUID,
+        lease: UUID,
+        *,
+        rows: Update | None = None,
+        **values: Any,
+    ) -> bool:
+        """Write the target's state if this run still holds its lease, and `rows` in the same
+        transaction: a retry between two would leave dead rows under a re-armed target."""
         async with tenant_session(self.sessions, tenant_id) as session, session.begin():
             result = await session.execute(
                 update(sheets_targets)
                 .where(sheets_targets.c.id == target_id, sheets_targets.c.run_lease == lease)
                 .values(updated_at=func.now(), **values)
             )
-        if result.rowcount != 1:  # type: ignore[attr-defined]
+            fenced: bool = result.rowcount == 1  # type: ignore[attr-defined]
+            if fenced and rows is not None:
+                await session.execute(rows)
+        if not fenced:
             log.warning("google sheets run: lease lost (target %s)", target_id)
             return False
         return True
@@ -1893,24 +1951,24 @@ class Exporter:
                 failures,
                 wait,
             )
-        fenced = await self._fenced(tenant_id, target_id, claim.lease, **values)
-        if report.in_flight:
-            row_values: dict[str, Any] = {
-                "last_error_class": error_class,
-                "last_status_code": status_code,
-                "updated_at": func.now(),
-            }
-            if dead and fenced:
-                row_values["status"] = "dead"
+        in_flight = (
+            update(sheet_exports)
+            .where(sheet_exports.c.id.in_(report.in_flight), sheet_exports.c.status == "pending")
+            .values(
+                last_error_class=error_class, last_status_code=status_code, updated_at=func.now()
+            )
+        )
+        fenced = await self._fenced(
+            tenant_id,
+            target_id,
+            claim.lease,
+            rows=in_flight.values(status="dead") if dead else in_flight,
+            **values,
+        )
+        if not fenced and report.in_flight:
+            # Another exporter has the target: the attempt's error only.
             async with tenant_session(self.sessions, tenant_id) as session, session.begin():
-                await session.execute(
-                    update(sheet_exports)
-                    .where(
-                        sheet_exports.c.id.in_(report.in_flight),
-                        sheet_exports.c.status == "pending",
-                    )
-                    .values(**row_values)
-                )
+                await session.execute(in_flight)
         if dead and fenced:
             # Once per transition: a failed target is never claimed again until a retry.
             observability.capture_dead(SheetsDeadLetter(error_class))
@@ -1931,6 +1989,19 @@ async def _exporter(settings: Settings, sheets: SheetsRuntime) -> AsyncIterator[
             yield Exporter(session_factory(engine), sheets, http)
     finally:
         await engine.dispose()
+
+
+async def run_passes(passes: Mapping[str, Callable[[], Awaitable[object]]]) -> None:
+    """One tick of the exporter: every pass runs, whatever the database did to one before it;
+    a pass that met a database error is logged by name and runs again on the next tick. Any
+    other exception is a bug and ends the process, as before."""
+    for name, run in passes.items():
+        try:
+            await run()
+        except DBAPIError as exc:
+            log.warning(
+                "google sheets exporter: %s: database error: %s", name, type(exc.orig).__name__
+            )
 
 
 async def run_exporter(*, once: bool = False) -> int:
@@ -1958,13 +2029,13 @@ async def run_exporter(*, once: bool = False) -> int:
     async with _exporter(settings, sheets) as exporter:
         outputs = OutputExporter(exporter.sessions, sheets, exporter.http)
         log.info("google sheets exporter starting")
+        passes = {
+            "sheet exports": exporter.run_due,
+            "revokes": exporter.revoke_due,
+            "drive output": outputs.run_due,
+        }
         while True:
-            try:
-                await exporter.run_due()
-                await exporter.revoke_due()
-                await outputs.run_due()
-            except DBAPIError as exc:
-                log.warning("google sheets exporter: database error: %s", type(exc.orig).__name__)
+            await run_passes(passes)
             if once:
                 return 0
             await asyncio.sleep(sheets_settings.tick_s)
