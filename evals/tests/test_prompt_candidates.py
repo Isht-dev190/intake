@@ -23,13 +23,14 @@ from intake_evals.harness import (
     ENV_GPU,
     RUNS_DIR,
     RunConfig,
+    check_comparable,
     check_run_config,
     load_record,
     rescore,
     summary_lines,
 )
 from intake_evals.prompt_candidates import CANDIDATES, PromptCandidate, candidate
-from intake_evals.prompt_compare import CompareRefused, check_pair, compare_results, sign_test
+from intake_evals.prompt_compare import CompareRefused, check_pair, compare_records, sign_test
 from intake_evals.publish import PublishRefused, published_row
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
@@ -190,15 +191,38 @@ def test_cli_refuses_a_candidate_the_extractor_cannot_send(
 # --- compare-prompts ------------------------------------------------------------------------
 
 
-def _changed(receipts: dict[str, dict[str, Any]], repeats: tuple[int, ...] = (0, 1, 2)) -> Any:
-    """The 9B hybrid record under another run ID and prompt, with some predictions replaced."""
+def _doc_id(short: str) -> str:
+    return f"cord-v2-dev-{short}"
+
+
+def _changed(
+    receipts: dict[str, dict[str, Any]], repeats: tuple[int, ...] = (0, 1, 2), **config: Any
+) -> dict[str, Any]:
+    """The 9B hybrid record under another run ID, with some predictions replaced."""
     record = copy.deepcopy(_record(HYBRID_9B))
     record["run_id"] = "eval-synthetic-candidate"
+    record["configuration"].update(config)
     for r in repeats:
         for p in record["repeats"][r]["predictions"]:
-            p["receipt"].update(receipts.get(p["sample_id"].removeprefix("cord-v2-dev-"), {}))
+            p["receipt"].update(receipts.get(p["sample_id"][-4:], {}))
+    return _rescored(record)
+
+
+def _rescored(record: dict[str, Any]) -> dict[str, Any]:
     record["results"], _ = rescore(record)
     return record
+
+
+def _items(short: str) -> list[dict[str, Any]]:
+    predictions = _record(HYBRID_9B)["repeats"][0]["predictions"]
+    [found] = [p["receipt"] for p in predictions if p["sample_id"] == _doc_id(short)]
+    items: list[dict[str, Any]] = found["line_items"]
+    return items
+
+
+def _moved(changed: dict[str, Any]) -> dict[str, prompt_compare.DocChange]:
+    found = compare_records(_record(HYBRID_9B), changed)
+    return {d.sample_id[-4:]: d for d in found.docs if not d.identical}
 
 
 def test_compare_lists_fixes_and_breaks_per_document() -> None:
@@ -211,36 +235,90 @@ def test_compare_lists_fixes_and_breaks_per_document() -> None:
         }
     )
     check_pair(control, changed)
-    found = compare_results(control["results"], changed["results"])
-    by_doc = {d.sample_id[-4:]: d for d in found.docs if d.verdict != "same"}
-    assert by_doc["0057"].fixed == ["tax (wrong -> correct)", "service_charge (wrong -> correct)"]
-    assert by_doc["0016"].fixed == ["subtotal (spurious -> absent)"]
-    assert by_doc["0006"].broken == ["total (correct -> missed)"]
-    assert set(by_doc) == {"0057", "0016", "0006"}
-    assert (found.count("better"), found.count("worse"), found.count("same")) == (2, 1, 27)
-    assert found.p_value == 1
+    docs = _moved(changed)
+    assert set(docs) == {"0057", "0016", "0006"}
+    assert docs["0057"].fixed == [
+        "tax: wrong -> correct ('14,850' -> '26,235')",
+        "service_charge: wrong -> correct ('26,235' -> '14,850')",
+    ]
+    assert docs["0016"].fixed == ["subtotal: spurious -> absent ('20,000' -> None)"]
+    assert docs["0006"].broken == ["total: correct -> missed ('123,000' -> None)"]
+    found = compare_records(control, changed)
+    assert [found.count(v) for v in ("better", "worse", "mixed", "same")] == [2, 1, 0, 27]
+    assert (found.identical, found.p_value) == (27, 1)
 
 
-def test_compare_counts_a_field_that_differs_between_repeats_as_neither() -> None:
-    control = _record(HYBRID_9B)
-    changed = _changed({"0006": {"total": None}}, repeats=(1,))
-    found = compare_results(control["results"], changed["results"])
-    [doc] = [d for d in found.docs if d.unstable]
-    assert (doc.sample_id, doc.unstable, doc.verdict) == ("cord-v2-dev-0006", ["total"], "same")
+def test_an_answer_that_changes_and_stays_wrong_is_listed() -> None:
+    """Review, High 1: these changed nothing in the scores and were reported as the same."""
+    items = [{**i, "quantity": "7"} for i in _items("0081")]
+    docs = _moved(
+        _changed(
+            {
+                "0057": {"tax": "11,111", "service_charge": None},
+                "0016": {"subtotal": "33,000"},
+                "0081": {"line_items": items},
+            }
+        )
+    )
+    assert {d.verdict for d in docs.values()} == {"same"}
+    assert docs["0057"].changed == [
+        "tax: still wrong ('14,850' -> '11,111')",
+        "service_charge: still missed ('26,235' -> None)",
+    ]
+    assert docs["0016"].changed == ["subtotal: still spurious ('20,000' -> '33,000')"]
+    assert docs["0081"].changed == ["line_items: answered differently, matching the same labels"]
+
+
+def test_an_item_gained_and_one_lost_do_not_cancel() -> None:
+    """0030: one of two items matches its label. The other way round keeps every count equal."""
+    truth = {s["id"]: s["truth"] for s in _record(HYBRID_9B)["samples"]}[_doc_id("0030")]
+    first, second = truth["line_items"]
+    swapped = [first, {**second, "name": "FRANKFRUT SAUSAGE ROLL"}]
+    [doc] = _moved(_changed({"0030": {"line_items": swapped}})).values()
+    assert doc.verdict == "mixed"
+    assert doc.fixed[0] == "item matched: redbean bre/d / 9000"
+    assert doc.broken[0].startswith("item no longer matched: frankfrut s/usage roll / 12")
 
 
 def test_compare_shows_a_line_filed_in_the_wrong_place() -> None:
-    control = _record(HYBRID_9B)
-    truth = {s["id"]: s["truth"] for s in control["samples"]}["cord-v2-dev-0082"]
-    found = compare_results(
-        control["results"], _changed({"0082": {"line_items": truth["line_items"]}})["results"]
-    )
-    [doc] = [d for d in found.docs if d.verdict != "same"]
+    truth = {s["id"]: s["truth"] for s in _record(HYBRID_9B)["samples"]}[_doc_id("0082")]
+    [doc] = _moved(_changed({"0082": {"line_items": truth["line_items"]}})).values()
+    assert doc.verdict == "better"
     assert doc.fixed == [
-        "items (matched 2 -> 4, extra 0 -> 0)",
-        "add-ons (matched 0 -> 0, extra 2 -> 0)",
-        "items exact (matched 2 -> 4, extra 0 -> 0)",
+        "item matched: cup 14 oz / 0; tutup seal / 0",
+        "item, exact matched: cup 14 oz / 2 / null / 0; tutup seal / 2 / null / 0",
+        "add-on: 2 fewer matching no label",
+        "add-on, exact: 2 fewer matching no label",
     ]
+
+
+@pytest.mark.parametrize("value", [None, "99,000", "123.000"])
+def test_an_answer_that_differs_between_repeats_is_unstable(value: str | None) -> None:
+    """Also when both answers have the same status or value: 123.000 is 123,000 to the metric."""
+    docs = _moved(_changed({"0006": {"total": value}}, repeats=(1,)))
+    assert (docs["0006"].unstable, docs["0006"].verdict) == (["total"], "same")
+
+
+def test_a_failed_call_is_not_a_break() -> None:
+    control = _record(HYBRID_9B)
+    changed = _changed({})
+    changed["repeats"][2]["predictions"][1].update(receipt=None, error="ProviderUnavailableError")
+    _rescored(changed)
+    [doc] = _moved(changed).values()
+    assert (doc.verdict, doc.broken) == ("failed", [])
+    assert doc.failed == ["1 of 3 calls failed in the candidate"]
+    found = compare_records(control, changed)
+    assert (found.count("worse"), found.count("failed"), found.p_value) == (0, 1, 1)
+    printed = "\n".join(prompt_compare.lines(control, changed))
+    assert "! cord-v2-dev-0006 1 of 3 calls failed" in printed and "failed calls 1" in printed
+
+
+def test_a_mixed_document_counts_as_worse() -> None:
+    fix = {"0057": {"tax": "26,235", "service_charge": "14,850"}}
+    changed = _changed({**fix, "0016": {"subtotal": None, "total": None}})
+    found = compare_records(_record(HYBRID_9B), changed)
+    assert (found.count("better"), found.count("mixed")) == (1, 1)
+    assert found.p_value == sign_test(1, 1)
 
 
 @pytest.mark.parametrize(
@@ -251,10 +329,6 @@ def test_sign_test(better: int, worse: int, p: Fraction) -> None:
     assert sign_test(better, worse) == sign_test(worse, better) == p
 
 
-def _with(record: dict[str, Any], **config: Any) -> dict[str, Any]:
-    return {**record, "configuration": {**record["configuration"], **config}}
-
-
 def test_compare_refuses_records_that_differ_in_more_than_the_prompt() -> None:
     control = _record(HYBRID_9B)
     other = _changed({})
@@ -263,6 +337,13 @@ def test_compare_refuses_records_that_differ_in_more_than_the_prompt() -> None:
         check_pair(control, control)
     with pytest.raises(CompareRefused, match="model_requested, model_digest_requested"):
         check_pair(control, _record("eval-20261231-141407-634-ae58"))
+    with pytest.raises(CompareRefused, match="the record under the default prompt comes first"):
+        check_pair(_changed({}, prompt_candidate="own-line"), control)
+    test_split = [
+        {**r, "configuration": {**r["configuration"], "split": "test"}} for r in (control, other)
+    ]
+    with pytest.raises(CompareRefused, match="on dev only"):
+        check_pair(*test_split)
     notes = other["configuration"]["notes"]
     first = prompt_compare._stated(control, prompt_compare._TEXTS)
     assert first is not None
@@ -273,21 +354,54 @@ def test_compare_refuses_records_that_differ_in_more_than_the_prompt() -> None:
         (notes.replace("num_ctx 8192", "num_ctx 16384"), "num_ctx"),
     ):
         with pytest.raises(CompareRefused, match=message):
-            check_pair(control, _with(other, notes=changed))
+            check_pair(control, _changed({}, notes=changed))
+
+
+def test_the_winner_rule_refuses_a_candidate() -> None:
+    candidate_run = _changed({}, prompt_candidate="own-line", name="ollama/hybrid+own-line")
+    with pytest.raises(ValueError, match="sent prompt candidate own-line"):
+        check_comparable([_record(HYBRID_9B), candidate_run])
+
+
+def _saved(tmp_path: Path, record: dict[str, Any]) -> str:
+    path = tmp_path / "eval-synthetic-candidate.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return str(path)
 
 
 def test_compare_cli_prints_the_changes_and_refuses_an_edited_record(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    control = RUNS_DIR / f"{HYBRID_9B}.json"
+    control = str(RUNS_DIR / f"{HYBRID_9B}.json")
     changed = _changed({"0016": {"subtotal": None}})
-    path = tmp_path / "eval-synthetic-candidate.json"
-    path.write_text(json.dumps(changed), encoding="utf-8")
-    assert main(["compare-prompts", str(control), str(path)]) == 0
+    assert main(["compare-prompts", control, _saved(tmp_path, changed)]) == 0
     out = capsys.readouterr().out
-    assert "+ cord-v2-dev-0016 subtotal (spurious -> absent)" in out
-    assert "documents: 1 better, 0 worse, 0 mixed, 29 the same; sign test p = 1.0000" in out
+    assert "+ cord-v2-dev-0016 subtotal: spurious -> absent" in out
+    assert "answers identical: 29 of 30 documents" in out
+    assert "documents: 1 better, 0 worse, 0 mixed, 29 same, 0 failed; sign test p = 1.0000" in out
+    assert out.count("commit 0dbeef6") == 2 and out.count("model calls: 90 made in this run") == 2
     changed["results"]["summary"]["field_accuracy"]["mean"]["value"] = 1.0
-    path.write_text(json.dumps(changed), encoding="utf-8")
-    assert main(["compare-prompts", str(control), str(path)]) == 2
+    assert main(["compare-prompts", control, _saved(tmp_path, changed)]) == 2
     assert "do not re-score" in capsys.readouterr().err
+
+
+def test_the_control_check(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    control = str(RUNS_DIR / f"{HYBRID_9B}.json")
+
+    def check(record: dict[str, Any]) -> int:
+        return main(["compare-prompts", "--expect-identical", control, _saved(tmp_path, record)])
+
+    assert check(_changed({})) == 0
+    assert "control check: ok" in capsys.readouterr().out
+    assert check(_changed({"0057": {"tax": "11,111"}})) == 1  # wrong before and after
+    assert "control check: FAIL" in capsys.readouterr().out
+    # Negative: another prompt, or answers replayed from the cache, check nothing.
+    assert check(_changed({}, prompt_sha256="0" * 64)) == 2
+    assert "did not send the same prompt" in capsys.readouterr().err
+    replayed = _changed({})
+    for repeat in replayed["repeats"]:
+        for p in repeat["predictions"]:
+            p["cached"] = True
+            p["calls"] = [{**c, "cached": True} for c in p["calls"]]
+    assert check(_rescored(replayed)) == 2
+    assert "use --no-cache" in capsys.readouterr().err

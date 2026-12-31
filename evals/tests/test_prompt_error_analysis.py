@@ -4,6 +4,7 @@ exactly one class, and the totals, are checked here. No model call."""
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from typing import Any
 
@@ -159,3 +160,29 @@ def test_no_labelled_discount_is_a_real_amount() -> None:
     """Why a wording about discounts can't be shown harmless on this sample."""
     found = [s["truth"]["discount"] for s in RECORDS["9H"]["samples"] if s["truth"]["discount"]]
     assert found == ["Discount(0%)"]
+
+
+def test_what_the_arithmetic_rules_catch() -> None:
+    """Section 3: documents failing a sum or change rule, and those of them with a wrong field."""
+    reports = {
+        "9H": ("20261231-190323-639-eb7b", {"0002", "0008", "0013", "0055"}, {"0008"}),
+        "27H": ("20261231-190329-473-92cc", {"0002", "0008", "0013", "0033", "0055"}, {"0033"}),
+    }
+    rules = {"items_sum_to_subtotal", "sums_to_total", "change_from_cash", "line_amount"}
+    for run, (report, failing, wrong) in reports.items():
+        path = RUNS_DIR / f"grounding-report-{report}.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["source"]["run_id"] == RUNS[run]
+        [docs] = [
+            v
+            for v in data["repeats"][0].values()
+            if isinstance(v, list) and v and "sample_id" in v[0]
+        ]
+        found = {d["sample_id"][-4:] for d in docs if rules & set(d["exact"]["failed_rules"])}
+        assert found == failing
+        bad = {
+            k for k, d in _docs(run).items() if set(d["fields"].values()) - {"correct", "absent"}
+        }
+        assert found & bad == wrong
+        assert sum(d["exact"]["needs_review"] for d in docs) == 29
+        assert sum(d["exact"]["review_fully_correct"] for d in docs) == 18

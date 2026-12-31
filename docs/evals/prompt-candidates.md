@@ -1,6 +1,6 @@
 # Prompt candidates: error analysis, predictions and how to run them
 
-Written 2026-12-31, **before any run of a candidate**. No candidate is measured, and the default prompt is unchanged.
+Written 2026-12-31, **before any run of a candidate** (revised once after review, also before any run). No candidate is measured, and the default prompt is unchanged.
 Everything here is from the 30-document CORD v2 dev sample: selection only (dev), labels unaudited. The other 70 dev
 documents and the test split were not opened.
 
@@ -66,8 +66,8 @@ quotes a receipt. The wording still comes from these 30 documents, so any gain o
 | Candidate | Change | Should fix | May break |
 |---|---|---|---|
 | `own-line` | Each amount in the totals comes from the line its own label is on; one printed line fills one field only | Swaps: 0057 (9H, 9I), 0035 (9I). Repeated total: 0016 (9H, 9I), 0033 (9I). **Nothing on the 27B** | A subtotal equal to the total on its own line (0008, 0071, 0082, 0084, 0086, 0087, 0099: right today in 9H) could be dropped as a repeat; amounts whose label is on the line above or beside them |
-| `two-amounts` | Two amounts on an item: unit price, then price; one amount: it is the price, `unit_price` null | `unit_price` copies: 0081 (9H, 9I), 0099 (9I). Missing ones: 0016, 0029, 0066 (27B) | Items with a discount or a tax amount beside the price; an item whose single amount is printed as a unit price; no scalar field should move |
-| `level-line` | A line level with the items, with its own count and price (0 included), is an item; an indented or unpriced one is an add-on (follow-up 978) | 0082 (9H: two items back, two false add-ons gone), 0022 (27H) | Items printed over two lines, whose name line has no price (0008, 0016, 0027, 0029, 0086); an unindented paid extra; the discount lines of 0008 could become items. Text-first can't see indentation |
+| `two-amounts` | Two amounts on an item: unit price, then price; one amount: it is the price, `unit_price` null | `unit_price` copies: 0081 (9H, 9I), 0099 (9I). Missing ones: 0016 (27H, 27I), 0029 (27I). Not 0066: its price would move to the right field but keep its leading dot | Items with a discount or a tax amount beside the price; an item whose single amount is printed as a unit price; no scalar field should move |
+| `level-line` | A line level with the items, not indented under one, with its own count and price is an item, also at price 0 (follow-up 978) | 0082 (9H: two items back, two false add-ons gone) | Add-ons that are right today: `Ice` on 0071 has a count and a price, and only a small indent says it is an add-on; the three `Rp. 0` lines of 0099 are almost level (they have no count, so the rule does not name them, but it may pull them); `PEARL ( R )` on 0084 is clearly indented and has no count. That is up to 3 of the 7 add-ons 9H matches (0071 and two on 0099) against a gain of 2 items. Text-first can't see indentation |
 
 **Most each can do on 9H**, if every prediction holds and nothing breaks: `own-line` 3 of the 7 field errors (documents
 0016 and 0057), `two-amounts` 5 exact items (one document), `level-line` 2 items and 2 false add-ons (one document).
@@ -94,13 +94,13 @@ quotes a receipt. The wording still comes from these 30 documents, so any gain o
 | Orientation | All 30 photos are upright by eye | No, not on this sample |
 | `num_ctx` | The longest call used 5,282 of 8,192 tokens; none was cut | No |
 
-The arithmetic counts come from the validate rules (`receipt-rules-v9`) run over the two hybrid records with
-`grounding-report` into a scratch folder; the reports are not committed.
+The arithmetic and review counts are from the validate rules (`receipt-rules-v9`, exact grounding) run over the two
+hybrid records: `grounding-report-20261231-190323-639-eb7b` (9H) and `grounding-report-20261231-190329-473-92cc` (27H).
 
 > **Proposed, waiting for the maintainer (departs from ADR 0014 and D36; nothing is built).** Send a document past review
 > only if two different models agree on every scalar field, in place of, or beside, the OCR grounding rule. Under today's
-> rules 29 of 30 documents go to review in 9H and 27H alike, 18 of them fully correct. The cost is a second model call per
-> document (the 27B's median is 27.0 s). Thirty documents, all in-sample for the prompt, can't support the change; the
+> rules 29 of 30 documents go to review in 9H and 27H alike, 18 of them fully correct (the two reports above). The cost
+> is a second model call per document (the 27B's median is 27.0 s). Thirty documents, all in-sample for the prompt, can't support the change; the
 > evidence to ask for is the wrong-while-agreeing count on documents not used here (follow-up 1053).
 
 ## 4. How a candidate runs
@@ -112,10 +112,15 @@ The arithmetic counts come from the validate rules (`receipt-rules-v9`) run over
   adversarial set refuse a candidate.
 - Configs: `evals/configs/prompt-dev-{ollama-hybrid,ollama-image,ollama27b-hybrid}-{own-line,two-amounts,level-line}.json`,
   each equal to its `eval0-dev-` config apart from the name, notes and prompt.
-- `compare-prompts CONTROL CANDIDATE` lists every fix and break per document. It refuses records of another model, mode,
-  parsed text, context window or sample.
+- `compare-prompts CONTROL CANDIDATE` reads the stored answers themselves: every fix (`+`), break (`-`), change that left
+  the status as it was (`~`), answer that differs between repeats (`?`) and failed call (`!`), per document. It refuses
+  records of another model, mode, parsed text, context window, output limit or sample, and any split but dev. With
+  `--expect-identical` it is the control check: it fails on any changed answer and refuses replayed calls.
+- The winner rule (`winner`) refuses a candidate's record: it compares modes, not prompts.
 - **To adopt one**: make the same edit in `PROMPT_TEMPLATE`. The default hash then equals the measured one. The other
-  candidates' hashes change, so their configs stop until rewritten. Then run the adversarial set and re-pin the gate.
+  candidates' hashes change, so their configs stop until rewritten. The hash test in
+  `evals/tests/test_prompt_candidates.py` then fails too, until it names the new records. Then run the adversarial set
+  and re-pin the gate.
 
 ### The commands, in order
 From `apps/api` of a clean checkout of this branch. The parse cache of the dev sample must be in the checkout's
@@ -127,43 +132,54 @@ export INTAKE_GEMINI_MODEL=gemini-3.6-flash   # only so the settings load where 
 export INTAKE_EVALS_CORD_DIR=C:/dev/skill-lab/evals/data/cord-v2/raw/7f0115a4b758a71d6473b8d085751692da2fef98
 r() { uv run --no-sync python -m intake_evals run --no-cache --config ../../evals/configs/$1.json \
       --samples intake_evals.adapters:dev_sample --extractor intake_evals.adapters:$2; }
-c() { uv run --no-sync python -m intake_evals compare-prompts ../../docs/runs/$1.json ../../docs/runs/$2.json; }
+c() { uv run --no-sync python -m intake_evals compare-prompts ../../docs/runs/$1.json ../../docs/runs/$2.json $3; }
 
 # A. 9B hybrid, the current default. The recorded run spent 8.5 minutes in model calls; expect about that for each.
 export INTAKE_OLLAMA_MODEL=qwen3.5:9b
 r eval0-dev-ollama-hybrid ollama_hybrid_extractor              # 1. the control
-c eval-20261231-135027-894-b5b3 <control>                       #    must list no change; if it does, stop (section 5)
+c eval-20261231-135027-894-b5b3 <control> --expect-identical    #    exit 1: stop (section 5, rule 1)
 r prompt-dev-ollama-hybrid-own-line ollama_hybrid_extractor    # 2. the only one that can move the scalar score
 c <control> <own-line>
-r prompt-dev-ollama-hybrid-level-line ollama_hybrid_extractor  # 3.
-r prompt-dev-ollama-hybrid-two-amounts ollama_hybrid_extractor # 4.
+r prompt-dev-ollama-hybrid-two-amounts ollama_hybrid_extractor # 3.
+c <control> <two-amounts>
+r prompt-dev-ollama-hybrid-level-line ollama_hybrid_extractor  # 4. the riskiest, for the smallest gain
+c <control> <level-line>
 
 # B. 9B image-first, only if own-line passed A: twice as many of its errors are here (6 of 10 fields). 8.9 minutes each.
 r eval0-dev-ollama-image ollama_image_extractor
+c eval-20261231-135908-958-0ef3 <control> --expect-identical
 r prompt-dev-ollama-image-own-line ollama_image_extractor
+c <control> <own-line>
 
-# C. 27B hybrid, only if the 27B is chosen, and only for candidates that passed A. 39.7 minutes each.
+# C. 27B hybrid, only if the 27B is chosen, and only for a candidate that passed A. 39.7 minutes each. Of the three only
+#    two-amounts has a predicted fix here (0016); the others would be run only to see that they do no harm.
 export INTAKE_OLLAMA_MODEL=qwen3.5:27b
 r eval0-dev-ollama27b-hybrid ollama_hybrid_extractor
-r prompt-dev-ollama27b-hybrid-two-amounts ollama_hybrid_extractor   # or -level-line, -own-line
+c eval-20261231-141407-634-ae58 <control> --expect-identical
+r prompt-dev-ollama27b-hybrid-two-amounts ollama_hybrid_extractor
+c <control> <two-amounts>
 ```
 The minutes are the summed call latencies of the four records above, so a plan, not a promise. Commit every record,
 good or bad, with a registry row.
 
 ## 5. How to read the result
 Fixed before the runs:
-1. **The control must reproduce the recorded run.** If the same prompt on the same parse changes any answer, a single
-   changed answer under a candidate means nothing. Record that and stop.
+1. **The control must reproduce the recorded run**, answer for answer (`--expect-identical`). If the same prompt on the
+   same parse changes any answer, right or wrong, a single changed answer under a candidate means nothing. Record that
+   and stop.
 2. **The spread will be 0 and is not a noise estimate**: at temperature 0 the repeats are copies. The evidence is the
    list of changed documents, not three repeats.
 3. **30 documents can reject a candidate; they can't confirm one.** With documents as units, an exact two-sided sign test
    needs 6 better and 0 worse for p < 0.05 (p = 0.031; 5 to 0 gives 0.063). `own-line` can help at most 2 documents in 9H,
-   the other two 1 each. No possible outcome of part A is significant.
-4. **Drop a candidate** if it breaks any scalar field that is right today, or fixes none of the documents predicted for
-   it. A fix nobody predicted is noise until explained, not a success.
+   the other two 1 each, so no predicted improvement can reach it. Harm could: 6 documents can get worse.
+4. **Drop a candidate** if it breaks any scalar field that is right today; or breaks any item, exact item or add-on that
+   matches today, in more documents than it fixes; or fixes none of the documents predicted for it. A document with both
+   a fix and a break counts as worse. A fix nobody predicted is noise until explained, not a success. A document with a
+   failed call (`!`) counts as neither: make that run again rather than judge the candidate on it.
 5. **If one or more pass**: join them into one new candidate, run it once more here (sentences can interact), then **once**
    on documents that were not used to write it. The 70 other dev documents fit, after the model comparison is done with
-   them. Fix the rule first: adopt only if more documents get better than worse and no scalar field gets worse. After that
+   them. Fix the rule first: adopt only if more documents get better than worse (mixed ones are worse)
+   and no scalar field has fewer right answers than the control. After that
    run they are spent for prompt work.
 6. **Report** the in-sample number with its run ID as "dev, in-sample, selection only", never as an improvement in
    accuracy. The test split is run only for an adopted prompt, with `--rerun-reason`.

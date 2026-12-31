@@ -1400,6 +1400,11 @@ def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
                 f"{r['run_id']}: split {config.get('split')!r}; the winner rule applies to the "
                 "dev screening (ADR 0014)"
             )
+        if config.get("prompt_candidate") is not None:
+            raise ValueError(
+                f"{r['run_id']} sent prompt candidate {config['prompt_candidate']}: the winner rule"
+                " compares modes under the extract stage's prompt; use compare-prompts"
+            )
         if len(r["repeats"]) < MIN_REPEATS:
             raise ValueError(
                 f"{r['run_id']}: {len(r['repeats'])} repeat(s); the winner rule needs at least "

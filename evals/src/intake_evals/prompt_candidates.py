@@ -63,14 +63,12 @@ _CANDIDATES: Final = (
     ),
     PromptCandidate(
         "level-line",
-        "a line level with the items that has its own count and price is an item, also at price 0,"
-        " and only an indented or unpriced line is an add-on",
+        "a line level with the items that has its own count and price is an item, also at price 0",
         *_after(
             "item above it, with its name, quantity and price as printed"
             " (null where none is printed).",
-            "  A line printed level with the items, with its own count and its own price (0\n"
-            "  included), is an item; a line indented under an item, or with no price, is its\n"
-            "  add-on.",
+            "  A line printed level with the items, not indented under one, with its own count\n"
+            "  and its own price is an item, even when that price is 0.",
         ),
     ),
 )

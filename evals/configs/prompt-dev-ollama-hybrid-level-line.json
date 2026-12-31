@@ -8,7 +8,7 @@
   "model_requested": "qwen3.5:9b",
   "model_source": null,
   "model_digest_requested": null,
-  "prompt_sha256": "6c2d730a38b87166d25b8a96063b8d16cf9eabf2f709d433e9921efac594462c",
+  "prompt_sha256": "7f767ef42dfb2a09d7adcd387da289d62f5aa84a42d021825eb6448626ff4ed3",
   "prompt_candidate": "level-line",
   "parser_version": null,
   "image_source": "file",

@@ -29,7 +29,8 @@
   A config may set `"prompt_candidate"` (dev runs only): the run sends that stated edit of the
   extraction prompt (`intake_evals.prompt_candidates`) in place of the default.
 - `compare-prompts CONTROL.json CANDIDATE.json`: what changed per document and field between two
-  dev records of one model, mode and parse (`intake_evals.prompt_compare`); no model call. Exit 2
+  dev records of one model, mode and parse (`intake_evals.prompt_compare`); no model call. With
+  `--expect-identical`, the control check: exit 1 if the same prompt gave any other answer. Exit 2
   if they are not comparable.
 - `score RECORD.json ...`: re-score recorded predictions offline (no model calls); exit 1 if
   any recomputed result differs from the stored one, 2 if a record is of another metric,
