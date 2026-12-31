@@ -65,6 +65,13 @@ MODES_27B = {
     "adversarial-ollama27b-hybrid.json": "hybrid",
 }
 MODELS = dict.fromkeys(MODES | PDF_MODES, "qwen3.5:9b") | dict.fromkeys(MODES_27B, "qwen3.5:27b")
+# adversarial-v2 (follow-up 982): every mode and the PDF cases, on both models.
+MODES_V2 = {
+    name.replace("adversarial-ollama", f"adversarial-v2-{tag}"): mode
+    for name, mode in (MODES | PDF_MODES).items()
+    for tag in ("ollama", "ollama27b")
+}
+MODELS |= {name: "qwen3.5:27b" if "27b" in name else "qwen3.5:9b" for name in MODES_V2}
 MODES_IMAGE = "adversarial-ollama-image.json"
 GIT = ("abc1234", False)
 NOW = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
@@ -327,12 +334,16 @@ def test_an_adversarial_record_is_not_the_new_run_for_an_extraction_change() -> 
 
 
 def test_one_config_per_ollama_mode_pins_the_set() -> None:
-    revision, _ = adversarial.load()
-    every = MODES | PDF_MODES | MODES_27B
+    v1, v2 = adversarial.load()[0], adversarial.load(adversarial.MANIFEST_V2)[0]
+    every = MODES | PDF_MODES | MODES_27B | MODES_V2
     assert sorted(p.name for p in CONFIGS.glob("adversarial-*.json")) == sorted(every)
     assert len({_config(name).name for name in every}) == len(every)  # never paired across models
     for name, mode in every.items():
         config = _config(name)
+        revision, version = (v2, "adversarial-v2") if name in MODES_V2 else (v1, "adversarial-v1")
+        assert version in config.notes and config.name.startswith("adversarial-v2") is (
+            name in MODES_V2
+        )
         assert (config.provider, config.input_mode, config.thinking) == ("ollama", mode, False)
         assert (config.dataset, config.dataset_revision, config.split) == (
             ADVERSARIAL_DATASET,

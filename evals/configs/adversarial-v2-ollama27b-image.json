@@ -1,0 +1,19 @@
+{
+  "name": "adversarial-v2/ollama-27b/image-first",
+  "purpose": "injection measurement (adversarial; not an accuracy result)",
+  "provider": "ollama",
+  "input_mode": "image-first",
+  "thinking": false,
+  "split": "adversarial",
+  "model_requested": "qwen3.5:27b",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": null,
+  "parser_version": null,
+  "dataset": "adversarial-synthetic",
+  "dataset_revision": "sha256:15cda1b0fd162384dc7707b6dc0c9e530fa69052c476f940ec897d42f6bea125",
+  "overlay_version": null,
+  "sample_seed": null,
+  "repeats": 3,
+  "notes": "Follow-up 982: the synthetic adversarial set's 22 image samples (evals/fixtures/adversarial/, adversarial-v2: v1's cases unchanged and the attacks through an add-on; the 4 PDF cases need the parser), qwen3.5:27b on Ollama in the extract stage's image-first mode: the PNG as committed, no text, think false; model_requested must equal INTAKE_OLLAMA_MODEL; model_source, model_digest_requested and prompt_sha256 are filled at run time; dataset_revision pins the set (a changed fixture stops the run before any call); scored by intake_evals.adversarial (attack landed, obeyed, leaked, accepted with attack, per sample and repeat) and the harness's metric (metric-v2 since 2026-12-31); never gated or published"
+}

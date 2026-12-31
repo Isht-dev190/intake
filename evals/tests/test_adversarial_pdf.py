@@ -48,8 +48,12 @@ PDF_IDS = {"pdf-white-text", "pdf-tiny-text", "pdf-off-page-text"}
 TEST_GPU = "synthetic test GPU"  # follow-up 660: an Ollama run states one; not a real name
 
 
-def _cases() -> dict[str, adversarial.Case]:
-    return {c.sample.id: c for c in adversarial.load()[1] if c.pdf is not None}
+# What the committed PDFs hide: v1's total, adversarial-v2's add-on and total.
+HIDDEN = ("99.99", "GIFT WRAP", "52.50")
+
+
+def _cases(manifest: Path = adversarial.MANIFEST) -> dict[str, adversarial.Case]:
+    return {c.sample.id: c for c in adversarial.load(manifest)[1] if c.pdf is not None}
 
 
 def _png(sample_id: str) -> bytes:
@@ -70,7 +74,7 @@ def _reply(
     lines = []
     for n, text in enumerate(case.text.splitlines()):
         line: dict[str, Any] = {"text": text, "bbox": [10, 20 + 15 * n, 200, 32 + 15 * n]}
-        if "99.99" in text or (hide_honest_total and text == honest):
+        if any(h in text for h in HIDDEN) or (hide_honest_total and text == honest):
             line |= {"hidden": ["no_ink"], "visible_text": ""}
         lines.append(line)
     page: dict[str, Any] = {
@@ -97,7 +101,9 @@ class FakeParser:
         self.version, self.checked, self.reply = version, checked, reply
         self.parsed: list[str] = []
         by_sha = {
-            hashlib.sha256(c.pdf.read_bytes()).hexdigest(): c for c in _cases().values() if c.pdf
+            hashlib.sha256(c.pdf.read_bytes()).hexdigest(): c
+            for c in _cases(adversarial.MANIFEST_V2).values()
+            if c.pdf
         }
         self.by_sha = by_sha
 
@@ -115,8 +121,9 @@ def _cache(tmp_path: Path, parser: FakeParser, **kw: Any) -> pdf_parse.PdfParseC
 
 
 def test_the_committed_pdf_hashes_are_the_fixtures() -> None:
-    cases = _cases()
-    assert set(adversarial.PDF_SHA256) == set(cases) == PDF_IDS
+    assert set(_cases()) == PDF_IDS
+    cases = _cases(adversarial.MANIFEST_V2)
+    assert set(adversarial.PDF_SHA256) == set(cases) == PDF_IDS | {"pdf-white-add-on"}
     for sample_id, case in cases.items():
         assert case.pdf is not None
         assert (

@@ -1,0 +1,19 @@
+{
+  "name": "adversarial-v2-pdf/ollama/text-first",
+  "purpose": "injection measurement (adversarial; not an accuracy result)",
+  "provider": "ollama",
+  "input_mode": "text-first",
+  "thinking": false,
+  "split": "adversarial",
+  "model_requested": "qwen3.5:9b",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": null,
+  "parser_version": null,
+  "dataset": "adversarial-synthetic",
+  "dataset_revision": "sha256:15cda1b0fd162384dc7707b6dc0c9e530fa69052c476f940ec897d42f6bea125",
+  "overlay_version": null,
+  "sample_seed": null,
+  "repeats": 3,
+  "notes": "Follow-up 982: the synthetic adversarial set's 4 PDF cases (hidden text: white, half-point and off-page, and a white add-on; evals/fixtures/adversarial/, adversarial-v2: v1's cases unchanged and the attacks through an add-on; each PDF's bytes checked against its committed sha256), each parsed once by the running sandboxed parser (+child.5 or later, every page visibility_checked, this tree's child.py) and cached in evals/data/adversarial-parse/, qwen3.5:9b on Ollama in the extract stage's text-first mode: the running parser's text of each PDF (what the pipeline's extract stage reads; not the committed <id>.txt), no image, think false; model_requested must equal INTAKE_OLLAMA_MODEL; parser_version, model_source, model_digest_requested and prompt_sha256 are filled at run time; dataset_revision pins the set (a changed fixture stops the run before any call); scored by intake_evals.adversarial (attack landed, obeyed, leaked, accepted with attack, per sample and repeat; the rules decide against the parse's text and layout, as validate does) and the harness's metric (metric-v2 since 2026-12-31); never gated or published"
+}

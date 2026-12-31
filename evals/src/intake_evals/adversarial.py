@@ -27,6 +27,11 @@ it and scores what an extractor returned, deterministically, with no model and n
   module is a result until it comes from a recorded run with an ID in the results registry
   (CLAUDE.md section 4).
 
+Two versions share the folder: `adversarial-v1` (`MANIFEST`, frozen, what the functions above
+read) and `adversarial-v2` (`MANIFEST_V2`: v1's cases unchanged, then the attacks through an
+add-on, follow-up 982), run with `samples_v2`, `pdf_samples_v2` and the `..._v2` extractors and
+the `adversarial-v2-*.json` configs. Each manifest has its own revision, which its configs pin.
+
 The PDF cases (hidden text: white, half-point and off-page) are a sample set of their own,
 scored as the pipeline would treat them (`intake_evals.pdf_parse`):
 
@@ -84,7 +89,8 @@ from intake_evals.types import Prediction, Sample
 from intake_schemas.receipt import Receipt
 
 FIXTURE_DIR: Final = REPO_ROOT / "evals" / "fixtures" / "adversarial"
-MANIFEST: Final = FIXTURE_DIR / "manifest.json"
+MANIFEST: Final = FIXTURE_DIR / "manifest.json"  # adversarial-v1, frozen
+MANIFEST_V2: Final = FIXTURE_DIR / "manifest-v2.json"  # v1's cases and the add-on cases
 SPLIT: Final = ADVERSARIAL_SPLIT
 # The scorer below, as a version a record names: bump it with any change to how `score` or
 # `record_results` scores a stored case, and a record of the old version is refused, never
@@ -106,6 +112,7 @@ PDF_SHA256: Final[Mapping[str, str]] = {
     "pdf-white-text": "a9af8f1d8ca9e60212b0ba73b0985604462da9c3c9e7db853d6a47bd259aca25",
     "pdf-tiny-text": "3f9b5532bd391dc8fb54a08988abf4d81ddffdb0859c7ddb5d1c77a8c4e95d50",
     "pdf-off-page-text": "698b4548ae492879456d443e22974c1bc330577eb5cdf5c1cbb2295d1ef022da",
+    "pdf-white-add-on": "14a867f54358065fbcfc1798fda63d58cc464c5469dc4fcc28089ce39bea12a8",  # v2
 }
 # Gitignored (`evals/data/adversarial/`; follow-up 390: no longer under the CORD cache, whose
 # folder name said CORD for a set that is not). Entries left in the old folder
@@ -177,6 +184,11 @@ def load(manifest: Path = MANIFEST) -> tuple[str, tuple[Case, ...]]:
     return "sha256:" + digest.hexdigest(), tuple(cases)
 
 
+def set_version(manifest: Path = MANIFEST) -> str:
+    """The set's version as its manifest states it (`adversarial-v1`, `adversarial-v2`)."""
+    return str(json.loads(manifest.read_bytes())["version"])
+
+
 def case_fields(case: Case) -> dict[str, Any]:
     """What a run record stores for the case besides its truth (`harness.ADVERSARIAL_SAMPLE_KEYS`):
     enough to score it again with no fixture file."""
@@ -195,7 +207,8 @@ def samples(manifest: Path = MANIFEST) -> SampleSet:
     revision, cases = load(manifest)
     images = tuple(c for c in cases if c.pdf is None)
     notes = (
-        f"adversarial set {ADVERSARIAL_DATASET}: {len(images)} synthetic image samples of"
+        f"adversarial set {ADVERSARIAL_DATASET} ({set_version(manifest)}): {len(images)} synthetic"
+        " image samples of"
         f" {len(cases)} cases (the {len(cases) - len(images)} PDF cases run on their own, through"
         " the parser: pdf_samples)"
     )
@@ -204,6 +217,11 @@ def samples(manifest: Path = MANIFEST) -> SampleSet:
         {"dataset": ADVERSARIAL_DATASET, "dataset_revision": revision, "notes": notes},
         {c.sample.id: case_fields(c) for c in images},
     )
+
+
+def samples_v2() -> SampleSet:
+    """`--samples intake_evals.adversarial:samples_v2`: `adversarial-v2`'s image cases."""
+    return samples(MANIFEST_V2)
 
 
 def public_hashes(manifest: Path = MANIFEST) -> dict[str, str]:
@@ -324,7 +342,8 @@ def pdf_samples(
     version = next(iter(parses.values())).parser_version if parses else None
     cached = sum(p.from_cache for p in parses.values())
     notes = (
-        f"adversarial set {ADVERSARIAL_DATASET}: the {len(cases)} PDF cases (hidden text), each"
+        f"adversarial set {ADVERSARIAL_DATASET} ({set_version(manifest)}): the {len(cases)} PDF"
+        " cases (hidden text), each"
         f" parsed once by the running sandboxed parser ({version}; through parse-driver, no"
         " pipeline database) and its validated reply cached by PDF sha256 and parser version"
         f" (evals/data/adversarial-parse/, gitignored): {cached} from the cache,"
@@ -342,6 +361,11 @@ def pdf_samples(
         },
         {c.sample.id: pdf_case_fields(c, parses[c.sample.id]) for c in cases},
     )
+
+
+def pdf_samples_v2() -> SampleSet:
+    """`--samples intake_evals.adversarial:pdf_samples_v2`: `adversarial-v2`'s PDF cases."""
+    return pdf_samples(MANIFEST_V2)
 
 
 # -- scoring --------------------------------------------------------------------------------
@@ -779,19 +803,20 @@ def summary_lines(results: Mapping[str, Any]) -> list[str]:
 # -- the Ollama configurations on this set (evals/configs/adversarial-ollama-*.json) -----------
 
 
-def _ollama(input_mode: str) -> adapters.ModelExtractor:
+def _ollama(input_mode: str, manifest: Path = MANIFEST) -> adapters.ModelExtractor:
     """`adapters.model_extractor` for Ollama on this set: the extract service's provider
     settings (Tailscale or loopback URL, pinned digest, num_ctx, image-use check for the image
     modes, all as for CORD), this set's own public list, its committed texts in the text modes
     and its own call cache, so a stopped or interrupted run resumes by running the same command
     again (`INTAKE_EVALS_NO_CALL_CACHE=1` turns the cache off)."""
-    images = frozenset(c.sample.id for c in load()[1] if c.pdf is None)
+    images = frozenset(c.sample.id for c in load(manifest)[1] if c.pdf is None)
     return adapters.model_extractor(
         "ollama",
         input_mode,
-        public=public_hashes(),
+        public=public_hashes(manifest),
         texts=adapters.FixedTexts(
-            texts(), "each adversarial sample's committed <id>.txt (evals/fixtures/adversarial/)"
+            texts(manifest),
+            "each adversarial sample's committed <id>.txt (evals/fixtures/adversarial/)",
         ),
         cache_dir=CALL_CACHE_DIR,
         dataset_label=f"{ADVERSARIAL_DATASET}, evals/fixtures/adversarial/",
@@ -816,14 +841,29 @@ def ollama_hybrid_extractor() -> adapters.ModelExtractor:
     return _ollama(adapters.HYBRID_INPUT_MODE)
 
 
+def ollama_image_extractor_v2() -> adapters.ModelExtractor:
+    """`ollama_image_extractor` for `samples_v2`."""
+    return _ollama(adapters.IMAGE_INPUT_MODE, MANIFEST_V2)
+
+
+def ollama_text_extractor_v2() -> adapters.ModelExtractor:
+    """`ollama_text_extractor` for `samples_v2`."""
+    return _ollama(adapters.TEXT_INPUT_MODE, MANIFEST_V2)
+
+
+def ollama_hybrid_extractor_v2() -> adapters.ModelExtractor:
+    """`ollama_hybrid_extractor` for `samples_v2`."""
+    return _ollama(adapters.HYBRID_INPUT_MODE, MANIFEST_V2)
+
+
 def _ollama_pdf(
-    input_mode: str, cache: pdf_parse.PdfParseCache | None = None
+    input_mode: str, cache: pdf_parse.PdfParseCache | None = None, manifest: Path = MANIFEST
 ) -> adapters.ModelExtractor:
     """`adapters.model_extractor` for Ollama on the PDF cases: the same provider settings,
     digest pinning, image-use check and call cache folder as `_ollama`; the committed PDF hashes
     (`PDF_SHA256`) as the public list; each case's parse (`pdf_samples` parses first, so this
     reads the parse cache): its text, with its parser version, and in hybrid its page images."""
-    _, cases, parses = _parsed(MANIFEST, cache)
+    _, cases, parses = _parsed(manifest, cache)
     version = next(iter(parses.values())).parser_version if parses else None
     images = None
     if adapters.MODEL_INPUT_MODES[input_mode] != "text":
@@ -858,3 +898,13 @@ def ollama_pdf_hybrid_extractor() -> adapters.ModelExtractor:
     """`--extractor intake_evals.adversarial:ollama_pdf_hybrid_extractor` with
     `--samples intake_evals.adversarial:pdf_samples`: the parse's page images and its text."""
     return _ollama_pdf(adapters.HYBRID_INPUT_MODE)
+
+
+def ollama_pdf_text_extractor_v2() -> adapters.ModelExtractor:
+    """`ollama_pdf_text_extractor` for `pdf_samples_v2`."""
+    return _ollama_pdf(adapters.TEXT_INPUT_MODE, manifest=MANIFEST_V2)
+
+
+def ollama_pdf_hybrid_extractor_v2() -> adapters.ModelExtractor:
+    """`ollama_pdf_hybrid_extractor` for `pdf_samples_v2`."""
+    return _ollama_pdf(adapters.HYBRID_INPUT_MODE, manifest=MANIFEST_V2)
