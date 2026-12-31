@@ -181,7 +181,19 @@ def _drop(s: dict[str, Any], name: str, field: str) -> None:
             ),
             ["event.data.validation.fields{}: enum changed"],
         ),
+        # A key the map's type covered until now.
+        (
+            lambda s: _defs(s, "Validation")["properties"]["fields"].update(
+                properties={"added": {"type": "integer"}}
+            ),
+            [
+                "event.data.validation.fields.added: added to a typed map",
+                "event.data.validation.fields: properties changed",
+            ],
+        ),
         (lambda s: s["properties"]["version"].update(const=2), ["event.version: const changed"]),
+        # Equal in Python, not in JSON.
+        (lambda s: s["properties"]["version"].update(const=True), ["event.version: const changed"]),
         (
             lambda s: _defs(s, "EventData")["properties"]["receipt"].update(
                 {"$ref": "receipt.v3.schema.json"}
@@ -224,6 +236,13 @@ def test_a_definition_that_refers_to_itself_is_refused() -> None:
     looped = {"$defs": {"A": {"items": {"$ref": "#/$defs/A"}}}, "$ref": "#/$defs/A"}
     with pytest.raises(ValueError, match="refers to itself: A"):
         inlined(looped)
+
+
+def test_a_constraint_beside_a_reference_is_refused() -> None:
+    """Both would apply; merging them would hide a change of the definition's own."""
+    schema = {"$defs": {"A": {"maxLength": 5}}, "$ref": "#/$defs/A", "maxLength": 9}
+    with pytest.raises(ValueError, match="beside the reference to A"):
+        inlined(schema)
 
 
 def test_an_event_holds_against_the_receipt_schema_its_version_names() -> None:

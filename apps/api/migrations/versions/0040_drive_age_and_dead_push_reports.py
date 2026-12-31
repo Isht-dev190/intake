@@ -13,17 +13,19 @@
 - `intake_end_stalled_export(uuid)` (migration 0038) replaced. The checks, the writes and the
   callers are the same; it now also takes that claim, and tells more ends apart:
   - `failed` or `buried`, as before; `already_dead`: the delivery row was dead before (an earlier
-    push's), so this push never sent it (not when its endpoint is disabled, which is the
-    destination's state: `unchanged`); `gone`: the delivery row no longer exists. In each case
-    this call took the claim, so the caller reports it.
+    push's), so this push never sent it (not when it was skipped for a disabled endpoint that is
+    still disabled, which is the destination's state: `unchanged`); `gone`: the delivery row
+    no longer exists. In each case this call took the claim, so the caller reports it.
   - `reported`: it ended (closed or buried here if it wasn't yet), but the claim was already
-    taken: nothing to report.
+    taken: nothing to report. A worker that could not write the end could not take the claim
+    either, so an outage at that moment can still cost two reports, never none.
   - `unchanged` and `no_job`, as before: nothing to report.
 
 A database at 0039 upgrades in place; existing exports have no claim. Apply it, then restart the
-deliver and maintenance workers on the matching code. The new worker on the older schema can't
-record an ended push (it reports it and the job ends `failed`; another push sends it); the older
-worker on this one works as before, and may report an end twice.
+deliver and maintenance workers on the matching code. On the older schema the new deliver worker
+sends pushes but can't record one that fails for good (it reports it and the job ends `failed`;
+another push sends it), and the new maintenance worker's age check fails; the older workers on
+this schema work as before, and may report an end twice.
 
 Revision ID: 0040
 Revises: 0039
@@ -82,6 +84,7 @@ DECLARE
   v_reported timestamptz;
   v_row_status text;
   v_row_error text;
+  v_endpoint uuid;
   v_rows integer;
   v_outcome text := 'unchanged';
 BEGIN{_JOB_CHECK}
@@ -103,11 +106,17 @@ BEGIN{_JOB_CHECK}
     IF v_rows > 0 THEN
       v_outcome := 'buried';
     ELSE
-      SELECT status, last_error_class INTO v_row_status, v_row_error
+      SELECT status, last_error_class, endpoint_id INTO v_row_status, v_row_error, v_endpoint
         FROM public.deliveries WHERE id = v_delivery AND tenant_id = v_tenant;
       IF NOT FOUND THEN
         v_outcome := 'gone';
-      ELSIF v_row_status = 'dead' AND v_row_error IS DISTINCT FROM 'EndpointDisabled' THEN
+      ELSIF v_row_status = 'dead' AND (
+        v_row_error IS DISTINCT FROM 'EndpointDisabled'
+        OR EXISTS (
+          SELECT 1 FROM public.webhook_endpoints
+           WHERE id = v_endpoint AND tenant_id = v_tenant AND enabled
+        )
+      ) THEN
         v_outcome := 'already_dead';
       END IF;
     END IF;

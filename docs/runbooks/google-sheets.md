@@ -94,7 +94,8 @@ Upgrading a database to migration 0039: apply it, then restart the API on the ma
 differ, in either order, `retry` and `sheet` here and the Drive output's `retry` answer 503; nothing else is affected.
 
 To migration 0040: apply it first, then restart the deliver and maintenance workers. The older workers run on the new
-schema (they may report a dead push twice); the new ones on the older schema fail when they end a push or check ages.
+schema (they may report a dead push twice). On the older schema the new deliver worker still sends pushes, but can't
+record one that fails for good, and the new maintenance worker's age check fails every minute.
 
 Logs (`logs.md`) carry the target ID and an error class (`SheetsRateLimited`, `GoogleTimeout`, ...), never a token,
 a cell or a response body.

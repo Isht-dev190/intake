@@ -1394,6 +1394,68 @@ async def test_maintenance_reports_nothing_the_worker_reported_before_it_was_los
     assert stalled.reported == ["worker TimeoutError"]
 
 
+async def test_an_end_the_worker_could_not_write_may_be_reported_twice_but_never_not_at_all(
+    stall: Callable[..., Any], sessions_for: SessionsFor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The known limit: the database is away as the push dies, so the worker reports without the
+    claim; its job's end isn't recorded either, and maintenance ends it later."""
+    stalled = await stall()
+
+    async def down(*_: object) -> None:
+        raise ConnectionError("synthetic")
+
+    monkeypatch.setattr(ExportJob, "_bury", down)
+    job = ExportJob(
+        sessions_for("deliver"),
+        _CutOff(),
+        RetryPolicy(max_attempts=2),
+        on_dead=lambda exc: stalled.reported.append(f"worker {type(exc).__name__}"),
+    )
+    with pytest.raises(TimeoutError):
+        await job.run(JobInfo(None, 2), stalled.tenant.id, stalled.export_id)
+    await stalled()
+    await stalled()
+    assert stalled.reported == ["worker TimeoutError", "maintenance WorkerLost"]
+    assert stalled.delivery() == "dead"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "reports"),
+    [("failed", "dead", ["ConnectionError"]), ("delivered", "delivered", [])],
+)
+async def test_a_last_attempt_that_fails_before_the_send_buries_the_row_handed_off_before(
+    stall: Callable[..., Any],
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+    before: str,
+    after: str,
+    reports: list[str],
+) -> None:
+    """The row used to stay `failed`, as if a retry were coming. Negative: a delivered one."""
+    stalled = await stall()
+    row = _export(stalled.tenant.sql, stalled.export_id)[2]
+    stalled.tenant.sql.execute(
+        "UPDATE deliveries SET status = %s,"
+        " delivered_at = CASE WHEN %s = 'delivered' THEN now() END WHERE id = %s",
+        (before, before, row),
+    )
+
+    async def blip(*_: object) -> None:
+        raise ConnectionError("synthetic")
+
+    monkeypatch.setattr(ExportJob, "_hand_off", blip)
+    job = ExportJob(
+        sessions_for("deliver"),
+        _Delivers(),
+        RetryPolicy(max_attempts=2),
+        on_dead=lambda exc: stalled.reported.append(type(exc).__name__),
+    )
+    with pytest.raises(ConnectionError):
+        await job.run(JobInfo(None, 2), stalled.tenant.id, stalled.export_id)
+    assert stalled.reported == reports
+    assert stalled.delivery() == after
+
+
 @pytest.mark.parametrize(
     ("change", "reports"),
     [
@@ -1403,9 +1465,17 @@ async def test_maintenance_reports_nothing_the_worker_reported_before_it_was_los
         # Negative: delivered, or the destination's own state.
         ("UPDATE deliveries SET status = 'delivered', delivered_at = now() WHERE id = %s", 0),
         (
+            "WITH d AS (UPDATE deliveries SET status = 'dead',"
+            " last_error_class = 'EndpointDisabled' WHERE id = %s RETURNING endpoint_id)"
+            " UPDATE webhook_endpoints SET enabled = false, disabled_at = now()"
+            " WHERE id = (SELECT endpoint_id FROM d)",
+            0,
+        ),
+        # Enabled again since: this push should have sent it.
+        (
             "UPDATE deliveries SET status = 'dead', last_error_class = 'EndpointDisabled'"
             " WHERE id = %s",
-            0,
+            1,
         ),
     ],
 )

@@ -11,10 +11,16 @@ and is for the reviewer to catch.
 The event's own schema is held to the same rule (follow-up 1020): tests/test_events.py compares
 `document-accepted.v1.schema.json` with every fixed copy of it published so far, in
 `apps/api/tests/data`.
+
+Not seen either: `additionalProperties` turning from true to false, or a closed object gaining a
+field, which an old receiver that validates would refuse. test_events.py refuses a closed event
+schema. The receipt's are closed, so a receiver must validate a receipt against the file its
+`receipt_schema_version` names.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Final
 
@@ -24,6 +30,9 @@ RECEIPT_VERSIONS: Final[dict[int, tuple[str, ...]]] = {1: ("receipt-v2", "receip
 
 # Prose. `title` is Pydantic's, made from the Python name.
 _IGNORED: Final = frozenset({"description", "title"})
+# What may stand beside a `$ref` to a definition: any other keyword applies as well as the
+# definition's own, which merging the two would hide.
+_BESIDE_REF: Final = _IGNORED | {"default", "examples"}
 
 
 def receipt_schema_file(version: str) -> Path:
@@ -48,6 +57,8 @@ def inlined(schema: dict[str, Any]) -> dict[str, Any]:
             if name in within:
                 raise ValueError(f"a definition refers to itself: {name}")
             beside = {k: v for k, v in node.items() if k != "$ref"}
+            if beside.keys() - _BESIDE_REF:
+                raise ValueError(f"a keyword beside the reference to {name} constrains it too")
             return walk({**defs[name], **beside}, (*within, name))
         return {k: walk(v, within) for k, v in node.items()}
 
@@ -63,7 +74,11 @@ def additive_problems(old: Any, new: Any, path: str = "receipt") -> list[str]:
     compared as text: pass schemas that have `$defs` through `inlined` first."""
     problems: list[str] = []
     if not isinstance(old, dict) or not isinstance(new, dict):
-        return [] if old == new else [f"{path}: changed"]
+        return [] if _same(old, new) else [f"{path}: changed"]
+    added = (new.get("properties") or {}).keys() - (old.get("properties") or {}).keys()
+    if isinstance(old.get("additionalProperties"), dict):
+        # Until now such a key was one of the map's values, of their type.
+        problems += [f"{path}.{name}: added to a typed map" for name in sorted(added)]
     for keyword in sorted((old.keys() | new.keys()) - _IGNORED):
         before, after = old.get(keyword), new.get(keyword)
         if keyword == "additionalProperties":
@@ -85,13 +100,18 @@ def additive_problems(old: Any, new: Any, path: str = "receipt") -> list[str]:
             keyword == "anyOf"
             and isinstance(before, list)
             and isinstance(after, list)
-            and _choices(before) == _choices(after)
+            and _same(_choices(before), _choices(after))
         ):
             for one, other in zip(before, after, strict=True):
                 problems += additive_problems(one, other, path)
-        elif before != after:
+        elif not _same(before, after):
             problems.append(f"{path}: {keyword} changed")
     return problems
+
+
+def _same(one: Any, other: Any) -> bool:
+    """Equal as JSON: Python also says `1 == True`."""
+    return json.dumps(one, sort_keys=True) == json.dumps(other, sort_keys=True)
 
 
 def _choices(any_of: list[Any]) -> list[Any]:
