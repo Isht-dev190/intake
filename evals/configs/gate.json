@@ -1,9 +1,9 @@
 {
-  "_note": "The CI eval gate (docs/evals/gate.md, ADR 0020). baselines: run ids of recorded eval runs in docs/runs/ (one per configuration name and split). First baselines pinned 2026-12-28; the rules baseline re-pinned 2026-12-29 under receipt-rules-v8 (spread 0, as ADR 0020 asks), and Ollama hybrid and image-first on dev (selection only, labels unaudited). tolerance: exact slack added to the larger spread.",
+  "_note": "The CI eval gate (docs/evals/gate.md, ADR 0020). baselines: run ids of recorded eval runs in docs/runs/ (one per configuration name and split). First baselines pinned 2026-12-28; the rules baseline re-pinned 2026-12-29 under receipt-rules-v8 (spread 0, as ADR 0020 asks), and Ollama hybrid and image-first on dev (selection only, labels unaudited). Re-pinned 2026-12-31 by the maintainer to the receipt-v3, metric-v2 dev runs: rules, and qwen3.5:9b hybrid and image-first. tolerance: exact slack added to the larger spread.",
   "tolerance": "0",
   "baselines": [
-    "eval-20261229-072454-623-6508",
-    "eval-20261227-161641-598-2228",
-    "eval-20261227-121951-199-9ee0"
+    "eval-20261231-134906-389-5cdb",
+    "eval-20261231-135027-894-b5b3",
+    "eval-20261231-135908-958-0ef3"
   ]
 }
