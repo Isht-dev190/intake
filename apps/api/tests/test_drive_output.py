@@ -31,10 +31,9 @@ from intake_api.drive_output import (
 from intake_api.exports import ExportJob
 from intake_api.queue import JobInfo, RetryPolicy
 from intake_api.sheets import SCOPE, SheetsRuntime, SheetsSettings
-from intake_api.stages import Document
 from intake_schemas.events import DocumentAcceptedEvent
 from tests.conftest import ClientFor, SessionsFor, api_settings
-from tests.test_exports import ADD_ON_ITEM, ADD_ON_RECEIPT, _queued, seed_document
+from tests.test_exports import ADD_ON_ITEM, ADD_ON_RECEIPT, _document, _queued, seed_document
 from tests.test_sheets import ACCESS, REFRESH, FakeGoogle, _api, _oauth, _target
 
 pytestmark = pytest.mark.anyio
@@ -195,16 +194,6 @@ def _due(sql: psycopg.Connection, output: UUID) -> None:
     )
 
 
-def _document(sql: psycopg.Connection, tenant: UUID, doc: UUID) -> Document:
-    row = sql.execute(
-        "SELECT id, tenant_id, generation, position, stage_status, failed_stage, filename,"
-        " content_type, size_bytes, sha256, object_key FROM documents WHERE id = %s",
-        (doc,),
-    ).fetchone()
-    assert row is not None
-    return Document(*row, is_public_sample=False)
-
-
 @pytest.fixture
 def tenant(new_tenant: Callable[[], UUID]) -> UUID:
     return new_tenant()
@@ -354,6 +343,44 @@ async def test_the_deliver_stage_and_a_push_write_one_file_row_holding_the_event
     async with client_for(api_settings(dev_tenant_id=tenant)) as client:
         [listed] = (await client.get(f"/documents/{doc}/exports")).json()
     assert (listed["destination_kind"], listed["destination_status"]) == ("drive", "pending")
+
+
+@pytest.mark.parametrize(
+    ("output_state", "woken", "waits"),
+    [
+        ("status = 'active'", True, False),
+        ("status = 'failed'", False, False),
+        ("status = 'active', run_lease = gen_random_uuid()", False, False),
+    ],
+)
+async def test_a_push_of_a_dead_file_wakes_only_an_output_that_is_backing_off(
+    client_for: ClientFor,
+    tenant: UUID,
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    output_state: str,
+    woken: bool,
+    waits: bool,
+) -> None:
+    """Follow-up 960, as `tests/test_exports.py` checks for a sheet."""
+    output = _output(admin_sql, tenant, FOLDER)
+    doc = _pending_file(admin_sql, tenant, output)
+    admin_sql.execute("UPDATE drive_files SET status = 'dead' WHERE output_id = %s", (output,))
+    admin_sql.execute(
+        f"UPDATE drive_outputs SET {output_state}, consecutive_failures = 3,"  # noqa: S608
+        " next_run_at = now() + interval '1 hour' WHERE id = %s",
+        (output,),
+    )
+    export_id = await _queued(client_for, _Tenant(tenant, admin_sql), doc, output)
+    job = ExportJob(sessions_for("deliver"), _NoSender(), RetryPolicy())
+    assert await job.run(JobInfo(None, 1), tenant, export_id) == "pending"
+    state = _state(admin_sql, output)
+    assert (state["later"], state["consecutive_failures"]) == (not woken, 3)
+    assert [r[1] for r in _files(admin_sql, output)] == ["pending"]
+    async with client_for(api_settings(dev_tenant_id=tenant)) as client:
+        [listed] = (await client.get(f"/documents/{doc}/exports")).json()
+    assert listed["connection_status"] == state["status"]
+    assert (listed["waits_until"] is not None) == waits
 
 
 @dataclass

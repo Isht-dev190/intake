@@ -17,6 +17,7 @@ from psycopg import errors
 
 from intake_api import exports as exports_module
 from intake_api import maintenance, queue
+from intake_api.connectors import DeliverStageWithConnectors
 from intake_api.dbadmin import libpq_dsn
 from intake_api.deliver import (
     DeliveryFailed,
@@ -29,7 +30,8 @@ from intake_api.deliver import (
 )
 from intake_api.exports import ExportJob
 from intake_api.queue import JobInfo, PermanentError, RetryPolicy
-from intake_api.sheets import row_key
+from intake_api.sheets import row_cells, row_key
+from intake_api.stages import Document, StageJob
 from intake_schemas.receipt import SCHEMA_VERSION
 from tests.conftest import ClientFor, Db, SessionsFor, api_settings
 from tests.test_deliver import Receiver, receiver, verify  # noqa: F401 (fixture)
@@ -103,6 +105,16 @@ def seed_document(
         (tenant, doc, check, call, json.dumps(verdict)),
     )
     return doc
+
+
+def _document(sql: psycopg.Connection, tenant: UUID, doc: UUID) -> Document:
+    row = sql.execute(
+        "SELECT id, tenant_id, generation, position, stage_status, failed_stage, filename,"
+        " content_type, size_bytes, sha256, object_key FROM documents WHERE id = %s",
+        (doc,),
+    ).fetchone()
+    assert row is not None and row[1] == tenant
+    return Document(*row, is_public_sample=False)
 
 
 def seed_endpoint(
@@ -509,6 +521,148 @@ async def test_a_sheet_push_writes_one_pending_row_and_a_later_push_rearms_a_dea
     assert tenant.sql.execute(
         "SELECT id, status FROM sheet_exports WHERE document_id = %s", (doc,)
     ).fetchall() == [(row_id, "pending")]
+
+
+def _target_state(sql: psycopg.Connection, sheet: UUID) -> tuple[Any, ...]:
+    row = sql.execute(
+        "SELECT status, consecutive_failures, next_run_at > now(), run_lease FROM sheets_targets"
+        " WHERE id = %s",
+        (sheet,),
+    ).fetchone()
+    assert row is not None
+    return tuple(row)
+
+
+async def _dead_row_pushed(
+    client_for: ClientFor, tenant: Tenant, job: ExportJob, target: str
+) -> tuple[UUID, UUID, dict[str, Any]]:
+    """A dead sheet row on a target set by the SQL `target`, then pushed again: the document,
+    the sheet and the push as the API lists it."""
+    doc, sheet = seed_document(tenant.sql, tenant.id), seed_sheet(tenant.sql, tenant.id)
+    await job.run(JobInfo(None, 1), tenant.id, await _queued(client_for, tenant, doc, sheet))
+    tenant.sql.execute("UPDATE sheet_exports SET status = 'dead' WHERE document_id = %s", (doc,))
+    tenant.sql.execute(f"UPDATE sheets_targets SET {target} WHERE id = %s", (sheet,))  # noqa: S608
+    return doc, sheet, await _push_again(client_for, tenant, job, doc, sheet)
+
+
+async def _push_again(
+    client_for: ClientFor, tenant: Tenant, job: ExportJob, doc: UUID, destination: UUID
+) -> dict[str, Any]:
+    export_id = await _queued(client_for, tenant, doc, destination)
+    assert await job.run(JobInfo(None, 1), tenant.id, export_id) == "pending"
+    async with client_for(api_settings(dev_tenant_id=tenant.id)) as client:
+        listed = (await client.get(f"/documents/{doc}/exports")).json()
+    [mine] = [e for e in listed if e["id"] == str(export_id)]
+    assert (mine["status"], mine["destination_status"]) == ("handed_off", "pending")
+    found: dict[str, Any] = mine
+    return found
+
+
+BACKING_OFF = "consecutive_failures = 3, next_run_at = now() + interval '1 hour'"
+
+
+async def test_pushing_a_dead_row_wakes_a_target_that_is_backing_off_once(
+    client_for: ClientFor,
+    tenant: Tenant,
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    """Follow-up 960: the row is due at once, the failure count stays, and a push of a row that
+    is already pending leaves the back-off alone but shows until when it waits."""
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy())
+    doc, sheet, pushed = await _dead_row_pushed(client_for, tenant, job, BACKING_OFF)
+    assert _target_state(tenant.sql, sheet) == ("active", 3, False, None)
+    assert (pushed["connection_status"], pushed["waits_until"]) == ("active", None)
+    tenant.sql.execute(
+        f"UPDATE sheets_targets SET {BACKING_OFF} WHERE id = %s",  # noqa: S608
+        (sheet,),
+    )
+    again = await _push_again(client_for, tenant, job, doc, sheet)
+    assert _target_state(tenant.sql, sheet) == ("active", 3, True, None)
+    assert again["connection_status"] == "active" and again["waits_until"] is not None
+
+
+@pytest.mark.parametrize("status", ["failed", "reconnect_needed"])
+async def test_a_push_to_a_stopped_target_waits_for_a_person_and_says_so(
+    client_for: ClientFor,
+    tenant: Tenant,
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+    status: str,
+) -> None:
+    """Negative: a push never restarts a target that needs a retry or a reconnect (ADR 0025)."""
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy())
+    stopped = f"status = '{status}', {BACKING_OFF}"
+    _, sheet, pushed = await _dead_row_pushed(client_for, tenant, job, stopped)
+    assert _target_state(tenant.sql, sheet) == (status, 3, True, None)
+    assert (pushed["connection_status"], pushed["waits_until"]) == (status, None)
+
+
+async def test_a_push_leaves_the_lease_of_a_run_in_flight_alone(
+    client_for: ClientFor,
+    tenant: Tenant,
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    """Negative: `next_run_at` is then when the lease lapses; moving it would let a second
+    exporter claim the target (review of 2026-12-26)."""
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy())
+    lease = uuid4()
+    running = f"run_lease = '{lease}', next_run_at = now() + interval '10 minutes'"
+    _, sheet, pushed = await _dead_row_pushed(client_for, tenant, job, running)
+    assert _target_state(tenant.sql, sheet) == ("active", 0, True, lease)
+    assert pushed["waits_until"] is None
+
+
+async def test_the_deliver_stage_and_a_push_write_the_same_delivery_and_sheet_row(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    """Follow-up 966, for the webhook and Sheets (Drive: tests/test_drive_output.py): whichever
+    writes first, the other finds that row, and both write the same contents."""
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/both"))
+    sheet = seed_sheet(tenant.sql, tenant.id)
+    sessions = sessions_for("deliver")
+    stage = DeliverStageWithConnectors(sessions, sender(), RetryPolicy())
+    push = ExportJob(sessions, sender(), RetryPolicy())
+    written = []
+    for stage_first in (True, False):
+        doc = seed_document(tenant.sql, tenant.id, receipt=ADD_ON_RECEIPT)
+        document = _document(tenant.sql, tenant.id, doc)
+        exports = [await _queued(client_for, tenant, doc, d) for d in (hook, sheet)]
+        steps: list[Callable[[], Any]] = [
+            lambda d=document: stage(StageJob("deliver", d, JobInfo(None, 1), 1)),
+            lambda ids=exports: _run_all(push, tenant.id, ids),
+        ]
+        for step in steps if stage_first else reversed(steps):
+            await step()
+        rows = tenant.sql.execute(
+            "SELECT d.id, s.id, d.event_id, d.event_type, d.body::jsonb, s.row_key, s.cells,"
+            " d.status, d.attempts, s.status FROM deliveries d"
+            " JOIN sheet_exports s USING (document_id) WHERE d.document_id = %s",
+            (doc,),
+        ).fetchall()
+        assert len(rows) == 1
+        [(delivery, row, event, kind, body, key, cells, *state)] = rows
+        assert (event, key) == (event_id(doc, 1), row_key(doc, 1))
+        assert state == ["delivered", 1, "pending"]
+        assert [_export(tenant.sql, e)[2:] for e in exports] == [(delivery, None), (None, row)]
+        # What differs between two documents or two moments, taken out.
+        for name in ("document_id", "sha256", "provenance"):
+            del body["data"][name]
+        sent = json.loads(receiver.hits("/both")[-1].body)
+        assert cells == row_cells({**sent, "timestamp": cells[4]})
+        written.append((kind, {**body, "id": "", "timestamp": ""}, cells[2:4] + cells[5:]))
+    assert written[0] == written[1]
+    assert len(receiver.hits("/both")) == 2
+
+
+async def _run_all(job: ExportJob, tenant: UUID, export_ids: list[UUID]) -> None:
+    for export_id in export_ids:
+        await job.run(JobInfo(None, 1), tenant, export_id)
 
 
 async def test_the_deliver_worker_runs_a_queued_export_through_the_queue(

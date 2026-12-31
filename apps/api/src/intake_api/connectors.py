@@ -19,31 +19,36 @@ The network call itself stays where it already was, behind the outbox: the webho
 the Drive output exporter (`intake-worker sheets`), each with its own retries, backoff and dead
 letter. Webhooks are the generic plug: anything that takes a signed HTTPS POST can plug in
 (`docs/outputs.md`). Other plugs (a CRM, a receiver's own system) are added as connectors here,
-with their delivery-time writer added to `DeliverStageWithConnectors`.
+with their delivery-time step added to `DeliverStageWithConnectors`. Each outbox has one function
+that writes a new row (`deliver.add_deliveries`, `sheets.add_row`, `drive_output.hand_off`),
+which the delivery-time step and `send` both call (follow-up 966).
 """
 
-import json
 from dataclasses import dataclass
 from typing import ClassVar, Final, Literal, Protocol
 from uuid import UUID
 
 import httpx
 from pydantic import BaseModel
-from sqlalchemy import func, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from intake_api import drive_output
-from intake_api.deliver import EVENT_TYPE
+from intake_api.deliver import add_deliveries
 from intake_api.queue import PermanentError
 from intake_api.schema import (
     deliveries,
     drive_outputs,
-    sheet_exports,
     sheets_targets,
     webhook_endpoints,
 )
-from intake_api.sheets import DeliverStageWithSheets, SheetIn, row_cells, row_key
+from intake_api.sheets import (
+    DeliverStageWithSheets,
+    SheetIn,
+    add_row,
+    find_row,
+    rearm_dead_row,
+)
 from intake_api.stages import Document, StageJob, StageResult
 from intake_api.webhooks import EndpointIn
 from intake_schemas.events import DocumentAcceptedEvent, event_json
@@ -140,19 +145,7 @@ class WebhookConnector:
         ]
         row_id = (await session.execute(select(deliveries.c.id).where(*mine))).scalar_one_or_none()
         if row_id is None:
-            await session.execute(
-                insert(deliveries)
-                .values(
-                    tenant_id=doc.tenant_id,
-                    document_id=doc.id,
-                    generation=doc.generation,
-                    endpoint_id=destination_id,
-                    event_id=event.id,
-                    event_type=EVENT_TYPE,
-                    body=event_json(event),
-                )
-                .on_conflict_do_nothing(index_elements=["document_id", "generation", "endpoint_id"])
-            )
+            await add_deliveries(session, doc, [destination_id], event)
             row_id = (await session.execute(select(deliveries.c.id).where(*mine))).scalar_one()
         return HandOff("delivery_id", row_id, send_now=True)
 
@@ -184,41 +177,16 @@ class SheetsConnector:
         ).scalar_one_or_none()
         if target is None:
             raise Refused("DestinationGone")
-        mine = [
-            sheet_exports.c.target_id == target,
-            sheet_exports.c.document_id == doc.id,
-            sheet_exports.c.generation == doc.generation,
-        ]
-        existing = (
-            await session.execute(select(sheet_exports.c.id, sheet_exports.c.status).where(*mine))
-        ).one_or_none()
-        if existing is None:
-            await session.execute(
-                insert(sheet_exports)
-                .values(
-                    tenant_id=doc.tenant_id,
-                    target_id=target,
-                    document_id=doc.id,
-                    generation=doc.generation,
-                    row_key=row_key(doc.id, doc.generation),
-                    cells=row_cells(json.loads(event_json(event))),
-                )
-                .on_conflict_do_nothing(index_elements=["target_id", "document_id", "generation"])
-            )
-            existing = (
-                await session.execute(
-                    select(sheet_exports.c.id, sheet_exports.c.status).where(*mine)
-                )
-            ).one()
-        if existing.status == "dead":
-            # The row's dead letter, sent again on this request; the exporter's key check keeps
-            # a row Google already has from being appended twice.
-            await session.execute(
-                update(sheet_exports)
-                .where(sheet_exports.c.id == existing.id, sheet_exports.c.status == "dead")
-                .values(status="pending", updated_at=func.now())
-            )
-        return HandOff("sheet_export_id", existing.id, send_now=False)
+        row = await find_row(session, target, doc)
+        if row is None:
+            await add_row(session, target, doc, event)
+            row = await find_row(session, target, doc)
+        if row is None:  # read back in the transaction that wrote it
+            raise RuntimeError("the sheet row was not read back")
+        if row.status == "dead":
+            # The exporter's key check keeps a row Google already has from a second append.
+            await rearm_dead_row(session, target, row.id)
+        return HandOff("sheet_export_id", row.id, send_now=False)
 
 
 class DriveConnector:
@@ -268,9 +236,11 @@ async def all_destinations(session: AsyncSession) -> list[Destination]:
 @dataclass(frozen=True)
 class DeliverStageWithConnectors(DeliverStageWithSheets):
     """The deliver stage (ADR 0018) with every outbox written before the webhooks are sent: the
-    Drive output's file, then the Sheets row (ADR 0025), then the webhook rows. These writers are
-    each plug's own (not `Connector.send`); they find the row a push writes, and a push finds
-    theirs. A failed write (a database error) fails the run before any webhook is sent."""
+    Drive output's file, then the Sheets row (ADR 0025), then the webhook rows. These steps
+    decide what a delivery writes (every destination the tenant has, once; a webhook's endpoint
+    set fixed by the first run; no dead row re-armed), which `Connector.send` doesn't; the row
+    itself is written by the function `send` uses. A failed write (a database error) fails the
+    run before any webhook is sent."""
 
     async def __call__(self, job: StageJob) -> StageResult:
         await drive_output.write_outbox(self.sessions, job.document)

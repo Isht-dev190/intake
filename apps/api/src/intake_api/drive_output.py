@@ -52,7 +52,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import logs
-from intake_api.deliver import _event_body
+from intake_api.deliver import build_event
 from intake_api.documents import RunTenant, Tenant, _db_error
 from intake_api.drive import (
     BudgetSpent,
@@ -76,6 +76,7 @@ from intake_api.sheets import (
 )
 from intake_api.stages import Document
 from intake_api.tenancy import tenant_session
+from intake_schemas.events import event_json
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/integrations/google-drive-output", tags=["integrations"])
@@ -108,7 +109,9 @@ def file_name(document_id: UUID, generation: int) -> str:
 
 async def hand_off(session: AsyncSession, output_id: UUID, doc: Document, body: str) -> UUID:
     """The `drive_files` row of this document generation for the output, written once with the
-    event `body`; a `dead` row is set `pending` again (a push re-arms it). Returns its ID."""
+    event `body`; a `dead` row is set `pending` again (a push re-arms it) and the output's
+    back-off cut short, by the rules of `sheets.rearm_dead_row` (follow-up 960). Returns its
+    ID."""
     mine = [
         drive_files.c.output_id == output_id,
         drive_files.c.document_id == doc.id,
@@ -134,6 +137,16 @@ async def hand_off(session: AsyncSession, output_id: UUID, doc: Document, body: 
             await session.execute(select(drive_files.c.id, drive_files.c.status).where(*mine))
         ).one()
     if existing.status == "dead":
+        await session.execute(  # the output first, the order `retry` locks in
+            update(drive_outputs)
+            .where(
+                drive_outputs.c.id == output_id,
+                drive_outputs.c.status.in_(["creating", "active"]),
+                drive_outputs.c.run_lease.is_(None),
+                drive_outputs.c.next_run_at > func.now(),
+            )
+            .values(next_run_at=func.now(), updated_at=func.now())
+        )
         await session.execute(
             update(drive_files)
             .where(drive_files.c.id == existing.id, drive_files.c.status == "dead")
@@ -164,7 +177,7 @@ async def write_outbox(sessions: async_sessionmaker[AsyncSession], doc: Document
             )
         ).first()
         if done is None:
-            await hand_off(session, output_id, doc, await _event_body(session, doc))
+            await hand_off(session, output_id, doc, event_json(await build_event(session, doc)))
             log.info("drive output file queued", extra={"document_id": str(doc.id)})
     return True
 

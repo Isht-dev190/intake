@@ -47,10 +47,12 @@ The job (`ExportJob`, task `intake.export` on queue `export`, run by the deliver
    sent once per job attempt by the deliver stage's sender (SSRF checks, signing, no redirects)
    and recorded as the stage records it; a transient failure is retried by the queue with
    backoff and jitter, and the last attempt (or an interrupted one the queue won't retry) marks
-   the row `dead`. Sheets: a `dead` row is set `pending` again, and the Sheets exporter
-   (`intake-worker sheets`) appends it with its own leases, backoff and idempotency; a target
-   waiting for a reconnect or failed holds it until the person acts (ADR 0025). Drive: the
-   file row waits for the Drive output exporter, which runs in the same process.
+   the row `dead`. Sheets: a `dead` row is set `pending` again, waking a target that is backing off
+   (`sheets.rearm_dead_row`), and the Sheets exporter (`intake-worker sheets`) appends it with
+   its own leases, backoff and idempotency; a target waiting for a reconnect or failed holds it
+   until the person acts (ADR 0025). Drive: the same, by the Drive output exporter, which runs
+   in the same process. `GET /documents/{id}/exports` shows such a wait (`connection_status`,
+   `waits_until`).
 
 A job maintenance ends as stalled out of attempts first has its export closed as its own last
 attempt would (`intake_end_stalled_export`, migration 0038, follow-up 962): a `queued` export
@@ -69,7 +71,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import Select, case, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -151,8 +153,14 @@ class ExportOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     # The outbox row's own state once handed off: a delivery's `pending`, `failed`, `delivered`
-    # or `dead`; a sheet row's `pending`, `exported` or `dead`.
+    # or `dead`; a sheet row's or Drive file's `pending`, `exported` or `dead`.
     destination_status: str | None = None
+    # Sheets and Drive only (follow-up 960), as they are now: the target's or output's own status
+    # (`creating`, `active`, `reconnect_needed`, `failed`). A `pending` row goes out only under
+    # the first two; the others hold it until a person acts.
+    connection_status: str | None = None
+    # When a `pending` row's target or output is backing off after a failure: its next run.
+    waits_until: datetime | None = None
     attempts: int | None = None
     sent_at: datetime | None = None
 
@@ -161,6 +169,20 @@ def _error_class(exc: BaseException) -> str:
     """An error's class name as `exports.error_class` takes it (letters only, 1-64)."""
     name = "".join(c for c in type(exc).__name__ if c.isascii() and c.isalpha())[:64]
     return name or "Error"
+
+
+def _waits_until(target: Any, row_status: Any) -> Any:
+    """The target's (or output's) next run while it backs off with this row pending. A held
+    lease is a run in flight, whose `next_run_at` is when the lease lapses: no wait."""
+    return case(
+        (
+            (row_status == "pending")
+            & target.status.in_(["creating", "active"])
+            & target.run_lease.is_(None)
+            & (target.next_run_at > func.now()),
+            target.next_run_at,
+        )
+    )
 
 
 def _read_exports() -> Select[Any]:
@@ -176,11 +198,28 @@ def _read_exports() -> Select[Any]:
             func.coalesce(
                 deliveries.c.delivered_at, sheet_exports.c.exported_at, drive_files.c.exported_at
             ).label("sent_at"),
+            func.coalesce(sheets_targets.c.status, drive_outputs.c.status).label(
+                "connection_status"
+            ),
+            func.coalesce(
+                _waits_until(sheets_targets.c, sheet_exports.c.status),
+                _waits_until(drive_outputs.c, drive_files.c.status),
+            ).label("waits_until"),
         )
         .select_from(
             exports.outerjoin(deliveries, deliveries.c.id == exports.c.delivery_id)
             .outerjoin(sheet_exports, sheet_exports.c.id == exports.c.sheet_export_id)
             .outerjoin(drive_files, drive_files.c.id == exports.c.drive_file_id)
+            .outerjoin(
+                sheets_targets,
+                (exports.c.destination_kind == "sheets")
+                & (sheets_targets.c.id == exports.c.destination_id),
+            )
+            .outerjoin(
+                drive_outputs,
+                (exports.c.destination_kind == "drive")
+                & (drive_outputs.c.id == exports.c.destination_id),
+            )
         )
         .order_by(exports.c.created_at.desc(), exports.c.id.desc())
     )
