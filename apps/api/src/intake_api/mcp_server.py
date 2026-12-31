@@ -1,4 +1,4 @@
-"""The Intake MCP server (6.6; ADR 0026, proposed): `intake-mcp`, a stdio Model Context Protocol
+"""The Intake MCP server (6.6; ADR 0026): `intake-mcp`, a stdio Model Context Protocol
 server that lets an MCP client (Claude Desktop, Claude Code) read a tenant's Intake data and push
 a delivered document's output to one of its destinations.
 

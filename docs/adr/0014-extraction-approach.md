@@ -95,6 +95,10 @@ Option 2 is the default, and the input mode is a configuration setting:
   different commits; the maintainer took the rule as written. Hybrid and the rules baseline now run on the CORD v2
   test split (`evals/configs/eval0-test-*.json`, which name this note as their `winner_decision`). Gemini has no
   winner yet (its dev screening stops at the free-tier quota).
+- **Proposed (2026-12-31, waiting for the maintainer): one global default, hybrid.** `extract_mode` now defaults to
+  `hybrid`, the Ollama winner, for every provider. This departs from "the default input mode is set per provider"
+  above: Gemini has no winner and would run hybrid too unless `INTAKE_EXTRACT_MODE` says otherwise. A parse that stored
+  no page image is refused in hybrid mode, where text mode extracted it (follow-up 976).
 - **Evidence (2026-12-30, the assistant): the image-use check.** The check "Model provenance" above asks for has run
   once: `image-check-20261227-121924-927-5165` (clean c9f004f, `qwen3.5:9b` at digest `56671c2ab938…`,
   `result: pass`; `python -m intake_evals.image_check`): three synthetic one-colour PNGs (green, red, white), one call

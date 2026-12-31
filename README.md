@@ -283,9 +283,8 @@ spread.** So far: Eval 0 on CORD v2 (dev screening, then the winner and the rule
 [`docs/evals/0.md`](docs/evals/0.md)), and the
 synthetic prompt-injection set on a local model. CI's real gate re-scores every recorded run and gates new runs
 against the baselines pinned in `evals/configs/gate.json`; it also checks the gate's mechanics on synthetic fixture
-records and the rules baseline on hand-written receipt texts. `gate-ci` currently warns on every pinned baseline: each
-predates the call-provenance marker, so it does not say whether its model outputs were made in its own run
-([`docs/evals/gate.md`](docs/evals/gate.md)). Numbers from before the label audit are marked "labels unaudited".
+records and the rules baseline on hand-written receipt texts. The baselines were re-pinned on
+2026-12-31 to dev runs whose model calls were all made in the run ([`docs/evals/gate.md`](docs/evals/gate.md)). Numbers from before the label audit are marked "labels unaudited".
 
 ## Security model in brief
 

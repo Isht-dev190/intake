@@ -29,8 +29,8 @@ a record written before the call-cache marker (unknown, never counted as made in
 wholly or partly replayed from the local call cache, or whose provenance is wholly or partly unknown, also gets
 `eval gate: warning: baseline <run id> ...` (a workflow warning in `gate-ci`), including a baseline with no later run.
 It is a warning, not a failure: the gate re-scores recorded predictions, which a replay does not change, but a pinned
-baseline should say whether its outputs were its run's own. Every baseline pinned on 2026-12-28 predates the marker,
-so `gate-ci` warns for each until it is re-pinned to a run recorded with `run --no-cache`. `publish` is stricter: it
+baseline should say whether its outputs were its run's own. The baselines pinned on 2026-12-28 predated the
+marker; those pinned on 2026-12-31 carry it, with every model call made in the run. `publish` is stricter: it
 refuses a replayed or unknown record (`docs/evals/running.md`).
 
 ## The rule
@@ -79,7 +79,8 @@ records may come from different models or modes. The gate also needs at least 3 
      missing, malformed or unknown version is refused (exit 2, `eval gate: FAIL: refused: ...`), never skipped;
    - if `evals/configs/gate.json` pins no baseline, prints **`eval gate: skipped: no recorded baseline`** and a
      workflow notice. CI printed this until 2026-12-28, when the first baselines were pinned (the rules baseline under
-     `receipt-rules-v7` and Ollama hybrid and image-first on dev; `evals/configs/gate.json`);
+     `receipt-rules-v7` and Ollama hybrid and image-first on dev; re-pinned 2026-12-31 to the `receipt-v3`,
+     `metric-v2` dev runs; `evals/configs/gate.json`);
    - otherwise, for each pinned baseline, gates the newest later record with the same configuration name and split
      **and the checked-out code's prompt hash** (`gate.current_prompt_sha256`: `extract.prompt_hash` of the input
      mode, or the rules baseline's config hash): a later run under another prompt, such as a control run of an older

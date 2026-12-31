@@ -1,4 +1,4 @@
-"""Pushing a delivered document's output to one destination on request (6.6; ADR 0026, proposed;
+"""Pushing a delivered document's output to one destination on request (6.6; ADR 0026;
 migration 0035). The Intake MCP server's one write (`intake_api.mcp_server.push_document`), and
 an ordinary API route for any other client.
 

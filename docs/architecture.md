@@ -219,9 +219,14 @@ request ID and the route's document ID; a stage run binds the tenant, document, 
 IDs, states and error classes, not document contents, keys or webhook URLs; pattern redaction is a backstop for a
 mistake, not a guarantee ([`runbooks/logs.md`](runbooks/logs.md)).
 
+**MCP access and output push** (`mcp_server.py`, `exports.py`, `connectors.py`; ADR 0026). `intake-mcp` is a separate
+stdio process that holds one `mcp`-scoped API key and calls the REST API: reads, plus a push of a delivered document's
+output to one destination. Every output is one versioned event ([`outputs.md`](outputs.md)), sent by the deliver
+service through a webhook, Google Sheets or Google Drive connector. Tried with the MCP Python client on a development
+machine on 2026-12-31 (reads only; observed, not a run); no push has reached an outside receiver or Google.
+
 **Eval harness and CI gate** (`evals/src/intake_evals/`, `scripts/ci/`; ADR 0014, ADR 0016, ADR 0020). Runs
 extraction configurations over CORD v2 samples and writes self-contained run records to `docs/runs/`; `gate.py`
-re-scores recorded runs in CI with no model call ([`docs/evals/gate.md`](evals/gate.md)); `gate-ci` currently warns on
-every pinned baseline, since each predates the call-provenance marker and so does not say whether its model outputs
-were its own run's. Eval 0's published test-split runs and its dev screening are written up in
+re-scores recorded runs in CI with no model call ([`docs/evals/gate.md`](evals/gate.md)); the baselines,
+re-pinned on 2026-12-31, are dev runs whose model calls were all made in the run. Eval 0's published test-split runs and its dev screening are written up in
 [`docs/evals/0.md`](evals/0.md) (labels unaudited), each run in the results registry (`docs/PROJECT.md` §12).

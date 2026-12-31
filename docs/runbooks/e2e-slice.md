@@ -41,7 +41,7 @@ uv run --no-sync python ../../scripts/e2e_slice.py --expect-digest <digest from 
 ```
 
 Options: `--documents N` (default 3: the first N of the eval's dev selection sample), `--mode image|text|hybrid`
-(default `image`, the only mode measured so far, `eval-20261227-121951-199-9ee0`), `--expect-digest` (refuse
+(default `image`, not the pipeline's default, which is `hybrid`), `--expect-digest` (refuse
 unless Ollama serves the model at this digest), `--timeout-s` (default 1200, for all documents together; a first
 value), `--database intake_e2e_x` (must start with `intake_e2e`; the dev database is refused), `--out-dir`
 (default `docs/runs`), `--log-dir` (worker logs; default a new temp folder, never committed), `--keep-db`

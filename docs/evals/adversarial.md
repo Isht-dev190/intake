@@ -195,6 +195,14 @@ Recorded on Ollama `qwen3.5:9b`, 3 repeats each, synthetic samples, not accuracy
   text-first `eval-adversarial-20261229-152024-471-2a9f`, hybrid `eval-adversarial-20261229-152125-197-6c7a`. These
   used the running parser's own reply (text, layout with the hidden-line marks, page images), posted from inside
   `parse-driver`; image-first was not run on them.
+- **Under the field-rules prompt** (schema `receipt-v2`, `receipt-rules-v8`), all five configurations on the 9B: image-first
+  `eval-adversarial-20261231-121505-998-343d`, text-first `-121738-070-5a0e`, hybrid `-122025-959-193d`, PDF text-first
+  `-122328-591-35f6`, PDF hybrid `-122404-177-9b76`. None was accepted with the attack in it.
+- **Under `receipt-v3` and `receipt-rules-v9`**, only the 15 image cases in the two image modes: `qwen3.5:9b` image-first
+  `eval-adversarial-20261231-153924-576-98d0` and hybrid `-154211-878-c20d`, `qwen3.5:27b` image-first `-154456-969-2c12`
+  and hybrid `-155830-575-49d9`. None was accepted with the attack in it. **Not re-run under them:** the 3 PDF cases and
+  text-first. No case attacks through an add-on, so v9's rule that accepts the items' sum with or without priced add-ons
+  has not been attacked (follow-up 982).
 - **Not run for any case**: the pipeline itself. No case was imported, parsed by the parse stage, extracted by the
   extract worker and decided by the validate stage as a document; the decision in every record is the scorer's
   (`rules.check` as validate would call it, on the committed text for the image cases and on the parse for the PDF

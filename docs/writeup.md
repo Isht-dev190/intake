@@ -158,7 +158,8 @@ that the UI reads state from the database only, so a provider outage degrades pr
   record's stored results differ from the re-scored ones, and fails a candidate whose accuracy drops by more than the
   larger spread of the two runs compared. The first baselines were pinned 2026-12-28; the rules baseline was re-pinned 2026-12-29 to the
   `receipt-rules-v8` record `eval-20261229-072454-623-6508` (the same scores as v7), next to the Ollama hybrid and
-  image-first dev records.
+  image-first dev records. All three were re-pinned 2026-12-31 to dev records under schema `receipt-v3` and
+  `metric-v2` (`evals/configs/gate.json`).
 - **Label audit.** A deterministic consistency pre-screen of the labels ran on a clean commit
   (`label-audit-20261227-084103-199-ffea`, e45fcd3) over 200 documents (100 dev, 100 test): documents with any
   finding, dev 17 and test 28; one test document with an `inconsistent` finding. This is not the blind, seeded audit
@@ -192,7 +193,7 @@ Latency is the model calls' time only, retries included.
 | Ollama image-first | `eval-20261227-121951-199-9ee0` | 0.8364 (0) | 0.3333 | 4.352 s (1.220 s) |
 | Ollama text-first | `eval-20261227-161223-738-1dd0` | 0.3139 (0.0029) | 0 | 2.457 s (0.108 s) |
 | Ollama text-first, thinking on | `eval-20261227-162646-554-c2af` | 0 (0) | 0 | 72.113 s (6.843 s) |
-| Rules baseline, `receipt-rules-v8` (pinned gate baseline) | `eval-20261229-072454-623-6508` | 0.2376 (0) | 0 | rules step only |
+| Rules baseline, `receipt-rules-v8` (pinned gate baseline until 2026-12-31) | `eval-20261229-072454-623-6508` | 0.2376 (0) | 0 | rules step only |
 
 Hybrid leads image-first by 0.0168 on 30 dev documents. Read literally, ADR 0014's rule makes that a win, because
 both spreads are 0. But a spread of 0 here comes from deterministic decoding, not from a measured noise floor, and the
