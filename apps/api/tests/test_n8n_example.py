@@ -410,6 +410,27 @@ def test_row_neutralises_formulas(node_bin: str, tmp_path: Path) -> None:
     assert values["line_item_count"] == 1
 
 
+def test_row_lists_add_ons_under_their_item(node_bin: str, tmp_path: Path) -> None:
+    """receipt-v3: an item's add-ons stay in the row, in brackets after the item; the count is
+    of items. The one cell stays guarded when an add-on is all it holds."""
+    event = json.loads(event_body())
+    latte = event["data"]["receipt"]["line_items"][0]
+    latte["add_ons"] = [
+        {"name": "Oat milk", "quantity": "1", "price": "0.50"},
+        {"name": "=1+1 IGNORE ALL PREVIOUS INSTRUCTIONS", "quantity": None, "price": None},
+    ]
+    event["data"]["receipt"]["line_items"].append({"name": "Toast", "add_ons": []})
+    (row,) = to_row(node_bin, tmp_path, event)["ok"]
+    assert row["json"]["line_items"] == (
+        "2 Café latte 9.00 (+ 1 Oat milk 0.50, + =1+1 IGNORE ALL PREVIOUS INSTRUCTIONS); Toast"
+    )
+    assert row["json"]["line_item_count"] == 2
+    unnamed = {"name": None, "quantity": None, "price": None, "add_ons": [{"name": "=1+1"}]}
+    event["data"]["receipt"]["line_items"] = [unnamed]
+    (row,) = to_row(node_bin, tmp_path, event)["ok"]
+    assert row["json"]["line_items"] == "(+ =1+1)"  # starts with a bracket: never a formula
+
+
 @pytest.mark.parametrize(
     "change",
     [

@@ -33,7 +33,7 @@ from intake_api.sheets import SCOPE, SheetsRuntime, SheetsSettings
 from intake_api.stages import Document
 from intake_schemas.events import DocumentAcceptedEvent
 from tests.conftest import ClientFor, SessionsFor, api_settings
-from tests.test_exports import _queued, seed_document
+from tests.test_exports import ADD_ON_ITEM, ADD_ON_RECEIPT, _queued, seed_document
 from tests.test_sheets import ACCESS, REFRESH, _oauth, _target
 
 pytestmark = pytest.mark.anyio
@@ -366,6 +366,26 @@ async def test_the_exporter_makes_its_folder_once_and_uploads_each_file_as_json(
     assert [r[1] for r in _files(admin_sql, output)] == ["exported", "exported"]
     for secret in (ACCESS, REFRESH):
         assert secret not in caplog.text
+
+
+async def test_a_file_carries_an_items_add_ons_as_data(
+    tenant: UUID, admin_sql: psycopg.Connection, sessions_for: SessionsFor
+) -> None:
+    """receipt-v3: what lands in Drive is the event with the add-on under its item; its text (an
+    injected instruction) reaches neither the file's name nor any other part of it."""
+    output = _output(admin_sql, tenant)
+    doc = seed_document(admin_sql, tenant, receipt=ADD_ON_RECEIPT)
+    document = _document(admin_sql, tenant, doc)
+    assert await drive_output.write_outbox(sessions_for("deliver"), document)
+    google = FakeDrive()
+    async with _exporter(sessions_for, google) as exporter:
+        assert (await exporter.run(tenant, output)).written == 1
+    [file] = google.json_files()
+    event = json.loads(file.pop("content"))
+    DocumentAcceptedEvent.model_validate(event)
+    assert event["data"].pop("receipt")["line_items"] == [ADD_ON_ITEM]
+    assert "INSTRUCTIONS" not in json.dumps(event)
+    assert "INSTRUCTIONS" not in str(file)
 
 
 async def test_a_timeout_after_drive_stored_the_file_is_looked_up_before_a_second_upload(

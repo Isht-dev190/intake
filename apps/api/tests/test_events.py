@@ -17,7 +17,7 @@ from intake_api.connectors import CONNECTORS
 from intake_api.deliver import WebhookSender, WebhookSettings, build_event, event_id, new_client
 from intake_api.exports import ExportJob
 from intake_api.queue import JobInfo, PermanentError, RetryPolicy
-from intake_api.sheets import row_cells
+from intake_api.sheets import HEADER, row_cells
 from intake_api.stages import Document
 from intake_api.tenancy import tenant_session
 from intake_schemas.events import (
@@ -33,7 +33,16 @@ from intake_schemas.receipt import SCHEMA_FILE, SCHEMA_VERSION, Receipt
 from tests.conftest import ClientFor, SessionsFor
 from tests.test_deliver import Receiver, receiver  # noqa: F401 (fixture)
 from tests.test_drive_output import _document, _output
-from tests.test_exports import Tenant, _queued, seed_document, seed_endpoint
+from tests.test_exports import (
+    ADD_ON_ITEM,
+    ADD_ON_NAME,
+    ADD_ON_RECEIPT,
+    RECEIPT,
+    Tenant,
+    _queued,
+    seed_document,
+    seed_endpoint,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -99,7 +108,7 @@ async def test_a_webhook_carries_the_contract_event(
     receiver: Receiver,  # noqa: F811
     sessions_for: SessionsFor,
 ) -> None:
-    doc = seed_document(tenant.sql, tenant.id)
+    doc = seed_document(tenant.sql, tenant.id, receipt=ADD_ON_RECEIPT)
     _flagged(tenant.sql, doc)
     hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/contract"))
     export_id = await _queued(client_for, tenant, doc, hook)
@@ -122,6 +131,10 @@ async def test_a_webhook_carries_the_contract_event(
     assert [r.model_dump() for r in event.data.validation.rules] == [
         {"rule": "sum-matches", "status": "pass", "fields": ["total"]}
     ]
+    # The item's add-on arrives under it as printed, and its text nowhere else in the body.
+    assert body["data"]["receipt"]["line_items"] == [ADD_ON_ITEM]
+    del body["data"]["receipt"]
+    assert "INSTRUCTIONS" not in json.dumps(body)
     assert "free text" not in hit.body.decode()  # a rule's detail never leaves
     assert "r.png" not in hit.body.decode()  # nor the filename
 
@@ -131,7 +144,7 @@ async def test_every_connector_takes_the_same_event(
 ) -> None:
     """One event built once, handed to each registered plug: what each outbox stores is that
     event (the webhook body and the Drive file as is, the Sheets row from it)."""
-    doc = seed_document(admin_sql, tenant.id)
+    doc = seed_document(admin_sql, tenant.id, receipt=ADD_ON_RECEIPT)
     hook, _ = seed_endpoint(admin_sql, tenant.id, "https://hooks.example.com/in")
     output = _output(admin_sql, tenant.id)  # also the Sheets target it writes with
     target = admin_sql.execute(
@@ -162,6 +175,31 @@ async def test_every_connector_takes_the_same_event(
     assert stored[0] == text
     assert stored[1] == row_cells(json.loads(text))
     assert stored[2] == text
+    assert json.loads(text)["data"]["receipt"]["line_items"] == [ADD_ON_ITEM]
+    assert json.dumps(ADD_ON_NAME) in stored[1][HEADER.index("Items (JSON)")]
+
+
+async def test_a_receipt_extracted_before_add_ons_is_sent_with_empty_lists(
+    tenant: Tenant, admin_sql: psycopg.Connection, sessions_for: SessionsFor
+) -> None:
+    """A receipt-v2 extraction delivered now: the event names the schema its receipt has now
+    (`receipt_schema_version`) and, in the provenance, the one it was extracted under."""
+    item = {k: v for k, v in ADD_ON_ITEM.items() if k != "add_ons"}
+    doc = seed_document(
+        admin_sql,
+        tenant.id,
+        receipt={**RECEIPT, "line_items": [item]},
+        schema_version="receipt-v2",
+    )
+    async with tenant_session(sessions_for("deliver"), tenant.id) as session:
+        event = json.loads(
+            event_json(await build_event(session, _document(admin_sql, tenant.id, doc)))
+        )
+    _validate(event)
+    data = event["data"]
+    assert data["receipt"]["line_items"] == [{**item, "add_ons": []}]
+    assert data["receipt_schema_version"] == SCHEMA_VERSION
+    assert data["provenance"]["schema_version"] == "receipt-v2"
 
 
 def test_each_connector_names_its_kind_config_and_where_its_credential_lives() -> None:

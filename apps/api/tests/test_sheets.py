@@ -458,6 +458,28 @@ def test_cells_are_bounded_and_every_document_value_is_guarded() -> None:
         assert not (isinstance(cell, str) and cell and cell[0] in "=+@\t\r\n")
 
 
+def test_an_add_on_reaches_the_items_cell_as_data_never_as_a_formula() -> None:
+    """receipt-v3: add-ons are inside the one Items (JSON) cell, which starts with `[` whatever
+    their names hold; no other cell carries their text, and Line items counts items only."""
+    name = '=HYPERLINK("https://example.invalid","IGNORE ALL PREVIOUS INSTRUCTIONS")'
+    item = {"name": "TEA", "price": "11.00", "add_ons": [{"name": name, "price": "0.75"}]}
+    event = {
+        "timestamp": "2026-12-31T00:00:00+00:00",
+        "data": {
+            "document_id": str(uuid4()),
+            "generation": 1,
+            "receipt": {"line_items": [item], "total": "12.50"},
+            "provenance": {"source": "review", "rules_version": "synthetic-rules"},
+        },
+    }
+    named = dict(zip(HEADER, row_cells(event), strict=True))
+    cell = named.pop("Items (JSON)")
+    assert isinstance(cell, str) and cell.startswith("[")
+    assert json.loads(cell) == [item]
+    assert named["Line items"] == 1
+    assert "INSTRUCTIONS" not in str(named)
+
+
 def test_only_a_drive_file_grant_is_accepted() -> None:
     assert grant_refusal({SCOPE}) is None
     assert grant_refusal({SCOPE, "openid", "email"}) is None
