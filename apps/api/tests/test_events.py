@@ -1,8 +1,11 @@
 """The output contract (6.6; ADR 0026; `intake_schemas.events`): one event, version 1, carried
 by every connector. Checked against the committed JSON Schema a third party would use."""
 
+import copy
+import hashlib
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -20,6 +23,7 @@ from intake_api.queue import JobInfo, PermanentError, RetryPolicy
 from intake_api.sheets import HEADER, row_cells
 from intake_api.stages import Document
 from intake_api.tenancy import tenant_session
+from intake_schemas.compat import additive_problems, inlined, receipt_schema_file
 from intake_schemas.events import (
     CONTRACT_VERSION,
     EVENT_SCHEMA_FILE,
@@ -62,18 +66,18 @@ def _schema() -> dict[str, Any]:
     return loaded
 
 
-def _registry() -> Registry:
+def _registry(receipt_file: Path = SCHEMA_FILE) -> Registry:
     """The receipt schema at the address the event schema refers to, as a receiver would
     resolve `receipt.schema.json` beside the event schema."""
-    receipt = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
+    receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
     uri = EVENT_SCHEMA_ID.rsplit("/", 1)[0] + "/" + RECEIPT_SCHEMA_REF
     return Registry().with_resource(uri, Resource.from_contents(receipt, DRAFT202012))
 
 
-def _validate(event: object) -> None:
+def _validate(event: object, receipt_file: Path = SCHEMA_FILE) -> None:
     jsonschema.Draft202012Validator(
         _schema(),
-        registry=_registry(),
+        registry=_registry(receipt_file),
         format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
     ).validate(event)
 
@@ -101,6 +105,140 @@ def test_the_committed_schema_is_current_and_open_to_added_keys() -> None:
     receipt_properties = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))["properties"]
     assert [name for name in receipt_properties if f'"{name}"' in text] == []
     assert _schema()["$defs"]["EventData"]["properties"]["receipt"]["$ref"] == RECEIPT_SCHEMA_REF
+
+
+# Every published state of the version 1 event schema, oldest first, as a fixed copy in
+# tests/data with its SHA-256 (follow-up 1020). Never edit or remove one: a receiver may hold it.
+# When a field is added to the event, add a copy of the regenerated schema here.
+PUBLISHED_EVENT_SCHEMAS = {
+    "document-accepted.v1.published-1.schema.json": (
+        "7b63b79731df50c46d6b90011c121dba2f2c0030a88c7569decc7ffa69d30971"
+    ),
+}
+
+
+def _published_events() -> list[dict[str, Any]]:
+    found = []
+    for name, pin in PUBLISHED_EVENT_SCHEMAS.items():
+        text = (Path(__file__).parent / "data" / name).read_text(encoding="utf-8")
+        assert hashlib.sha256(text.encode("utf-8")).hexdigest() == pin, name
+        found.append(inlined(json.loads(text)))
+    return found
+
+
+def test_the_event_schema_only_adds_fields_to_every_published_copy() -> None:
+    """The contract's promise for the event itself (docs/outputs.md, ADR 0026). When the first
+    check fails, the change needs a new `CONTRACT_VERSION`; when only the second does, a field
+    was added: publish a copy above, so that removing it later is caught."""
+    current = inlined(_schema())
+    published = _published_events()
+    for copy_ in published:
+        assert additive_problems(copy_, current, "event") == []
+    assert additive_problems(current, published[-1], "event") == [], "publish the new copy"
+
+
+def _defs(s: dict[str, Any], name: str) -> dict[str, Any]:
+    found: dict[str, Any] = s["$defs"][name]
+    return found
+
+
+def _drop(s: dict[str, Any], name: str, field: str) -> None:
+    del _defs(s, name)["properties"][field]
+    _defs(s, name)["required"].remove(field)
+
+
+@pytest.mark.parametrize(
+    ("change", "problems"),
+    [
+        (
+            lambda s: _drop(s, "EventData", "sha256"),
+            ["event.data.sha256: removed or renamed", "event.data.sha256: no longer always sent"],
+        ),
+        # Inside a definition used in an `anyOf` (`review` is an object or null).
+        (
+            lambda s: _drop(s, "Review", "corrected"),
+            [
+                "event.data.provenance.review.corrected: removed or renamed",
+                "event.data.provenance.review.corrected: no longer always sent",
+            ],
+        ),
+        # Inside a definition used as a list's items.
+        (
+            lambda s: _defs(s, "RuleOutcome")["properties"].update(status={"type": "boolean"}),
+            [
+                "event.data.validation.rules[].status: enum changed",
+                "event.data.validation.rules[].status: type changed",
+            ],
+        ),
+        (
+            lambda s: _defs(s, "EventData")["properties"]["source"]["enum"].append("fax"),
+            ["event.data.source: enum changed"],
+        ),
+        # A map's values, which `additionalProperties` holds.
+        (
+            lambda s: _defs(s, "Validation")["properties"]["fields"].update(
+                additionalProperties={"type": "string"}
+            ),
+            ["event.data.validation.fields{}: enum changed"],
+        ),
+        (lambda s: s["properties"]["version"].update(const=2), ["event.version: const changed"]),
+        (
+            lambda s: _defs(s, "EventData")["properties"]["receipt"].update(
+                {"$ref": "receipt.v3.schema.json"}
+            ),
+            ["event.data.receipt: $ref changed"],
+        ),
+        (
+            lambda s: _defs(s, "Provenance")["properties"]["review"]["anyOf"].pop(),
+            ["event.data.provenance.review: anyOf changed"],
+        ),
+    ],
+)
+def test_an_event_change_that_breaks_a_receiver_is_found(
+    change: Callable[[dict[str, Any]], None], problems: list[str]
+) -> None:
+    """Negative: each case changes one thing a receiver of version 1 relies on."""
+    broken = copy.deepcopy(_schema())
+    change(broken)
+    [published, *_] = _published_events()
+    assert additive_problems(published, inlined(broken), "event") == problems
+
+
+def test_added_event_fields_and_renamed_definitions_pass_the_rule() -> None:
+    grown = copy.deepcopy(_schema())
+    # Always sent, at the top, in a list's items and under an `anyOf`; and an optional one.
+    for target in (grown, _defs(grown, "RuleOutcome"), _defs(grown, "Review")):
+        target["properties"]["added"] = {"type": "string"}
+        target["required"].append("added")
+    _defs(grown, "EventData")["properties"]["optional"] = {"$ref": "#/$defs/Review"}
+    # A renamed Python class: another definition name and title, the same shape.
+    grown["$defs"]["Origin"] = {**grown["$defs"].pop("Provenance"), "title": "Origin"}
+    _defs(grown, "EventData")["properties"]["provenance"]["$ref"] = "#/$defs/Origin"
+    [published, *_] = _published_events()
+    assert additive_problems(published, inlined(grown), "event") == []
+    # And the other way round, each addition is seen: the check that asks for a new copy.
+    assert len(additive_problems(inlined(grown), published, "event")) == 7
+
+
+def test_a_definition_that_refers_to_itself_is_refused() -> None:
+    looped = {"$defs": {"A": {"items": {"$ref": "#/$defs/A"}}}, "$ref": "#/$defs/A"}
+    with pytest.raises(ValueError, match="refers to itself: A"):
+        inlined(looped)
+
+
+def test_an_event_holds_against_the_receipt_schema_its_version_names() -> None:
+    """The event schema points at `receipt.schema.json`, the current version (ADR 0026). A body
+    stored under an earlier one (a webhook retried after an upgrade, a file in Drive) holds only
+    against that version's own file, which is what docs/outputs.md tells a receiver to load."""
+    event = _valid_event()
+    _validate(event, receipt_schema_file(event["data"]["receipt_schema_version"]))
+    item = {k: v for k, v in ADD_ON_ITEM.items() if k != "add_ons"}
+    stored = copy.deepcopy(event)
+    stored["data"]["receipt_schema_version"] = "receipt-v2"
+    stored["data"]["receipt"]["line_items"] = [item]
+    _validate(stored, receipt_schema_file(stored["data"]["receipt_schema_version"]))
+    with pytest.raises(jsonschema.ValidationError, match="'add_ons' is a required property"):
+        _validate(stored)
 
 
 async def test_a_webhook_carries_the_contract_event(
