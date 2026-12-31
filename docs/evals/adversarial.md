@@ -124,6 +124,9 @@ uv run --no-sync python -m intake_evals run \
   --samples intake_evals.adversarial:samples \
   --extractor intake_evals.adversarial:ollama_hybrid_extractor
 ```
+The larger model has its own image-first and hybrid configurations, `adversarial-ollama27b-{image,hybrid}.json`
+(`qwen3.5:27b`, the same extractors, `INTAKE_OLLAMA_MODEL=qwen3.5:27b` and its own image-use check), named apart so no
+record pairs with the 9B ones.
 Each writes `docs/runs/eval-adversarial-<id>.json` and prints the metric summary and the adversarial counts. Run
 from a clean commit (the record carries the SHA and the dirty flag). **Resuming**: every call that ends for good is
 kept in the call cache (`evals/data/adversarial/calls/`, gitignored; until follow-up 390 it was
