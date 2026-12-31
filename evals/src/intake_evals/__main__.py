@@ -24,6 +24,8 @@
   equal to the entry's reference, and every cited dev record is in docs/runs (ADR 0014,
   `intake_evals.winners`); a second test-split run of a configuration needs `--rerun-reason TEXT`
   (recorded). These checks run before the samples load (`harness.check_run_config`).
+  A config may set `"call_timeout_s"` (1 to 600 s, follow-up 979): this run's per-call timeout in
+  place of the extract settings'. It is recorded, and in the call cache key.
 - `score RECORD.json ...`: re-score recorded predictions offline (no model calls); exit 1 if
   any recomputed result differs from the stored one, 2 if a record is of another metric,
   normalisation or schema version than the code's (not re-scored, `harness.NotRescorable`) or is
@@ -180,6 +182,15 @@ def _run(args: argparse.Namespace) -> int:
 
         os.environ[ENV_NO_CALL_CACHE] = "1"
     extractor = _resolve(args.extractor)()
+    if config.call_timeout_s is not None:
+        # Follow-up 979: before `prepare`, which builds the cache keys and the notes.
+        apply = getattr(extractor, "use_call_timeout", None)
+        if not callable(apply):
+            raise SystemExit(
+                f"{args.config}: call_timeout_s is set, but {args.extractor} makes no model call"
+                " it could apply to"
+            )
+        apply(config.call_timeout_s)
     # Optional hooks (intake_evals.adapters): the samples say which snapshot they came from, and
     # `prepare` does the untimed work (parsing) before the repeats and reports what it used.
     found = [getattr(sample_set, "run_fields", {}), excluded]

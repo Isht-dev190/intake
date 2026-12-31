@@ -111,14 +111,16 @@ def test_no_folder_at_all_means_no_secrets_dir(
     assert secrets_dir_for("api") == tmp_path
 
 
-# -- the production default extract mode (2026-12-31) ----------------------------------------
+# -- the extract mode setting (ADR 0014) ------------------------------------------------------
 
 
-def test_the_default_extract_mode_is_hybrid(secrets: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hybrid is the Eval 0 winner for Ollama (ADR 0014 note, evals/configs/winners.json)."""
+def test_the_extract_mode_is_unset_by_default(
+    secrets: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unset: each provider runs its own default (ADR 0014; `tests/test_extract_modes.py`)."""
     for name in [n for n in os.environ if n.lower() == "intake_extract_mode"]:
         monkeypatch.delenv(name)
-    assert load_settings("extract").extract_mode == "hybrid"
+    assert load_settings("extract").extract_mode is None
 
 
 def test_the_extract_mode_setting_still_overrides_the_default(
@@ -126,6 +128,7 @@ def test_the_extract_mode_setting_still_overrides_the_default(
 ) -> None:
     monkeypatch.setenv("INTAKE_EXTRACT_MODE", "text")
     assert load_settings("extract").extract_mode == "text"
-    monkeypatch.setenv("INTAKE_EXTRACT_MODE", "pdf")  # negative: not a mode
-    with pytest.raises(ValueError, match="extract_mode"):
-        load_settings("extract")
+    for wrong in ("pdf", ""):  # negative: not a mode; an empty value is not "unset"
+        monkeypatch.setenv("INTAKE_EXTRACT_MODE", wrong)
+        with pytest.raises(ValueError, match="extract_mode"):
+            load_settings("extract")

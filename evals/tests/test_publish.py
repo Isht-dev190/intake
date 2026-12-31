@@ -179,6 +179,17 @@ def test_a_run_with_label_exclusions_is_refused() -> None:
         published_row(only_hash, SHA, historical=True)
 
 
+def test_a_run_with_its_own_call_timeout_is_refused() -> None:
+    """Negative (follow-up 1001): the published row can't say the run waited longer for a call
+    than the extract worker does."""
+    record = _shaped_like_a_result()
+    record["configuration"]["call_timeout_s"] = 300
+    with pytest.raises(PublishRefused, match="per-call timeout"):
+        published_row(record, SHA, historical=False)
+    record["configuration"]["call_timeout_s"] = None  # as every new record without one states it
+    assert published_row(record, SHA, historical=False)
+
+
 def test_a_malformed_record_is_refused_not_crashed() -> None:
     record = _shaped_like_a_result()
     del record["results"]

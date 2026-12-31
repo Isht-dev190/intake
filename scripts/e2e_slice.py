@@ -2,8 +2,11 @@
 a real model call, recorded as `docs/runs/e2e-<ts>-<hex>.json`.
 
     cd apps/api
-    uv run --no-sync python ../../scripts/e2e_slice.py                # Ollama, image mode, 3 docs
+    uv run --no-sync python ../../scripts/e2e_slice.py                # Ollama, default mode, 3 docs
     uv run --no-sync python ../../scripts/e2e_slice.py --fake-model   # no model: a fake Ollama
+
+Without `--mode` the extract worker is started with no `INTAKE_EXTRACT_MODE`, so the slice runs the
+pipeline's own default for the provider (`intake_api.extract.default_input_mode`; follow-up 984).
 
 What it does (runbook: docs/runbooks/e2e-slice.md):
 
@@ -522,8 +525,8 @@ def new_run_id(started: datetime) -> str:
 NOT_COVERED: Final = (
     "Not an eval: N documents, one repeat, no spread; labels unaudited (CORD v2 overlay v0). "
     "The per-field comparison says how this run went, not how accurate the pipeline is.",
-    "Image mode here sends the parser's page image (the parse stage's `page_image` artefact), "
-    "not the CORD PNG as stored, which is what the eval's image-first adapter sends.",
+    "Image and hybrid modes here send the parser's page image (the parse stage's `page_image` "
+    "artefact), not the CORD PNG as stored, which is what the eval's file-mode adapters send.",
     "No maintenance worker: no stalled-job recovery or sweeper during the run, and no orphan "
     "sweep (it would judge the shared object store by this scratch database's rows).",
     "No review action: a `needs_review` document is final here; the review queue is not used.",
@@ -592,6 +595,7 @@ class Slice(fd.Drill):
         run_id: str,
         *,
         mode: Mode,
+        mode_is_default: bool = False,
         provider: str,
         pipeline_version: str,
         plan: OllamaPlan | None = None,
@@ -602,6 +606,7 @@ class Slice(fd.Drill):
         self.tenant_name = "End-to-end slice"
         self.tenant_slug = f"e2e-{self.tenant_id.hex[:8]}"
         self.mode = mode
+        self.mode_is_default = mode_is_default
         self.provider = provider
         self.pipeline_version = pipeline_version
         self.plan = plan
@@ -622,7 +627,11 @@ class Slice(fd.Drill):
         if stage != "extract":
             # The drill's, by name (callable on a stand-in): maintenance gets the sweep off.
             return fd.Drill.stage_env(self, stage, concurrency)
-        env = {"INTAKE_EXTRACT_MODE": self.mode, "INTAKE_EXTRACT_PROVIDER": self.provider}
+        env = {"INTAKE_EXTRACT_PROVIDER": self.provider}
+        if not self.mode_is_default:
+            # Left out for the default: the worker resolves it itself (`_env` lets nothing from
+            # the caller's shell through), and the record's mode check compares the two.
+            env["INTAKE_EXTRACT_MODE"] = self.mode
         if self.provider == "ollama":
             if self.plan is None:
                 raise RuntimeError("no Ollama plan: plan_ollama runs before the workers start")
@@ -713,7 +722,12 @@ def content_type(path: Path, data: bytes) -> str:
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--documents", type=int, default=DEFAULT_DOCUMENTS)
-    parser.add_argument("--mode", choices=("text", "image", "hybrid"), default="image")
+    parser.add_argument(
+        "--mode",
+        choices=("text", "image", "hybrid"),
+        default=None,
+        help="default: the pipeline's own default for the provider (INTAKE_EXTRACT_MODE unset)",
+    )
     parser.add_argument("--provider", default="ollama", help="ollama (default) or gemini")
     parser.add_argument("--allow-gemini", action="store_true", help="let --provider gemini run")
     parser.add_argument("--fake-model", action="store_true", help="a fake Ollama on loopback")
@@ -728,6 +742,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.database in fd.PROTECTED_DATABASES or not args.database.startswith(DEFAULT_SCRATCH):
         parser.error(f"the scratch database must be named {DEFAULT_SCRATCH}...; never the dev one")
+    from intake_api.extract import default_input_mode
+
+    args.mode_is_default = args.mode is None
+    if args.mode is None:
+        args.mode = default_input_mode(args.provider)  # its name is its kind (`load_providers`)
     if args.fake_model and args.provider != "ollama":
         parser.error("--fake-model stands in for Ollama only")
     if args.out_dir is None:
@@ -830,6 +849,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         log_dir,
         run_id,
         mode=args.mode,
+        mode_is_default=args.mode_is_default,
         provider=args.provider,
         pipeline_version=pipeline_version,
         plan=plan,
@@ -933,6 +953,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         },
         "provider": {"name": args.provider, "fake": args.fake_model, "ollama": ollama},
         "extract_mode": args.mode,
+        # True: the worker had no INTAKE_EXTRACT_MODE and chose the mode itself (follow-up 984).
+        "extract_mode_is_default": args.mode_is_default,
         "thinking": False,
         "prompt_hash": prompt_hash(args.mode),
         "schema_version": SCHEMA_VERSION,

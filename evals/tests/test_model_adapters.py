@@ -695,7 +695,14 @@ def test_an_image_first_gemini_key_is_what_it_was_before_the_new_fields(tmp_path
         cost_per_1k_output_usd="0",
         schema_version=SCHEMA_VERSION,
     )
-    new = ("text_sha256", "model_digest", "context_tokens", "host_class", "images_sha256")
+    new = (
+        "text_sha256",
+        "model_digest",
+        "context_tokens",
+        "host_class",
+        "images_sha256",
+        "call_timeout_s",
+    )
     before = {k: v for k, v in asdict(key).items() if k not in new}
     assert key.as_json() == before
     expected = hashlib.sha256(json.dumps(before, sort_keys=True).encode("utf-8")).hexdigest()
@@ -704,6 +711,7 @@ def test_an_image_first_gemini_key_is_what_it_was_before_the_new_fields(tmp_path
     assert replace(key, context_tokens=8192).digest() != expected
     assert replace(key, host_class="tailnet").digest() != expected
     assert replace(key, images_sha256="c" * 64).digest() != expected
+    assert replace(key, call_timeout_s=300.0).digest() != expected
 
 
 # --- the winner rule's inputs are comparable across one model's modes -----------------------

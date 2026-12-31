@@ -6,7 +6,8 @@ The maintainer records each choice in `winners.json`: per provider and model, th
 name that runs on the test split, the decision's reference (the ADR 0014 note), and the dev
 screening records it rests on. `winner_problem` says why a configuration may not run (or be
 published) on the test split: no entry for its provider and model, another configuration named,
-a `winner_decision` other than the entry's reference, or a cited record that is missing from
+a `winner_decision` other than the entry's reference, a per-call timeout (`call_timeout_s`) other
+than the winner's screening ran under, or a cited record that is missing from
 docs/runs or is not that model's dev screening. `earlier_test_runs` lists the test-split records
 already written for a configuration: a second attempt needs a recorded reason.
 
@@ -162,7 +163,20 @@ def winner_problem(
             f"winner_decision must equal the recorded decision's reference in"
             f" {winners_file.name}: {winner.reference!r}"
         )
-    return _cited_problem(winner, runs_dir)
+    problem = _cited_problem(winner, runs_dir)
+    if problem is not None:
+        return problem
+    # Longer calls can win on that alone (a cut call is a failed prediction), so the test split
+    # runs under the timeout that won; None (left out, and every older record): the settings'.
+    for run_id in winner.winner_runs:
+        screened = (_read(runs_dir / f"{run_id}.json") or {}).get("configuration", {})
+        if screened.get("call_timeout_s") != config.get("call_timeout_s"):
+            return (
+                f"call_timeout_s is {config.get('call_timeout_s')!r}, but the winner's dev run"
+                f" {run_id} ran under {screened.get('call_timeout_s')!r} (None: the extract"
+                " settings')"
+            )
+    return None
 
 
 def earlier_test_runs(name: str, dataset: str, dirs: Iterable[Path]) -> list[str]:

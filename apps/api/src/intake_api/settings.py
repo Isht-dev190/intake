@@ -57,9 +57,11 @@ class Settings(BaseSettings):
 
     # The extract stage (ADR 0014): input mode, thinking, an optional preferred provider (the
     # router still applies the data guard), and the version recorded with every model call.
-    # `rules` is the rules baseline (ADR 0014, option 1): no model, no provider keys loaded.
-    # Default `hybrid`: the Eval 0 winner for Ollama (ADR 0014 note, `evals/configs/winners.json`).
-    extract_mode: Literal["text", "image", "hybrid", "rules"] = "hybrid"
+    # The mode is unset by default: each provider then runs its own default, as ADR 0014 decides
+    # (`extract.DEFAULT_INPUT_MODES`: Ollama hybrid, its Eval 0 winner; Gemini text, no winner
+    # yet). A mode set here applies to every provider. `rules` is the rules baseline (ADR 0014,
+    # option 1): no model, no provider keys loaded.
+    extract_mode: Literal["text", "image", "hybrid", "rules"] | None = None
     extract_thinking: bool = False
     extract_provider: str | None = None
     pipeline_version: str = Field(default="dev", min_length=1, max_length=64)

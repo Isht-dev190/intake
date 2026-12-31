@@ -195,15 +195,59 @@ def test_the_plan_keeps_the_url_out_of_its_repr_and_record_but_gives_it_to_the_w
     assert env["INTAKE_OLLAMA_NUM_CTX"] == str(plan.num_ctx)
 
     # The extract worker: the requested mode and provider, Gemini off.
-    slice_ = SimpleNamespace(provider="ollama", mode="image", plan=plan)
+    slice_ = SimpleNamespace(provider="ollama", mode="image", mode_is_default=False, plan=plan)
     worker = e2e.Slice.stage_env(slice_, "extract", 1)
     assert worker["INTAKE_EXTRACT_MODE"] == "image"
     assert worker["INTAKE_EXTRACT_PROVIDER"] == "ollama"
     assert worker["INTAKE_GEMINI_API_KEY"] == ""
     with pytest.raises(RuntimeError, match="no Ollama plan"):
         e2e.Slice.stage_env(
-            SimpleNamespace(provider="ollama", mode="image", plan=None), "extract", 1
+            SimpleNamespace(provider="ollama", mode="image", mode_is_default=False, plan=None),
+            "extract",
+            1,
         )
+
+
+def test_the_slice_defaults_to_the_pipelines_own_mode() -> None:
+    """Follow-up 984: without `--mode` the worker gets no INTAKE_EXTRACT_MODE and chooses the
+    provider's default itself; the record expects that same mode, so the mode check compares
+    the two. An explicit mode, the default's own name included, is still passed on."""
+    from intake_api.extract import default_input_mode
+
+    plan = e2e.plan_ollama(_settings(), "text", fake=False, digest_of=lambda p: DIGEST)
+
+    def worker_env(*argv: str) -> tuple[str, dict[str, str]]:
+        args = e2e._parse_args(list(argv))
+        slice_ = SimpleNamespace(
+            provider=args.provider, mode=args.mode, mode_is_default=args.mode_is_default, plan=plan
+        )
+        return args.mode, e2e.Slice.stage_env(slice_, "extract", 1)
+
+    mode, env = worker_env()
+    assert mode == default_input_mode("ollama") == "hybrid"
+    assert "INTAKE_EXTRACT_MODE" not in env and env["INTAKE_EXTRACT_PROVIDER"] == "ollama"
+    assert worker_env("--provider", "gemini")[0] == default_input_mode("gemini") == "text"
+    for explicit in ("image", "hybrid"):
+        mode, env = worker_env("--mode", explicit)
+        assert (mode, env["INTAKE_EXTRACT_MODE"]) == (explicit, explicit)
+    with pytest.raises(SystemExit):  # negative: the rules call no model, so no slice
+        e2e._parse_args(["--mode", "rules"])
+
+
+def test_a_default_run_that_fell_back_to_text_fails_its_mode_check() -> None:
+    """Negative: a document whose parse stored no page image is extracted from its text
+    (follow-up 976), recorded with the text prompt's hash; the slice must show that, not pass
+    it as a hybrid run."""
+    record = _record(extract_mode="hybrid")
+    for doc in record["documents"]:
+        for run in doc["extraction_runs"]:
+            run["input_mode"] = "hybrid"
+    assert _failed(e2e.run_checks(record, fake=False)) == []
+    record["documents"][0]["extraction_runs"][0].update(input_mode="text", prompt_hash="t" * 16)
+    assert _failed(e2e.run_checks(record, fake=False)) == [
+        "every extraction run used the requested provider and mode",
+        "every extraction run used the expected thinking, prompt hash and schema version",
+    ]
 
 
 def test_the_stack_must_be_running_and_healthy() -> None:
