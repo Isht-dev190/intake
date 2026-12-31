@@ -157,3 +157,8 @@ The decision above is unchanged; these sentences in it and in the Consequences a
   /documents/{id}/exports` shows the target's status and the wait.
 - **The API role can't write `sheet_exports` or `drive_files`** (follow-up 968, migration 0039): a retry re-arms dead
   rows through two definers.
+- **The additive rule is tested for the event itself too** (follow-up 1020): `tests/test_events.py` compares
+  `document-accepted.v1.schema.json` with a fixed copy of what was published. Its `$ref` to `receipt.schema.json`
+  stands as decided above.
+- **The queue-age alert watches waiting Drive files**, and a dead push has one report, claimed on the export row by
+  the process that ends it (follow-up 961, migration 0040, 2027-01-01).

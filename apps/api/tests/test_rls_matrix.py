@@ -1179,18 +1179,25 @@ def _check_drive_outputs_due(world: World, function: str) -> list[str]:
     return problems
 
 
-# Migration 0025: what each backlog-age function reads, the column it ages by, the status that
-# counts, and the columns it returns.
+# Migrations 0025 and 0040: what each backlog-age function reads, the column it ages by, the
+# status that counts, and the columns it returns.
 _BACKLOGS = {
     "intake_imap_due_age": ("imap_mailboxes", "next_poll_at", "active", ["due", "oldest"]),
     "intake_sheets_pending_age": ("sheet_exports", "created_at", "pending", ["pending", "oldest"]),
+    "intake_drive_files_pending_age": (
+        "drive_files",
+        "created_at",
+        "pending",
+        ["pending", "oldest"],
+    ),
 }
 
 
 def _check_backlog_age(world: World, function: str) -> list[str]:
-    """Migration 0025 (follow-ups 197, 173): the maintenance queue-age alert's backlog ages,
-    across tenants by design. Only `maintenance` may call them; each returns a count and the
-    oldest age, never a tenant, row or document, and the tenant set changes nothing."""
+    """Migrations 0025 and 0040 (follow-ups 197, 173, 961): the maintenance queue-age alert's
+    backlog ages, across tenants by design. Only `maintenance` may call them; each returns a
+    count and the oldest age, never a tenant, row or document, and the tenant set changes
+    nothing."""
     problems = []
     callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
     if callers != ["maintenance"]:
@@ -1699,8 +1706,9 @@ def _check_enqueue_export(world: World, function: str) -> list[str]:
 
 
 def _check_end_stalled_export(world: World, function: str) -> list[str]:
-    """Migration 0038 (follow-up 962): only `maintenance` may call it; it changes only an
-    export of the tenant the caller set whose own job is `doing`, and refuses with no tenant."""
+    """Migrations 0038 and 0040 (follow-ups 962, 961): only `maintenance` may call it; it
+    changes only an export of the tenant the caller set whose own job is `doing`, and refuses
+    with no tenant."""
     problems = []
     callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
     if callers != ["maintenance"]:
@@ -1809,6 +1817,7 @@ DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_settle_model_spend": _check_spend_holds,  # migration 0022
     "intake_imap_due_age": _check_backlog_age,  # migration 0025
     "intake_sheets_pending_age": _check_backlog_age,  # migration 0025
+    "intake_drive_files_pending_age": _check_backlog_age,  # migration 0040
     "intake_expire_drive_revokes": _check_expire_drive_revokes,  # migration 0033
     "intake_drive_shares_grant": _check_drive_shares_grant,  # migration 0033
     "intake_prune_swept_objects": _check_prune_swept_objects,  # migration 0033

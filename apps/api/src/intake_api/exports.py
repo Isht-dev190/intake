@@ -418,8 +418,9 @@ class ExportJob:
     sender: WebhookSender
     policy: RetryPolicy = field(default_factory=RetryPolicy)
     # As `StageRunner.on_dead` (follow-up 961): called once, after the state is written, when an
-    # export ends without a retry: its hand-off or its delivery failed for good. Not for a
-    # refusal, a superseded export or a disabled endpoint, which are the destination's state.
+    # export ends without a retry: its hand-off or its delivery failed for good, or its delivery
+    # row is gone. Not for a refusal, a superseded export or a disabled endpoint, which are the
+    # destination's state, nor for an end maintenance already reported (`_lock`).
     on_dead: Callable[[BaseException], None] | None = field(default=None, compare=False, repr=False)
 
     def _report_dead(self, exc: BaseException) -> None:
@@ -441,8 +442,8 @@ class ExportJob:
             try:
                 handed = await self._hand_off(tenant_id, export_id)
             except Exception as exc:
-                if isinstance(exc, PermanentError) or not self.policy.will_retry(exc, job.attempt):
-                    await self._fail(tenant_id, export_id, exc)
+                final = not self.policy.will_retry(exc, job.attempt)
+                if final and await self._fail(tenant_id, export_id, exc):
                     self._report_dead(exc)
                 raise
             if isinstance(handed, str):
@@ -457,13 +458,13 @@ class ExportJob:
                     # Whatever failed, a database write around the send too: when the queue
                     # won't run it again, the row is dead, as the deliver stage does.
                     if not self.policy.will_retry(error, job.attempt):
-                        await self._end(doc, delivery_id, error)
+                        await self._end(doc, export_id, delivery_id, error)
                     raise
                 if isinstance(sent, str):
                     return sent
                 if self.policy.will_retry(sent, job.attempt):
                     raise sent
-                if not await self._end(doc, delivery_id, sent):
+                if not await self._end(doc, export_id, delivery_id, sent):
                     raise sent  # not recorded as dead: the job at least ends `failed`
                 return "dead"
 
@@ -498,12 +499,36 @@ class ExportJob:
                 return "refused"
             return await self._hand_to(session, export, doc)
 
-    async def _fail(self, tenant_id: UUID, export_id: UUID, exc: Exception) -> None:
+    async def _lock(self, session: AsyncSession, export_id: UUID) -> bool:
+        """Lock the export (before its delivery row, as `intake_end_stalled_export` does) and
+        say whether its end is still unreported. Maintenance claims the one report of an export
+        whose job it ends as stalled (`exports.reported_dead_at`, migration 0040), so a run it
+        thought lost doesn't report the same end again (follow-up 961). An export this tenant
+        can't see has no claim: unreported."""
+        found = (
+            await session.execute(
+                select(exports.c.reported_dead_at)
+                .where(exports.c.id == export_id)
+                .with_for_update()
+            )
+        ).one_or_none()
+        return found is None or found.reported_dead_at is None
+
+    async def _claim_report(self, session: AsyncSession, export_id: UUID) -> None:
+        await session.execute(
+            update(exports)
+            .where(exports.c.id == export_id, exports.c.reported_dead_at.is_(None))
+            .values(reported_dead_at=func.now())
+        )
+
+    async def _fail(self, tenant_id: UUID, export_id: UUID, exc: Exception) -> bool:
         """The export closed as `failed` when its hand-off won't be retried, so it never stays
-        `queued`; best effort (the error that got here is the one the queue records)."""
+        `queued`; best effort (the error that got here is the one the queue records). Returns
+        whether this run reports it: also when it could not be written."""
         try:
             async with asyncio.timeout(10.0):
                 async with tenant_session(self.sessions, tenant_id) as session, session.begin():
+                    unreported = await self._lock(session, export_id)
                     await session.execute(
                         update(exports)
                         .where(exports.c.id == export_id, exports.c.status == "queued")
@@ -513,14 +538,16 @@ class ExportJob:
                             updated_at=func.now(),
                         )
                     )
+                    await self._claim_report(session, export_id)
         except Exception as error:  # logged; the original error is raised
             log.error(
                 "export not marked failed: %s",
                 type(error).__name__,
                 extra={"export_id": str(export_id)},
             )
-            return
+            return True
         log.warning("export failed (%s)", type(exc).__name__, extra={"export_id": str(export_id)})
+        return unreported
 
     async def _close(
         self, session: AsyncSession, export_id: UUID, outcome: str, error_class: str | None
@@ -617,26 +644,33 @@ class ExportJob:
             return PermanentError("the endpoint refused the delivery")
         return DeliveryFailed("the endpoint failed")
 
-    async def _end(self, doc: Document, delivery_id: UUID, exc: BaseException) -> bool:
+    async def _end(
+        self, doc: Document, export_id: UUID, delivery_id: UUID, exc: BaseException
+    ) -> bool:
         """The push won't be retried: its row `dead`, and one report, also when the row can't be
-        written (a later push still sends it). No report when a concurrent run delivered the row
-        meanwhile. False when the row could not be written."""
+        written (a later push still sends it) or no longer exists. No report when a concurrent
+        run delivered the row meanwhile, or when maintenance ended this job and reported it.
+        False when the row could not be written."""
         ctx = {"document_id": str(doc.id), "delivery_id": str(delivery_id)}
         try:
-            buried = await self._bury(doc, delivery_id)
+            outcome, unreported = await self._bury(doc, export_id, delivery_id)
         except Exception as error:  # logged; the push's own error is the one reported
             log.error("export delivery not marked dead: %s", type(error).__name__, extra=ctx)
             self._report_dead(exc)
             return False
-        if buried:
-            log.warning("export delivery dead", extra=ctx)
-            self._report_dead(exc)
+        if outcome != "delivered":
+            log.warning("export delivery %s", outcome, extra=ctx)
+            if unreported:
+                self._report_dead(exc)
         return True
 
-    async def _bury(self, doc: Document, delivery_id: UUID) -> bool:
+    async def _bury(self, doc: Document, export_id: UUID, delivery_id: UUID) -> tuple[str, bool]:
+        """How the delivery row ends: `dead`, `delivered` (by another run) or `gone` (deleted
+        since the hand-off); and whether that end was unreported until now."""
         async with asyncio.timeout(10.0):
             async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
-                result = await session.execute(
+                unreported = await self._lock(session, export_id)
+                await session.execute(
                     update(deliveries)
                     .where(
                         deliveries.c.id == delivery_id,
@@ -644,4 +678,11 @@ class ExportJob:
                     )
                     .values(status="dead", updated_at=func.now())
                 )
-        return bool(result.rowcount)  # type: ignore[attr-defined]
+                row_status: str | None = (
+                    await session.execute(
+                        select(deliveries.c.status).where(deliveries.c.id == delivery_id)
+                    )
+                ).scalar_one_or_none()
+                if row_status != "delivered":
+                    await self._claim_report(session, export_id)
+        return row_status or "gone", unreported

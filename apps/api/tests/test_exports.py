@@ -1064,6 +1064,31 @@ async def test_a_failed_push_whose_row_another_run_delivered_is_not_reported(
     assert reported == []
 
 
+async def test_a_push_whose_delivery_row_is_gone_is_reported_once(
+    client_for: ClientFor, tenant: Tenant, sessions_for: SessionsFor
+) -> None:
+    """The row deleted between the hand-off and the send: no run delivered it, so the push is
+    reported, unlike the test above. (No route deletes a delivery row: this is one removed by
+    hand.)"""
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    export_id = await _queued(client_for, tenant, doc, hook)
+    reported: list[str] = []
+    job = ExportJob(
+        sessions_for("deliver"),
+        _CutOff(),
+        RetryPolicy(max_attempts=2),
+        on_dead=lambda exc: reported.append(str(exc)),
+    )
+    with pytest.raises(TimeoutError):  # handed off, its first attempt cut off: retried
+        await job.run(JobInfo(None, 1), tenant.id, export_id)
+    assert _export(tenant.sql, export_id)[0] == "handed_off"
+    tenant.sql.execute("DELETE FROM deliveries WHERE document_id = %s", (doc,))
+    with pytest.raises(PermanentError, match="gone"):
+        await job.run(JobInfo(None, 2), tenant.id, export_id)
+    assert reported == ["the delivery row or its endpoint is gone"]
+
+
 async def test_a_dead_push_reaches_sentry_with_ids_only(
     client_for: ClientFor,
     tenant: Tenant,
@@ -1191,9 +1216,10 @@ async def test_ending_a_stalled_export_job_closes_its_export_and_buries_its_deli
     app: Any = FakeApp()
     sessions = sessions_for("maintenance")
     assert await maintenance.handle_stalled(app, sessions, RetryPolicy(max_attempts=10)) == 3
-    assert ended == [0, 1, 2]
+    # The third job is not `doing` any more (its worker came back): not ended, not reported.
+    assert ended == [0, 1]
     # Each ended export once (follow-up 961).
-    assert reported == [("WorkerLost", {"task": "export"}, str(i)) for i in range(3)]
+    assert reported == [("WorkerLost", {"task": "export"}, str(i)) for i in range(2)]
     assert _export(tenant.sql, queued)[:2] == ("failed", "StalledOutOfAttempts")
     assert _export(tenant.sql, handed)[:2] == ("handed_off", None)
     assert tenant.sql.execute(
@@ -1204,3 +1230,191 @@ async def test_ending_a_stalled_export_job_closes_its_export_and_buries_its_deli
     assert await job.run(JobInfo(None, 2), tenant.id, queued) == "failed"
     assert _export(tenant.sql, queued)[:3] == ("failed", "StalledOutOfAttempts", None)
     assert len(receiver.hits("/stalled")) == 1
+
+
+# -- one report per dead push, whoever ends it (follow-up 961, migration 0040) ------------------
+
+
+@dataclass
+class _Stalled:
+    """One export's job, `doing` with no worker behind it and no attempt left, as maintenance's
+    pass finds it. `can_end` False: ending the job fails, so the pass leaves it."""
+
+    sessions: SessionsFor
+    tenant: Tenant
+    export_id: UUID
+    reported: list[str]
+    can_end: bool = True
+
+    def __post_init__(self) -> None:
+        self.tenant.sql.execute(
+            "UPDATE procrastinate_jobs SET status = 'doing' WHERE args->>'export_id' = %s",
+            (str(self.export_id),),
+        )
+
+    def __call__(self) -> Any:
+        """One pass, over this job alone."""
+        found = queue.StalledExport(
+            job_id=1, attempts=9, tenant_id=self.tenant.id, export_id=self.export_id
+        )
+        return maintenance._handle_stalled_export(
+            None,  # type: ignore[arg-type]
+            self.sessions("maintenance"),
+            RetryPolicy(max_attempts=10),
+            found,
+        )
+
+    def delivery(self) -> str:
+        row = self.tenant.sql.execute(
+            "SELECT status FROM deliveries WHERE id = %s",
+            (_export(self.tenant.sql, self.export_id)[2],),
+        ).fetchone()
+        assert row is not None
+        return str(row[0])
+
+
+@pytest.fixture
+def stall(
+    client_for: ClientFor,
+    tenant: Tenant,
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[..., Any]:
+    """Arrange `_Stalled` for a new push to `path` (a webhook), handed off or still queued.
+    `reported` collects maintenance's reports and is what a test's own job reports to."""
+
+    async def arrange(handed_off: bool = True) -> _Stalled:
+        doc = seed_document(tenant.sql, tenant.id)
+        hook, _ = seed_endpoint(tenant.sql, tenant.id, f"https://{uuid4().hex}.example.com/in")
+        export_id = await _queued(client_for, tenant, doc, hook)
+        if handed_off:
+            job = ExportJob(sessions_for("deliver"), _CutOff(), RetryPolicy(max_attempts=3))
+            with pytest.raises(TimeoutError):
+                await job.run(JobInfo(None, 1), tenant.id, export_id)
+        stalled = _Stalled(sessions_for, tenant, export_id, [])
+
+        def capture(exc: BaseException, tags: object = None) -> None:
+            stalled.reported.append(f"maintenance {type(exc).__name__}")
+
+        async def fail(_: object, job_id: int) -> None:
+            if not stalled.can_end:
+                raise ConnectionError("synthetic")
+
+        monkeypatch.setattr(observability, "capture_dead", capture)
+        monkeypatch.setattr(queue, "fail_stalled", fail)
+        return stalled
+
+    return arrange
+
+
+@pytest.mark.parametrize("handed_off", [True, False])
+async def test_a_stalled_export_whose_job_cant_be_ended_is_still_reported_once(
+    stall: Callable[..., Any], handed_off: bool
+) -> None:
+    """The export is closed, then ending the job fails: the next passes used to find the export
+    `unchanged` and never report it."""
+    stalled = await stall(handed_off)
+    stalled.can_end = False
+    for _ in range(2):
+        with pytest.raises(ConnectionError):
+            await stalled()
+    stalled.can_end = True
+    await stalled()
+    assert stalled.reported == ["maintenance WorkerLost"]
+    status = _export(stalled.tenant.sql, stalled.export_id)[0]
+    assert status == ("handed_off" if handed_off else "failed")
+
+
+async def test_a_worker_thought_lost_that_fails_after_maintenance_reported_reports_nothing(
+    stall: Callable[..., Any], sessions_for: SessionsFor
+) -> None:
+    """Its last attempt is in flight when maintenance gives up on it. Recording the failure used
+    to set the buried row back to `failed`, so it was buried and reported a second time."""
+    stalled = await stall()
+
+    class Slow(_Delivers):
+        async def send(self, *_: object, **__: object) -> SendResult:
+            await stalled()
+            assert stalled.delivery() == "dead"
+            return SendResult(False, status_code=503, error_class="HTTPStatus")
+
+    def report(exc: BaseException) -> None:
+        stalled.reported.append(f"worker {type(exc).__name__}")
+
+    job = ExportJob(sessions_for("deliver"), Slow(), RetryPolicy(max_attempts=2), on_dead=report)
+    assert await job.run(JobInfo(None, 2), stalled.tenant.id, stalled.export_id) == "dead"
+    assert stalled.reported == ["maintenance WorkerLost"]
+    assert stalled.delivery() == "dead"
+
+
+async def test_a_hand_off_that_fails_after_maintenance_reported_reports_nothing(
+    stall: Callable[..., Any], sessions_for: SessionsFor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As above, for a push cut off in its hand-off: its transaction has rolled back when
+    maintenance closes the export, before the worker does."""
+    stalled = await stall(handed_off=False)
+
+    async def slow(*_: object) -> None:
+        raise TimeoutError
+
+    fail = ExportJob._fail
+
+    async def after_maintenance(self: ExportJob, *args: Any) -> bool:
+        await stalled()
+        return await fail(self, *args)
+
+    monkeypatch.setattr(exports_module, "build_event", slow)
+    monkeypatch.setattr(ExportJob, "_fail", after_maintenance)
+    job = ExportJob(
+        sessions_for("deliver"),
+        _Delivers(),
+        RetryPolicy(max_attempts=1),
+        on_dead=lambda exc: stalled.reported.append(f"worker {type(exc).__name__}"),
+    )
+    with pytest.raises(TimeoutError):
+        await job.run(JobInfo(None, 1), stalled.tenant.id, stalled.export_id)
+    assert stalled.reported == ["maintenance WorkerLost"]
+    assert _export(stalled.tenant.sql, stalled.export_id)[:2] == ("failed", "StalledOutOfAttempts")
+
+
+async def test_maintenance_reports_nothing_the_worker_reported_before_it_was_lost(
+    stall: Callable[..., Any], sessions_for: SessionsFor
+) -> None:
+    """The worker buried and reported the push, then died before its job ended."""
+    stalled = await stall()
+    job = ExportJob(
+        sessions_for("deliver"),
+        _CutOff(),
+        RetryPolicy(max_attempts=2),
+        on_dead=lambda exc: stalled.reported.append(f"worker {type(exc).__name__}"),
+    )
+    with pytest.raises(TimeoutError):
+        await job.run(JobInfo(None, 2), stalled.tenant.id, stalled.export_id)
+    await stalled()
+    assert stalled.reported == ["worker TimeoutError"]
+
+
+@pytest.mark.parametrize(
+    ("change", "reports"),
+    [
+        # An earlier push left it dead and this one never sent it: a failed push of its own.
+        ("UPDATE deliveries SET status = 'dead' WHERE id = %s", 1),
+        ("DELETE FROM deliveries WHERE id = %s", 1),
+        # Negative: delivered, or the destination's own state.
+        ("UPDATE deliveries SET status = 'delivered', delivered_at = now() WHERE id = %s", 0),
+        (
+            "UPDATE deliveries SET status = 'dead', last_error_class = 'EndpointDisabled'"
+            " WHERE id = %s",
+            0,
+        ),
+    ],
+)
+async def test_what_a_stalled_exports_delivery_row_says_decides_the_report(
+    stall: Callable[..., Any], change: str, reports: int
+) -> None:
+    stalled = await stall()
+    row = _export(stalled.tenant.sql, stalled.export_id)[2]
+    stalled.tenant.sql.execute(change, (row,))  # type: ignore[call-overload]
+    await stalled()
+    await stalled()
+    assert stalled.reported == ["maintenance WorkerLost"] * reports

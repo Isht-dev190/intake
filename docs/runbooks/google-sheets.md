@@ -93,6 +93,9 @@ re-arm them; retry does). A push doesn't restart a `failed` or `reconnect_needed
 Upgrading a database to migration 0039: apply it, then restart the API on the matching code at once. While the two
 differ, in either order, `retry` and `sheet` here and the Drive output's `retry` answer 503; nothing else is affected.
 
+To migration 0040: apply it first, then restart the deliver and maintenance workers. The older workers run on the new
+schema (they may report a dead push twice); the new ones on the older schema fail when they end a push or check ages.
+
 Logs (`logs.md`) carry the target ID and an error class (`SheetsRateLimited`, `GoogleTimeout`, ...), never a token,
 a cell or a response body.
 
@@ -100,6 +103,9 @@ The maintenance worker's queue-age check (`maintenance.queue_age`, every minute)
 "queue age alert: oldest pending Sheets export has waited ..." when a row has been pending for over 15 minutes (a
 first value), across tenants, with a count and an age only. Most likely the exporter is not running (profile
 `sheets`), or a target is `failed` or `reconnect_needed`: check `GET /integrations/google-sheets` per tenant.
+"oldest pending Drive file has waited ..." is the same alert for the Drive output (section 6), which the same exporter
+sends (migration 0040): check `GET /integrations/google-drive-output` as well. Both count from when the row was
+written, so an old `dead` row set waiting again can be logged once or twice before the exporter's next run.
 
 ## 5. Disconnect
 

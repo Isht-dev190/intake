@@ -296,7 +296,8 @@ def register_maintenance(
     periodic("stalled", "* * * * *", lambda: maintenance.handle_stalled(app, sessions, policy))
     periodic("cleanup", "17 * * * *", lambda: maintenance.cleanup(app))
     # ADR 0015 §2.3: alert on the age of each stage's oldest due job, not only on queue length;
-    # then the IMAP and Sheets backlogs outside the job queue (follow-ups 197, 173, 257).
+    # then the IMAP, Sheets and Drive backlogs outside the job queue (follow-ups 197, 173, 257,
+    # 961).
     periodic("queue_age", "* * * * *", lambda: maintenance.queue_age(sessions))
     # Follow-up 540: ended rate-limit counters (write, `imap:`, `read:`, `cb:`), migration 0031.
     periodic(
