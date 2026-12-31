@@ -52,9 +52,10 @@ The job (`ExportJob`, task `intake.export` on queue `export`, run by the deliver
    waiting for a reconnect or failed holds it until the person acts (ADR 0025). Drive: the
    file row waits for the Drive output exporter, which runs in the same process.
 
-A job maintenance ends as stalled out of attempts leaves the export as it was (`queued` or
-`handed_off`, its delivery row `failed`): the maintenance role writes neither table, and another
-push sends an undelivered row again.
+A job maintenance ends as stalled out of attempts first has its export closed as its own last
+attempt would (`intake_end_stalled_export`, migration 0038, follow-up 962): a `queued` export
+`failed` (`StalledOutOfAttempts`), a handed-off webhook delivery not yet delivered `dead`.
+Another push sends a dead row again.
 
 Logs carry IDs and error classes only: never a URL, a secret, a body or a cell.
 """
@@ -406,7 +407,8 @@ class ExportJob:
             ).one_or_none()
             if export is None:
                 raise PermanentError("export not visible under the job's tenant")
-            if export.status in ("refused", "superseded"):
+            # Closed for good: a stalled job ended by maintenance (`failed`) that resumes too.
+            if export.status in ("refused", "superseded", "failed"):
                 return str(export.status)
             # Shared lock: a reprocess (a new generation) waits for the hand-off to commit.
             row = (

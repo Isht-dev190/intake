@@ -109,6 +109,7 @@ from intake_api.drive import (
 from intake_api.queue import RetryPolicy
 from intake_api.ratelimit import caller_scope, client_address
 from intake_api.schema import (
+    drive_outputs,
     sheet_exports,
     sheets_oauth_states,
     sheets_revokes,
@@ -1131,6 +1132,16 @@ async def _save_target(
                     target_id=target_id,
                     refresh_token=token.get_secret_value(),
                 )
+            )
+            # A Drive output waiting for this reconnect (it shares the grant; ADR 0026) runs on
+            # the exporter's next tick instead of at the end of its back-off.
+            await session.execute(
+                update(drive_outputs)
+                .where(
+                    drive_outputs.c.status != "failed",
+                    drive_outputs.c.last_error_class == "InvalidGrant",
+                )
+                .values(next_run_at=func.now(), updated_at=func.now())
             )
             saved = await _target(session)
     except IntegrityError as exc:  # two callbacks for one tenant at once

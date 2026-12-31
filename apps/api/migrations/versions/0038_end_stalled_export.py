@@ -13,11 +13,15 @@ two writes the export job itself does on its last attempt (`ExportJob._fail`, `E
   - closes a `queued` export as `failed`, error class `StalledOutOfAttempts`, and returns
     `failed`;
   - for a `handed_off` webhook export, sets its delivery row `dead` if it is `pending` or
-    `failed` (never a delivered one), and returns `buried`;
+    `failed` (never a delivered one), and returns `buried` (`unchanged` when the row was
+    already delivered or dead);
   - otherwise changes nothing and returns `unchanged` (a Sheets or Drive row is its exporter's;
     a closed export stays closed). No job of its own `doing`: `no_job`, nothing changed.
-- It returns a word only, never a row. Same definer hygiene as migration 0002: qualified names,
-  `pg_temp` last, EXECUTE revoked from PUBLIC.
+- It checks that the job is `doing`, not that its worker is gone: maintenance calls it only for
+  a job Procrastinate listed as stalled, and the export job's own hand-off treats `failed` as
+  final if a slow job resumes. It returns a word only, never a row.
+- Same definer hygiene as migration 0002: qualified names, `pg_temp` last, EXECUTE revoked from
+  PUBLIC.
 
 Revision ID: 0038
 Revises: 0037
@@ -43,6 +47,7 @@ DECLARE
   v_status text;
   v_kind text;
   v_delivery uuid;
+  v_rows integer;
 BEGIN
   IF v_tenant IS NULL THEN
     RAISE EXCEPTION 'no tenant set' USING ERRCODE = 'insufficient_privilege';
@@ -68,7 +73,10 @@ BEGIN
   IF v_status = 'handed_off' AND v_kind = 'webhook' AND v_delivery IS NOT NULL THEN
     UPDATE public.deliveries SET status = 'dead', updated_at = now()
      WHERE id = v_delivery AND tenant_id = v_tenant AND status IN ('pending', 'failed');
-    RETURN 'buried';
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    IF v_rows > 0 THEN
+      RETURN 'buried';
+    END IF;
   END IF;
   RETURN 'unchanged';
 END;

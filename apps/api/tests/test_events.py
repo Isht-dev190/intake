@@ -29,7 +29,7 @@ from intake_schemas.events import (
     event_json,
     render_event_schema,
 )
-from intake_schemas.receipt import SCHEMA_FILE, SCHEMA_VERSION
+from intake_schemas.receipt import SCHEMA_FILE, SCHEMA_VERSION, Receipt
 from tests.conftest import ClientFor, SessionsFor
 from tests.test_deliver import Receiver, receiver  # noqa: F401 (fixture)
 from tests.test_drive_output import _document, _output
@@ -172,24 +172,65 @@ def test_each_connector_names_its_kind_config_and_where_its_credential_lives() -
         assert "deliver" in connector.credential
 
 
-def test_an_event_missing_a_field_or_of_another_version_fails_the_schema() -> None:
-    """Negative: the published schema refuses what the contract doesn't promise."""
-    good = {
+def _valid_event() -> dict[str, Any]:
+    event = {
         "id": "evt_" + "0" * 32,
         "type": "document.accepted",
-        "version": 1,
+        "version": CONTRACT_VERSION,
         "timestamp": "2026-12-31T00:00:00Z",
-        "data": {},
+        "data": {
+            "document_id": str(UUID(int=1)),
+            "generation": 1,
+            "source": "upload",
+            "sha256": "0" * 64,
+            "content_type": "image/png",
+            "receipt_schema_version": SCHEMA_VERSION,
+            "receipt": Receipt.model_validate({}).model_dump(mode="json"),
+            "validation": {k: v for k, v in VERDICT.items() if k not in ("version", "rules")}
+            | {"rules_version": "rules-test", "rules": []},
+            "provenance": {
+                "source": "extraction",
+                "review": None,
+                "extraction_run_id": str(UUID(int=2)),
+                "provider": "fake",
+                "model_served": None,
+                "input_mode": "text",
+                "schema_version": SCHEMA_VERSION,
+                "pipeline_version": "test",
+                "validation_result_id": str(UUID(int=3)),
+                "rules_version": "rules-test",
+                "rules_decision": "accepted",
+            },
+        },
     }
-    receipt = {"not_a_receipt_field": "1"}  # the receipt schema (closed) refuses it
-    for broken in (
-        {**good, "data": {"receipt": receipt}},
-        {k: v for k, v in good.items() if k != "id"},
-        {**good, "version": 2},
-        {**good, "type": "document.rejected"},
-    ):
+    DocumentAcceptedEvent.model_validate(event)
+    return event
+
+
+def test_one_change_to_a_valid_event_fails_the_schema() -> None:
+    """Negative, from an event both the model and the schema accept: each case changes one
+    thing the contract promises (review of 6.6, M2)."""
+    good = _valid_event()
+    _validate(good)
+    _validate({**good, "added_later": True})  # open to added keys within the version
+
+    def data(**changed: Any) -> dict[str, Any]:
+        return {**good, "data": {**good["data"], **changed}}
+
+    broken = {
+        "no id": {k: v for k, v in good.items() if k != "id"},
+        "version 2": {**good, "version": 2},
+        "another type": {**good, "type": "document.rejected"},
+        "bad id": {**good, "id": "evt_x"},
+        "no receipt": {**good, "data": {k: v for k, v in good["data"].items() if k != "receipt"}},
+        "receipt refuses a key": data(receipt={**good["data"]["receipt"], "not_a_field": "1"}),
+        "unknown source": data(source="fax"),
+        "generation 0": data(generation=0),
+    }
+    for name, event in broken.items():
         with pytest.raises(jsonschema.ValidationError):
-            _validate(broken)
+            _validate(event)
+            pytest.fail(name)
 
 
 async def test_a_stored_verdict_outside_the_contract_is_refused_without_its_values(

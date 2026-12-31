@@ -780,6 +780,14 @@ async def test_invalid_grant_needs_a_reconnect_and_uses_no_attempt(
         assert _target_row(admin_sql, target)["status"] == "reconnect_needed"
         assert [r[1:3] for r in _exports(admin_sql, tenant)] == [("pending", 0)]
         assert google.calls("append") == []
+        # The Drive output on the same grant, waiting for the reconnect (ADR 0026).
+        output = admin_sql.execute(
+            "INSERT INTO drive_outputs (tenant_id, target_id, folder_name, connected_by,"
+            " last_error_class, next_run_at) VALUES (%s, %s, 'Out', 'dev', 'InvalidGrant',"
+            " now() + interval '1 hour') RETURNING id",
+            (tenant, target),
+        ).fetchone()
+        assert output is not None
         async with _api(tenant, google) as client:
             status = (await client.get("/integrations/google-sheets")).json()
             assert status["action"] == "Google refused the stored access: connect again"
@@ -788,6 +796,9 @@ async def test_invalid_grant_needs_a_reconnect_and_uses_no_attempt(
             reconnected = await _connect(client, google)
             assert reconnected.status_code == 200, reconnected.text
             assert reconnected.json()["target"]["status"] == "active"  # the same sheet kept
+        assert admin_sql.execute(
+            "SELECT next_run_at <= now() FROM drive_outputs WHERE id = %s", (output[0],)
+        ).fetchone() == (True,)  # woken, not left to its back-off
         report = await exporter.run(tenant, target)
     assert (report.outcome, report.exported) == ("ok", 1), report
     assert [r[0] for r in sheet.rows] == [row_key(document, 1)]

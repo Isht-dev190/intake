@@ -18,7 +18,8 @@ The network call itself stays where it already was, behind the outbox: the webho
 (`deliver.WebhookSender`, sent by the export job or the deliver stage), the Sheets exporter and
 the Drive output exporter (`intake-worker sheets`), each with its own retries, backoff and dead
 letter. Webhooks are the generic plug: anything that takes a signed HTTPS POST can plug in
-(`docs/outputs.md`). Other plugs (a CRM, a client's own system) are added as connectors here.
+(`docs/outputs.md`). Other plugs (a CRM, a receiver's own system) are added as connectors here,
+with their delivery-time writer added to `DeliverStageWithConnectors`.
 """
 
 import json
@@ -267,8 +268,9 @@ async def all_destinations(session: AsyncSession) -> list[Destination]:
 @dataclass(frozen=True)
 class DeliverStageWithConnectors(DeliverStageWithSheets):
     """The deliver stage (ADR 0018) with every outbox written before the webhooks are sent: the
-    Sheets row (ADR 0025), then the Drive output's file. A failed write (a database error) fails
-    the run before any webhook is sent."""
+    Drive output's file, then the Sheets row (ADR 0025), then the webhook rows. These writers are
+    each plug's own (not `Connector.send`); they find the row a push writes, and a push finds
+    theirs. A failed write (a database error) fails the run before any webhook is sent."""
 
     async def __call__(self, job: StageJob) -> StageResult:
         await drive_output.write_outbox(self.sessions, job.document)

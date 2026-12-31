@@ -368,7 +368,7 @@ async def test_the_exporter_makes_its_folder_once_and_uploads_each_file_as_json(
         assert secret not in caplog.text
 
 
-async def test_a_timeout_after_drive_stored_the_file_never_uploads_it_twice(
+async def test_a_timeout_after_drive_stored_the_file_is_looked_up_before_a_second_upload(
     tenant: UUID, admin_sql: psycopg.Connection, sessions_for: SessionsFor
 ) -> None:
     output = _output(admin_sql, tenant)

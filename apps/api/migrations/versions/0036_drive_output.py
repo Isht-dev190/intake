@@ -4,7 +4,8 @@ Drive folder the app creates, with the Sheets connection's `drive.file` grant (A
 - `drive_outputs`: one per tenant, tied to its Sheets target (the grant it uses; a Sheets
   disconnect deletes it, and its log, by cascade). The folder is the app's own: `drive.file`
   sees only files the app created, so it can't write into a folder a person made. `create_key`
-  is the folder's private app property, so a create that timed out is found, never repeated.
+  is the folder's private app property, so a create that timed out is looked for before it is
+  repeated.
   State, lease and backoff as `sheets_targets`: `creating` (no folder yet), `active`, `failed`
   (the dead letter; the retry route re-arms it).
 - `drive_files`: the outbox, one row per document generation, written by the deliver stage when
@@ -189,7 +190,11 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute(f"DROP FUNCTION {DUE_SIGNATURE}")
+    # Every tenant's Drive pushes: as the owner under forced RLS with no tenant set the delete
+    # would match nothing, and the CHECK below would then fail (as migrations 0010 and 0028).
+    op.execute("ALTER TABLE exports NO FORCE ROW LEVEL SECURITY")
     op.execute("DELETE FROM exports WHERE destination_kind = 'drive'")
+    op.execute("ALTER TABLE exports FORCE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE exports DROP CONSTRAINT exports_destination_kind_check")
     op.execute(
         "ALTER TABLE exports ADD CONSTRAINT exports_destination_kind_check"

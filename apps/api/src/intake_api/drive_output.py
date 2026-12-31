@@ -14,10 +14,12 @@ as one JSON file, the output contract's event (`intake_schemas.events`), into a 
   holding the event exactly as every connector carries it. A second write finds the row.
 - **Exporter** (`OutputExporter`, run by the Sheets exporter process, `intake-worker sheets`,
   role `deliver`): claims a due output with a lease, refreshes the access token, finds or
-  creates the folder (found again by a private app property, so a create that timed out is
-  never repeated), then uploads pending files one by one. A file attempted before is looked
-  for by its own app property before it is uploaded again, so a timeout after Google stored it
-  never makes a second file.
+  creates the folder (looked for by a private app property first, so a create that timed out
+  is found rather than repeated), then uploads pending files one by one. A file attempted
+  before is looked for by its own app property before it is uploaded again, so a timeout after
+  Google stored it doesn't make a second file, as long as Drive's search already lists it
+  (whether it lists a file created seconds before is not verified against Google; follow-up
+  967).
 - **Failures** as the Sheets exporter's (ADR 0015's rules on the output row): a 429, 5xx, 401,
   a rate-limit 403, a timeout or a network error backs off with full jitter; after
   `max_failures` in a row, or at once for a refusal that can't pass (403, 404, 400), the output
@@ -180,9 +182,9 @@ class DriveOutputClient(SheetsClient):
             raise SheetsError("GoogleResponseInvalid", transient=True)
         return value
 
-    async def _find(self, query: str) -> str | None:
+    async def _find(self, query: str, missing: str = "DriveNotFound") -> str | None:
         params = {"q": query, "fields": "files(id)", "pageSize": "10", "spaces": "drive"}
-        found = await self._call("GET", DRIVE_FILES, missing="DriveNotFound", params=params)
+        found = await self._call("GET", DRIVE_FILES, missing=missing, params=params)
         files = found.get("files")
         if not isinstance(files, list) or not files or not isinstance(files[0], dict):
             return None
@@ -213,7 +215,9 @@ class DriveOutputClient(SheetsClient):
         return await self._find(
             f"'{self._id(folder_id)}' in parents"
             f" and appProperties has {{ key='{FILE_PROPERTY}' and value='{key}' }}"
-            " and trashed = false"
+            " and trashed = false",
+            # A 404 here names the parent: the folder is gone, so a retry makes a new one.
+            missing=FOLDER_GONE,
         )
 
     async def upload(self, folder_id: str, name: str, key: str, body: str) -> str:

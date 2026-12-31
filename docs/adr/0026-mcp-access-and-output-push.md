@@ -32,7 +32,8 @@ receiver and a scripted Google transport, and the MCP tools in-process with the 
   receiver can't move from one plug to another.
 - **O3 one versioned output contract carried by every connector, behind one small interface (chosen):** the event is
   written once, as a JSON Schema third parties can validate against; webhook, Sheets and Drive carry the same event
-  (Sheets as cells cut from it); a new plug implements one protocol and its own outbox and sender.
+  (Sheets as cells cut from it); a new plug implements one protocol for pushes and destinations, plus its own
+  outbox, delivery-time writer and sender.
 - **O4 an integration platform inside Intake** (hosted n8n or similar, mapping per receiver): flexible, but a second
   product to run, secure and keep up to date, with credentials for every receiver in one more place.
 
@@ -55,8 +56,11 @@ O3 and A2.
   detail), and provenance (extraction run, provider, model served, input mode, schema and pipeline versions; or the
   review that approved it). The filename is not in it. The receipt is embedded by reference: the event's schema
   points `data.receipt` at the receipt schema `intake_schemas.receipt` publishes (`receipt.schema.json`) and the event
-  carries that module's `SCHEMA_VERSION`, so a new receipt version (sub-items, say) changes the receipt schema and
-  `receipt_schema_version`, not the event's schema or its version.
+  carries that module's `SCHEMA_VERSION`. A receipt version that only adds fields (sub-items, say) changes the receipt
+  schema and `receipt_schema_version`, not the event's schema file or its version; one that removes, renames or
+  retypes a receipt field needs a new event version. The receipt schema is exact for its version (it refuses keys it
+  doesn't list), and only the current one is published as a file; nothing yet enforces the additive rule for
+  receipts in a test (follow-up 965).
 - **Built once, in the deliver service** (`deliver.build_event`), from the accepted result in the database, and
   validated against the model before any connector gets it. A stored result that doesn't fit is a permanent error
   that names the failing locations only, never a value.
@@ -74,10 +78,15 @@ O3 and A2.
   that is gone or disabled raises `Refused`, a permanent error; other errors are the queue's permanent or transient
   errors as before.
 - Registered plugs: **webhook** and **Sheets**, as thin adapters over the code of ADRs 0018 and 0025 (not rewritten),
-  and **Drive** (below). The deliver stage writes every outbox (`DeliverStageWithConnectors`); the push job hands an
-  export to the connector of its kind.
+  and **Drive** (below). The protocol covers pushes and `GET /destinations`: the push job hands an export to the
+  connector of its kind. At delivery, the deliver stage (`DeliverStageWithConnectors`) still calls each plug's own
+  outbox writer directly (`drive_output.write_outbox`, `sheets.write_outbox`, then its own webhook rows), not
+  `Connector.send`, so each outbox has two writers (delivery and push). Both insert on the outbox's own unique key
+  (document, generation and destination), so they find the same row; a test exercises both writers for Drive only
+  (follow-up 966: one interface for both, or the same test for webhook and Sheets).
 - A further plug (a CRM, a receiver's own system) is a new connector: its config model, its outbox table with RLS,
-  its sender behind the queue, its credential in the deliver service only, and a threat-model section. It carries
+  its delivery-time writer added to `DeliverStageWithConnectors`, its sender behind the queue, its credential in the
+  deliver service only, and a threat-model section. It carries
   the same event. None is built now.
 
 ### The Drive plug
@@ -90,7 +99,8 @@ O3 and A2.
   connection removes the Drive output (cascade).
 - Outbox `drive_files` and settings row `drive_outputs` (migration 0036, RLS forced). The exporter runs in the Sheets
   exporter process with its own lease and backoff. The folder and each file carry a private app property, so a
-  create or upload that timed out after Google stored it is found again, not repeated. A deleted folder fails the
+  create or upload that timed out after Google stored it is looked for before it is repeated (whether Drive's search lists a file created seconds before is not verified against Google,
+  follow-up 967). A deleted folder fails the
   output and is recreated on retry. A refused grant waits for the Sheets reconnect without using an attempt.
 
 ### Pull and push over MCP

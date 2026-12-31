@@ -545,6 +545,7 @@ dev = [
     { name = "mcp" },
     { name = "mypy" },
     { name = "pytest" },
+    { name = "referencing" },
     { name = "ruff" },
     { name = "types-aiobotocore", extra = ["s3"] },
 ]
@@ -574,6 +575,7 @@ dev = [
     { name = "mcp", specifier = ">=2.4.1" },
     { name = "mypy", specifier = ">=2.5.0" },
     { name = "pytest", specifier = ">=9.2.0" },
+    { name = "referencing", specifier = ">=0.37.0" },
     { name = "ruff", specifier = ">=0.17.8" },
     { name = "types-aiobotocore", extras = ["s3"], specifier = ">=3.10.0" },
 ]

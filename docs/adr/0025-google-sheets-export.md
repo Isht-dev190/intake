@@ -247,3 +247,9 @@ OAuth clients (then `skipped_shared` is no longer needed); or a first real conne
 
 For the maintainer: turning it on changes what disconnect does at Google; leave it off to keep ADR 0025 as
 accepted. Threat model §9 is unchanged by the default.
+
+## Note 2026-12-31: the grant is shared with the Drive output
+A cross-reference, not a change to this decision: the Drive output connector (ADR 0026, migration 0036) writes its
+JSON files with this connection's `drive.file` grant and refresh token, in the same exporter process. It asks for no
+new scope. Disconnecting Sheets removes the Drive output too (cascade), and a reconnect wakes a Drive output waiting
+for it.

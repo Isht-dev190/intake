@@ -655,3 +655,7 @@ async def test_ending_a_stalled_export_job_closes_its_export_and_buries_its_deli
         "SELECT status FROM deliveries WHERE id = %s", (delivery,)
     ).fetchone() == ("dead",)
     assert _export(tenant.sql, not_doing)[:2] == ("queued", None)
+    # A slow job that resumes after maintenance closed its export hands nothing off (L3).
+    assert await job.run(JobInfo(None, 2), tenant.id, queued) == "failed"
+    assert _export(tenant.sql, queued)[:3] == ("failed", "StalledOutOfAttempts", None)
+    assert len(receiver.hits("/stalled")) == 1

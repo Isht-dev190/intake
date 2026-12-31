@@ -66,9 +66,12 @@ The receipt inside it has its own schema,
   doesn't list, so a receiver that validates against it keeps working when one is added. Ignore keys you don't use.
 - Any other change is a new `version` with its own schema file, sent beside the old one until receivers have moved.
 - The receipt has its own version (`data.receipt_schema_version`), and the event's schema refers to the receipt
-  schema instead of copying it. Under event version 1 a new receipt version only adds fields (announced by that
-  field); a receipt change that removes, renames or retypes one comes with a new event version. Check
-  `receipt_schema_version` before reading fields a later receipt version added.
+  schema (`$ref: receipt.schema.json`, resolved beside the event schema; the `$id` host `intake.invalid` is not
+  served, so load both files locally). Under event version 1 a new receipt version only adds fields; a receipt
+  change that removes, renames or retypes one comes with a new event version.
+- Unlike the event schema, the receipt schema is exact for its version: it refuses keys it doesn't list. Only the
+  current receipt schema is published, so a receiver that validates receipts must update its copy when
+  `receipt_schema_version` changes, or resolve `receipt.schema.json` to a schema of its own that accepts unknown keys.
 
 ## Delivery, retries and duplicates
 

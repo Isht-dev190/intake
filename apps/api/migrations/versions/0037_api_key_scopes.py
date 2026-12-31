@@ -28,6 +28,20 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # An `mcp` key is never widened to `documents`: the downgrade refuses while one exists.
+    op.execute("ALTER TABLE api_keys NO FORCE ROW LEVEL SECURITY")
+    op.execute("""
+        DO $$
+        DECLARE v_count integer;
+        BEGIN
+          SELECT count(*) INTO v_count FROM api_keys WHERE 'mcp' = ANY (scopes);
+          IF v_count > 0 THEN
+            RAISE EXCEPTION '% api key(s) carry the mcp scope: delete them before downgrading'
+              ' (intake-keys list shows them; a revoked key still counts)', v_count;
+          END IF;
+        END $$
+    """)
+    op.execute("ALTER TABLE api_keys FORCE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE api_keys DROP CONSTRAINT api_keys_scopes_check")
     op.execute(
         "ALTER TABLE api_keys ADD CONSTRAINT api_keys_scopes_check"

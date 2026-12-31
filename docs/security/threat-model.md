@@ -826,15 +826,17 @@ results it can read, and the destinations a push reaches. Never run against a re
   - **E/I (scope and token):** it uses the Sheets connection's `drive.file` grant and refresh token (ADR 0025): no new
     scope, flow or token. `drive.file` reaches only files the app created, so a stolen access token can't read or
     change the person's other files; the plug writes only into its own folder. The token stays readable by `deliver`
-    alone: the `api` role reads no token and writes no file row, folder ID or body
+    alone: the `api` role reads no token and inserts no file row, folder ID or body (it may update a file's
+    `status`, for the retry's re-arm, so it could also mark a pending file `exported`: follow-up 968)
     (`api/test_drive_output.py::test_the_api_role_reads_no_token_and_writes_no_file_or_folder`). Logs carry IDs and
     error classes only (`::test_the_exporter_makes_its_folder_once_and_uploads_each_file_as_json`).
   - **T (content in Drive):** the file is the event as JSON, not run by Drive; its name is built from IDs only
     (`::test_a_file_name_carries_ids_only`), so no document text becomes a file name a person sees in their Drive.
   - **T/D (duplicates and failures):** one file row per document generation, found again by a second write
     (`::test_the_deliver_stage_and_a_push_write_one_file_row_holding_the_event`); the folder and each file carry a
-    private app property, so a create or upload that timed out after Google stored it is found, not repeated
-    (`::test_a_timeout_after_drive_stored_the_file_never_uploads_it_twice`); 429 and 5xx back off with jitter and too
+    private app property, so a create or upload that timed out after Google stored it is looked for before it is
+    repeated (`::test_a_timeout_after_drive_stored_the_file_is_looked_up_before_a_second_upload`; against a fake
+    that lists a new file at once: whether Drive's search lists a file created seconds before is not verified against Google, follow-up 967); 429 and 5xx back off with jitter and too
     many failures dead-letter (`::test_a_rate_limit_backs_off_and_too_many_failures_dead_letter`); a deleted folder
     fails the output and a retry makes a new one (`::test_a_deleted_folder_fails_the_output_and_a_retry_makes_a_new_one`);
     a refused grant waits for the reconnect without using an attempt

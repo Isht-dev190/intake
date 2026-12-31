@@ -579,3 +579,49 @@ def test_0034_backfills_pending_drive_deadlines_and_round_trips_in_place(
         command.upgrade(cfg, "head")
         assert state() == at_0034
         assert deadlines() == {pending: 86_400.0, ended: None}
+
+
+# -- 0036 and 0037 downgrades with data (review of 6.6, M1 and L1) ----------------------------
+
+
+def test_the_0036_downgrade_removes_every_tenants_drive_push(scratch: tuple[Config, str]) -> None:
+    cfg, admin = scratch
+    command.upgrade(cfg, "0036")
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:  # a superuser: no RLS
+        doc_id, _ = _seed_superseded_task(conn)
+        tenant = conn.execute("SELECT tenant_id FROM documents WHERE id = %s", (doc_id,)).fetchone()
+        assert tenant is not None
+        for kind in ("drive", "webhook"):
+            conn.execute(
+                "INSERT INTO exports (tenant_id, document_id, generation, destination_kind,"
+                " destination_id, idempotency_key, requested_by)"
+                " VALUES (%s, %s, 1, %s, gen_random_uuid(), %s, 'key:test')",
+                (tenant[0], doc_id, kind, f"k-{kind}"),
+            )
+        command.downgrade(cfg, "0035")
+        kinds = conn.execute("SELECT destination_kind FROM exports").fetchall()
+        assert kinds == [("webhook",)]
+        forced = conn.execute(
+            "SELECT relforcerowsecurity FROM pg_class WHERE oid = 'exports'::regclass"
+        ).fetchone()
+        assert forced == (True,)
+
+
+def test_the_0037_downgrade_refuses_while_an_mcp_key_exists(scratch: tuple[Config, str]) -> None:
+    """Negative: an `mcp` key is never widened to `documents` by a downgrade."""
+    cfg, admin = scratch
+    command.upgrade(cfg, "0037")
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:
+        doc_id, _ = _seed_superseded_task(conn)
+        tenant = conn.execute("SELECT tenant_id FROM documents WHERE id = %s", (doc_id,)).fetchone()
+        assert tenant is not None
+        conn.execute(
+            "INSERT INTO api_keys (tenant_id, prefix, key_hash, scopes, name)"
+            " VALUES (%s, 'abcdefgh', %s, ARRAY['mcp'], 'mcp')",
+            (tenant[0], b"\x00" * 32),
+        )
+        with pytest.raises(Exception, match="carry the mcp scope"):
+            command.downgrade(cfg, "0036")
+        assert conn.execute("SELECT scopes FROM api_keys").fetchall() == [(["mcp"],)]
+        conn.execute("DELETE FROM api_keys")
+        command.downgrade(cfg, "0036")
