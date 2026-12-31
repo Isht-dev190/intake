@@ -267,8 +267,8 @@ async def test_an_edit_is_audited_and_the_model_output_is_kept(
 async def test_add_ons_can_be_added_and_edited_through_the_api(
     needs_review: NeedsReview, client_for: ClientFor
 ) -> None:
-    """receipt-v3: the review API edits an add-on like any field (the web form shows add-ons
-    but can't edit them yet, follow-up 974)."""
+    """receipt-v3: the review API edits an add-on like any field, and an item's whole add-on
+    list like the line list (how the web form removes one)."""
     doc_id = await needs_review()
     task_id = await _claimed(client_for, doc_id)
     url = f"/review/tasks/{task_id}/edit"
@@ -279,6 +279,13 @@ async def test_add_ons_can_be_added_and_edited_through_the_api(
     response = await _post(client_for, url, {"generation": 1, "reviewer": "rev-a", "edits": edit})
     assert response.status_code == 200, response.text
     assert response.json()["task"]["receipt"]["line_items"][0]["add_ons"] == [
+        {"name": "OAT MILK", "quantity": None, "price": "0.60"}
+    ]
+    remove = [{"path": "line_items/0/add_ons", "value": []}]
+    response = await _post(client_for, url, {"generation": 1, "reviewer": "rev-a", "edits": remove})
+    assert response.status_code == 200, response.text
+    assert response.json()["task"]["receipt"]["line_items"][0]["add_ons"] == []
+    assert response.json()["edits"][-1]["old_value"] == [
         {"name": "OAT MILK", "quantity": None, "price": "0.60"}
     ]
 
@@ -298,6 +305,8 @@ async def test_add_ons_can_be_added_and_edited_through_the_api(
         # add-on field the schema lacks)
         [{"path": "line_items/0/add_ons/0", "value": {"price": "9" * 65}}],
         [{"path": "line_items/0/add_ons/0", "value": {"unit_price": "1.00"}}],
+        [{"path": "line_items/0/add_ons", "value": [{"price": 1.00}]}],  # not printed text
+        [{"path": "line_items/0/add_ons", "value": [{"name": "x"}] * 33}],  # over MAX_ADD_ONS
     ],
 )
 async def test_an_edit_that_breaks_the_schema_is_422_and_saves_nothing(

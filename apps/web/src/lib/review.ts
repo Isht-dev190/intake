@@ -10,7 +10,7 @@
 import { sessionHeaders } from "@/lib/auth";
 import { config } from "@/lib/config";
 import type { DocumentResult } from "@/lib/api";
-import type { LineItem } from "@/lib/receipt";
+import type { AddOn, LineItem } from "@/lib/receipt";
 
 // `superseded`: closed by a reprocess of the document (migration 0010), not by a reviewer.
 export type TaskStatus = "open" | "approved" | "rejected" | "superseded";
@@ -50,8 +50,9 @@ export type TaskDetail = {
   stale: boolean;
 };
 
-/** One field change: `total`, `line_items/0/price`, or `line_items` for the whole list. */
-export type FieldEdit = { path: string; value: string | null | LineItem[] };
+/** One field change: `total`, `line_items/0/price`, `line_items/0/add_ons/1/price`, or a whole
+ * list (`line_items`, `line_items/0/add_ons`). */
+export type FieldEdit = { path: string; value: string | null | LineItem[] | AddOn[] };
 
 /** A schema or input problem; `path` is the edit path it belongs to, when known. */
 export type FieldProblem = { path: string | null; message: string };

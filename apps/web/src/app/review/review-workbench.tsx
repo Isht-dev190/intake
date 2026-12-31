@@ -8,8 +8,8 @@ import { SignInAgain } from "@/components/sign-in-again";
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
 import { matchedWithOcrTolerance } from "@/lib/field-boxes";
-import { HEADER_FIELDS, ITEM_FIELDS, editPath, toReceipt, verdictPath, type Receipt } from "@/lib/receipt";
-import type { FieldEdit, FieldProblem, ReviewFailure, TaskDetail } from "@/lib/review";
+import { toReceipt, type Receipt } from "@/lib/receipt";
+import type { FieldProblem, ReviewFailure, TaskDetail } from "@/lib/review";
 import {
   REVIEWER_MAX_LENGTH,
   REVIEWER_PATTERN,
@@ -24,18 +24,19 @@ import {
   reloadTaskAction,
   saveEditsAction,
 } from "./actions";
-import { PageViewer } from "./page-viewer";
 import {
-  ReceiptPanel,
-  draftHeader,
-  draftItems,
+  diff,
+  inputPaths,
+  refEditPath,
   refValue,
+  refVerdictPath,
   toDraft,
   type Draft,
   type FieldRef,
-} from "./receipt-panel";
+} from "./draft";
+import { PageViewer } from "./page-viewer";
+import { ReceiptPanel } from "./receipt-panel";
 
-const MAX_EDITS = 50; // review.py MAX_EDITS
 const REVIEWER_RULE = "Use 1–64 letters, digits, or . _ @ - (no spaces).";
 
 type Action = "next" | "reload" | "save" | "approve" | "reject";
@@ -50,34 +51,6 @@ const PENDING_TEXT: Record<Action, string> = {
   approve: "Approving…",
   reject: "Rejecting…",
 };
-
-/** The changes from the receipt under review to the draft, in the API's edit paths. */
-function diff(receipt: Receipt, draft: Draft): FieldEdit[] {
-  const edits: FieldEdit[] = [];
-  for (const [key] of HEADER_FIELDS) {
-    const value = draftHeader(draft, key);
-    if (value !== receipt[key]) edits.push({ path: editPath(key), value });
-  }
-  const items = draftItems(draft);
-  const cells: FieldEdit[] = [];
-  const sameLength = items.length === receipt.line_items.length;
-  if (sameLength) {
-    items.forEach((item, i) => {
-      for (const [key] of ITEM_FIELDS) {
-        if (item[key] !== receipt.line_items[i][key]) {
-          cells.push({ path: editPath(key, i), value: item[key] });
-        }
-      }
-    });
-  }
-  // Lines added or removed, or too many cells for one request: replace the whole list.
-  if (!sameLength || edits.length + cells.length > MAX_EDITS) {
-    edits.push({ path: "line_items", value: items });
-  } else {
-    edits.push(...cells);
-  }
-  return edits;
-}
 
 /** A JSON value from the edit log, as text. Untrusted: rendered as text only. */
 function printed(value: unknown): string | null {
@@ -340,8 +313,7 @@ export function ReviewWorkbench({
   }, []);
 
   // Problems with no input on screen (a whole line, the list, or the request) go in the notice.
-  const shownPaths = new Set<string>(HEADER_FIELDS.map(([key]) => editPath(key)));
-  draft?.items.forEach((_, i) => ITEM_FIELDS.forEach(([key]) => shownPaths.add(editPath(key, i))));
+  const shownPaths = inputPaths(draft);
   const loose = problems.filter((p) => p.path === null || !shownPaths.has(p.path) || !editing);
 
   return (
@@ -670,15 +642,13 @@ function TaskView({
     selectedRef === null
       ? null
       : {
-          path: selectedRef.kind === "header" ? selectedRef.key : `line_items/${selectedRef.line}/${selectedRef.key}`,
+          path: refEditPath(selectedRef),
           label: selectedRef.label,
           value: refValue(selectedRef, receipt, draft),
           // Follow-up 460: validate trusted this value only with OCR tolerance.
           ocrTolerant: matchedWithOcrTolerance(
             rules,
-            selectedRef.kind === "header"
-              ? verdictPath(selectedRef.key)
-              : verdictPath(selectedRef.key, selectedRef.line),
+            refVerdictPath(selectedRef),
             refValue(selectedRef, receipt, draft),
             result.extraction ? refValue(selectedRef, toReceipt(result.extraction.output), null) : null,
           ),

@@ -57,7 +57,7 @@ from tests.conftest import (
     api_settings,
     service_settings,
 )
-from tests.test_extract import extract_for, parsed  # noqa: F401 (fixtures)
+from tests.test_extract import ITEM, RECEIPT, extract_for, parsed  # noqa: F401 (fixtures)
 from tests.test_parse import new_upload, runner_for  # noqa: F401 (fixtures)
 from tests.test_queue import NO_WAIT, _doc, _jobs
 from tests.test_validate import GROUNDED, Extracted, extracted, validator  # noqa: F401
@@ -482,6 +482,46 @@ async def test_a_review_approved_through_the_api_delivers_the_reviewed_receipt(
     assert provenance["review"] == {"task_id": str(task), "corrected": edit}
     assert provenance["rules_decision"] == "needs_review"
     assert "tester" not in hit.body.decode()  # reviewer names stay out of the payload
+
+
+async def test_add_ons_corrected_in_review_are_what_is_delivered(
+    extracted: Extracted,  # noqa: F811
+    validator: StageRunner,  # noqa: F811
+    endpoint: Callable[..., Awaitable[Endpoint]],
+    deliverer: StageRunner,
+    receiver: Receiver,
+    client: httpx.AsyncClient,
+    admin_sql: psycopg.Connection,
+) -> None:
+    """Follow-up 974, with the edits the review form sends (`draft.ts`): an add-on's values
+    corrected cell by cell, then a wrong one removed by the item's remaining list."""
+    wrong = {"name": "FLAT WHITE", "quantity": "9", "price": "4.50"}
+    misread = {"name": "0AT MILK", "quantity": None, "price": "5.00"}
+    item = {**ITEM, "add_ons": [wrong, misread]}
+    doc_id = await extracted(reply=json.dumps({**RECEIPT, "line_items": [item]}))
+    assert await validator.run(JobInfo(None, 1), TENANT_A, doc_id, 1) is Outcome.SUCCEEDED
+    row = admin_sql.execute(
+        "SELECT id FROM review_tasks WHERE document_id = %s", (doc_id,)
+    ).fetchone()
+    assert row is not None
+    right = {"name": "OAT MILK", "quantity": "1", "price": "0.50"}
+    cells = [{"path": f"line_items/0/add_ons/1/{k}", "value": v} for k, v in right.items()]
+    for edits in (cells, [{"path": "line_items/0/add_ons", "value": [right]}]):
+        body = {"generation": 1, "reviewer": "tester", "edits": edits}
+        edited = await client.post(f"/review/tasks/{row[0]}/edit", json=body)
+        assert edited.status_code == 200, edited.text
+    approved = await client.post(
+        f"/review/tasks/{row[0]}/approve", json={"generation": 1, "reviewer": "tester"}
+    )
+    assert approved.status_code == 200, approved.text
+    await endpoint(receiver.url("/add-ons"))
+    assert await _deliver(deliverer, doc_id) is Outcome.SUCCEEDED
+    [hit] = receiver.hits("/add-ons")
+    data = json.loads(hit.body)["data"]
+    assert data["receipt"]["line_items"] == [{**item, "add_ons": [right]}]
+    assert data["provenance"]["review"]["corrected"] is True
+    for gone in ("0AT MILK", '"9"', "5.00"):  # what the reviewer corrected or removed
+        assert gone not in hit.body.decode()
 
 
 # -- SSRF -------------------------------------------------------------------------------------
