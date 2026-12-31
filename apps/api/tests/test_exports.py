@@ -20,6 +20,7 @@ from intake_api import maintenance, queue
 from intake_api.dbadmin import libpq_dsn
 from intake_api.deliver import (
     DeliveryFailed,
+    SendResult,
     WebhookSender,
     WebhookSettings,
     event_id,
@@ -211,6 +212,72 @@ async def test_a_push_queues_one_export_and_one_job_and_a_replay_queues_nothing(
     assert [e["id"] for e in listed.json()] == [export["id"]]
     count = tenant.sql.execute("SELECT count(*) FROM exports WHERE document_id = %s", (doc,))
     assert count.fetchone() == (1,)
+
+
+async def _blocked_insert(sql: psycopg.Connection) -> None:
+    """Wait until a request's INSERT into `exports` waits on another transaction's row."""
+    for _ in range(200):
+        row = sql.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+            " AND usename = 'api' AND wait_event_type = 'Lock'"
+            " AND query ILIKE 'INSERT INTO exports%'"
+        ).fetchone()
+        if row is not None and row[0] == 1:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("no request ever waited on the key")
+
+
+@pytest.mark.parametrize("first_commits", [True, False])
+async def test_a_push_that_loses_the_race_for_its_key_replays_and_queues_nothing(
+    client_for: ClientFor, tenant: Tenant, db: Db, first_commits: bool
+) -> None:
+    """Follow-up 963: both requests looked the key up before either wrote it. The other
+    request is a transaction held open here, so the interleaving is the same on every run: the
+    second one waits on the key, then replays the first (committed) or goes ahead (rolled
+    back)."""
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    async with client_for(api_settings(dev_tenant_id=tenant.id)) as client:
+        with psycopg.connect(libpq_dsn(db.admin)) as other:
+            first = _one(
+                other,
+                "INSERT INTO exports (tenant_id, document_id, generation, destination_kind,"
+                " destination_id, idempotency_key, requested_by)"
+                " VALUES (%s, %s, 1, 'webhook', %s, 'raced', 'dev') RETURNING id",
+                (tenant.id, doc, hook),
+            )
+            second = asyncio.create_task(_push(client, doc, hook, "raced"))
+            await _blocked_insert(tenant.sql)
+            if first_commits:
+                other.commit()
+            else:
+                other.rollback()
+            response = await asyncio.wait_for(second, timeout=20)
+    if first_commits:
+        assert response.status_code == 200, response.text
+        assert response.headers["Idempotent-Replayed"] == "true"
+        assert response.json()["id"] == str(first)
+        assert _jobs(tenant.sql, str(first)) == []  # the replay queued nothing itself
+    else:
+        assert response.status_code == 202, response.text
+        assert response.json()["id"] != str(first)
+        assert len(_jobs(tenant.sql, response.json()["id"])) == 1
+    assert tenant.sql.execute(
+        "SELECT count(*) FROM exports WHERE document_id = %s", (doc,)
+    ).fetchone() == (1,)
+
+
+async def test_simultaneous_pushes_with_one_key_make_one_export_and_one_job(
+    client_for: ClientFor, tenant: Tenant
+) -> None:
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    async with client_for(api_settings(dev_tenant_id=tenant.id)) as client:
+        responses = await asyncio.gather(*(_push(client, doc, hook, "same") for _ in range(4)))
+    assert sorted(r.status_code for r in responses) == [200, 200, 200, 202]
+    [export_id] = {r.json()["id"] for r in responses}
+    assert len(_jobs(tenant.sql, export_id)) == 1
 
 
 async def test_refusals_another_tenant_unknown_not_delivered_disabled_and_no_key(
@@ -471,6 +538,77 @@ async def test_the_deliver_worker_runs_a_queued_export_through_the_queue(
     assert _jobs(tenant.sql, str(export_id)) == [
         ("export", "intake.export", str(tenant.id), "succeeded")
     ]
+
+
+class _Overlap(WebhookSender):
+    """A slow sender that records which URLs were being sent at the same moment."""
+
+    sending: list[str]
+    together: set[frozenset[str]]
+    sent: list[str]
+
+    def __init__(self) -> None:  # the base is a frozen dataclass
+        self.__dict__.update(sending=[], together=set(), sent=[])
+
+    async def send(self, url: str, *_: object, **__: object) -> SendResult:
+        self.sending.append(url)
+        self.together.add(frozenset(self.sending))
+        await asyncio.sleep(0.5)
+        self.sending.remove(url)
+        self.sent.append(url)
+        return SendResult(True, status_code=200)
+
+
+async def test_two_export_jobs_of_one_document_never_run_at_once(
+    client_for: ClientFor, tenant: Tenant, sessions_for: SessionsFor, db: Db
+) -> None:
+    """Follow-up 963: the document's queue lock (migration 0035), exercised with two workers.
+    A push of another document does overlap, so the workers were really running in parallel."""
+    doc, other = seed_document(tenant.sql, tenant.id), seed_document(tenant.sql, tenant.id)
+    urls = [f"https://hooks.example.com/{name}" for name in ("one", "two", "other")]
+    hooks = [seed_endpoint(tenant.sql, tenant.id, url)[0] for url in urls]
+    # Other tests' export jobs are not this test's to run.
+    tenant.sql.execute(
+        "UPDATE procrastinate_jobs SET status = 'cancelled' WHERE queue_name = 'export'"
+        " AND status = 'todo'"
+    )
+    exports = [
+        await _queued(client_for, tenant, d, h)
+        for d, h in zip((doc, doc, other), hooks, strict=True)
+    ]
+    sender, policy = _Overlap(), RetryPolicy(max_attempts=1)
+
+    async def worker() -> None:
+        app = queue.create_app(libpq_dsn(db.url("deliver")))
+        queue.register_export(app, ExportJob(sessions_for("deliver"), sender, policy), policy)
+        await queue.run_worker(app, [queue.EXPORT_QUEUE], wait=False)
+
+    for _ in range(3):  # a worker that finds only a locked job ends; the job waits for the next
+        await asyncio.wait_for(asyncio.gather(worker(), worker()), timeout=60)
+    assert sorted(sender.sent) == sorted(urls)
+    assert not any({urls[0], urls[1]} <= group for group in sender.together)
+    assert any(len(group) == 2 for group in sender.together)
+    assert [_jobs(tenant.sql, str(e))[0][3] for e in exports] == ["succeeded"] * 3
+
+
+async def test_two_hand_offs_at_once_write_one_delivery_row(
+    client_for: ClientFor, tenant: Tenant, sessions_for: SessionsFor
+) -> None:
+    """Without the queue's lock (a stalled job run again while its first worker still lives):
+    the outbox's unique key makes it one row, whichever export wrote it."""
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    ids = [await _queued(client_for, tenant, doc, hook) for _ in range(2)]
+    jobs = [ExportJob(sessions_for("deliver"), _Overlap(), RetryPolicy()) for _ in ids]
+    outcomes = await asyncio.gather(
+        *(job.run(JobInfo(None, 1), tenant.id, e) for job, e in zip(jobs, ids, strict=True))
+    )
+    assert outcomes == ["delivered", "delivered"]
+    rows = tenant.sql.execute(
+        "SELECT id, status FROM deliveries WHERE document_id = %s", (doc,)
+    ).fetchall()
+    assert [status for _, status in rows] == ["delivered"]
+    assert {_export(tenant.sql, e)[2] for e in ids} == {rows[0][0]}
 
 
 async def test_a_stalled_export_job_is_retried_while_attempts_remain_then_ended(
