@@ -23,7 +23,7 @@ def _statuses(verdict: rules.Verdict, rule: str) -> list[str]:
 
 
 def test_the_rules_version_is_current() -> None:
-    assert RULES_VERSION == "receipt-rules-v9"
+    assert RULES_VERSION == "receipt-rules-v10"
 
 
 @pytest.mark.parametrize(

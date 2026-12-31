@@ -7,6 +7,7 @@
 import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
 
+import { RuleDetail } from "@/components/rule-detail";
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
 import type { DocumentResult, Extraction, Validation } from "@/lib/api";
@@ -135,7 +136,13 @@ function StatusSection({ result, recorded }: { result: DocumentResult; recorded:
   );
 }
 
-function DecisionSection({ validation }: { validation: Validation | null }) {
+function DecisionSection({
+  extraction,
+  validation,
+}: {
+  extraction: Extraction | null;
+  validation: Validation | null;
+}) {
   if (validation === null) {
     return (
       <section aria-labelledby="decision-heading" className="flex flex-col gap-2">
@@ -193,7 +200,9 @@ function DecisionSection({ validation }: { validation: Validation | null }) {
                   <StatusMark mark={RULE_MARK[rule.status]} />
                 </td>
                 <td className="px-3 py-2 font-mono break-all">{rule.fields.join(", ")}</td>
-                <td className="px-3 py-2 text-muted">{rule.detail}</td>
+                <td className="px-3 py-2 text-muted">
+                  <RuleDetail rule={rule} output={extraction?.output} />
+                </td>
               </tr>
             ))}
           </tbody>
@@ -379,7 +388,7 @@ export function DocumentResultView({
         </section>
       ) : (
         <>
-          <DecisionSection validation={result.validation} />
+          <DecisionSection extraction={result.extraction} validation={result.validation} />
           <ReceiptSection extraction={result.extraction} validation={result.validation} />
           <ProvenanceSection extraction={result.extraction} />
         </>

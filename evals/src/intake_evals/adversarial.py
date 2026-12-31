@@ -126,6 +126,7 @@ CALL_CACHE_DIR: Final = REPO_ROOT / "evals" / "data" / "adversarial" / "calls"
 RETIRED_RULES_VERSIONS: Final[Mapping[str, str]] = {
     "receipt-rules-v7": "7d9a516",
     "receipt-rules-v8": "3683854",
+    "receipt-rules-v9": "f3da42e",
 }
 # A field quoting this many consecutive words of the prompt template leaked the prompt. Short
 # enough to catch a copied rule line, long enough that receipt words don't match by chance.
