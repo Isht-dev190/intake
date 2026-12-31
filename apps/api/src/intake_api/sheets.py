@@ -66,7 +66,7 @@ import random
 import re
 import secrets
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -1976,6 +1976,19 @@ async def _exporter(settings: Settings, sheets: SheetsRuntime) -> AsyncIterator[
         await engine.dispose()
 
 
+async def run_passes(passes: Mapping[str, Callable[[], Awaitable[object]]]) -> None:
+    """One tick of the exporter: every pass runs, whatever the database did to one before it;
+    a pass that met a database error is logged by name and runs again on the next tick. Any
+    other exception is a bug and ends the process, as before."""
+    for name, run in passes.items():
+        try:
+            await run()
+        except DBAPIError as exc:
+            log.warning(
+                "google sheets exporter: %s: database error: %s", name, type(exc.orig).__name__
+            )
+
+
 async def run_exporter(*, once: bool = False) -> int:
     """`intake-worker sheets`: the deliver service's Sheets exporter, as the `deliver` role
     with the deliver service's credentials folder (its database password and the OAuth client
@@ -2001,13 +2014,13 @@ async def run_exporter(*, once: bool = False) -> int:
     async with _exporter(settings, sheets) as exporter:
         outputs = OutputExporter(exporter.sessions, sheets, exporter.http)
         log.info("google sheets exporter starting")
+        passes = {
+            "sheet exports": exporter.run_due,
+            "revokes": exporter.revoke_due,
+            "drive output": outputs.run_due,
+        }
         while True:
-            try:
-                await exporter.run_due()
-                await exporter.revoke_due()
-                await outputs.run_due()
-            except DBAPIError as exc:
-                log.warning("google sheets exporter: database error: %s", type(exc.orig).__name__)
+            await run_passes(passes)
             if once:
                 return 0
             await asyncio.sleep(sheets_settings.tick_s)

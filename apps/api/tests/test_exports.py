@@ -16,7 +16,7 @@ import pytest
 from psycopg import errors
 
 from intake_api import exports as exports_module
-from intake_api import maintenance, queue
+from intake_api import logs, maintenance, observability, queue, worker
 from intake_api.connectors import DeliverStageWithConnectors
 from intake_api.dbadmin import libpq_dsn
 from intake_api.deliver import (
@@ -35,6 +35,7 @@ from intake_api.stages import Document, StageJob
 from intake_schemas.receipt import SCHEMA_VERSION
 from tests.conftest import ClientFor, Db, SessionsFor, api_settings
 from tests.test_deliver import Receiver, receiver, verify  # noqa: F401 (fixture)
+from tests.test_observability import start
 
 pytestmark = pytest.mark.anyio
 
@@ -686,7 +687,7 @@ async def test_the_deliver_worker_runs_a_queued_export_through_the_queue(
     )
     app = queue.create_app(libpq_dsn(db.url("deliver")))
     policy = RetryPolicy(max_attempts=2)
-    queue.register_export(app, ExportJob(sessions_for("deliver"), sender(), policy), policy)
+    worker.register_exports(app, sessions_for("deliver"), sender(), policy)
     await asyncio.wait_for(queue.run_worker(app, [queue.EXPORT_QUEUE], wait=False), timeout=60)
     assert len(receiver.hits("/queued")) == 1
     assert _jobs(tenant.sql, str(export_id)) == [
@@ -866,6 +867,104 @@ class _CutOff(WebhookSender):
         raise TimeoutError
 
 
+async def test_a_push_that_ends_without_a_retry_is_reported_once_and_a_retry_never(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Follow-up 961: a delivery out of attempts, one refused for good, one cut off on the last
+    attempt, and a hand-off that can't be done."""
+    doc = seed_document(tenant.sql, tenant.id)
+    policy, reported = RetryPolicy(max_attempts=2), list[str]()
+
+    def job(by: WebhookSender) -> ExportJob:
+        hook = lambda exc: reported.append(type(exc).__name__)  # noqa: E731
+        return ExportJob(sessions_for("deliver"), by, policy, on_dead=hook)
+
+    async def push(path: str) -> UUID:
+        hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url(path))
+        return await _queued(client_for, tenant, doc, hook)
+
+    receiver.script["/flaky"] = [503, 503]
+    flaky = await push("/flaky")
+    with pytest.raises(DeliveryFailed):
+        await job(sender()).run(JobInfo(None, 1), tenant.id, flaky)
+    assert reported == []  # the queue retries it
+    assert await job(sender()).run(JobInfo(None, 2), tenant.id, flaky) == "dead"
+    assert reported == ["DeliveryFailed"]
+
+    receiver.script["/refuses"] = [410]
+    assert await job(sender()).run(JobInfo(None, 1), tenant.id, await push("/refuses")) == "dead"
+    cut = await push("/cut-off")
+    for attempt in (1, 2):
+        with pytest.raises(TimeoutError):
+            await job(_CutOff()).run(JobInfo(None, attempt), tenant.id, cut)
+    assert reported[1:] == ["PermanentError", "TimeoutError"]
+
+    # Not failures of the push: a delivered row, and an endpoint disabled after the hand-off.
+    delivered = await push("/fine")
+    assert await job(sender()).run(JobInfo(None, 1), tenant.id, delivered) == "delivered"
+    receiver.script["/disabled"] = [503]
+    disabled = await push("/disabled")
+    with pytest.raises(DeliveryFailed):
+        await job(sender()).run(JobInfo(None, 1), tenant.id, disabled)
+    tenant.sql.execute(
+        "UPDATE webhook_endpoints SET enabled = false, disabled_at = now() WHERE tenant_id = %s",
+        (tenant.id,),
+    )
+    assert await job(sender()).run(JobInfo(None, 2), tenant.id, disabled) == "dead"
+    assert len(reported) == 3
+
+    async def broken(*_: object) -> None:
+        raise PermanentError("the stored receipt fails today's schema")
+
+    unbuilt = await push("/never")
+    monkeypatch.setattr(exports_module, "build_event", broken)
+
+    def broken_hook(exc: BaseException) -> None:
+        reported.append("hook")
+        raise RuntimeError("sentry down")
+
+    failing = ExportJob(sessions_for("deliver"), sender(), policy, on_dead=broken_hook)
+    with pytest.raises(PermanentError):  # the hook's own error changes nothing
+        await failing.run(JobInfo(None, 1), tenant.id, unbuilt)
+    assert reported[3:] == ["hook"]
+    assert _export(tenant.sql, unbuilt)[0] == "failed"
+
+
+async def test_a_dead_push_reaches_sentry_with_ids_only(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+    db: Db,
+) -> None:
+    """The worker's own wiring (`worker.register_exports`), through the queue."""
+    receiver.script["/gone"] = [410]
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/gone"))
+    export_id = await _queued(client_for, tenant, doc, hook)
+    app, policy = queue.create_app(libpq_dsn(db.url("deliver"))), RetryPolicy()
+    worker.register_exports(app, sessions_for("deliver"), sender(), policy)
+    captured = start("worker")
+    try:
+        await asyncio.wait_for(queue.run_worker(app, [queue.EXPORT_QUEUE], wait=False), 60)
+        mine = [e for e in captured.events() if e["tags"].get("document_id") == str(doc)]
+        everything = captured.everything()
+    finally:
+        observability.reset_for_tests()
+    assert len(mine) == 1
+    tags = mine[0]["tags"]
+    assert (tags["task"], tags["outcome"]) == ("export", "dead")
+    assert tags["job_id"] and "stage" not in tags
+    assert receiver.url("/gone") not in everything
+    assert _export(tenant.sql, export_id)[0] == "handed_off"
+
+
 async def test_an_interrupted_last_attempt_buries_the_row(
     client_for: ClientFor, tenant: Tenant, sessions_for: SessionsFor
 ) -> None:
@@ -945,6 +1044,12 @@ async def test_ending_a_stalled_export_job_closes_its_export_and_buries_its_deli
     async def fail(_: object, job_id: int) -> None:
         ended.append(job_id)
 
+    reported: list[tuple[str, object, str | None]] = []
+
+    def capture(exc: BaseException, tags: object = None) -> None:
+        reported.append((type(exc).__name__, tags, logs.current().get("job_id")))
+
+    monkeypatch.setattr(observability, "capture_dead", capture)
     monkeypatch.setattr(queue, "stalled_maintenance_jobs", nothing)
     monkeypatch.setattr(queue, "stalled_jobs", nothing)
     monkeypatch.setattr(queue, "stalled_export_jobs", stalled)
@@ -957,6 +1062,8 @@ async def test_ending_a_stalled_export_job_closes_its_export_and_buries_its_deli
     sessions = sessions_for("maintenance")
     assert await maintenance.handle_stalled(app, sessions, RetryPolicy(max_attempts=10)) == 3
     assert ended == [0, 1, 2]
+    # Each ended export once (follow-up 961).
+    assert reported == [("WorkerLost", {"task": "export"}, str(i)) for i in range(3)]
     assert _export(tenant.sql, queued)[:2] == ("failed", "StalledOutOfAttempts")
     assert _export(tenant.sql, handed)[:2] == ("handed_off", None)
     assert tenant.sql.execute(

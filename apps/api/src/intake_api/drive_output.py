@@ -51,7 +51,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from intake_api import logs
+from intake_api import logs, observability
 from intake_api.deliver import build_event
 from intake_api.documents import RunTenant, Tenant, _db_error
 from intake_api.drive import (
@@ -67,6 +67,7 @@ from intake_api.schema import drive_files, drive_outputs, sheets_targets, sheets
 from intake_api.sheets import (
     DRIVE_FILES,
     SheetsClient,
+    SheetsDeadLetter,
     SheetsError,
     SheetsRuntime,
     SheetsSettings,
@@ -92,6 +93,10 @@ _DRIVE_ID: Final = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _ERROR_CLASS: Final = re.compile(r"[A-Za-z]{1,64}")
 _MAX_RESPONSE: Final = 64 * 1024
 FOLDER_GONE: Final = "DriveFolderNotFound"
+
+
+class DriveOutputDeadLetter(SheetsDeadLetter):
+    """Reported to Sentry when a tenant's Drive output stops (`failed`); the error class only."""
 
 
 def file_key(document_id: UUID, generation: int) -> str:
@@ -665,6 +670,9 @@ class OutputExporter:
                     )
                     .values(**row_values)
                 )
+        if dead and fenced:
+            # Once per transition, as `sheets.Exporter` (follow-up 961).
+            observability.capture_dead(DriveOutputDeadLetter(error_class))
         return report
 
 

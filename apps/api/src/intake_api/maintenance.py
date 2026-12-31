@@ -28,7 +28,8 @@
 - `prune_sheets_revokes` (follow-up 168): every tenant's finished Sheets revokes older than
   `SHEETS_REVOKE_KEEP_S`, through the definer `intake_prune_sheets_revokes` (migration 0034),
   which keeps pending ones and each tenant's newest (`SHEETS_REVOKE_PRUNE_CRON`).
-- `queue_age`: the queue-age alert (`containment.alert_queue_age`, each stage's oldest due job)
+- `queue_age`: the queue-age alert (`containment.alert_queue_age`, the oldest due job of each
+  stage and of the pushes' `export` queue)
   plus two backlogs outside the job queue (follow-ups 197 and 173): the oldest active IMAP
   mailbox due and not polled (`intake_imap_due_age`), and the oldest pending `sheet_exports`
   row (`intake_sheets_pending_age`). Both definer functions (migration 0025) return a count and
@@ -471,7 +472,8 @@ async def _handle_stalled_export(
     hands off once and sends only an undelivered row. Before it is ended, its export is closed
     as the job's own last attempt would (follow-up 962, migration 0038): a `queued` one
     `failed`, a handed-off webhook delivery not yet delivered `dead`. Another push of the
-    document sends a dead one again."""
+    document sends a dead one again. Reported once (follow-up 961), unless the export had
+    already finished (`unchanged`)."""
     if policy is None:
         policy = queue.retry_policy("deliver")
     ctx: dict[str, object] = {"job_id": job.job_id}
@@ -496,6 +498,15 @@ async def _handle_stalled_export(
         ctx["export_id"] = str(job.export_id)
     await queue.fail_stalled(app, job.job_id)
     log.error("stalled export job out of attempts; ended (export %s)", outcome, extra=ctx)
+    if outcome == "unchanged":
+        return
+    try:
+        with logs.bound(job_id=job.job_id):
+            observability.capture_dead(
+                WorkerLost("worker lost on the last attempt"), tags={"task": "export"}
+            )
+    except Exception as error:
+        log.warning("dead-export report failed (%s)", type(error).__name__)
 
 
 async def _handle_stalled_job(

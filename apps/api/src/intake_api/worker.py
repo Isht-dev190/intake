@@ -50,6 +50,11 @@ def _report_dead(exc: BaseException) -> None:
     observability.capture_dead(exc)
 
 
+def _report_dead_export(exc: BaseException) -> None:
+    """A push that ended without a retry (6.6, follow-up 961): no stage, so a task tag."""
+    observability.capture_dead(exc, tags={"task": "export"})
+
+
 @dataclass
 class _FailureDecision:
     """What the runner decided for the failure it is recording in this job (`job_will_retry`):
@@ -240,6 +245,20 @@ def reported_task(
     return reported
 
 
+def register_exports(
+    app: procrastinate.App,
+    sessions: async_sessionmaker[AsyncSession],
+    sender: WebhookSender,
+    policy: queue.RetryPolicy,
+) -> None:
+    """6.6 (ADR 0026): pushes of a delivered document's output, on their own queue, with the
+    deliver stage's sender, role and policy (`intake_api.exports`)."""
+    from intake_api.exports import ExportJob
+
+    export = ExportJob(sessions, sender, policy, on_dead=_report_dead_export)
+    queue.register_export(app, export, policy)
+
+
 def register_maintenance(
     app: procrastinate.App,
     sessions: async_sessionmaker[AsyncSession],
@@ -343,11 +362,7 @@ async def run(name: str, concurrency: int) -> None:
             # One policy for the handler's retrying/dead decision and the queue's retry (L6).
             queue.register_stage(app, name, runner, runner.policy)
             if name == "deliver" and isinstance(work, DeliverStage):
-                # 6.6 (ADR 0026): pushes of a delivered document's output, on their own queue,
-                # with the deliver stage's sender, role and policy (`intake_api.exports`).
-                from intake_api.exports import ExportJob
-
-                queue.register_export(app, ExportJob(sessions, work.sender, policy), policy)
+                register_exports(app, sessions, work.sender, policy)
                 queues.append(queue.EXPORT_QUEUE)
         log.info("worker starting", extra={"queue": name, "role": role})
         await queue.run_worker(app, queues, concurrency=concurrency)

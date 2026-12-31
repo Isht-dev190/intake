@@ -20,11 +20,12 @@ import httpx
 import psycopg
 import pytest
 
-from intake_api import drive_output
+from intake_api import drive_output, observability
 from intake_api.drive_output import (
     FILE_PROPERTY,
     FOLDER_MIME,
     FOLDER_PROPERTY,
+    DriveOutputDeadLetter,
     OutputExporter,
     file_key,
 )
@@ -557,8 +558,39 @@ async def test_a_run_that_lost_its_lease_stops_and_leaves_the_new_holders_state(
     assert (state["later"], state["files_written"]) == (True, 0)
 
 
+@pytest.fixture
+def reported(monkeypatch: pytest.MonkeyPatch) -> list[BaseException]:
+    seen: list[BaseException] = []
+    monkeypatch.setattr(observability, "capture_dead", seen.append)
+    return seen
+
+
+async def test_an_output_that_stops_is_reported_once_and_a_retry_never(
+    tenant: UUID,
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    reported: list[BaseException],
+) -> None:
+    """Follow-up 961, as the Sheets exporter does."""
+    output = _output(admin_sql, tenant, FOLDER)
+    _pending_file(admin_sql, tenant, output)
+    google = FakeDrive(files={FOLDER: {"mimeType": FOLDER_MIME}}, upload_script=[503, 503])
+    async with _exporter(sessions_for, google, max_failures=2) as exporter:
+        assert (await exporter.run(tenant, output)).outcome == "retrying"
+        assert reported == []
+        _due(admin_sql, output)
+        report = await exporter.run(tenant, output)
+        assert (await exporter.run(tenant, output)).outcome == "not_due"
+    assert report.outcome == "failed"
+    [event] = reported
+    assert isinstance(event, DriveOutputDeadLetter) and str(event) == report.error_class
+
+
 async def test_a_failure_after_the_lease_was_lost_dead_letters_nothing(
-    tenant: UUID, admin_sql: psycopg.Connection, sessions_for: SessionsFor
+    tenant: UUID,
+    admin_sql: psycopg.Connection,
+    sessions_for: SessionsFor,
+    reported: list[BaseException],
 ) -> None:
     """Negative: the last allowed failure of a run whose lease another exporter holds neither
     fails the output nor buries the file that exporter may be sending."""
@@ -577,6 +609,7 @@ async def test_a_failure_after_the_lease_was_lost_dead_letters_nothing(
     )
     assert _lease(admin_sql, output) == thieves[0]
     assert [r[1] for r in _files(admin_sql, output)] == ["pending"]
+    assert reported == []
 
 
 async def test_two_exporters_at_once_run_an_output_once(

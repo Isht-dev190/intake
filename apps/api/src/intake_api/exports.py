@@ -64,6 +64,7 @@ Logs carry IDs and error classes only: never a URL, a secret, a body or a cell.
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, Final
@@ -416,6 +417,18 @@ class ExportJob:
     sessions: async_sessionmaker[AsyncSession]
     sender: WebhookSender
     policy: RetryPolicy = field(default_factory=RetryPolicy)
+    # As `StageRunner.on_dead` (follow-up 961): called once, after the state is written, when an
+    # export ends without a retry: its hand-off or its delivery failed for good. Not for a
+    # refusal, a superseded export or a disabled endpoint, which are the destination's state.
+    on_dead: Callable[[BaseException], None] | None = field(default=None, compare=False, repr=False)
+
+    def _report_dead(self, exc: BaseException) -> None:
+        if self.on_dead is None:
+            return
+        try:
+            self.on_dead(exc)
+        except Exception as error:
+            log.warning("dead-export hook failed (%s)", type(error).__name__)
 
     async def __call__(self, job: JobInfo, tenant_id: UUID, export_id: UUID) -> None:
         await self.run(job, tenant_id, export_id)
@@ -430,12 +443,14 @@ class ExportJob:
             except Exception as exc:
                 if isinstance(exc, PermanentError) or not self.policy.will_retry(exc, job.attempt):
                     await self._fail(tenant_id, export_id, exc)
+                    self._report_dead(exc)
                 raise
             if isinstance(handed, str):
                 return handed
             if handed.kind != "webhook" or handed.delivery_id is None:
                 return "pending"
-            return await self._send(job, handed.document, handed.delivery_id)
+            with logs.bound(document_id=handed.document.id):
+                return await self._send(job, handed.document, handed.delivery_id)
 
     async def _hand_off(self, tenant_id: UUID, export_id: UUID) -> _HandedOff | str:
         async with tenant_session(self.sessions, tenant_id) as session, session.begin():
@@ -553,7 +568,9 @@ class ExportJob:
             ).one_or_none()
         ctx = {"document_id": str(doc.id), "delivery_id": str(delivery_id)}
         if row is None:
-            raise PermanentError("the delivery row or its endpoint is gone")
+            gone = PermanentError("the delivery row or its endpoint is gone")
+            self._report_dead(gone)
+            raise gone
         if row.status == "delivered":
             return "delivered"
         if row.current_generation != doc.generation:
@@ -562,7 +579,9 @@ class ExportJob:
             return "superseded"
         stage = DeliverStage(self.sessions, self.sender, self.policy)
         if row.secret is None:
-            raise PermanentError("the endpoint has no signing secret")
+            unsigned = PermanentError("the endpoint has no signing secret")
+            self._report_dead(unsigned)
+            raise unsigned
         if not row.enabled:
             await stage._record(doc, delivery_id, SendResult(False, error_class="EndpointDisabled"))
             log.info("export not sent: endpoint disabled", extra=ctx)
@@ -575,6 +594,7 @@ class ExportJob:
             # As the deliver stage: when the queue won't run it again, the row is dead.
             if not self.policy.will_retry(error, job.attempt):
                 await stage._quietly(doc, "bury", self._bury(doc, delivery_id))
+                self._report_dead(error)
             raise
         await stage._record(doc, delivery_id, result)
         log.info(
@@ -594,6 +614,7 @@ class ExportJob:
         if not self.policy.will_retry(exc, job.attempt):
             await self._bury(doc, delivery_id)
             log.warning("export delivery dead", extra=ctx)
+            self._report_dead(exc)
             return "dead"
         raise exc
 

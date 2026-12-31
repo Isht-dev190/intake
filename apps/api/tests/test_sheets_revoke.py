@@ -3,7 +3,8 @@ ADR 0025 amendment of 2026-12-30, proposed and off by default), against real Pos
 Google replaced by the scripted transport of `test_sheets` plus its revoke endpoint: no request
 leaves the machine. Tokens are synthetic and made at run time."""
 
-from collections.abc import AsyncIterator, Callable
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ import httpx
 import psycopg
 import pytest
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 from intake_api import observability, sheets
 from intake_api.sheets import SheetsSettings
@@ -449,6 +450,42 @@ async def test_the_exporter_loop_runs_the_revoke_pass_after_the_exports(
         calls.clear()
         assert await sheets.run_exporter(once=True) == 0
         assert calls == ["run_due", "revoke_due", "drive_outputs"], flag
+
+
+@pytest.mark.parametrize("broken", ["run_due", "revoke_due", "drive_outputs"])
+async def test_a_database_error_in_one_pass_leaves_the_others_running(
+    broken: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Before 2026-12-31 a database error in an earlier pass skipped the later ones, the Drive
+    output last, on every tick it happened."""
+    ran: list[str] = []
+
+    def named(name: str) -> Callable[[], Awaitable[None]]:
+        async def run() -> None:
+            ran.append(name)
+            if name == broken:
+                raise OperationalError("SELECT synthetic", {}, ConnectionError("synthetic"))
+
+        return run
+
+    passes = {name: named(name) for name in ("run_due", "revoke_due", "drive_outputs")}
+    with caplog.at_level(logging.WARNING, logger="intake_api.sheets"):
+        await sheets.run_passes(passes)
+    assert ran == list(passes)
+    [record] = caplog.records
+    message = record.getMessage()
+    assert broken in message and "ConnectionError" in message
+    assert "SELECT" not in message
+
+
+async def test_an_error_that_is_not_the_databases_still_ends_the_exporter() -> None:
+    """Negative: a bug is not swallowed tick after tick."""
+
+    async def bug() -> None:
+        raise ValueError("synthetic")
+
+    with pytest.raises(ValueError, match="synthetic"):
+        await sheets.run_passes({"bug": bug})
 
 
 async def _due(sessions_for: SessionsFor, google: FakeGoogle) -> list[tuple[UUID, UUID]]:
