@@ -266,6 +266,11 @@ class RunConfig:
     # (`INTAKE_OLLAMA_TIMEOUT_S`, `INTAKE_GEMINI_TIMEOUT_S`). When set, it is in the call cache
     # key; never in the prompt hash.
     call_timeout_s: float | None = None
+    # A prompt candidate (`intake_evals.prompt_candidates`) this run sends in place of the extract
+    # stage's prompt; None (every record before the field, and the default): the stage's own. Dev
+    # runs only, under a name ending in `+<candidate>` and with `prompt_sha256` stated by the
+    # config (`check_prompt_candidate`).
+    prompt_candidate: str | None = None
     # A test-split run is published (ADR 0014): it runs only as a winner recorded in
     # evals/configs/winners.json, and this equals that entry's reference (`check_run_config`).
     # Null on every other split.
@@ -365,6 +370,42 @@ def check_call_timeout(value: object) -> float:
     return float(value)
 
 
+def check_prompt_candidate(config: RunConfig) -> None:
+    """A run of a prompt candidate says so in its name, states the prompt hash it expects (so an
+    edited candidate, or a changed default prompt under it, stops the run) and reads dev only: a
+    candidate is chosen on dev, then adopted, and only an adopted prompt is reported on test
+    (ADR 0014) or run on the adversarial set (whose scorer checks for quotes of the default
+    prompt). ValueError otherwise."""
+    from intake_api.extract import prompt_hash
+    from intake_evals.adapters import MODEL_INPUT_MODES
+    from intake_evals.prompt_candidates import CANDIDATES, candidate
+
+    name = config.prompt_candidate
+    if name is None:
+        # A config whose name claims a candidate it does not set would file the default prompt's
+        # results under the candidate's name.
+        claimed = config.name.rpartition("+")[2]
+        if claimed in CANDIDATES:
+            raise ValueError(f"{config.name} names prompt candidate {claimed}, but sets none")
+        return
+    found = candidate(name)
+    if config.input_mode not in MODEL_INPUT_MODES:
+        raise ValueError(f"prompt_candidate is for a model run, not input mode {config.input_mode}")
+    if config.split != "dev":
+        raise ValueError(
+            f"prompt_candidate {name}: refused on split {config.split!r}; a candidate is measured"
+            " on dev, and only an adopted prompt runs anywhere else (ADR 0014)"
+        )
+    if not config.name.endswith(f"+{name}"):
+        raise ValueError(f"a run of prompt candidate {name} needs a name ending in +{name}")
+    expected = prompt_hash(MODEL_INPUT_MODES[config.input_mode], found.template())
+    if config.prompt_sha256 != expected:
+        raise ValueError(
+            f"prompt_candidate {name}: the config states prompt_sha256 {config.prompt_sha256!r},"
+            f" this code's candidate is {expected!r}"
+        )
+
+
 def _check_reference(name: str, value: object) -> None:
     if value is not None and not (isinstance(value, str) and _REFERENCE_TEXT.fullmatch(value)):
         raise ValueError(
@@ -389,6 +430,7 @@ def check_run_config(
     - `gpu`, when set, is bounded text (`check_gpu`); outside test fixtures an Ollama run must
       state it (follow-up 660) and a run of any other provider must not (a rules or Gemini run
       does not run on our GPU).
+    - `prompt_candidate`, when set, passes `check_prompt_candidate`.
     - The test split of any dataset but the synthetic fixtures' (a fixture purpose does not
       exempt it: the run would still see the test documents) runs only as a recorded winner
       (`intake_evals.winners.winner_problem`: the config is its provider and model's winner in
@@ -407,6 +449,7 @@ def check_run_config(
         check_call_timeout(config.call_timeout_s)
         if config.provider == "rules":
             raise ValueError("call_timeout_s is for a model run: the rules make no model call")
+    check_prompt_candidate(config)
     if config.image_source is not None and (
         config.image_source not in IMAGE_SOURCES or config.input_mode not in _IMAGE_MODES
     ):
@@ -757,6 +800,12 @@ def run_eval(
         raise ValueError(
             f"config call_timeout_s={config.call_timeout_s!r}, the extractor's calls run under"
             f" {applied!r} (None: the extract worker's setting)"
+        )
+    sent = getattr(extractor, "prompt_candidate", None)
+    if sent != config.prompt_candidate:
+        raise ValueError(
+            f"config prompt_candidate={config.prompt_candidate!r}, the extractor sends {sent!r}"
+            " (None: the extract stage's prompt)"
         )
     if not samples:
         raise ValueError("no samples")
@@ -1520,6 +1569,7 @@ def summary_lines(record: Mapping[str, Any]) -> list[str]:
         f"{labels}; {s['docs']} docs x {s['repeats']} repeats)",
         *hardware_lines(config),
         *call_timeout_lines(config),
+        *prompt_candidate_lines(config),
         rate("field_accuracy"),
         rate("fully_correct"),
         rate("item_precision"),
@@ -1578,6 +1628,14 @@ def call_timeout_lines(config: Mapping[str, Any]) -> list[str]:
             " a call this run waited for"
         )
     return [line]
+
+
+def prompt_candidate_lines(config: Mapping[str, Any]) -> list[str]:
+    """The summary line of a prompt candidate's run; none for the extract stage's prompt."""
+    name = config.get("prompt_candidate")
+    if name is None:
+        return []
+    return [f"prompt candidate: {name} (not the extract stage's prompt)"]
 
 
 def _adversarial_lines(results: Mapping[str, Any]) -> list[str]:

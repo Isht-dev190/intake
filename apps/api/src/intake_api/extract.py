@@ -249,16 +249,18 @@ def _schema_json() -> str:
     return json.dumps(receipt_json_schema(), sort_keys=True, separators=(",", ":"))
 
 
-def prompt_hash(mode: InputMode) -> str:
+def prompt_hash(mode: InputMode, template: str = PROMPT_TEMPLATE) -> str:
     """Identifies the configuration, not the document: the prompt and repair templates, inputs
     layout, schema, mode, the defusing rule and every truncation limit. A first call and its
-    repair share it; `repair_attempts` tells them apart (review 1.5, M4)."""
+    repair share it; `repair_attempts` tells them apart (review 1.5, M4). `template`, here and
+    below, is for the eval's prompt candidates (`intake_evals.prompt_candidates`): the extract
+    stage always runs `PROMPT_TEMPLATE`."""
     layout = {"text": TEXT_INPUT, "image": IMAGE_INPUT, "hybrid": HYBRID_INPUT}[mode]
     limits = f"text={MAX_TEXT_CHARS};text_cut={TEXT_CUT};pages={MAX_PAGE_IMAGES}"
     limits += f";repair_quote={MAX_REPAIR_QUOTE_CHARS};repair_errors={MAX_REPAIR_ERROR_CHARS}"
     material = "\x1f".join(
         [
-            PROMPT_TEMPLATE,
+            template,
             layout,
             REPAIR_TEMPLATE,
             _schema_json(),
@@ -271,24 +273,29 @@ def prompt_hash(mode: InputMode) -> str:
     return hashlib.sha256(material.encode()).hexdigest()
 
 
-def build_prompt(mode: InputMode, text: str) -> str:
+def build_prompt(mode: InputMode, text: str, template: str = PROMPT_TEMPLATE) -> str:
     safe = defuse(baseline.bounded_text(text))
     inputs = {
         "text": TEXT_INPUT.format(text=safe),
         "image": IMAGE_INPUT,
         "hybrid": HYBRID_INPUT.format(text=safe),
     }[mode]
-    return PROMPT_TEMPLATE.format(schema=json.dumps(receipt_json_schema(), indent=2), inputs=inputs)
+    return template.format(schema=json.dumps(receipt_json_schema(), indent=2), inputs=inputs)
 
 
 def model_request(
-    mode: InputMode, text: str, images: tuple[bytes, ...] = (), *, thinking: bool = False
+    mode: InputMode,
+    text: str,
+    images: tuple[bytes, ...] = (),
+    *,
+    thinking: bool = False,
+    template: str = PROMPT_TEMPLATE,
 ) -> ModelRequest:
     """The first model call's request for one document: the prompt for `mode` over `text`, the
     receipt schema as the structured-output format, and the page images (PNG bytes). The extract
     stage and the eval harness's model adapters (`intake_evals.adapters`) both build it here."""
     return ModelRequest(
-        prompt=build_prompt(mode, text),
+        prompt=build_prompt(mode, text, template),
         schema=receipt_json_schema(),
         images=images,
         thinking=thinking,

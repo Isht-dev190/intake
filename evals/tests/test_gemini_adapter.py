@@ -458,7 +458,7 @@ def test_a_changed_prompt_model_or_image_misses_the_cache(
     assert len(gemini.requests) == 3
     run(_sample(tmp_path / "other", data=PNG + b"other bytes"))  # same id, other image
     assert len(gemini.requests) == 4
-    monkeypatch.setattr(adapters, "prompt_hash", lambda _mode: "0" * 64)
+    monkeypatch.setattr(adapters, "prompt_hash", lambda *_args: "0" * 64)
     run(sample)
     assert len(gemini.requests) == 5
     monkeypatch.undo()

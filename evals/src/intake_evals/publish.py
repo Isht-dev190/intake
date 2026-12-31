@@ -251,6 +251,10 @@ def published_row(
                 f"{run_id}: the run set its own per-call timeout (call_timeout_s), which the"
                 " published row can't show yet (follow-up 1001)"
             )
+        if config.get("prompt_candidate") is not None:
+            raise PublishRefused(
+                f"{run_id}: the run sent a prompt candidate, not the extract stage's prompt"
+            )
         split, purpose = config["split"], record["purpose"]
         if PURPOSE_FOR_SPLIT.get(split) != purpose or config.get("purpose") != purpose:
             raise PublishRefused(f"{run_id}: purpose {purpose!r} is not the {split!r} split's")

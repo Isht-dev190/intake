@@ -335,6 +335,9 @@ retries, the spend check and the data guard work as described there.
   `INTAKE_OLLAMA_TIMEOUT_S` values are not told apart by that check; their notes state the value. On the test split it
   must equal the one the recorded winner's dev runs ran under (`intake_evals.winners`), and `publish` refuses a run
   that sets it (follow-up 1001). The rules baseline refuses it, and so does an extractor that makes no model call.
+- **Prompt candidates**: a dev config may set `"prompt_candidate"`, which sends one stated edit of the extraction prompt
+  under a name, hash and cache entries of its own; `compare-prompts CONTROL CANDIDATE` lists what changed per document.
+  The candidates, the commands and how to read them: `docs/evals/prompt-candidates.md`.
 - **Ollama context window**: `INTAKE_OLLAMA_NUM_CTX` (default 8192, a first value) is sent as `num_ctx` on every call
   and is in the notes and the cache key. A call whose `prompt_eval_count + eval_count` reach 95 % of it is a failed
   prediction `ContextLimit` with no repair (Ollama may have cut the prompt without an error); a reply stopped by the

@@ -98,6 +98,7 @@ from intake_api.extract import (
     CONTEXT_FULL_SHARE,
     MAX_PAGE_IMAGES,
     OUTPUT_LIMIT_REASONS,
+    PROMPT_TEMPLATE,
     InputMode,
     context_full,
     estimate_usd,
@@ -144,6 +145,7 @@ from intake_evals.harness import (
     check_call_timeout,
     check_gpu,
 )
+from intake_evals.prompt_candidates import candidate
 from intake_evals.types import ModelCall, Prediction, Sample
 from intake_schemas.receipt import SCHEMA_VERSION, Receipt
 
@@ -1729,6 +1731,10 @@ class ModelExtractor:
     )
     # The run config's per-call timeout, once applied (`use_call_timeout`); None: the settings'.
     call_timeout_s: float | None = field(default=None, init=False)
+    # The run config's prompt candidate, once applied (`use_prompt_candidate`); None: the extract
+    # stage's prompt.
+    prompt_candidate: str | None = field(default=None, init=False)
+    _template: str = field(default=PROMPT_TEMPLATE, init=False)
     _last_start: float | None = field(default=None, init=False)
     _quota_failures: int = field(default=0, init=False)
     _repeats: dict[str, int] = field(default_factory=dict, init=False)
@@ -1790,6 +1796,16 @@ class ModelExtractor:
         for provider in self.router.providers:
             provider.config = replace(provider.config, timeout_s=value)
         self.call_timeout_s = value
+
+    def use_prompt_candidate(self, name: str) -> None:
+        """Send a prompt candidate (`intake_evals.prompt_candidates`) in place of the extract
+        stage's prompt: the CLI calls it before `prepare`. Its hash is the record's
+        `prompt_sha256` and in the call cache key, so its calls and the default prompt's are
+        never mixed."""
+        if self._digest is not None or self._calls_attempted or self._repeats:
+            raise ValueError("the prompt candidate is set before the run starts")
+        self._template = candidate(name).template()
+        self.prompt_candidate = name
 
     @property
     def _mode(self) -> InputMode:
@@ -2093,6 +2109,11 @@ class ModelExtractor:
                 f"per-call timeout {self.call_timeout_s:g} s from the run config (call_timeout_s),"
                 f" not the extract settings; in the call cache key{over}"
             )
+        if self.prompt_candidate is not None:
+            notes.append(
+                f"prompt candidate {self.prompt_candidate}, not the extract stage's prompt:"
+                f" {candidate(self.prompt_candidate).change} (intake_evals.prompt_candidates)"
+            )
         notes += [
             f"data guard: {cfg.name} "
             + ("allows human review" if cfg.allows_human_review else "allows no human review")
@@ -2147,7 +2168,7 @@ class ModelExtractor:
             "input_mode": self.input_mode,
             "thinking": self.thinking,
             "model_requested": cfg.model,
-            "prompt_sha256": prompt_hash(self._mode),
+            "prompt_sha256": prompt_hash(self._mode, self._template),
             "notes": "; ".join(notes),
         }
         if self._uses_parse and (self.fixed_texts is None or self.fixed_texts.parser_version):
@@ -2244,7 +2265,9 @@ class ModelExtractor:
 
     def _request(self, images: tuple[bytes, ...], entry: ParsedText | None = None) -> ModelRequest:
         text = entry.text if entry is not None else ""
-        return model_request(self._mode, text, images, thinking=self.thinking)
+        return model_request(
+            self._mode, text, images, thinking=self.thinking, template=self._template
+        )
 
     def _key(
         self,
@@ -2261,7 +2284,7 @@ class ModelExtractor:
             repeat=repeat,
             provider=cfg.name,
             model_requested=cfg.model,
-            prompt_sha256=prompt_hash(self._mode),
+            prompt_sha256=prompt_hash(self._mode, self._template),
             image_sha256=_sha256(image),
             max_output_tokens=cfg.max_output_tokens,
             thinking=self.thinking,
