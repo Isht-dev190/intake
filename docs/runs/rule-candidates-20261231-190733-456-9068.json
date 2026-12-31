@@ -1,9 +1,8 @@
 {
   "record_format": "rule-candidates-v1",
-  "run_id": "rule-candidates-20261231-185817-311-404c",
-  "date": "2026-12-31T18:58:17.311011+00:00",
-  "purpose": "rule candidates (follow-ups 1011, 1012, 1013, 1016): what stricter rules would newly send to review, on recorded dev predictions; dev, in-sample, labels unaudited; no model call, no LLM judge; not an accuracy result",
-  "pipeline_sha": "5bfe472",
+  "run_id": "rule-candidates-20261231-190733-456-9068",
+  "date": "2026-12-31T19:07:33.456634+00:00",
+  "pipeline_sha": "5154bc4",
   "working_tree_dirty": false,
   "working_tree": {
     "verified": true,
@@ -13,9 +12,10 @@
     "untracked_other_count": 0,
     "untracked_records": []
   },
+  "purpose": "rule candidates (follow-ups 1011, 1012, 1013, 1016): what stricter rules would newly send to review, on recorded dev predictions; dev, in-sample, labels unaudited; no model call, no LLM judge; not an accuracy result",
   "versions": {
     "rules_version": "receipt-rules-v10",
-    "rules_source_sha256": "c80b1fd03f1a01be5a1036291f80fd54ca3f61085bd87b07f3bf2ac874b7b14f",
+    "rules_source_sha256": "5da7436f0a1d2a8aadc923f3c10b5dc96905be5dda29cfb1625dce87f94955f6",
     "metric_version": "metric-v2",
     "normalisation_version": "norm-v1",
     "schema_version": "receipt-v3",
@@ -23,6 +23,7 @@
   },
   "parser_version_chosen": "docling-2.159.2+models.f3c78ababc3d+child.8+src.0225558abdc6+tess.ef471e75a235",
   "labels_audited": false,
+  "max_charges": "3/10",
   "combinations": {
     "as_requested": [
       "unpriced_item_no_subtotal",
@@ -33,6 +34,7 @@
       "priced_items_miss_total",
       "no_items",
       "other_total_printed",
+      "charges_too_large",
       "item_named_as_summary"
     ],
     "all": [
@@ -43,6 +45,7 @@
       "price_reused",
       "item_line_unmatched",
       "other_total_printed",
+      "charges_too_large",
       "item_named_as_summary"
     ]
   },
@@ -135,6 +138,13 @@
             "catches_wrong_total": 0,
             "not_judged": 0
           },
+          "charges_too_large": {
+            "newly_reviewed": 0,
+            "false_reviews": 0,
+            "catches": 0,
+            "catches_wrong_total": 0,
+            "not_judged": 0
+          },
           "item_named_as_summary": {
             "newly_reviewed": 0,
             "false_reviews": 0,
@@ -179,8 +189,8 @@
             "not_judged": 0
           },
           "priced_items_miss_total": {
-            "newly_reviewed": 1,
-            "false_reviews": 1,
+            "newly_reviewed": 0,
+            "false_reviews": 0,
             "catches": 0,
             "catches_wrong_total": 0,
             "not_judged": 0
@@ -214,11 +224,18 @@
             "not_judged": 1
           },
           "other_total_printed": {
-            "newly_reviewed": 1,
-            "false_reviews": 1,
+            "newly_reviewed": 0,
+            "false_reviews": 0,
             "catches": 0,
             "catches_wrong_total": 0,
             "not_judged": 4
+          },
+          "charges_too_large": {
+            "newly_reviewed": 0,
+            "false_reviews": 0,
+            "catches": 0,
+            "catches_wrong_total": 0,
+            "not_judged": 0
           },
           "item_named_as_summary": {
             "newly_reviewed": 0,
@@ -235,8 +252,8 @@
             "not_judged": 1
           },
           "totals": {
-            "newly_reviewed": 1,
-            "false_reviews": 1,
+            "newly_reviewed": 0,
+            "false_reviews": 0,
             "catches": 0,
             "catches_wrong_total": 0,
             "not_judged": 4
@@ -506,9 +523,7 @@
           "amount_readable"
         ],
         "fires": [
-          "priced_items_miss_total",
-          "total_unconfirmed",
-          "other_total_printed"
+          "total_unconfirmed"
         ],
         "not_judged": [
           "other_total_printed"
@@ -623,6 +638,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -702,6 +724,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -793,6 +822,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -872,6 +908,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -963,6 +1006,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -1048,6 +1098,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -1127,6 +1184,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -1225,6 +1289,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -1304,6 +1375,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -1395,6 +1473,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 13
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -1439,8 +1524,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
@@ -1474,11 +1559,18 @@
                   "not_judged": 23
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -1495,8 +1587,8 @@
                   "not_judged": 23
                 },
                 "totals": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
@@ -1524,8 +1616,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
@@ -1559,11 +1651,18 @@
                   "not_judged": 18
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -1580,8 +1679,8 @@
                   "not_judged": 18
                 },
                 "totals": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
@@ -1650,6 +1749,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -1694,8 +1800,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
@@ -1729,11 +1835,18 @@
                   "not_judged": 6
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -1750,8 +1863,8 @@
                   "not_judged": 6
                 },
                 "totals": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
@@ -3021,9 +3134,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -3035,9 +3146,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -3049,9 +3158,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -3120,6 +3227,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -3199,6 +3313,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -3290,6 +3411,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 13
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -3334,8 +3462,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
@@ -3369,11 +3497,18 @@
                   "not_judged": 23
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -3390,8 +3525,8 @@
                   "not_judged": 23
                 },
                 "totals": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
@@ -3419,8 +3554,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
@@ -3454,11 +3589,18 @@
                   "not_judged": 18
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -3475,8 +3617,8 @@
                   "not_judged": 18
                 },
                 "totals": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
@@ -3545,6 +3687,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -3589,8 +3738,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
@@ -3624,11 +3773,18 @@
                   "not_judged": 6
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -3645,8 +3801,8 @@
                   "not_judged": 6
                 },
                 "totals": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
@@ -4916,9 +5072,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -4930,9 +5084,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -4944,9 +5096,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -5015,6 +5165,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -5094,6 +5251,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -5185,6 +5349,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 13
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -5229,8 +5400,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
@@ -5264,11 +5435,18 @@
                   "not_judged": 23
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -5285,8 +5463,8 @@
                   "not_judged": 23
                 },
                 "totals": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
@@ -5314,8 +5492,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
@@ -5349,11 +5527,18 @@
                   "not_judged": 18
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -5370,8 +5555,8 @@
                   "not_judged": 18
                 },
                 "totals": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
@@ -5440,6 +5625,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -5484,8 +5676,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
@@ -5519,11 +5711,18 @@
                   "not_judged": 6
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -5540,8 +5739,8 @@
                   "not_judged": 6
                 },
                 "totals": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
@@ -6811,9 +7010,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -6825,9 +7022,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -6839,9 +7034,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -6958,6 +7151,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -7037,6 +7237,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -7128,6 +7335,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -7207,6 +7421,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -7298,6 +7519,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -7383,6 +7611,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -7462,6 +7697,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -7560,6 +7802,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -7639,6 +7888,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -7730,6 +7986,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 13
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -7767,17 +8030,17 @@
               "base_wrong_total": 1,
               "candidates": {
                 "unpriced_item_no_subtotal": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "no_items": {
@@ -7809,11 +8072,18 @@
                   "not_judged": 21
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -7823,17 +8093,17 @@
                   "not_judged": 0
                 },
                 "as_requested": {
-                  "newly_reviewed": 3,
-                  "false_reviews": 1,
-                  "catches": 2,
-                  "catches_wrong_total": 1,
-                  "not_judged": 21
-                },
-                "totals": {
                   "newly_reviewed": 2,
                   "false_reviews": 1,
                   "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches_wrong_total": 0,
+                  "not_judged": 21
+                },
+                "totals": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 20
                 },
                 "all": {
@@ -7852,17 +8122,17 @@
               "base_wrong_total": 1,
               "candidates": {
                 "unpriced_item_no_subtotal": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "no_items": {
@@ -7894,11 +8164,18 @@
                   "not_judged": 16
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -7908,17 +8185,17 @@
                   "not_judged": 0
                 },
                 "as_requested": {
-                  "newly_reviewed": 4,
+                  "newly_reviewed": 3,
                   "false_reviews": 2,
-                  "catches": 2,
-                  "catches_wrong_total": 1,
+                  "catches": 1,
+                  "catches_wrong_total": 0,
                   "not_judged": 16
                 },
                 "totals": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 19
                 },
                 "all": {
@@ -7985,6 +8262,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -8022,17 +8306,17 @@
               "base_wrong_total": 1,
               "candidates": {
                 "unpriced_item_no_subtotal": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "no_items": {
@@ -8064,11 +8348,18 @@
                   "not_judged": 7
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -8078,17 +8369,17 @@
                   "not_judged": 0
                 },
                 "as_requested": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 7
                 },
                 "totals": {
-                  "newly_reviewed": 3,
-                  "false_reviews": 1,
-                  "catches": 2,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
+                  "catches": 1,
+                  "catches_wrong_total": 0,
                   "not_judged": 4
                 },
                 "all": {
@@ -9009,8 +9300,6 @@
                   "grounded"
                 ],
                 "fires": [
-                  "unpriced_item_no_subtotal",
-                  "priced_items_miss_total",
                   "total_unconfirmed"
                 ],
                 "not_judged": [
@@ -9023,8 +9312,6 @@
                   "grounded"
                 ],
                 "fires": [
-                  "unpriced_item_no_subtotal",
-                  "priced_items_miss_total",
                   "total_unconfirmed"
                 ],
                 "not_judged": [
@@ -9037,8 +9324,6 @@
                   "grounded"
                 ],
                 "fires": [
-                  "unpriced_item_no_subtotal",
-                  "priced_items_miss_total",
                   "total_unconfirmed"
                 ],
                 "not_judged": [
@@ -9393,9 +9678,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -9407,9 +9690,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -9421,9 +9702,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -9492,6 +9771,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -9571,6 +9857,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -9662,6 +9955,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 13
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -9699,17 +9999,17 @@
               "base_wrong_total": 1,
               "candidates": {
                 "unpriced_item_no_subtotal": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "no_items": {
@@ -9741,11 +10041,18 @@
                   "not_judged": 21
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -9755,17 +10062,17 @@
                   "not_judged": 0
                 },
                 "as_requested": {
-                  "newly_reviewed": 3,
-                  "false_reviews": 1,
-                  "catches": 2,
-                  "catches_wrong_total": 1,
-                  "not_judged": 21
-                },
-                "totals": {
                   "newly_reviewed": 2,
                   "false_reviews": 1,
                   "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches_wrong_total": 0,
+                  "not_judged": 21
+                },
+                "totals": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 20
                 },
                 "all": {
@@ -9784,17 +10091,17 @@
               "base_wrong_total": 1,
               "candidates": {
                 "unpriced_item_no_subtotal": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "no_items": {
@@ -9826,11 +10133,18 @@
                   "not_judged": 16
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -9840,17 +10154,17 @@
                   "not_judged": 0
                 },
                 "as_requested": {
-                  "newly_reviewed": 4,
+                  "newly_reviewed": 3,
                   "false_reviews": 2,
-                  "catches": 2,
-                  "catches_wrong_total": 1,
+                  "catches": 1,
+                  "catches_wrong_total": 0,
                   "not_judged": 16
                 },
                 "totals": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 19
                 },
                 "all": {
@@ -9917,6 +10231,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -9954,17 +10275,17 @@
               "base_wrong_total": 1,
               "candidates": {
                 "unpriced_item_no_subtotal": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "no_items": {
@@ -9996,11 +10317,18 @@
                   "not_judged": 7
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -10010,17 +10338,17 @@
                   "not_judged": 0
                 },
                 "as_requested": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 7
                 },
                 "totals": {
-                  "newly_reviewed": 3,
-                  "false_reviews": 1,
-                  "catches": 2,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
+                  "catches": 1,
+                  "catches_wrong_total": 0,
                   "not_judged": 4
                 },
                 "all": {
@@ -10941,8 +11269,6 @@
                   "grounded"
                 ],
                 "fires": [
-                  "unpriced_item_no_subtotal",
-                  "priced_items_miss_total",
                   "total_unconfirmed"
                 ],
                 "not_judged": [
@@ -10955,8 +11281,6 @@
                   "grounded"
                 ],
                 "fires": [
-                  "unpriced_item_no_subtotal",
-                  "priced_items_miss_total",
                   "total_unconfirmed"
                 ],
                 "not_judged": [
@@ -10969,8 +11293,6 @@
                   "grounded"
                 ],
                 "fires": [
-                  "unpriced_item_no_subtotal",
-                  "priced_items_miss_total",
                   "total_unconfirmed"
                 ],
                 "not_judged": [
@@ -11325,9 +11647,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -11339,9 +11659,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -11353,9 +11671,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -11424,6 +11740,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -11503,6 +11826,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -11594,6 +11924,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 13
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -11631,17 +11968,17 @@
               "base_wrong_total": 1,
               "candidates": {
                 "unpriced_item_no_subtotal": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "no_items": {
@@ -11673,11 +12010,18 @@
                   "not_judged": 21
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -11687,17 +12031,17 @@
                   "not_judged": 0
                 },
                 "as_requested": {
-                  "newly_reviewed": 3,
-                  "false_reviews": 1,
-                  "catches": 2,
-                  "catches_wrong_total": 1,
-                  "not_judged": 21
-                },
-                "totals": {
                   "newly_reviewed": 2,
                   "false_reviews": 1,
                   "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches_wrong_total": 0,
+                  "not_judged": 21
+                },
+                "totals": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 20
                 },
                 "all": {
@@ -11716,17 +12060,17 @@
               "base_wrong_total": 1,
               "candidates": {
                 "unpriced_item_no_subtotal": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "no_items": {
@@ -11758,11 +12102,18 @@
                   "not_judged": 16
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -11772,17 +12123,17 @@
                   "not_judged": 0
                 },
                 "as_requested": {
-                  "newly_reviewed": 4,
+                  "newly_reviewed": 3,
                   "false_reviews": 2,
-                  "catches": 2,
-                  "catches_wrong_total": 1,
+                  "catches": 1,
+                  "catches_wrong_total": 0,
                   "not_judged": 16
                 },
                 "totals": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 19
                 },
                 "all": {
@@ -11849,6 +12200,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -11886,17 +12244,17 @@
               "base_wrong_total": 1,
               "candidates": {
                 "unpriced_item_no_subtotal": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 0
                 },
                 "no_items": {
@@ -11928,11 +12286,18 @@
                   "not_judged": 7
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -11942,17 +12307,17 @@
                   "not_judged": 0
                 },
                 "as_requested": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
-                  "catches_wrong_total": 1,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
                   "not_judged": 7
                 },
                 "totals": {
-                  "newly_reviewed": 3,
-                  "false_reviews": 1,
-                  "catches": 2,
-                  "catches_wrong_total": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
+                  "catches": 1,
+                  "catches_wrong_total": 0,
                   "not_judged": 4
                 },
                 "all": {
@@ -12873,8 +13238,6 @@
                   "grounded"
                 ],
                 "fires": [
-                  "unpriced_item_no_subtotal",
-                  "priced_items_miss_total",
                   "total_unconfirmed"
                 ],
                 "not_judged": [
@@ -12887,8 +13250,6 @@
                   "grounded"
                 ],
                 "fires": [
-                  "unpriced_item_no_subtotal",
-                  "priced_items_miss_total",
                   "total_unconfirmed"
                 ],
                 "not_judged": [
@@ -12901,8 +13262,6 @@
                   "grounded"
                 ],
                 "fires": [
-                  "unpriced_item_no_subtotal",
-                  "priced_items_miss_total",
                   "total_unconfirmed"
                 ],
                 "not_judged": [
@@ -13257,9 +13616,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -13271,9 +13628,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -13285,9 +13640,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -13404,6 +13757,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -13483,6 +13843,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -13574,6 +13941,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -13653,6 +14027,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -13744,6 +14125,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -13829,6 +14217,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -13908,6 +14303,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -14006,6 +14408,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -14085,6 +14494,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -14176,6 +14592,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 12
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -14220,9 +14643,9 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
@@ -14255,11 +14678,18 @@
                   "not_judged": 23
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -14276,9 +14706,9 @@
                   "not_judged": 23
                 },
                 "totals": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
                 },
@@ -14305,9 +14735,9 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
@@ -14340,11 +14770,18 @@
                   "not_judged": 18
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -14361,9 +14798,9 @@
                   "not_judged": 18
                 },
                 "totals": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
                 },
@@ -14431,6 +14868,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -14475,9 +14919,9 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
@@ -14510,11 +14954,18 @@
                   "not_judged": 8
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -14531,9 +14982,9 @@
                   "not_judged": 8
                 },
                 "totals": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
                 },
@@ -15830,9 +16281,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -15844,9 +16293,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -15858,9 +16305,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -15929,6 +16374,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -16008,6 +16460,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -16099,6 +16558,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 12
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -16143,9 +16609,9 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
@@ -16178,11 +16644,18 @@
                   "not_judged": 23
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -16199,9 +16672,9 @@
                   "not_judged": 23
                 },
                 "totals": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
                 },
@@ -16228,9 +16701,9 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
@@ -16263,11 +16736,18 @@
                   "not_judged": 18
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -16284,9 +16764,9 @@
                   "not_judged": 18
                 },
                 "totals": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
                 },
@@ -16354,6 +16834,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -16398,9 +16885,9 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
@@ -16433,11 +16920,18 @@
                   "not_judged": 8
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -16454,9 +16948,9 @@
                   "not_judged": 8
                 },
                 "totals": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
                 },
@@ -17753,9 +18247,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -17767,9 +18259,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -17781,9 +18271,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -17852,6 +18340,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -17931,6 +18426,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -18022,6 +18524,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 12
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -18066,9 +18575,9 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
@@ -18101,11 +18610,18 @@
                   "not_judged": 23
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -18122,9 +18638,9 @@
                   "not_judged": 23
                 },
                 "totals": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
                 },
@@ -18151,9 +18667,9 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
@@ -18186,11 +18702,18 @@
                   "not_judged": 18
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -18207,9 +18730,9 @@
                   "not_judged": 18
                 },
                 "totals": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
                 },
@@ -18277,6 +18800,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -18321,9 +18851,9 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
@@ -18356,11 +18886,18 @@
                   "not_judged": 8
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -18377,9 +18914,9 @@
                   "not_judged": 8
                 },
                 "totals": {
-                  "newly_reviewed": 1,
+                  "newly_reviewed": 0,
                   "false_reviews": 0,
-                  "catches": 1,
+                  "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 4
                 },
@@ -19676,9 +20213,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -19690,9 +20225,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -19704,9 +20237,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -19823,6 +20354,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -19902,6 +20440,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -19993,6 +20538,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -20072,6 +20624,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -20163,6 +20722,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -20248,6 +20814,13 @@
               "catches_wrong_total": 0,
               "not_judged": 0
             },
+            "charges_too_large": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
             "item_named_as_summary": {
               "newly_reviewed": 0,
               "false_reviews": 0,
@@ -20327,6 +20900,13 @@
               "not_judged": 0
             },
             "other_total_printed": {
+              "newly_reviewed": 0,
+              "false_reviews": 0,
+              "catches": 0,
+              "catches_wrong_total": 0,
+              "not_judged": 0
+            },
+            "charges_too_large": {
               "newly_reviewed": 0,
               "false_reviews": 0,
               "catches": 0,
@@ -20425,6 +21005,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -20504,6 +21091,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -20595,6 +21189,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 13
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -20639,8 +21240,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 0
@@ -20674,11 +21275,18 @@
                   "not_judged": 21
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -20695,8 +21303,8 @@
                   "not_judged": 21
                 },
                 "totals": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 20
@@ -20724,8 +21332,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 0
@@ -20759,11 +21367,18 @@
                   "not_judged": 16
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -20780,8 +21395,8 @@
                   "not_judged": 16
                 },
                 "totals": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 19
@@ -20850,6 +21465,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -20894,8 +21516,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 0
@@ -20929,11 +21551,18 @@
                   "not_judged": 6
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -20950,8 +21579,8 @@
                   "not_judged": 6
                 },
                 "totals": {
-                  "newly_reviewed": 3,
-                  "false_reviews": 1,
+                  "newly_reviewed": 2,
+                  "false_reviews": 0,
                   "catches": 2,
                   "catches_wrong_total": 1,
                   "not_judged": 4
@@ -22246,9 +22875,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -22260,9 +22887,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -22274,9 +22899,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -22345,6 +22968,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -22424,6 +23054,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -22515,6 +23152,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 13
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -22559,8 +23203,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 0
@@ -22594,11 +23238,18 @@
                   "not_judged": 21
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -22615,8 +23266,8 @@
                   "not_judged": 21
                 },
                 "totals": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 20
@@ -22644,8 +23295,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 0
@@ -22679,11 +23330,18 @@
                   "not_judged": 16
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -22700,8 +23358,8 @@
                   "not_judged": 16
                 },
                 "totals": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 19
@@ -22770,6 +23428,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -22814,8 +23479,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 0
@@ -22849,11 +23514,18 @@
                   "not_judged": 6
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -22870,8 +23542,8 @@
                   "not_judged": 6
                 },
                 "totals": {
-                  "newly_reviewed": 3,
-                  "false_reviews": 1,
+                  "newly_reviewed": 2,
+                  "false_reviews": 0,
                   "catches": 2,
                   "catches_wrong_total": 1,
                   "not_judged": 4
@@ -24166,9 +24838,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -24180,9 +24850,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -24194,9 +24862,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -24265,6 +24931,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -24344,6 +25017,13 @@
                   "not_judged": 0
                 },
                 "other_total_printed": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
+                "charges_too_large": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
                   "catches": 0,
@@ -24435,6 +25115,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 13
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -24479,8 +25166,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 0
@@ -24514,11 +25201,18 @@
                   "not_judged": 21
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 20
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -24535,8 +25229,8 @@
                   "not_judged": 21
                 },
                 "totals": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 20
@@ -24564,8 +25258,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 0
@@ -24599,11 +25293,18 @@
                   "not_judged": 16
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 1,
-                  "false_reviews": 1,
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
                   "catches": 0,
                   "catches_wrong_total": 0,
                   "not_judged": 19
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -24620,8 +25321,8 @@
                   "not_judged": 16
                 },
                 "totals": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 19
@@ -24690,6 +25391,13 @@
                   "catches_wrong_total": 0,
                   "not_judged": 0
                 },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
+                },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
                   "false_reviews": 0,
@@ -24734,8 +25442,8 @@
                   "not_judged": 0
                 },
                 "priced_items_miss_total": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 1,
                   "not_judged": 0
@@ -24769,11 +25477,18 @@
                   "not_judged": 6
                 },
                 "other_total_printed": {
-                  "newly_reviewed": 2,
-                  "false_reviews": 1,
+                  "newly_reviewed": 1,
+                  "false_reviews": 0,
                   "catches": 1,
                   "catches_wrong_total": 0,
                   "not_judged": 4
+                },
+                "charges_too_large": {
+                  "newly_reviewed": 0,
+                  "false_reviews": 0,
+                  "catches": 0,
+                  "catches_wrong_total": 0,
+                  "not_judged": 0
                 },
                 "item_named_as_summary": {
                   "newly_reviewed": 0,
@@ -24790,8 +25505,8 @@
                   "not_judged": 6
                 },
                 "totals": {
-                  "newly_reviewed": 3,
-                  "false_reviews": 1,
+                  "newly_reviewed": 2,
+                  "false_reviews": 0,
                   "catches": 2,
                   "catches_wrong_total": 1,
                   "not_judged": 4
@@ -26086,9 +26801,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -26100,9 +26813,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"
@@ -26114,9 +26825,7 @@
                   "grounded"
                 ],
                 "fires": [
-                  "priced_items_miss_total",
-                  "total_unconfirmed",
-                  "other_total_printed"
+                  "total_unconfirmed"
                 ],
                 "not_judged": [
                   "other_total_printed"

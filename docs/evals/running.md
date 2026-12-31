@@ -459,9 +459,10 @@ candidate rules would send it to review. No rule changes: it is evidence for a d
 (`intake_evals.rule_candidates`) states each candidate in one sentence, and `evals/tests/test_rule_candidates.py`
 (`STOPPED`, `HONEST`) which attack and honest receipts each one stops. It writes `docs/runs/rule-candidates-<id>.json`
 with names of rules and candidates only, no document text; `--verify REPORT` re-runs one (exit 1 if it differs).
-- **Views**: as deployed; with OCR tolerance; ignoring grounding failures (most photos fail grounding); every prediction, accepted
-  or not (`*_all`); and the rules and candidates on the lines CORD's annotators
-  typed from the photo in place of our OCR (`printed_lines`), which needs the local snapshot (`INTAKE_EVALS_CORD_DIR`).
+- **Views**: as deployed; with OCR tolerance; ignoring grounding failures (most photos fail grounding); every
+  prediction, accepted or not (`*_all`); and the rules and candidates on the lines CORD's annotators typed from the
+  photo in place of our OCR (`printed_lines`), which needs the local snapshot (`INTAKE_EVALS_CORD_DIR`) and holds the
+  item and summary lines, not every printed line.
 - **Counts** per repeat: accepted receipts a candidate would newly review, split into fully correct (false reviews) and
   holding an error (catches; and how many of those have a wrong total), and `not_judged`: receipts whose values the text
   lacks, so a 0 beside it is missing evidence. A catch can be a coincidence: the error need not be what the rule saw.
