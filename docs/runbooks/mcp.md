@@ -81,6 +81,9 @@ from `list_destinations`; check the client asks you before each call. Its outcom
 - "the API key was refused": the key is revoked or mistyped; create a new one (step 1).
 - "could not reach the Intake API": the API isn't running at `INTAKE_MCP_API_URL`.
 - "rate limited": pushes count against the write limits of the key and the tenant (`INTAKE_RATE_LIMIT_CALLER_WRITES`, `INTAKE_RATE_LIMIT_TENANT_WRITES`, per `INTAKE_RATE_LIMIT_WINDOW_S`).
-- A push stays `queued`: no deliver worker is running. `refused`: the destination was deleted or disabled before
-  the deliver service took it. `superseded`: the document was reprocessed first; push the new generation once it is
-  delivered.
+- A push stays `queued`: no deliver worker is running, or its job was ended as stalled out of attempts
+  (`uv run intake-worker deliver` logs it; push again with a new `request_id`). `refused`: the destination was
+  deleted or disabled before the deliver service took it. `superseded`: the document was reprocessed first; push the
+  new generation once it is delivered. `failed`: the hand-off couldn't be done (`error_class` says why; a
+  `PermanentError` won't go away by pushing again). A sheet row stays `pending` while its target needs a reconnect
+  or has failed ([google-sheets.md](google-sheets.md)).

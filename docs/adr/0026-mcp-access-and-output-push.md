@@ -10,7 +10,8 @@ real MCP client yet: the tools were tested in-process with the SDK's own client 
 - **What exists:** the REST API with per-tenant API keys (ADR 0019) and RLS (ADR 0017); the deliver stage, which
   sends an accepted document to every enabled webhook endpoint (ADR 0018) and writes its Sheets outbox row (ADR
   0025). Both run once, when the document is accepted: an endpoint or a sheet added later never gets the documents
-  delivered before it, and a delivery that went dead is sent again only by a manual retry of a dead stage.
+  delivered before it. A delivery that fails for good makes the deliver stage `dead` and leaves the document at
+  `accepted`; its recovery is a manual retry of that stage.
 - **CLAUDE.md §8:** documents and everything extracted from them are untrusted data, never instructions; each
   credential lives only where it is used (webhook secrets and Sheets tokens in the deliver service); least privilege.
   §5: third-party calls run through the durable queue with retries, idempotency keys and dead letters.
@@ -63,8 +64,9 @@ A2 and P2.
   is a decision of its own; the page image is what a person sees on the review screen. There is no text search over
   documents (the inbox has none either).
 - **Untrusted content.** Every string read from a document (filename, extracted values, the verdict, parsed text, a
-  page image) and a reviewer's free text is returned under `untrusted_document_data`, never beside Intake's own
-  fields; every answer carries a notice saying so, and so do the server's instructions and each tool's description.
+  page image), a reviewer's free text (a review task's reason, a document's reject reason) and the tenant's own
+  destination labels (a sheet's title, an endpoint's host) are returned under `untrusted_document_data`, never beside
+  Intake's own fields; every answer carries a notice saying so, and so do the server's instructions and each tool's description.
   The instructions also ask the model to confirm each push with the person and to quote accuracy figures only with
   their run ID.
 - **`POST /documents/{id}/exports`** (`apps/api/src/intake_api/exports.py`, migration 0035): `Idempotency-Key`
@@ -72,15 +74,21 @@ A2 and P2.
   write counted against the caller's and the tenant's write limits; 404 for a document or destination the tenant
   doesn't have; 409 unless the document is `delivered`, so only values the rules accepted or a reviewer approved leave,
   and 409 for a disabled endpoint. It inserts an `exports` row and its job (`intake_enqueue_export`, task
-  `intake.export` on queue `export`) in one transaction. `GET /destinations` lists enabled endpoints by host only
+  `intake.export` on queue `export`) in one transaction; the `api` role may insert only the request's own columns.
+  `GET /destinations` lists enabled endpoints by host only
   (a URL's path or query can carry a receiver's token) and the Sheets target. `GET /documents/{id}/exports` lists a
   document's pushes with their outbox row's status. The MCP tool's key is `mcp:<document>:<generation>:<destination>`,
   so a model that calls it twice queues one push; a `request_id` makes a deliberate second push.
-- **The job** runs in the deliver worker as `deliver` with the deliver stage's sender and retry policy: one hand-off
-  (a stale generation is `superseded`, a gone or disabled destination `refused`), then the webhook row is sent if it
-  isn't delivered yet (same `webhook-id` as the original event, so a receiver deduplicates), its last attempt marking
-  it `dead`; a dead Sheets row is set pending again for the exporter. A stalled export job is retried by maintenance
-  under the same policy.
+- **The job** runs in the deliver worker as `deliver` with the deliver stage's sender and retry policy, under the
+  document's queue lock (the stage jobs' lock), so two pushes of one document, or a push and a stage job of it, never
+  run at once. One hand-off, with the document row share-locked: a stale generation is `superseded`, a gone or
+  disabled destination `refused`, and a hand-off that fails permanently, or transiently on its last attempt, closes
+  the export as `failed` with the error's class. Then the webhook row is sent if it isn't delivered yet and is still
+  of the document's current generation (same `webhook-id` as the original event, so a receiver deduplicates), its
+  last attempt, or an interrupted one the queue won't retry, marking it `dead`; a dead Sheets row is set pending
+  again for the exporter, which sends it once its target is active. A stalled export job is retried by maintenance
+  under the same policy; one ended out of attempts leaves the export and its delivery row as they were (maintenance
+  writes neither table).
 - **Not built in this wave: Drive as a destination.** ADR 0024 gives Drive intake `drive.readonly`, which can't write.
   Writing a file to Drive needs `drive.file`, which the Sheets client of ADR 0025 already holds, in the deliver
   service. The next step is a third destination kind, `drive`: the exporter (or a sibling of it in the deliver
@@ -96,8 +104,11 @@ A2 and P2.
 - Document text still reaches the client's model. Labelling it is a request to the model, not a control: a model can
   be steered by what it reads. The controls that hold regardless are server-side: only `delivered` outputs can be
   pushed, only to the tenant's own registered destinations, at most once per key, under the write limits.
-- Destinations added after a document was delivered can now get it, and a dead delivery can be sent again without a
-  stage retry. A push to a destination that already has the generation sends nothing new (the outbox row exists).
+- Destinations added after a document was delivered can now get it. A delivery row can be sent again without a stage
+  retry only while the document is `delivered`: when its endpoint was disabled during delivery, or an earlier push
+  ended `dead`. A document whose deliver stage went dead stays `accepted` and can't be pushed; whether it should be
+  is a question for the maintainer. A push to a destination that already has the generation sends nothing new (the
+  outbox row exists).
 - One more task on a new queue: the stage queue-age alert doesn't watch `export` yet, and the deliver worker now
   listens on two queues.
 - `exports` rows are kept, like the delivery log; nothing prunes them yet.

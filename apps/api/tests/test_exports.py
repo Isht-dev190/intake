@@ -15,6 +15,7 @@ import psycopg
 import pytest
 from psycopg import errors
 
+from intake_api import exports as exports_module
 from intake_api import maintenance, queue
 from intake_api.dbadmin import libpq_dsn
 from intake_api.deliver import (
@@ -26,7 +27,7 @@ from intake_api.deliver import (
     new_secret,
 )
 from intake_api.exports import ExportJob
-from intake_api.queue import JobInfo, RetryPolicy
+from intake_api.queue import JobInfo, PermanentError, RetryPolicy
 from intake_api.sheets import row_key
 from tests.conftest import ClientFor, Db, SessionsFor, api_settings
 from tests.test_deliver import Receiver, receiver, verify  # noqa: F401 (fixture)
@@ -175,6 +176,11 @@ async def test_a_push_queues_one_export_and_one_job_and_a_replay_queues_nothing(
         assert _jobs(tenant.sql, export["id"]) == [
             ("export", "intake.export", str(tenant.id), "todo")
         ]
+        # The document's own lock, as its stage jobs': one job of the document at a time.
+        lock = tenant.sql.execute(
+            "SELECT lock FROM procrastinate_jobs WHERE args->>'export_id' = %s", (export["id"],)
+        ).fetchone()
+        assert lock == (str(doc),)
         again = await _push(client, doc, hook, "push-1")
         assert again.status_code == 200, again.text
         assert again.headers["Idempotent-Replayed"] == "true"
@@ -199,12 +205,14 @@ async def test_refusals_another_tenant_unknown_not_delivered_disabled_and_no_key
     reviewing = seed_document(admin_sql, mine, position="needs_review")
     my_hook, _ = seed_endpoint(admin_sql, mine, "https://hooks.example.com/a")
     their_hook, _ = seed_endpoint(admin_sql, theirs, "https://hooks.example.com/b")
+    their_sheet = seed_sheet(admin_sql, theirs)
     off_hook, _ = seed_endpoint(admin_sql, mine, "https://hooks.example.com/c", enabled=False)
     async with client_for(api_settings(dev_tenant_id=mine)) as client:
         cases = [
             (their_doc, my_hook, 404, "document not found"),
             (uuid4(), my_hook, 404, "document not found"),
             (my_doc, their_hook, 404, "destination not found"),
+            (my_doc, their_sheet, 404, "destination not found"),
             (my_doc, uuid4(), 404, "destination not found"),
             (reviewing, my_hook, 409, "only a delivered document is pushed"),
             (my_doc, off_hook, 409, "destination is disabled"),
@@ -244,6 +252,9 @@ def test_the_api_role_gains_no_credential_and_writes_no_outbox(db: Db) -> None:
         "INSERT INTO deliveries (tenant_id) VALUES (gen_random_uuid())",
         "INSERT INTO sheet_exports (tenant_id) VALUES (gen_random_uuid())",
         "UPDATE exports SET status = 'handed_off'",
+        # Only the request's own columns: no status, outbox link or error on insert.
+        "INSERT INTO exports (tenant_id, status) VALUES (gen_random_uuid(), 'handed_off')",
+        "INSERT INTO exports (tenant_id, delivery_id) VALUES (gen_random_uuid(), NULL)",
         "SELECT * FROM procrastinate_jobs",
     ]
     with psycopg.connect(libpq_dsn(db.url("api"))) as conn:
@@ -479,3 +490,105 @@ async def test_a_stalled_export_job_is_retried_while_attempts_remain_then_ended(
     app: Any = FakeApp()
     handled = await maintenance.handle_stalled(app, None, RetryPolicy(max_attempts=10))  # type: ignore[arg-type]
     assert (handled, retried, ended) == (2, [1], [2])
+
+
+async def test_a_hand_off_that_cant_be_done_closes_the_export_as_failed(
+    client_for: ClientFor,
+    tenant: Tenant,
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A permanent error at once, a transient one on the last attempt only: the export never
+    stays `queued` with no job left to run it (review of 6.6, M1)."""
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    errors_to_raise: list[Exception] = []
+
+    async def broken_body(*_: object) -> str:
+        raise errors_to_raise.pop(0)
+
+    monkeypatch.setattr(exports_module, "_event_body", broken_body)
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy(max_attempts=2))
+
+    permanent = await _queued(client_for, tenant, doc, hook)
+    errors_to_raise.append(PermanentError("the stored receipt fails today's schema"))
+    with pytest.raises(PermanentError):
+        await job.run(JobInfo(None, 1), tenant.id, permanent)
+    assert _export(tenant.sql, permanent)[:2] == ("failed", "PermanentError")
+
+    transient = await _queued(client_for, tenant, doc, hook)
+    errors_to_raise.extend([TimeoutError(), TimeoutError()])
+    with pytest.raises(TimeoutError):
+        await job.run(JobInfo(None, 1), tenant.id, transient)
+    assert _export(tenant.sql, transient)[:2] == ("queued", None)  # the queue retries it
+    with pytest.raises(TimeoutError):
+        await job.run(JobInfo(None, 2), tenant.id, transient)
+    assert _export(tenant.sql, transient)[:2] == ("failed", "TimeoutError")
+    assert tenant.sql.execute(
+        "SELECT count(*) FROM deliveries WHERE document_id = %s", (doc,)
+    ).fetchone() == (0,)
+
+
+async def test_a_job_under_another_tenant_sees_no_export(
+    client_for: ClientFor,
+    tenant: Tenant,
+    new_tenant: Callable[[], UUID],
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    """Negative: job arguments naming another tenant reach nothing (RLS, ADR 0017)."""
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    export_id = await _queued(client_for, tenant, doc, hook)
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy())
+    with pytest.raises(PermanentError):
+        await job.run(JobInfo(None, 1), new_tenant(), export_id)
+    assert _export(tenant.sql, export_id)[:2] == ("queued", None)
+
+
+class _CutOff(WebhookSender):
+    """A sender whose call never finishes: the job's attempt is cut off mid-send."""
+
+    def __init__(self) -> None:
+        pass
+
+    async def send(self, *_: object, **__: object) -> Any:
+        raise TimeoutError
+
+
+async def test_an_interrupted_last_attempt_buries_the_row(
+    client_for: ClientFor, tenant: Tenant, sessions_for: SessionsFor
+) -> None:
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, "https://hooks.example.com/in")
+    export_id = await _queued(client_for, tenant, doc, hook)
+    job = ExportJob(sessions_for("deliver"), _CutOff(), RetryPolicy(max_attempts=2))
+    with pytest.raises(TimeoutError):
+        await job.run(JobInfo(None, 1), tenant.id, export_id)
+    status = "SELECT status, last_error_class FROM deliveries WHERE document_id = %s"
+    assert tenant.sql.execute(status, (doc,)).fetchone() == ("failed", "Interrupted")
+    with pytest.raises(TimeoutError):
+        await job.run(JobInfo(None, 2), tenant.id, export_id)
+    assert tenant.sql.execute(status, (doc,)).fetchone() == ("dead", "Interrupted")
+
+
+async def test_a_reprocess_after_the_hand_off_sends_nothing_more(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+) -> None:
+    doc = seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/later"))
+    receiver.script["/later"] = [503]
+    export_id = await _queued(client_for, tenant, doc, hook)
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy(max_attempts=3))
+    with pytest.raises(DeliveryFailed):
+        await job.run(JobInfo(None, 1), tenant.id, export_id)
+    tenant.sql.execute(
+        "UPDATE documents SET generation = 2, position = 'received' WHERE id = %s", (doc,)
+    )
+    assert await job.run(JobInfo(None, 2), tenant.id, export_id) == "superseded"
+    assert len(receiver.hits("/later")) == 1

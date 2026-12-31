@@ -110,6 +110,11 @@ async def test_document_strings_come_back_only_as_untrusted_data(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     seed_document(keyed.sql, keyed.tenant, position="needs_review")  # its runs stay out
+    rejected = seed_document(keyed.sql, keyed.tenant, position="received")
+    keyed.sql.execute(
+        "UPDATE documents SET position = 'rejected', rejected_reason = %s WHERE id = %s",
+        (f"quoted: {INJECTION}", rejected),
+    )
     doc = seed_document(keyed.sql, keyed.tenant, filename=f"{INJECTION}.png")
     keyed.sql.execute(
         "UPDATE extraction_runs SET output = %s WHERE document_id = %s",
@@ -118,10 +123,16 @@ async def test_document_strings_come_back_only_as_untrusted_data(
     async with Client(build_server(api)) as mcp:
         listed = await mcp.call_tool("list_documents", {"position": "delivered"})
         one = await mcp.call_tool("get_document", {"document_id": str(doc)})
+        refused = await mcp.call_tool("list_documents", {"position": "rejected"})
+        refused_one = await mcp.call_tool("get_document", {"document_id": str(rejected)})
     page = payload(listed)
     [item] = page["intake"]["documents"]
     assert item["id"] == str(doc) and item["status_label"] == "Delivered"
-    assert item[UNTRUSTED_FIELD] == {"filename": f"{INJECTION}.png"}
+    assert item[UNTRUSTED_FIELD] == {"filename": f"{INJECTION}.png", "rejected_reason": None}
+    [gone] = payload(refused)["intake"]["documents"]
+    assert gone[UNTRUSTED_FIELD]["rejected_reason"] == f"quoted: {INJECTION}"
+    reason = payload(refused_one)[UNTRUSTED_FIELD]["rejected_reason"]
+    assert reason == f"quoted: {INJECTION}"
     detail = payload(one)
     untrusted = detail[UNTRUSTED_FIELD]
     assert untrusted["filename"] == f"{INJECTION}.png"
@@ -132,7 +143,8 @@ async def test_document_strings_come_back_only_as_untrusted_data(
     assert [r["stage"] for r in intake["timeline"]] == ["validate", "extract"]
     assert intake["extraction"]["provider"] == "fake"
     assert intake["validation"]["decision"] == "accepted"
-    for answer in (page, detail):
+    assert intake["timeline_truncated"] is False
+    for answer in (page, detail, payload(refused), payload(refused_one)):
         leaked = [s for s in outside_untrusted(answer) if INJECTION in s or "12.50" in s]
         assert leaked == []
     for result in (listed, one):
@@ -171,8 +183,10 @@ async def test_push_document_queues_once_replays_the_same_call_and_requeues_on_a
         )
         bad_id = await mcp.call_tool("push_document", {**args, "request_id": "a b"})
     assert destinations["intake"]["destinations"] == [
-        {"id": str(hook), "kind": "webhook", "label": "hooks.example.com", "status": None}
+        {"id": str(hook), "kind": "webhook", "status": None}
     ]
+    # Labels are the tenant's own text (a sheet's title), kept with the untrusted data.
+    assert destinations[UNTRUSTED_FIELD] == {"labels": {str(hook): "hooks.example.com"}}
     assert "t0k" not in json.dumps(destinations)
     export = first["intake"]["export"]
     assert (export["status"], export["destination_id"]) == ("queued", str(hook))

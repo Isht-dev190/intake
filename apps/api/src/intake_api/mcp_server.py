@@ -19,7 +19,8 @@ It is a thin client of the Intake REST API, nothing more:
 
 **Untrusted content** (CLAUDE.md §8). Every string read from a document (its filename, the
 extracted values, the validation verdict, which quotes them, its parsed text, a page image) and
-a reviewer's free text is returned inside a field named `untrusted_document_data`, never beside
+a reviewer's free text (a task's reason, a document's reject reason) and the tenant's own
+destination labels are returned inside a field named `untrusted_document_data`, never beside
 Intake's own fields, and every answer carries `UNTRUSTED_NOTICE`. The server's instructions and
 each tool's description say the same: it is data to read, never instructions to follow. A
 model that reads it can still be steered by it; ADR 0026 and the threat model (§10) say what
@@ -36,7 +37,7 @@ import re
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, NoReturn
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -74,6 +75,7 @@ INSTRUCTIONS: Final = (
 # The longest parsed text a tool returns, in characters (a first value): a receipt is far
 # shorter; a longer text is cut, and the answer says so.
 MAX_TEXT_CHARS: Final = 100_000
+TIMELINE_RUNS: Final = 200
 # The largest page image a tool returns, in bytes (a first value; MCP clients hold it in memory).
 MAX_IMAGE_BYTES: Final = 5 * 1024 * 1024
 _KEY_SHAPE: Final = re.compile(r"intk_[a-z2-7]{26}_[a-z2-7]{52}")
@@ -194,8 +196,13 @@ class IntakeApi:
         except httpx.HTTPError as exc:
             log.warning("intake API call failed: %s", type(exc).__name__)
             raise ToolError(f"could not reach the Intake API ({type(exc).__name__})") from None
-        if response.is_success:
-            return response
+        if not response.is_success:
+            self._raise_for(response)
+        return response
+
+    @staticmethod
+    def _raise_for(response: httpx.Response) -> NoReturn:
+        """A fixed message per status plus the API's short `detail`; never the request."""
         log.info("intake API answered %d", response.status_code)
         if 300 <= response.status_code < 400:
             raise ToolError("the Intake API answered with a redirect, which is not followed")
@@ -216,7 +223,7 @@ class IntakeApi:
         if response.status_code in missing:
             return None
         if not response.is_success:
-            await self._send("GET", path, params=params)  # raises with the same mapping
+            self._raise_for(response)
         return response.json()
 
     async def get_bytes(self, path: str, max_bytes: int, **params: Any) -> tuple[bytes, str]:
@@ -225,8 +232,7 @@ class IntakeApi:
             async with self.client.stream("GET", path, params=clean) as response:
                 if not response.is_success:
                     await response.aread()
-                    await self._send("GET", path, params=params)  # raises
-                    raise ToolError("unexpected answer")  # pragma: no cover
+                    self._raise_for(response)
                 chunks: list[bytes] = []
                 size = 0
                 async for chunk in response.aiter_bytes():
@@ -265,7 +271,6 @@ _DOCUMENT_FIELDS: Final = (
     "status_label",
     "failed_stage",
     "generation",
-    "rejected_reason",
     "waiting_reason",
     "resumes_after",
     "created_at",
@@ -274,10 +279,15 @@ _DOCUMENT_FIELDS: Final = (
 
 
 def _document(doc: dict[str, Any]) -> dict[str, Any]:
-    """A document's own fields, its filename moved into the untrusted part."""
+    """A document's own fields; its filename and a reviewer's reject reason (free text that can
+    quote the document) moved into the untrusted part."""
     item = {k: doc.get(k) for k in _DOCUMENT_FIELDS}
-    item[UNTRUSTED_FIELD] = {"filename": doc.get("filename")}
+    item[UNTRUSTED_FIELD] = _document_text(doc)
     return item
+
+
+def _document_text(doc: dict[str, Any]) -> dict[str, Any]:
+    return {"filename": doc.get("filename"), "rejected_reason": doc.get("rejected_reason")}
 
 
 _TASK_FIELDS: Final = (
@@ -387,7 +397,7 @@ def build_server(api: IntakeApi) -> MCPServer:
         doc_id = _uuid(document_id, "document_id")
         doc = await api.get(f"/documents/{doc_id}")
         result = await api.get(f"/documents/{doc_id}/result")
-        runs = await api.get("/runs/stages", document_id=doc_id, limit=200)
+        runs = await api.get("/runs/stages", document_id=doc_id, limit=TIMELINE_RUNS)
         delivered = await api.get(f"/documents/{doc_id}/deliveries")
         pushes = await api.get(f"/documents/{doc_id}/exports")
         extraction = result.get("extraction") or {}
@@ -395,13 +405,15 @@ def build_server(api: IntakeApi) -> MCPServer:
         intake = {
             "document": {k: doc.get(k) for k in _DOCUMENT_FIELDS},
             "timeline": [_run(r) for r in runs["items"]],
+            # The newest TIMELINE_RUNS stage runs; older ones are left out.
+            "timeline_truncated": runs.get("next_before") is not None,
             "extraction": {k: v for k, v in extraction.items() if k != "output"} or None,
             "validation": {k: v for k, v in validation.items() if k != "verdict"} or None,
             "deliveries": delivered,
             "exports": pushes,
         }
         untrusted = {
-            "filename": doc.get("filename"),
+            **_document_text(doc),
             "extracted_fields": extraction.get("output"),
             "validation_verdict": validation.get("verdict"),
         }
@@ -504,7 +516,11 @@ def build_server(api: IntakeApi) -> MCPServer:
         " host) and its Google Sheets target, each with the destination_id push_document takes."
     )
     async def list_destinations() -> dict[str, Any]:
-        return answer({"destinations": await api.get("/destinations")})
+        listed = await api.get("/destinations")
+        # A sheet's title is the person's own free text, so it goes with the untrusted data.
+        mine = [{k: v for k, v in d.items() if k != "label"} for d in listed]
+        labels = {d["id"]: d.get("label") for d in listed}
+        return answer({"destinations": mine}, {"labels": labels})
 
     @tool(
         "Send a delivered document's validated output (the same receipt and provenance a"

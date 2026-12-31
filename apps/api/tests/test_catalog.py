@@ -410,7 +410,6 @@ FORCED_RLS_TABLES |= {"sheets_revokes"}
 # outbox row; `deliver` hands it off and records which row, or why not.
 EXPECTED_TABLE |= {
     ("api", "exports", "SELECT"),
-    ("api", "exports", "INSERT"),
     ("deliver", "exports", "SELECT"),
 }
 EXPECTED_UPDATE_COLUMNS[("deliver", "exports")] = {
@@ -610,6 +609,43 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
             "SELECT has_database_privilege(%s, current_database(), 'TEMPORARY')", (role,)
         ).fetchone()
         assert row == (False,), role
+
+
+# Migration 0035: the API inserts a push request's own columns only.
+EXPECTED_INSERT_COLUMNS = {
+    ("api", "exports"): {
+        "tenant_id",
+        "document_id",
+        "generation",
+        "destination_kind",
+        "destination_id",
+        "idempotency_key",
+        "requested_by",
+    }
+}
+
+
+def test_column_insert_grants(admin: psycopg.Connection) -> None:
+    """INSERT granted on some columns only; table-level INSERT is checked by
+    test_grants_match_the_committed_list, which these don't show up in."""
+    table_level = {
+        (r[0], r[1])
+        for r in admin.execute(
+            "SELECT grantee, table_name FROM information_schema.role_table_grants"
+            " WHERE table_schema = 'public' AND grantee = ANY(%s) AND privilege_type = 'INSERT'",
+            (list(ROLES),),
+        ).fetchall()
+    }
+    columns: dict[tuple[str, str], set[str]] = {}
+    for grantee, table_name, column in admin.execute(
+        "SELECT grantee, table_name, column_name FROM information_schema.column_privileges"
+        " WHERE table_schema = 'public' AND grantee = ANY(%s) AND privilege_type = 'INSERT'"
+        " AND table_name NOT LIKE 'procrastinate%%'",
+        (list(ROLES),),
+    ).fetchall():
+        if (grantee, table_name) not in table_level:
+            columns.setdefault((grantee, table_name), set()).add(column)
+    assert columns == EXPECTED_INSERT_COLUMNS
 
 
 def test_column_select_grants(admin: psycopg.Connection) -> None:

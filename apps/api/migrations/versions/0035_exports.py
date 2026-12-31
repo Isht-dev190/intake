@@ -7,15 +7,18 @@ proposed), and a source filter for the inbox list.
   tenant. The deliver service does the rest: it hands the request off to the existing outbox
   (one `deliveries` row, or one `sheet_exports` row, written with the body or cells it builds
   itself from the accepted result) and records which row (`delivery_id`, `sheet_export_id`), or
-  why it refused (`refused` with an error class: the destination is gone or disabled) or that a
-  reprocess made the generation stale (`superseded`). The API never writes an outbox row, a
-  body or a cell, and gains no credential: webhook secrets and Sheets tokens stay readable by
-  `deliver` only (migrations 0007, 0021).
+  why it refused (`refused` with an error class: the destination is gone or disabled), that a
+  reprocess made the generation stale (`superseded`), or that the hand-off couldn't be done
+  (`failed`, with the error's class). The API may insert the request's own columns only; it
+  never writes an outbox row, a body or a cell, and gains no credential: webhook secrets and
+  Sheets tokens stay readable by `deliver` only (migrations 0007, 0021).
 - `intake_enqueue_export(uuid)`: the job for one queued export, in the caller's transaction, as
   `intake_enqueue_stage` does for a stage (migration 0002): task `intake.export` on queue
   `export`, which the deliver worker also runs. Only `api` may call it; it refuses with no
   tenant set, for public-samples, and for an export of another tenant or not `queued`. The
-  queueing lock (`export:<id>`) makes a second enqueue of one export a no-op (NULL).
+  queueing lock (`export:<id>`) makes a second enqueue of one export a no-op (NULL). Its lock
+  is the document's ID, the stage jobs' lock (migration 0005), so two pushes of one document,
+  or a push and that document's stage job, never run at the same time.
 - `documents_inbox_source`: `GET /documents?source=` in keyset order, as the position and
   stage-status filters of migration 0017.
 
@@ -42,12 +45,15 @@ depends_on = None
 TENANT = "NULLIF(current_setting('app.tenant_id', true), '')::uuid"
 PUBLIC_SAMPLES = "00000000-0000-4000-8000-000000000001"  # intake_api.tenancy
 # intake_api.exports: the export's own state; the outbox row it was handed to has its own.
-STATUSES = ("queued", "handed_off", "refused", "superseded")
+STATUSES = ("queued", "handed_off", "refused", "superseded", "failed")
 KINDS = ("webhook", "sheets")
 ENQUEUE_SIGNATURE = "intake_enqueue_export(uuid)"
 
 GRANTS = [
-    "GRANT SELECT, INSERT ON exports TO api",
+    # The request's own columns only: the API can't write a status, an outbox link or an error.
+    "GRANT SELECT ON exports TO api",
+    "GRANT INSERT (tenant_id, document_id, generation, destination_kind, destination_id,"
+    " idempotency_key, requested_by) ON exports TO api",
     "GRANT SELECT ON exports TO deliver",
     "GRANT UPDATE (status, delivery_id, sheet_export_id, error_class, updated_at)"
     " ON exports TO deliver",
@@ -67,6 +73,7 @@ CREATE FUNCTION intake_enqueue_export(p_export_id uuid)
 AS $$
 DECLARE
   v_tenant uuid := NULLIF(current_setting('app.tenant_id', true), '')::uuid;
+  v_document uuid;
   v_ids bigint[];
 BEGIN
   IF v_tenant IS NULL THEN
@@ -75,7 +82,7 @@ BEGIN
   IF v_tenant = '{PUBLIC_SAMPLES}'::uuid THEN
     RAISE EXCEPTION 'no exports for public-samples' USING ERRCODE = 'insufficient_privilege';
   END IF;
-  PERFORM 1 FROM public.exports
+  SELECT document_id INTO v_document FROM public.exports
     WHERE id = p_export_id AND tenant_id = v_tenant AND status = 'queued';
   IF NOT FOUND THEN
     RAISE EXCEPTION 'no queued export % for this tenant', p_export_id
@@ -86,7 +93,7 @@ BEGIN
       'export',
       'intake.export',
       0,
-      NULL,
+      v_document::text,
       'export:' || p_export_id::text,
       jsonb_build_object('tenant_id', v_tenant, 'export_id', p_export_id),
       NULL,

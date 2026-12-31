@@ -5,8 +5,10 @@ an ordinary API route for any other client.
 Intake does its job as before: a document is parsed, extracted, validated and, once accepted by
 the rules or approved by a reviewer, delivered to every enabled webhook endpoint and the Sheets
 target of its tenant (ADR 0018, ADR 0025). A push sends that same output again, to one named
-destination: an endpoint or a sheet added after the document was delivered, or one whose
-delivery went dead.
+destination: an endpoint or a sheet added after the document was delivered, or a delivery row
+that went dead while the document still reached `delivered` (its endpoint was disabled during
+delivery, or an earlier push's last attempt failed). A document whose deliver stage went dead
+stays `accepted`, so it can't be pushed: its recovery is the stage retry (ADR 0018).
 
 - `GET /destinations`: the tenant's enabled webhook endpoints and its Sheets target, by ID. A
   webhook is labelled by its host only: a URL's path or query can carry a receiver's token
@@ -34,12 +36,22 @@ The job (`ExportJob`, task `intake.export` on queue `export`, run by the deliver
    or the cells (`sheets.row_cells`) the deliver service builds itself from the accepted result,
    exactly as the deliver stage does, and the export is `handed_off` to it. The outbox's unique
    keys make it one row whatever the number of pushes: a receiver gets the same `webhook-id`
-   (`deliver.event_id`), a sheet the same row key, so a push never makes a duplicate.
-2. Webhook: the row, when not delivered yet, is sent once per job attempt by the deliver
-   stage's sender (SSRF checks, signing, no redirects) and recorded as the stage records it; a
-   transient failure is retried by the queue with backoff and jitter, and the last attempt marks
+   (`deliver.event_id`), a sheet the same row key. The job runs under the document's queue lock
+   (the stage jobs' lock, migration 0035), so two pushes of one document, or a push and that
+   document's stage job, never send at the same time. A hand-off that can't be done (the
+   accepted result no longer builds an event, or an error on the last attempt) closes the
+   export as `failed` with the error's class.
+2. Webhook: the row, when not delivered yet and still of the document's current generation, is
+   sent once per job attempt by the deliver stage's sender (SSRF checks, signing, no redirects)
+   and recorded as the stage records it; a transient failure is retried by the queue with
+   backoff and jitter, and the last attempt (or an interrupted one the queue won't retry) marks
    the row `dead`. Sheets: a `dead` row is set `pending` again, and the Sheets exporter
-   (`intake-worker sheets`) appends it with its own leases, backoff and idempotency.
+   (`intake-worker sheets`) appends it with its own leases, backoff and idempotency; a target
+   waiting for a reconnect or failed holds it until the person acts (ADR 0025).
+
+A job maintenance ends as stalled out of attempts leaves the export as it was (`queued` or
+`handed_off`, its delivery row `failed`): the maintenance role writes neither table, and another
+push sends an undelivered row again.
 
 Logs carry IDs and error classes only: never a URL, a secret, a body or a cell.
 """
@@ -130,7 +142,8 @@ class ExportOut(BaseModel):
     destination_id: UUID
     # `queued` (the deliver service hasn't taken it yet), `handed_off` (the outbox row below
     # holds the outcome), `refused` (`error_class` says why), `superseded` (a reprocess made the
-    # generation stale before the hand-off).
+    # generation stale before the hand-off), `failed` (the hand-off couldn't be done;
+    # `error_class` says why).
     status: str
     error_class: str | None
     requested_by: str
@@ -141,6 +154,12 @@ class ExportOut(BaseModel):
     destination_status: str | None = None
     attempts: int | None = None
     sent_at: datetime | None = None
+
+
+def _error_class(exc: BaseException) -> str:
+    """An error's class name as `exports.error_class` takes it (letters only, 1-64)."""
+    name = "".join(c for c in type(exc).__name__ if c.isascii() and c.isalpha())[:64]
+    return name or "Error"
 
 
 def _webhook_label(url: str) -> str:
@@ -377,7 +396,12 @@ class ExportJob:
         this attempt (`delivered`, `dead`, a sheet row's `pending`). A transient webhook failure
         raises, so the queue retries."""
         with logs.bound(tenant_id=tenant_id, job_id=job.job_id):
-            handed = await self._hand_off(tenant_id, export_id)
+            try:
+                handed = await self._hand_off(tenant_id, export_id)
+            except Exception as exc:
+                if isinstance(exc, PermanentError) or not self.policy.will_retry(exc, job.attempt):
+                    await self._fail(tenant_id, export_id, exc)
+                raise
             if isinstance(handed, str):
                 return handed
             if handed.kind == "sheets" or handed.delivery_id is None:
@@ -395,9 +419,12 @@ class ExportJob:
                 raise PermanentError("export not visible under the job's tenant")
             if export.status in ("refused", "superseded"):
                 return str(export.status)
+            # Shared lock: a reprocess (a new generation) waits for the hand-off to commit.
             row = (
                 await session.execute(
-                    select(*_DOC_COLUMNS).where(documents.c.id == export.document_id)
+                    select(*_DOC_COLUMNS)
+                    .where(documents.c.id == export.document_id)
+                    .with_for_update(read=True)
                 )
             ).one()
             doc = Document(**{**row._asdict(), "generation": export.generation})
@@ -412,6 +439,30 @@ class ExportJob:
             if export.destination_kind == "webhook":
                 return await self._hand_to_webhook(session, export, doc)
             return await self._hand_to_sheet(session, export, doc)
+
+    async def _fail(self, tenant_id: UUID, export_id: UUID, exc: Exception) -> None:
+        """The export closed as `failed` when its hand-off won't be retried, so it never stays
+        `queued`; best effort (the error that got here is the one the queue records)."""
+        try:
+            async with asyncio.timeout(10.0):
+                async with tenant_session(self.sessions, tenant_id) as session, session.begin():
+                    await session.execute(
+                        update(exports)
+                        .where(exports.c.id == export_id, exports.c.status == "queued")
+                        .values(
+                            status="failed",
+                            error_class=_error_class(exc),
+                            updated_at=func.now(),
+                        )
+                    )
+        except Exception as error:  # logged; the original error is raised
+            log.error(
+                "export not marked failed: %s",
+                type(error).__name__,
+                extra={"export_id": str(export_id)},
+            )
+            return
+        log.warning("export failed (%s)", type(exc).__name__, extra={"export_id": str(export_id)})
 
     async def _close(
         self, session: AsyncSession, export_id: UUID, outcome: str, error_class: str | None
@@ -533,32 +584,46 @@ class ExportJob:
             row = (
                 await session.execute(
                     select(
+                        deliveries.c.status,
                         deliveries.c.event_id,
                         deliveries.c.body,
+                        documents.c.generation.label("current_generation"),
                         webhook_endpoints.c.enabled,
                         webhook_endpoints.c.url,
                         webhook_secrets.c.secret,
                     )
+                    .join(documents, documents.c.id == deliveries.c.document_id)
                     .join(webhook_endpoints, webhook_endpoints.c.id == deliveries.c.endpoint_id)
-                    .join(
+                    .outerjoin(
                         webhook_secrets, webhook_secrets.c.endpoint_id == deliveries.c.endpoint_id
                     )
-                    .where(deliveries.c.id == delivery_id, deliveries.c.status != "delivered")
+                    .where(deliveries.c.id == delivery_id)
                 )
             ).one_or_none()
-        if row is None:
-            return "delivered"
-        stage = DeliverStage(self.sessions, self.sender, self.policy)
         ctx = {"document_id": str(doc.id), "delivery_id": str(delivery_id)}
+        if row is None:
+            raise PermanentError("the delivery row or its endpoint is gone")
+        if row.status == "delivered":
+            return "delivered"
+        if row.current_generation != doc.generation:
+            # A reprocess after the hand-off: the old generation's output is not sent.
+            log.info("export not sent: the document was reprocessed", extra=ctx)
+            return "superseded"
+        stage = DeliverStage(self.sessions, self.sender, self.policy)
+        if row.secret is None:
+            raise PermanentError("the endpoint has no signing secret")
         if not row.enabled:
             await stage._record(doc, delivery_id, SendResult(False, error_class="EndpointDisabled"))
             log.info("export not sent: endpoint disabled", extra=ctx)
             return "dead"
         try:
             result = await self.sender.send(row.url, row.secret, row.event_id, row.body.encode())
-        except BaseException:
+        except BaseException as error:
             interrupted = SendResult(False, error_class="Interrupted")
             await stage._quietly(doc, "record", stage._record(doc, delivery_id, interrupted))
+            # As the deliver stage: when the queue won't run it again, the row is dead.
+            if not self.policy.will_retry(error, job.attempt):
+                await stage._quietly(doc, "bury", self._bury(doc, delivery_id))
             raise
         await stage._record(doc, delivery_id, result)
         log.info(

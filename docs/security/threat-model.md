@@ -743,7 +743,8 @@ it calls, including the push route `POST /documents/{id}/exports` (`apps/api/src
 export job in the deliver worker. Assets: the API key `intake-mcp` holds (ADR 0019), the tenant's documents and
 results it can read, and the destinations a push reaches. Never run against a real MCP client.
 - **T/E (prompt injection reaching the client's model)**: a document's filename, extracted values, verdict, parsed
-  text, page image and a reviewer's free text all reach the client's model. They come back under
+  text, page image, a reviewer's free text (a task's reason, a reject reason) and the tenant's destination labels
+  all reach the client's model. They come back under
   `untrusted_document_data`, never beside Intake's fields, with a notice in every answer, every tool description and
   the server's instructions (`api/test_mcp_server.py::test_document_strings_come_back_only_as_untrusted_data`,
   `::test_parsed_text_is_the_visible_text_returned_as_untrusted`,
@@ -776,7 +777,8 @@ results it can read, and the destinations a push reaches. Never run against a re
   body or cells and holds the webhook secrets and Sheets tokens, as before. The `api` role can't read a secret or a
   token, write an outbox row or change an export
   (`api/test_exports.py::test_the_api_role_gains_no_credential_and_writes_no_outbox`,
-  `api/test_catalog.py::test_grants_match_the_committed_list`). `GET /destinations` names a webhook by its host only,
+  `api/test_catalog.py::test_grants_match_the_committed_list`, `::test_column_insert_grants`): it inserts a request's
+  own columns only, never a status, an outbox link or an error. `GET /destinations` names a webhook by its host only,
   never a path or query that could carry a receiver's token
   (`::test_destinations_name_webhooks_by_host_only_and_list_the_sheet`).
 - **T/D (replay and duplicates)**: `Idempotency-Key` is required and unique per tenant; a replay returns the first
@@ -787,12 +789,19 @@ results it can read, and the destinations a push reaches. Never run against a re
   row key (`::test_a_second_push_reuses_the_delivery_row_and_sends_an_undelivered_one_again`,
   `::test_the_job_hands_off_once_and_sends_one_signed_event`,
   `::test_a_sheet_push_writes_one_pending_row_and_a_later_push_rearms_a_dead_one`). A push is a write, counted
-  against the caller's and the tenant's write limits (`::test_a_push_counts_against_the_write_limit`). **Residual:**
+  against the caller's and the tenant's write limits (`::test_a_push_counts_against_the_write_limit`). The job runs
+  under the document's queue lock, so two pushes of one document never send at once
+  (`::test_a_push_queues_one_export_and_one_job_and_a_replay_queues_nothing` checks the lock; concurrency itself is
+  Procrastinate's and not tested here). **Residual:**
   with a fresh `request_id` per call a model can push a dead delivery again as often as the write limits allow; each
   attempt goes to the tenant's own receiver.
 - **D (the send)**: the export job runs on its own queue in the deliver worker with the deliver stage's sender (SSRF
   checks, signing, no redirects, per-attempt deadline) and retry policy; its last attempt marks the row `dead`
   (`::test_a_transient_failure_raises_for_the_queue_and_the_last_attempt_buries`); a reprocess before the hand-off
-  supersedes it (`::test_a_reprocess_supersedes_and_a_disabled_endpoint_refuses_before_the_hand_off`); a stalled job
-  is retried by maintenance (`::test_a_stalled_export_job_is_retried_while_attempts_remain_then_ended`).
+  supersedes it, before the hand-off or after (`::test_a_reprocess_supersedes_and_a_disabled_endpoint_refuses_before_the_hand_off`,
+  `::test_a_reprocess_after_the_hand_off_sends_nothing_more`); a cut-off last attempt buries the row
+  (`::test_an_interrupted_last_attempt_buries_the_row`); a hand-off that can't be done closes the export as `failed`
+  (`::test_a_hand_off_that_cant_be_done_closes_the_export_as_failed`); a job under another tenant sees nothing
+  (`::test_a_job_under_another_tenant_sees_no_export`); a stalled job is retried by maintenance
+  (`::test_a_stalled_export_job_is_retried_while_attempts_remain_then_ended`).
   **Residual:** the queue-age alert doesn't watch the `export` queue yet.
