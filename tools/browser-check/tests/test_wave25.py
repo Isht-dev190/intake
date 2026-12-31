@@ -606,7 +606,8 @@ def test_source_check_outline_markup_in_apps_web_src() -> None:
     ):
         assert hook in viewer, hook
     panel = _src("app", "review", "receipt-panel.tsx")
-    assert re.search(r"Show on page<span", panel)
+    # "Show" and "on page" may wrap apart in a narrow cell; the text the checks find is the same.
+    assert re.search(r'Show\s*</span>\{" "\}\s*<span[^>]*>on page</span>', panel)
     assert "aria-pressed={pressed}" in panel
     assert "Choose <q>Show on page</q>" in viewer
     assert "not printed, so there is nothing to outline." in viewer

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture review form with add-ons</title>
+<link rel="icon" href="data:,">
+<style>
+body{background:#fff;color:#111;font-family:sans-serif;margin:8px}
+.panel{overflow-x:auto;position:relative;max-width:900px}
+input{width:80px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+</style>
+</head>
+<body>
+<!-- A stand-in for the review form of apps/web (app/review/receipt-panel.tsx, draft.ts), its ids,
+     labels, messages and focus rules, for the add-on checks: line 1 has one add-on. A price over
+     64 characters is refused; a save is kept in the page only (window.saves counts them).
+     ?bare: a receipt with no line. ?decided: Edit fields disabled. ?other, ?gen1: another
+     document's task, or generation 1. Faults: ?nolabel (an add-on's price has no label), ?order
+     (Remove comes before the price), ?wide (the table is wider than its panel), ?wide375 (the
+     page is wider than a phone), ?drop (a removal drops the focus to the page), ?dropdiscard,
+     ?dropsave (so does Discard, or a save), ?keeps (Discard keeps the draft), ?wrongrow (a
+     message stays at its row number when a row is removed: follow-up 995), ?silent (a refused
+     input has no message), ?accepts (nothing is refused), ?wrongmark (the Edited mark stays at
+     its row number: follow-up 974), ?dropline (a line's removal drops the focus). -->
+<main>
+<h1>Review</h1>
+<p role="status" id="status"></p>
+<div id="notice"></div>
+<h2 id="task-heading" tabindex="-1">receipt.png</h2>
+<dl><dt>Generation</dt><dd id="gen">2</dd></dl>
+<p><a id="link" href="/documents/s1">Open the document’s result page</a></p>
+<button type="button" id="edit">Edit fields</button>
+<form id="form"></form>
+</main>
+<script>
+const q = new URLSearchParams(location.search);
+const has = (k) => q.has(k);
+const $ = (id) => document.getElementById(id);
+if (has("other")) $("link").href = "/documents/x9";
+if (has("gen1")) $("gen").textContent = "1";
+if (has("decided")) $("edit").disabled = true;
+window.saves = 0;
+const copy = (x) => JSON.parse(JSON.stringify(x));
+let saved = has("bare") ? [] : [{ name: "Tea", price: "5", addOns: [{ name: "Ice", quantity: "1", price: "1" }] }];
+let draft = null, problem = null, marks = []; // marks: "i/j" an add-on, "i" a line
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
+const input = (id, label, value) => {
+  const bad = problem === id;
+  return "<td>" + (has("nolabel") && /add-on-\d+-price/.test(id) ? "" : '<label class="sr-only" for="' + id + '">' + label + "</label>") +
+    '<input id="' + id + '" value="' + esc(value) + '"' + (bad ? ' aria-invalid="true" aria-describedby="' + id + '-problem"' : "") + ">" +
+    (bad && !has("silent") ? '<span id="' + id + '-problem">value is longer than 64 characters</span>' : "") + "</td>";
+};
+const button = (id, text) => '<button type="button" id="' + id + '">' + text + "</button>";
+function render() {
+  const rows = draft || saved;
+  let html = draft ? '<label for="field-total">Total</label><input id="field-total" value="6">' : "";
+  html += '<div class="panel"><table' + (has("wide") ? ' style="width:1500px"' : "") + '><caption>Line items</caption><tbody>';
+  rows.forEach((r, i) => {
+    const n = "line-" + i, L = "Line " + (i + 1);
+    const own = marks.includes("" + i) ? " Edited in review" : "";
+    html += '<tr><th scope="row">' + (i + 1) + "</th>" + (draft
+      ? input(n + "-name", L + " name", r.name) + input(n + "-price", L + " price", r.price) + "<td>" + button(n + "-remove", "Remove") + button(n + "-add-add-on", "Add add-on") + "</td>"
+      : "<td>" + esc(r.name) + own + "</td><td></td><td></td><td>" + esc(r.price) + own + "</td>") + "</tr>";
+    r.addOns.forEach((a, j) => {
+      const m = n + "-add-on-" + j, A = L + " add-on " + (j + 1);
+      const mark = marks.includes(i + "/" + j) ? " Edited in review" : "";
+      const price = draft ? input(m + "-price", A + " price", a.price) : "";
+      const remove = draft ? "<td>" + button(m + "-remove", "Remove") + "</td>" : "";
+      html += '<tr><th scope="row"><span aria-hidden="true">↳</span><span class="sr-only">' + A + "</span></th>" + (draft
+        ? input(m + "-name", A + " name", a.name) + input(m + "-quantity", A + " quantity", a.quantity) + (has("order") ? remove + price : price + remove)
+        : "<td>" + esc(a.name) + "</td><td>" + esc(a.quantity) + "</td><td></td><td>" + esc(a.price) + mark + "</td>") + "</tr>";
+    });
+  });
+  html += "</tbody></table></div>";
+  if (draft) html += button("add-line-item", "Add line item") + '<button type="submit">Save edits</button>' + button("discard", "Discard edits") +
+    (has("wide375") ? '<div style="width:600px">too wide</div>' : "");
+  $("form").innerHTML = html;
+  $("edit").hidden = draft !== null;
+  $("form").querySelectorAll("input[id^=line-]").forEach((e) => e.addEventListener("input", () => {
+    const m = /^line-(\d+)-(?:add-on-(\d+)-)?([a-z_]+)$/.exec(e.id);
+    (m[2] === undefined ? draft[m[1]] : draft[m[1]].addOns[m[2]])[m[3]] = e.value;
+  }));
+}
+const focus = (id) => { const e = $(id); if (e) e.focus(); };
+$("edit").addEventListener("click", () => { draft = copy(saved); problem = null; $("status").textContent = ""; render(); focus("field-total"); });
+$("form").addEventListener("click", (event) => {
+  const id = event.target.id;
+  let m;
+  if (id === "add-line-item") { draft.push({ name: "", price: "", addOns: [] }); render(); focus(id); }
+  else if (id === "discard") {
+    if (has("keeps")) saved = draft;
+    draft = null; problem = null; $("notice").textContent = ""; render();
+    if (!has("dropdiscard")) $("edit").focus();
+  } else if ((m = /^line-(\d+)-add-add-on$/.exec(id))) {
+    draft[m[1]].addOns.push({ name: "", quantity: "", price: "" }); render(); focus(id);
+  } else if ((m = /^line-(\d+)-remove$/.exec(id))) {
+    draft.splice(m[1], 1); render();
+    if (!has("dropline")) focus("line-" + Math.min(m[1], draft.length - 1) + "-remove");
+  } else if ((m = /^line-(\d+)-add-on-(\d+)-remove$/.exec(id))) {
+    const i = Number(m[1]), j = Number(m[2]);
+    draft[i].addOns.splice(j, 1);
+    const p = problem && /^line-(\d+)-add-on-(\d+)-price$/.exec(problem);
+    if (p && Number(p[1]) === i && !has("wrongrow")) {
+      if (Number(p[2]) === j) problem = null;
+      else if (Number(p[2]) > j) problem = "line-" + i + "-add-on-" + (p[2] - 1) + "-price";
+    }
+    render();
+    const left = draft[i].addOns.length;
+    if (!has("drop")) focus(left ? "line-" + i + "-add-on-" + Math.min(j, left - 1) + "-remove" : "line-" + i + "-add-add-on");
+  }
+});
+$("form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  problem = null;
+  draft.forEach((r, i) => r.addOns.forEach((a, j) => { if (a.price.length > 64 && !has("accepts")) problem = "line-" + i + "-add-on-" + j + "-price"; }));
+  if (problem) { $("notice").innerHTML = '<div role="alert">The change was refused</div>'; render(); focus(problem); return; }
+  $("notice").textContent = "";
+  // The marks: a new row is marked, and a mark goes with its row (found by its name) when one
+  // before it is removed, or stays at its number (?wrongmark).
+  const next = [];
+  draft.forEach((r, i) => {
+    const line = saved.findIndex((o) => o.name === r.name);
+    if (line < 0 || marks.includes("" + (has("wrongmark") ? i : line))) next.push("" + i);
+    r.addOns.forEach((a, j) => {
+      const from = line < 0 ? -1 : saved[line].addOns.findIndex((o) => o.name === a.name);
+      if (from < 0 || marks.includes(has("wrongmark") ? i + "/" + j : line + "/" + from)) next.push(i + "/" + j);
+    });
+  });
+  marks = next; saved = draft; draft = null; window.saves += 1;
+  render();
+  $("status").textContent = "✓ Saved 1 change.";
+  if (!has("dropsave")) $("edit").focus();
+});
+render();
+</script>
+</body>
+</html>

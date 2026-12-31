@@ -518,7 +518,7 @@ def test_the_record_says_which_web_build_answered() -> None:
     record = cs.build_record(
         args, "r", cs.datetime.now(cs.UTC), None, [app("next dev")], {}, None, None
     )
-    assert record["record_version"] == 9
+    assert record["record_version"] == 10
     assert record["web_build"] == {"verdict": "next dev", "screens": {"next dev": 1}}
 
 

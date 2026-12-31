@@ -101,7 +101,13 @@ LABEL = "browser smoke, not an accessibility audit"
 # `facts.own_outlines` (the upload's document path, the generation, the status words seen while
 # waiting, and counts: fields tried, outlines, lines named, outside the image; the screenshot's
 # path); version 8's fields unchanged.
-RECORD_VERSION = 9
+# 10: the review form's add-ons (follow-ups 974, 995): checks "review form: add-ons added and
+# removed, nothing saved" (`facts.add_on_form`: how many lines and add-ons the receipt had) and
+# "review form: add-ons saved (run's own CORD upload)", a named skip unless --sign-in
+# --allow-writes (`facts.add_on_save`: the upload's document path, the check's own rows
+# with the columns marked as edited, after the add-on's and after the line's removal, and the
+# screenshot's path); version 9's fields unchanged.
+RECORD_VERSION = 10
 VIEWPORT = {"width": 1280, "height": 800}
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 NAV_TIMEOUT_MS = 30_000
@@ -3343,7 +3349,9 @@ def run_own_outlines(
             screen.add(OWN_OUTLINES_CHECK, None, f"the review page did not open ({why})")
             return
         _claim_shown_or_next(page)
-        check_own_outlines(page, screen, own, new, shots)
+        # Each on its own: a fault in one is not the other's.
+        guarded(screen, OWN_OUTLINES_CHECK, check_own_outlines, page, screen, own, new, shots)
+        guarded(screen, ADD_ON_SAVE_CHECK, check_add_on_save, page, screen, own, new, shots)
     finally:
         _copy_errors(review, screen)
         if page is not None:
@@ -3351,8 +3359,324 @@ def run_own_outlines(
                 page.close()
 
 
+# --- add-ons in the review form (follow-ups 974, 995) -----------------------------------------
+
+ADD_ON_FORM_CHECK = "review form: add-ons added and removed, nothing saved"
+ADD_ON_SAVE_CHECK = "review form: add-ons saved (run's own CORD upload)"
+ADD_ON_SAVE_SHOT = "review-add-ons-saved.png"
+ADD_ON_TEXT = "browser-check"  # what the checks type as names: never a document's text
+ADD_ON_PRICE = "1"
+TOO_LONG = "9" * 300  # over the receipt schema's bound for a price (64 characters): refused
+EDITED_WORDS = "Edited in review"  # lib/status.ts EDITED_MARK.label
+REFUSED_TITLE = "The change was refused"
+NARROW = {"width": 375, "height": 800}
+
+# The form's rows by the ids receipt-panel.tsx gives their controls (draft.ts removeId,
+# addAddOnId, ADD_LINE_ID). Counts, ids and the form's own labels only: never a value.
+ADD_ON_FORM_JS = r"""() => {
+  const form = document.querySelector('main form:has(input[id^="field-"])');
+  if (!form) return { editing: false };
+  const ids = (re) => [...form.querySelectorAll('[id]')].map((e) => e.id).filter((i) => re.test(i));
+  const lines = ids(/^line-\d+-remove$/).length;
+  const addOns = Array.from({ length: lines }, (_, i) =>
+    ids(new RegExp(`^line-${i}-add-on-\\d+-remove$`)).length);
+  const inputs = [...form.querySelectorAll('table input[id^="line-"]')];
+  const words = { name: 'name', quantity: 'quantity', unit_price: 'unit price', price: 'price' };
+  const mislabelled = inputs.filter((e) => {
+    const m = /^line-(\d+)-(?:add-on-(\d+)-)?([a-z_]+)$/.exec(e.id);
+    if (!m) return true;
+    const want = `Line ${Number(m[1]) + 1} `
+      + (m[2] === undefined ? '' : `add-on ${Number(m[2]) + 1} `) + words[m[3]];
+    return e.labels.length !== 1 || e.labels[0].textContent.trim() !== want;
+  }).map((e) => e.id);
+  const table = inputs.length ? inputs[0].closest('table') : null;
+  const active = document.activeElement;
+  return {
+    editing: true,
+    lines,
+    add_ons: addOns,
+    mislabelled,
+    clipped_px: table ? Math.max(0, table.scrollWidth - table.parentElement.clientWidth) : 0,
+    focus: !active || active === document.body ? null : (active.id || active.tagName),
+    invalid: [...form.querySelectorAll('[aria-invalid="true"]')].map((e) => e.id),
+    unexplained: [...form.querySelectorAll('[aria-invalid="true"]')].filter((e) => {
+      const why = document.getElementById(e.getAttribute('aria-describedby') || '');
+      return !why || !why.textContent.trim() || why.closest('td') !== e.closest('td');
+    }).map((e) => e.id),
+  };
+}"""
+
+# After a save: the lines (row header "N") and add-ons ("Line N add-on M") that hold the check's
+# own names, with the columns whose cell is marked as edited.
+ADD_ON_SAVED_JS = r"""([own, edited]) => {
+  const rows = [...document.querySelectorAll('main table tr:has(> th[scope="row"])')];
+  return rows.flatMap((r) => {
+    const m = /(?:Line )?(\d+)(?: add-on (\d+))?$/.exec(r.querySelector('th').textContent.trim());
+    const cells = [...r.querySelectorAll('td')];
+    if (!m || !cells.length || !cells[0].textContent.includes(own)) return [];
+    const kept = cells[0].textContent.match(new RegExp(own + ' ([a-z]+)'));
+    const cols = ['name', 'quantity', 'unit price', 'price'];
+    return [{
+      line: Number(m[1]), add_on: m[2] ? Number(m[2]) : null, which: kept ? kept[1] : '',
+      edited: cells.flatMap((c, i) => (c.textContent.includes(edited) ? [cols[i]] : [])),
+    }];
+  });
+}"""
+
+
+class _Steps:
+    """What went wrong in a form flow, step by step, so one record names every fault."""
+
+    def __init__(self, page: Page) -> None:
+        self.page = page
+        self.bad: list[str] = []
+
+    def state(self) -> dict[str, Any]:
+        self.page.wait_for_timeout(100)  # React renders the row and moves the focus
+        state: dict[str, Any] = self.page.evaluate(ADD_ON_FORM_JS)
+        return state
+
+    def expect(self, ok: bool, problem: str) -> None:
+        if not ok:
+            self.bad.append(problem)
+
+    def press(self, selector: str) -> None:
+        """A button by its id, with the keyboard, as the focus rules are for."""
+        self.page.locator(selector).focus(timeout=ACTION_TIMEOUT_MS)
+        self.page.keyboard.press("Enter")
+
+
+def _open_edit_form(page: Page) -> str | None:
+    """Presses Edit fields; why not, when the form can't be opened."""
+    edit = page.locator("main button:not([disabled])", has_text="Edit fields")
+    if edit.count() == 0:
+        return "the task has no enabled Edit fields button"
+    edit.first.click(timeout=ACTION_TIMEOUT_MS)
+    page.locator('main form input[id^="field-"]').first.wait_for(timeout=ACTION_TIMEOUT_MS)
+    return None
+
+
+def _on_edit_button(page: Page) -> bool:
+    return bool(
+        page.evaluate(
+            "() => document.activeElement?.tagName === 'BUTTON'"
+            " && document.activeElement.textContent.includes('Edit fields')"
+        )
+    )
+
+
+def _add_two(page: Page, steps: _Steps) -> tuple[int, int]:
+    """Two add-ons under line 1 (a line added first when the receipt has none), named by the
+    check. Returns (add-ons line 1 had before, lines the receipt had)."""
+    before = steps.state()
+    if before["lines"] == 0:
+        steps.press("#add-line-item")
+        page.locator("#line-0-name").fill(ADD_ON_TEXT, timeout=ACTION_TIMEOUT_MS)
+    had = before["add_ons"][0] if before["lines"] else 0
+    for i, word in enumerate(("first", "second")):
+        steps.press("#line-0-add-add-on")
+        page.locator(f"#line-0-add-on-{had + i}-name").fill(
+            f"{ADD_ON_TEXT} {word}", timeout=ACTION_TIMEOUT_MS
+        )
+    return had, before["lines"]
+
+
+def check_add_on_form(page: Page, screen: Screen) -> None:
+    """On the claimed task (behind --allow-writes, as the claim is), with **no save**: two
+    add-ons added under line 1, their labels, the Tab order through a row, the table inside its
+    panel at 1280 px and the page inside the window at 375 px, the focus after each removal, and
+    Discard, which leaves the receipt as it was and the focus on Edit fields. Nothing is sent to
+    the API: Save is never pressed."""
+    name = ADD_ON_FORM_CHECK
+    why = _open_edit_form(page)
+    if why is not None:
+        screen.add(name, None, why)
+        return
+    steps = _Steps(page)
+    at_start = steps.state()
+    had, lines = _add_two(page, steps)
+    s = steps.state()
+    steps.expect(s["add_ons"][0] == had + 2, "Add add-on did not add a row under line 1")
+    steps.expect(not s["mislabelled"], f"inputs without their own label: {_list(s['mislabelled'])}")
+    steps.expect(
+        s["clipped_px"] <= 1,
+        f"the line-item table is {s['clipped_px']} px wider than its panel while editing",
+    )
+    row = f"line-0-add-on-{had}"
+    page.locator(f"#{row}-name").focus()
+    walked = [f"{row}-name"]
+    for _ in range(3):
+        page.keyboard.press("Tab")
+        walked.append(str(steps.state()["focus"]))
+    want = [f"{row}-{part}" for part in ("name", "quantity", "price", "remove")]
+    steps.expect(walked == want, f"Tab through an add-on goes {' > '.join(walked)}")
+    page.set_viewport_size(NARROW)
+    page.wait_for_timeout(200)
+    over = page.evaluate(
+        "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+    )
+    page.set_viewport_size(VIEWPORT)
+    steps.expect(over <= 1, f"the page is {over} px wider than a 375 px window while editing")
+    # Not the last add-on: the next takes its place. Then the last: the one before, or, with
+    # none left, the line's Add add-on.
+    steps.press(f"#{row}-remove")
+    s = steps.state()
+    steps.expect(s["add_ons"][0] == had + 1, "Remove did not remove one add-on")
+    steps.expect(
+        s["focus"] == f"{row}-remove", f"after a removal the focus is on {s['focus'] or 'the page'}"
+    )
+    steps.press(f"#{row}-remove")
+    s = steps.state()
+    last = f"line-0-add-on-{had - 1}-remove" if had else "line-0-add-add-on"
+    steps.expect(
+        s["focus"] == last,
+        f"after the last add-on's removal the focus is on {s['focus'] or 'the page'}",
+    )
+    page.locator("main form button", has_text="Discard edits").first.focus()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(200)
+    steps.expect(_on_edit_button(page), "after Discard the focus is not on Edit fields")
+    if _open_edit_form(page) is None:
+        s = steps.state()
+        same = (s["lines"], s["add_ons"]) == (at_start["lines"], at_start["add_ons"])
+        steps.expect(same, "Discard did not leave the receipt's rows as they were")
+        page.locator("main form button", has_text="Discard edits").first.click()
+    screen.facts["add_on_form"] = {"lines": lines, "add_ons_of_line_1": had}
+    screen.add(
+        name,
+        not steps.bad,
+        "; ".join(steps.bad)
+        or "labels, Tab order, focus after a removal and after Discard, the table's fit at"
+        " 1280 px and the page's at 375 px; nothing sent",
+    )
+
+
+def _save_edits(page: Page) -> None:
+    page.locator('main form button[type="submit"]', has_text="Save edits").first.focus()
+    page.keyboard.press("Enter")
+
+
+def check_add_on_save(
+    page: Page, screen: Screen, own: str, generation: int, shots: Path | None = None
+) -> None:
+    """In the run's own tenant, only on the run's own upload at `generation` (follow-ups 974,
+    995): a too-long price on the second of two added add-ons is refused beside that input, and
+    stays with it when the first is removed; corrected, the add-ons and an added line are saved;
+    then an add-on is removed and saved, and last the receipt's own line before the added one,
+    whose "Edited in review" marks must move up with it. **It saves edits to that task** (three
+    saves); it never approves or rejects."""
+    name = ADD_ON_SAVE_CHECK
+    state = _task_state(page)
+    if not state["task"]:
+        screen.add(name, None, "no task on the review page")
+        return
+    if not _same_document(state["href"], own) or state["generation"] != generation:
+        screen.add(name, None, "the task shown is not the run's own upload at its new generation")
+        return
+    why = _open_edit_form(page)
+    if why is not None:
+        screen.add(name, None, why)
+        return
+    steps = _Steps(page)
+    had, lines = _add_two(page, steps)
+    marks = "a receipt with no line of its own, so the Edited mark's move was not checked"
+    first, second = f"line-0-add-on-{had}", f"line-0-add-on-{had + 1}"
+    refused = page.get_by_text(REFUSED_TITLE)
+    ok_line = page.locator('main [role="status"]', has_text=re.compile(r"Saved [0-9]+ change"))
+
+    def saved(step: str) -> bool:
+        """Waits for the save's answer; the status line clears while a save is on its way."""
+        try:
+            page.locator("main button:not([disabled])", has_text="Edit fields").first.wait_for(
+                timeout=ACTION_TIMEOUT_MS * 2
+            )
+            ok_line.wait_for(timeout=ACTION_TIMEOUT_MS)
+        except PlaywrightTimeout:
+            steps.bad.append(f"{step} was not saved within 10 s")
+            return False
+        page.wait_for_timeout(200)
+        steps.expect(_on_edit_button(page), f"after {step} the focus is not on Edit fields")
+        return True
+
+    def finish() -> None:
+        screen.add(
+            name,
+            not steps.bad,
+            "; ".join(steps.bad)
+            or "a refused price stays beside its own add-on when another is removed; add-ons"
+            f" saved and removed; {marks}",
+        )
+
+    page.locator(f"#{second}-price").fill(TOO_LONG)
+    _save_edits(page)
+    try:
+        refused.first.wait_for(timeout=ACTION_TIMEOUT_MS * 2)
+    except PlaywrightTimeout:
+        steps.bad.append("a 300-character price was not refused within 10 s")
+        finish()
+        return
+    page.wait_for_timeout(300)
+    s = steps.state()
+    steps.expect(s["invalid"] == [f"{second}-price"], f"marked as refused: {_list(s['invalid'])}")
+    steps.expect(not s["unexplained"], "the refused input has no message in its own cell")
+    steps.expect(s["focus"] == f"{second}-price", "the focus is not on the refused input")
+    steps.press(f"#{first}-remove")
+    s = steps.state()  # the second add-on is now where the first was
+    steps.expect(
+        s["invalid"] == [f"{first}-price"] and not s["unexplained"],
+        f"after a removal the message is beside {_list(s['invalid']) or 'no input'}, not beside"
+        " the add-on it is about",
+    )
+    # Put a row back after it ("second", then "third"), and a line after the receipt's last.
+    page.locator(f"#{first}-price").fill(ADD_ON_PRICE)
+    steps.press("#line-0-add-add-on")
+    page.locator(f"#{second}-name").fill(f"{ADD_ON_TEXT} third")
+    page.locator(f"#{second}-price").fill(ADD_ON_PRICE)
+    steps.press("#add-line-item")
+    added = steps.state()["lines"] - 1
+    page.locator(f"#line-{added}-name").fill(f"{ADD_ON_TEXT} line")
+    _save_edits(page)
+    if saved("the first save") and _open_edit_form(page) is None:
+        steps.press(f"#{first}-remove")
+        _save_edits(page)
+        if saved("the add-on's removal"):
+            rows = page.evaluate(ADD_ON_SAVED_JS, [ADD_ON_TEXT, EDITED_WORDS])
+            facts = screen.facts["add_on_save"] = {"document": urlparse(own).path, "rows": rows}
+            left = [r for r in rows if r["add_on"] is not None]
+            steps.expect(
+                [r["which"] for r in left] == ["third"], "the add-on left is not the one kept"
+            )
+            if shots is not None:
+                with contextlib.suppress(PlaywrightError):
+                    shots.mkdir(parents=True, exist_ok=True)
+                    target = shots / ADD_ON_SAVE_SHOT
+                    page.locator("main form:has(table)").first.screenshot(path=str(target))
+                    facts["screenshot"] = _shown(target)
+            # The receipt's own last line, unmarked, goes: the check's line takes its number.
+            # A mark kept by row number would now be on no row (follow-up 974). A receipt with no
+            # line of its own has only added lines, all marked: nothing there would tell.
+            if lines and _open_edit_form(page) is None:
+                steps.press(f"#line-{added - 1}-remove")
+                steps.expect(
+                    steps.state()["focus"] == f"line-{added - 1}-remove",
+                    "after a line's removal the focus is not on the next line's Remove",
+                )
+                _save_edits(page)
+                if saved("the line's removal"):
+                    rows = page.evaluate(ADD_ON_SAVED_JS, [ADD_ON_TEXT, EDITED_WORDS])
+                    facts["rows_after_line_removal"] = rows
+                    moved = [r for r in rows if r["which"] == "line"]
+                    steps.expect(
+                        [r["line"] for r in moved] == [added]
+                        and {"name", "price"} <= set(moved[0]["edited"]),
+                        f'"{EDITED_WORDS}" did not move up with the added line',
+                    )
+                    marks = "the Edited mark moves up with its line"
+    finish()
+
+
 UPLOAD_CHECK = "upload: one CORD dev PNG"
-WRITE_CHECKS = (UPLOAD_CHECK, *SUPERSEDE_CHECKS, OWN_OUTLINES_CHECK)
+WRITE_CHECKS = (UPLOAD_CHECK, *SUPERSEDE_CHECKS, OWN_OUTLINES_CHECK, ADD_ON_SAVE_CHECK)
 OWN_ONLY = (
     "only in the run's own tenant (--sign-in --allow-writes): there the reprocessed upload is"
     " the only task the queue can hand out"
@@ -3379,7 +3703,8 @@ def run_write_checks(
             SUPERSEDE_CHECKS,
             "reprocessing the run's own upload is a write; run with --allow-writes",
         )
-        screen.add(OWN_OUTLINES_CHECK, None, OWN_ONLY)
+        for name in (OWN_OUTLINES_CHECK, ADD_ON_SAVE_CHECK):
+            screen.add(name, None, OWN_ONLY)
         return
     guarded(
         screen, "upload: one CORD dev PNG", check_upload_write, context, base, screen, write_timeout
@@ -3388,7 +3713,8 @@ def run_write_checks(
     for name in SUPERSEDE_CHECKS:
         _ensure(screen, name, "the flow broke before this step")
     if not own_tenant:
-        screen.add(OWN_OUTLINES_CHECK, None, OWN_ONLY)
+        for name in (OWN_OUTLINES_CHECK, ADD_ON_SAVE_CHECK):
+            screen.add(name, None, OWN_ONLY)
         return
     guarded(
         screen,
@@ -3401,6 +3727,7 @@ def run_write_checks(
         shots,
     )
     _ensure(screen, OWN_OUTLINES_CHECK, "the flow broke before this step")
+    _ensure(screen, ADD_ON_SAVE_CHECK, "the run's own reprocessed upload was not in review")
 
 
 def _copy_errors(scratch: Screen, screen: Screen) -> None:
@@ -3460,20 +3787,27 @@ def run_review_checks(
     shots: Path | None = None,
     path: str = "/review",
 ) -> Screen:
-    """/review: the claimed task's image and its outlines; each a skip with its reason when it
-    can't run (no --allow-writes: both)."""
+    """/review: the claimed task's image, its outlines and the edit form's add-ons (nothing
+    saved); each a skip with its reason when it can't run (no --allow-writes: all)."""
     review = Screen(path, urljoin(base, path), "interaction")
     rpage = _fresh(context, review)
     if rpage is not None:
         guarded(
             review, "review image loads", check_review_image, rpage, review, allow_writes, shots
         )
+        if allow_writes and rpage.locator("#task-heading").count():
+            guarded(review, ADD_ON_FORM_CHECK, check_add_on_form, rpage, review)
         with contextlib.suppress(PlaywrightError):
             rpage.close()
     _ensure(
         review,
         OUTLINES_CHECK,
         "no task image loaded" if allow_writes else "claiming a review task is a write",
+    )
+    _ensure(
+        review,
+        ADD_ON_FORM_CHECK,
+        "no review task shown" if allow_writes else "claiming a review task is a write",
     )
     return review
 

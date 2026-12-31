@@ -120,6 +120,18 @@ on, the image and its outlines are saved as `review-outlines-own.png` for a look
 fields tried, outlines, lines named, outside the image; the screenshot's path), no value or line text. Without
 `--sign-in --allow-writes` the check is a named skip.
 
+Last, on that same task (follow-ups 974, 995; record version 10), "review form: add-ons saved (run's own CORD
+upload)" **saves edits to it, up to three times**, and never approves or rejects it. Two add-ons named
+`browser-check …` go under line 1 (a line is added first when the receipt has none); a 300-character price on the
+second must be refused with its message in that input's own cell and the focus on it, and when the first is removed
+the message must stay beside the add-on it is about. Corrected, the add-ons are saved with an added line; an add-on
+is removed and saved (the other one must be the one left); then the receipt's own last line is removed and saved,
+and "Edited in review" must have moved up with the added line. On a receipt with no line of its own every line is
+new and marked, so that last step can't tell and the detail says it was not checked. After every save the focus
+must be on Edit fields. The edits stay in the run's own tenant. Recorded: `facts.add_on_save` (the document path,
+the check's own rows by number with the columns marked as edited, the path of `review-add-ons-saved.png`), no value
+of the receipt. A skip unless the task shown is the run's own upload at its new generation.
+
 The record's `sign_in.rows` names the follow-up rows a fully passing run can close (108, 298, 850, and 320 with
 `--web-requires-sign-in`) and those it only narrows, with what is left (112, 114, 132, 334); the lead closes rows,
 not the tool.
@@ -334,6 +346,13 @@ Interactions (the app only), from a fresh `/documents`:
   line text. Without `--allow-writes`, or with no task image, "review outlines drawn" is a skip, "not reached".
   This runs on whatever task the queue hands out first; the same outlines on the run's own CORD upload are a
   separate check, with `--sign-in --allow-writes` only (the sign-in mode above).
+- Add-ons in the review form (follow-ups 974, 995), on the same claimed task, with `--allow-writes` because the
+  claim is a write; **Save is never pressed, so nothing is sent**: two add-ons are added under line 1 and every
+  line-item input must have its own label ("Line 1 add-on 2 price"); Tab must go name, quantity, price, Remove; the
+  line-item table must fit its panel at 1280 px and the page a 375 px window (there the table may scroll in its own
+  box); after Remove the focus must be on the next row's Remove, else the one before, else Add add-on; Discard must
+  put the focus on Edit fields and leave the rows as they were. Recorded: `facts.add_on_form`, how many lines and
+  add-ons under line 1 the receipt had. Saving is the separate check of the sign-in mode above.
 - Theme switch (follow-up 92): the header's switch, focused and pressed with Enter three times, goes through
   every theme and back to the start; after each press its text and label name the theme and the next one,
   `data-theme` and the saved theme follow (none for System), focus stays on it, and Dark's background differs
@@ -436,7 +455,7 @@ screenshots looked at.
 
 ## Output
 
-- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 9; 4 added the `sign_in`
+- `docs/runs/browser-check-<UTC YYYYMMDD-HHMMSS>-<4 hex>.json` (record version 10; 4 added the `sign_in`
   block, null without `--sign-in`, and screens of build `sign-in`; 5 added `api_url` and a screen of build
   `showcase-interaction`; 6 added `web_build`, below; 7 added follow-up 115's checks on each app screen with their
   facts `tab_walk`, `live_regions`, `named_controls`, `reflow` and `contrast`, the accuracy panel check with
@@ -447,7 +466,8 @@ screenshots looked at.
   screen's `facts.write_tenant` (the run's own tenant's slug) with its "writes: signed in to the run's own tenant"
   check; version 7's fields unchanged; 9 added the check "review outlines drawn (run's own CORD upload)", a named
   skip unless `--sign-in --allow-writes`, and `facts.own_outlines` (follow-up 299, in the sign-in mode above);
-  version 8's fields unchanged): commit and the working tree
+  version 8's fields unchanged; 10 added the two "review form: add-ons …" checks with `facts.add_on_form` and
+  `facts.add_on_save` (follow-ups 974, 995); version 9's fields unchanged): commit and the working tree
   beside it (`git --no-optional-locks status`, by the recorders' shared rule `intake_evals.tree_state`, loaded by
   path; follow-ups 523, 612): `dirty_tracked` (a tracked file changed), `untracked_count` and
   `untracked_other_count` (counts only: no untracked path that is not a record is named, as records are
@@ -542,6 +562,11 @@ or none are skips; no field with a value on a line is a skip; an outline outside
 that names a line but draws nothing fail; no reprocessed generation is "not reached"; without
 `--sign-in --allow-writes` (either flag missing) a named skip; the verdict's rules one by one; and the Status
 markup and position words it reads, tied to `apps/web/src`.
+`tests/test_add_on_form.py` (follow-ups 974, 995, a stand-in for the edit form in `fixtures/add_on_form.html`, one
+fault per query): both add-on checks pass on a sound form, with and without lines, the first saving nothing; each
+fault (a missing label, Tab order, a wide table or page, a dropped focus, a message or an Edited mark left at its
+row number, a price not refused) fails by name; another document's task or generation is a skip with nothing typed;
+and the ids and words they rely on, tied to `apps/web/src`.
 `tests/test_sign_in*.py` test the sign-in mode without a database or the app (the CLIs faked, the app a
 stand-in served by Playwright routes): its arguments (each refused combination exits 2), the accounts' names against
 the API's rules, passwords only on stdin, CLI errors cut to their last line without paths, the rows block, the
