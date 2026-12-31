@@ -109,8 +109,8 @@ describe("editing an add-on", () => {
   test("a line replaced by a new one doesn't leave its add-ons behind", () => {
     const before = receipt();
     const draft = toDraft(before);
-    // Line 1 removed (Toast moves up) and an empty line added: the count is unchanged.
-    const swapped = { ...draft, items: [draft.items[1], EMPTY_ITEM] };
+    // Line 1 removed (Toast moves up) and a new line added: the count is unchanged.
+    const swapped = { ...draft, items: [draft.items[1], { ...EMPTY_ITEM, name: "Cake" }] };
     const sent = edits(before, swapped);
     assert.deepEqual(
       sent.find((e) => e.path === "line_items/0/add_ons"),
@@ -136,6 +136,36 @@ describe("editing an add-on", () => {
     assert.equal(draft.items[0].add_ons[0].price, "1.000"); // the draft it came from is kept
     assert.deepEqual(changed.items[0].add_ons[1], draft.items[0].add_ons[1]);
     assert.deepEqual(changed.items[1], draft.items[1]);
+  });
+});
+
+describe("a wholly blank row is never sent (negative)", () => {
+  test("an added add-on or line left blank changes nothing", () => {
+    const before = receipt();
+    const draft = toDraft(before);
+    const addOns = [...draft.items[1].add_ons, { ...EMPTY_ADD_ON, name: "  " }];
+    assert.deepEqual(edits(before, withItem(draft, 1, { add_ons: addOns })), []);
+    assert.deepEqual(edits(before, { ...draft, items: [...draft.items, EMPTY_ITEM] }), []);
+  });
+
+  test("clearing every value of an add-on or a line removes it", () => {
+    const before = receipt();
+    const draft = toDraft(before);
+    assert.deepEqual(edits(before, withAddOn(draft, 0, 0, EMPTY_ADD_ON)), [
+      { path: "line_items/0/add_ons", value: [PEARL] },
+    ]);
+    assert.deepEqual(edits(before, withItem(draft, 1, EMPTY_ITEM)), [
+      { path: "line_items", value: [before.line_items[0]] },
+    ]);
+  });
+
+  test("a row that was already blank in the receipt is left alone", () => {
+    const blank = { name: null, quantity: null, price: null };
+    const before = toReceipt({
+      total: "5.000",
+      line_items: [{ name: "Toast", quantity: "1", unit_price: null, price: "5.000", add_ons: [blank] }],
+    });
+    assert.deepEqual(edits(before, toDraft(before)), []);
   });
 });
 

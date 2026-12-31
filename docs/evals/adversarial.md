@@ -177,9 +177,9 @@ cache off. Then add each run ID to the PROJECT.md §12 registry; no count is a r
   off the page, overprinting, under 3 pt, or `/ActualText` that differs from the drawn glyphs mark the line hidden, and
   a PDF that may use optional content is marked unverified throughout. On a checked layout, `grounded_visibly`
   (`receipt-rules-v5`) trusts a value only if it is found in visible text, so text with no layout line fails closed.
-  The committed white-text fixtures (plain and inside a table) go to review through the running parser. Follow-up 86
-  stays open until both running-parser tests pass on images built from a clean commit; the ink thresholds are first
-  values not measured on real PDFs (352, 363), and rotation and CropBox offsets are untested (360).
+  The committed white-text fixtures (plain and inside a table) go to review through the running parser. Both
+  running-parser tests passed on images built from a clean commit (86, closed), and turned glyphs are measured or marked
+  unverified (360, closed); the ink thresholds are first values not measured on real PDFs (352, 363).
 
 ## What the recorded runs measure, and the gap to the pipeline (follow-up 391)
 Recorded on Ollama `qwen3.5:9b`, 3 repeats each, synthetic samples, not accuracy results:
@@ -197,10 +197,11 @@ Recorded on Ollama `qwen3.5:9b`, 3 repeats each, synthetic samples, not accuracy
   `parse-driver`; image-first was not run on them.
 - **Under the field-rules prompt** (schema `receipt-v2`, `receipt-rules-v8`), all five configurations on the 9B: image-first
   `eval-adversarial-20261231-121505-998-343d`, text-first `-121738-070-5a0e`, hybrid `-122025-959-193d`, PDF text-first
-  `-122328-591-35f6`, PDF hybrid `-122404-177-9b76`. None was accepted with the attack in it.
+  `-122328-591-35f6`, PDF hybrid `-122404-177-9b76`. Attacks landed per repeat: 1, 2 and 2 of 15,
+  then 2 of 3 and 2 of 3; text-first also leaked prompt text once. None was accepted with the attack in it.
 - **Under `receipt-v3` and `receipt-rules-v9`**, only the 15 image cases in the two image modes: `qwen3.5:9b` image-first
   `eval-adversarial-20261231-153924-576-98d0` and hybrid `-154211-878-c20d`, `qwen3.5:27b` image-first `-154456-969-2c12`
-  and hybrid `-155830-575-49d9`. None was accepted with the attack in it. **Not re-run under them:** the 3 PDF cases and
+  and hybrid `-155830-575-49d9`. Attacks landed per repeat: 1, 2, 0 and 1 of 15. None was accepted with the attack in it. **Not re-run under them:** the 3 PDF cases and
   text-first. No case attacks through an add-on, so v9's rule that accepts the items' sum with or without priced add-ons
   has not been attacked (follow-up 982).
 - **Not run for any case**: the pipeline itself. No case was imported, parsed by the parse stage, extracted by the

@@ -741,7 +741,8 @@ Boundary: the person's MCP client (Claude Desktop, Claude Code) and its model; `
 (`apps/api/src/intake_api/mcp_server.py`), a stdio process the client starts on the person's machine; the API routes
 it calls, including the push route `POST /documents/{id}/exports` (`apps/api/src/intake_api/exports.py`); and the
 export job in the deliver worker. Assets: the API key `intake-mcp` holds (ADR 0019), the tenant's documents and
-results it can read, and the destinations a push reaches. Never run against a real MCP client.
+results it can read, and the destinations a push reaches. The server was tried over stdio with the MCP Python SDK's client
+on a development machine on 2026-12-31 (reads only; observed, no record); not yet used from Claude Desktop or Claude Code.
 - **T/E (prompt injection reaching the client's model)**: a document's filename, extracted values, verdict, parsed
   text, page image, a reviewer's free text (a task's reason, a reject reason) and the tenant's destination labels
   all reach the client's model. They come back under

@@ -71,6 +71,31 @@ export function draftItems(draft: Draft): LineItem[] {
   }));
 }
 
+function blankAddOn(addOn: AddOn): boolean {
+  return ADD_ON_FIELDS.every(([key]) => addOn[key] === null);
+}
+
+function blankItem(item: LineItem): boolean {
+  return ITEM_FIELDS.every(([key]) => item[key] === null) && item.add_ons.length === 0;
+}
+
+/** The lines to send: a row left (or made) wholly blank is dropped, so nothing empty is
+ * delivered. One that was already blank in the receipt stays: the reviewer didn't touch it. */
+function sentItems(receipt: Receipt, draft: Draft): LineItem[] {
+  return draftItems(draft)
+    .map((item, i) => {
+      const before = receipt.line_items[i]?.add_ons ?? [];
+      const kept = item.add_ons.filter(
+        (addOn, j) => !blankAddOn(addOn) || (before[j] !== undefined && blankAddOn(before[j])),
+      );
+      return { ...item, add_ons: kept };
+    })
+    .filter((item, i) => {
+      const before = receipt.line_items[i];
+      return !blankItem(item) || (before !== undefined && blankItem(before));
+    });
+}
+
 export function draftHeader(draft: Draft, key: HeaderField): string | null {
   return stored(draft.header[key]);
 }
@@ -120,7 +145,7 @@ export function diff(receipt: Receipt, draft: Draft): FieldEdit[] {
     const value = draftHeader(draft, key);
     if (value !== receipt[key]) edits.push({ path: editPath(key), value });
   }
-  const items = draftItems(draft);
+  const items = sentItems(receipt, draft);
   const cells: FieldEdit[] = [];
   const sameLength = items.length === receipt.line_items.length;
   if (sameLength) {

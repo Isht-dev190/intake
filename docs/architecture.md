@@ -222,8 +222,8 @@ mistake, not a guarantee ([`runbooks/logs.md`](runbooks/logs.md)).
 **MCP access and output push** (`mcp_server.py`, `exports.py`, `connectors.py`; ADR 0026). `intake-mcp` is a separate
 stdio process that holds one `mcp`-scoped API key and calls the REST API: reads, plus a push of a delivered document's
 output to one destination. Every output is one versioned event ([`outputs.md`](outputs.md)), sent by the deliver
-service through a webhook, Google Sheets or Google Drive connector. Tried with the MCP Python client on a development
-machine on 2026-12-31 (reads only; observed, not a run); no push has reached an outside receiver or Google.
+service through a webhook, Google Sheets or Google Drive connector. It was tried over stdio with the MCP Python SDK's client
+on a development machine on 2026-12-31 (reads only; observed, no record); not yet used from Claude Desktop or Claude Code; no push has reached an outside receiver or Google.
 
 **Eval harness and CI gate** (`evals/src/intake_evals/`, `scripts/ci/`; ADR 0014, ADR 0016, ADR 0020). Runs
 extraction configurations over CORD v2 samples and writes self-contained run records to `docs/runs/`; `gate.py`

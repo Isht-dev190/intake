@@ -1,8 +1,9 @@
 # 0026 One output contract, a connector interface, and MCP access
 
-Status: Accepted 2026-12-31 (the maintainer's direction; wording to be reviewed in the PR). Built in 6.6. Nothing has
-run against a real receiver, a real Google account or a real MCP client: the connectors were tested against a local
-receiver and a scripted Google transport, and the MCP tools in-process with the SDK's own client.
+Status: Accepted 2026-12-31 (the maintainer's direction; wording to be reviewed in the PR). Built in 6.6. No
+connector has run against a real receiver or a real Google account: they were tested against a local receiver and a
+scripted Google transport. The MCP server was tried over stdio with the MCP Python SDK's client on a development machine on 2026-12-31
+(reads only; observed, no record); not yet used from Claude Desktop or Claude Code.
 
 ## Context
 - **Requirement (2026-12-31):** Intake keeps doing its job (parse, extract, validate, review) and its output can
