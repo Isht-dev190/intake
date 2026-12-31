@@ -158,6 +158,8 @@ export default function ShowcaseHome() {
             document text as data, but that does not stop prompt injection: on a synthetic attack
             set some attacks changed the model&apos;s output. Model output is therefore checked by
             deterministic rules against the parsed text, and anything unconfirmed goes to review.
+            That does not catch every attack: a line planted on the page is in the parsed text
+            too.
           </li>
           <li>
             Untrusted files are parsed in an isolated container: its supervisor holds only the

@@ -133,6 +133,16 @@ and are trusted on grounding alone, as an item name is (a short CORD-style price
 receipt with no add-on gets v8's verdict; one whose add-ons are all unpriced or priced 0 gets
 v8's arithmetic.
 
+Because either sum passes, a wrong receipt can pass too (a planted add-on, a total changed by an
+add-on's price, a charge or an item filed as an add-on; follow-ups 1010 to 1014). So a receipt
+that states an add-on with a price other than zero always goes to review (`receipt-rules-v10`):
+each such price fails `add_on_priced`, which names the line and the add-on by number, never by
+the document's text. Every other check still runs, and the sums still pass either way, so the
+reviewer sees what they found. The strict default until there is evidence to loosen it (975).
+What it can't catch is an add-on whose `price` is null or 0: one planted, one with a changed
+quantity, a zero-priced item filed as one (1010, 1014), or one whose printed price the model left
+out (1015) or put in its name or quantity (1017).
+
 Open question for the maintainer (review 1.6): a field that no arithmetic rule could check (an
 item name, or a tax the "included in prices" reading leaves unchecked) is trusted on grounding
 alone (since v6, a summary amount on grounding and `near_label`).
@@ -154,6 +164,9 @@ Status = Literal["pass", "fail", "not_applicable"]
 FieldState = Literal["trusted", "untrusted", "absent"]
 Decision = Literal["accepted", "needs_review"]
 
+# v10 (2026-12-31): an add-on with a price other than zero sends the receipt to review
+# (`add_on_priced`, follow-ups 1010 to 1014). Nothing else changes: a receipt with none gets v9's
+# verdict, and none that v9 refused is accepted (`tests/test_rules_v10_differential.py`).
 # v9 (2026-12-31): add-ons under items (receipt-v3): grounded and `amount_readable` like item
 # values, and the items' sum may count their prices (see the module docstring). A receipt
 # without add-ons gets v8's verdict.
@@ -181,7 +194,7 @@ Decision = Literal["accepted", "needs_review"]
 # v3 (2026-12-26): a text-mode extraction is grounded only in the whole lines within the
 # extraction's text bound (`validate.grounding_text`), so a long document can get another
 # verdict than under v2. Any change to what a verdict can be is a new version.
-RULES_VERSION: Final = "receipt-rules-v9"
+RULES_VERSION: Final = "receipt-rules-v10"
 MAX_AMOUNT_CHARS: Final = 32  # longer is not a receipt amount, and keeps int() bounded
 AMOUNT_FIELDS: Final = ("subtotal", "tax", "service_charge", "discount", "total", "cash", "change")
 # A fractional quantity's line may be off by less than this many steps of the price as printed
@@ -232,6 +245,10 @@ _INCLUDED = re.compile(r"\bincl")
 _CHANGE = re.compile(r"\bchange\b|\bkembali(?:an)?\b")
 _CASH = re.compile(r"\bcash\b|\btunai\b|\bbayar\b")
 _TOTAL = re.compile(r"\btotal\b|\bjumlah\b|\bamount\s*due\b")
+# A price of nothing but zeros, with a sign or a currency mark: "0", "Rp 0", "0.00", "0,-".
+_ZERO_PRICE = re.compile(
+    r"[\s(\-]*(?:rp\.?|\$|idr|rm)?[\s\-]*0[\s0.,]*[\s)\-]*(?:rp|idr|rm)?", re.IGNORECASE
+)
 _AMOUNT_TOKEN = re.compile(r"^\(?-?(?:rp\.?|\$|idr|rm)?-?\d[\d.,]*\)?$")
 
 
@@ -285,6 +302,14 @@ def price_step(printed: str | None) -> int | None:
     ("8,7"), 100 for none ("8.750", "875"); None if it doesn't read as an amount."""
     read = _read_amount(printed)
     return None if read is None else read[1]
+
+
+def _states_a_price(printed: str | None) -> bool:
+    """Whether an add-on's price reads as an amount and is more than zeros. `amount_minor` drops
+    words, so "0 RIBU LIMA" reads as 0 there: only plain zeros count as zero here."""
+    if amount_minor(printed) is None:
+        return False  # unpriced, or `amount_readable`'s to fail
+    return not _ZERO_PRICE.fullmatch(unicodedata.normalize("NFKC", printed or "").strip())
 
 
 def _read_amount(printed: str | None) -> tuple[int, int] | None:
@@ -929,8 +954,9 @@ def check(
     receipt: Receipt, parsed_text: str, *, layout: Layout | None = None, ocr_image: bool = False
 ) -> Verdict:
     """Run every rule and decide. Pure: the same inputs always give the same verdict. `layout`
-    is given for a PDF (`validate.layout_of`); the two text rules add a result only when they
-    find something. On a checked layout the text is read through `markdown_plain`.
+    is given for a PDF (`validate.layout_of`); the two text rules and `add_on_priced` add a
+    result only when they find something. On a checked layout the text is read through
+    `markdown_plain`.
     `ocr_image`: the text is the OCR of an image upload the model read itself (image or hybrid
     mode; `validate.ocr_tolerant`), so values also ground with OCR tolerance (follow-up 353) and
     the text, Docling's Markdown export, is read through `markdown_plain`. An image has no
@@ -977,6 +1003,16 @@ def check(
         name = path.rsplit(".", 1)[-1]
         if value is not None and (name in AMOUNT_FIELDS or name in ("unit_price", "price")):
             results.append(_check("amount_readable", [path], amount_minor(value) is not None))
+
+    for i, item in enumerate(receipt.line_items):
+        for j, add_on in enumerate(item.add_ons):
+            if _states_a_price(add_on.price):
+                detail = (
+                    f"in the extraction, line {i + 1}, add-on {j + 1} has a price; it may be"
+                    " charged on top of the line's price or already be in it, so a person checks"
+                )
+                path = f"line_items[{i}].add_ons[{j}].price"
+                results.append(_check("add_on_priced", [path], False, detail))
 
     sub, tax, svc, disc, total = (
         amount_minor(receipt.subtotal),

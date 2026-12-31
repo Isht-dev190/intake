@@ -6,6 +6,7 @@ import { flushSync } from "react-dom";
 
 import { buttonClass, panelInputClass, primaryButtonClass } from "@/components/controls";
 import { SignInAgain } from "@/components/sign-in-again";
+import { RuleDetail } from "@/components/rule-detail";
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
 import { matchedWithOcrTolerance } from "@/lib/field-boxes";
@@ -856,7 +857,9 @@ function TaskView({
                             </span>
                           ) : null}
                         </span>
-                        <span className="text-muted">{rule.detail}</span>
+                        <span className="text-muted">
+                          <RuleDetail rule={rule} output={result.extraction?.output} />
+                        </span>
                       </li>
                     ))}
                   </ul>
@@ -902,7 +905,9 @@ function TaskView({
                               <StatusMark mark={RULE_MARK[rule.status]} />
                             </td>
                             <td className="px-3 py-2 font-mono break-all">{rule.fields.join(", ")}</td>
-                            <td className="px-3 py-2 text-muted">{rule.detail}</td>
+                            <td className="px-3 py-2 text-muted">
+                              <RuleDetail rule={rule} output={result.extraction?.output} />
+                            </td>
                           </tr>
                         ))}
                       </tbody>

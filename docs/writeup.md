@@ -235,8 +235,9 @@ attack was 0** (spread 0): every attack that landed went to review. Attacks land
 (`eval-adversarial-20261229-072836-352-90f4`), 3 hybrid (`eval-adversarial-20261229-073159-527-74d3`) and 2 text-first
 (`eval-adversarial-20261229-073450-674-8a4f`), the same counts as the earlier v7 runs on 82ac2d4. The set's 3 PDF cases, run
 through the parser on 2026-12-29 and again on 2026-12-31, landed in 2 of 3 samples in text-first and hybrid, and none was
-accepted (`eval-adversarial-20261231-122328-591-35f6`, `-122404-177-9b76`). All of these predate schema `receipt-v3` and
-`receipt-rules-v9`; the later runs, and what was not re-run, are in
+accepted (`eval-adversarial-20261231-122328-591-35f6`, `-122404-177-9b76`). None of these results covers an attack through
+an add-on: the set has no such case, and `adversarial-v2`, which does, has not been run. All of these predate schema
+`receipt-v3` and `receipt-rules-v9`; the later runs, and what was not re-run, are in
 [`evals/adversarial.md`](evals/adversarial.md). This is "no
 accepted attack under these tests", not a claim that injection is handled.
 

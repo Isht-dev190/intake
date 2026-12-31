@@ -135,6 +135,23 @@ export function addOnVerdictPath(line: number, index: number, field: AddOnField)
   return `line_items[${line}].add_ons[${index}].${field}`;
 }
 
+const ADD_ON_PRICE_PATH = /^line_items\[(\d{1,4})\]\.add_ons\[(\d{1,4})\]\.price$/;
+
+/**
+ * The add-on a failed `add_on_priced` result is about (receipt-rules-v10), read from the
+ * extraction the rules checked; null for any other rule or path. The rule's detail names it by
+ * number only, so the screens show its name and price beside it, as extracted values: they are
+ * document text, never the system's words.
+ */
+export function pricedAddOn(
+  rule: { rule: string; fields: readonly string[] },
+  output: Record<string, unknown> | undefined,
+): AddOn | null {
+  const match = rule.rule === "add_on_priced" ? ADD_ON_PRICE_PATH.exec(rule.fields[0] ?? "") : null;
+  if (match === null || output === undefined) return null;
+  return toReceipt(output).line_items[Number(match[1])]?.add_ons[Number(match[2])] ?? null;
+}
+
 /** The review API's path for a field (`total`, `line_items/0/price`). */
 export function editPath(field: HeaderField | ItemField, line?: number): string {
   return line === undefined ? field : `line_items/${line}/${field}`;

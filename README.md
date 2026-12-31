@@ -297,7 +297,9 @@ The full threat model, with the test behind each control and what is left open, 
   (`eval-adversarial-20261229-072836-352-90f4`, `eval-adversarial-20261229-073159-527-74d3`,
   `eval-adversarial-20261229-073450-674-8a4f`; measurements, not results). What keeps such output from leaving is
   validation: a value is trusted only if it is found in the document's parsed text (its visible text, on a PDF whose
-  layout was checked), and a receipt with no total or any untrusted value goes to review.
+  layout was checked), and a receipt with no total or any untrusted value goes to review. That does not catch every
+  attack: text planted on the page is itself in the parsed text, and that set has no attack through an add-on line
+  (what the rules still accept is in the threat model, §4).
 - **Parse sandbox** (ADR 0010): the parser's supervisor runs as root with only the `SETUID`, `SETGID` and `KILL`
   capabilities and starts each document's child as a non-root user with no capabilities; both run on a read-only root
   filesystem with no secrets and CPU, memory and time limits, on an internal network whose only peer is the trusted

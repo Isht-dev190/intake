@@ -13,6 +13,7 @@ import { describe, test } from "node:test";
 import {
   addOnVerdictPath,
   isLineItemList,
+  pricedAddOn,
   toLineItem,
   toReceipt,
   verdictPath,
@@ -56,6 +57,33 @@ describe("verdict paths", () => {
   test("match the rules' paths", () => {
     assert.equal(verdictPath("price", 0), "line_items[0].price");
     assert.equal(addOnVerdictPath(2, 1, "price"), "line_items[2].add_ons[1].price");
+  });
+});
+
+describe("pricedAddOn", () => {
+  const output = {
+    line_items: [
+      { name: "Tea", add_ons: [] },
+      { name: "Toast", add_ons: [{ name: "Ice" }, { name: "<b>Keju</b>", price: "1.50" }] },
+    ],
+  };
+  const rule = { rule: "add_on_priced", fields: ["line_items[1].add_ons[1].price"] };
+
+  test("is the add-on the rule names, its text as extracted", () => {
+    assert.deepEqual(pricedAddOn(rule, output), {
+      name: "<b>Keju</b>",
+      quantity: null,
+      price: "1.50",
+    });
+  });
+
+  test("negative: another rule, another path, or an extraction without it gives none", () => {
+    assert.equal(pricedAddOn({ ...rule, rule: "grounded" }, output), null);
+    assert.equal(pricedAddOn({ ...rule, fields: ["line_items[1].price"] }, output), null);
+    assert.equal(pricedAddOn({ ...rule, fields: [] }, output), null);
+    assert.equal(pricedAddOn({ ...rule, fields: ["line_items[9].add_ons[0].price"] }, output), null);
+    assert.equal(pricedAddOn(rule, undefined), null);
+    assert.equal(pricedAddOn(rule, { line_items: "junk" }), null);
   });
 });
 
