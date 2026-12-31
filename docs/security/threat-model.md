@@ -736,7 +736,7 @@ reaches it only through its claim, `intake_sheets_claim_revoke`, and it is clear
   versions), never the filename, bytes or parsed text. **Residual:** the spreadsheet's sharing is the person's
   choice in Google; a sheet shared by link exposes every exported receipt.
 
-## 10. Section 6.6 (2026-12-31): MCP access and pushing a delivered output (MCP client → `intake-mcp` → API → deliver service; ADR 0026 proposed)
+## 10. Section 6.6 (2026-12-31): MCP access, the output contract and its connectors (MCP client → `intake-mcp` → API → deliver service → webhook, Sheets, Drive; ADR 0026)
 Boundary: the person's MCP client (Claude Desktop, Claude Code) and its model; `intake-mcp`
 (`apps/api/src/intake_api/mcp_server.py`), a stdio process the client starts on the person's machine; the API routes
 it calls, including the push route `POST /documents/{id}/exports` (`apps/api/src/intake_api/exports.py`); and the
@@ -770,9 +770,14 @@ results it can read, and the destinations a push reaches. Never run against a re
   loopback only), with no redirect followed and no proxy from the environment, and never appears in a tool's output,
   error or log line (`::test_push_document_queues_once_replays_the_same_call_and_requeues_on_a_new_request_id`,
   `::test_a_refused_key_is_reported_without_the_key`, `::test_settings_refuse_plain_http_off_loopback_and_bad_keys`,
-  `::test_main_refuses_a_bad_key_without_printing_it`). **Residual:** API keys have one scope, so a key handed to an
-  MCP client can also upload, review and retry through the REST API if it leaks; anything that can read the client's
-  configuration file can read the key. A read-only scope is the fix (ADR 0026, revisit).
+  `::test_main_refuses_a_bad_key_without_printing_it`). The runbook gives the MCP client an `mcp`-scoped key (ADR
+  0019 amendment, migration 0037): it reaches only the reads the server makes and the push, matched on the route's
+  path template, and every other route (upload, retry, reprocess, review, webhooks, integrations) answers it 403
+  (`api/test_apikey_scopes.py::test_an_mcp_key_reads_and_pushes_and_is_refused_everything_else`,
+  `::test_every_mcp_route_is_a_real_route`); keys made before keep full access
+  (`::test_a_documents_key_keeps_full_access`). **Residual:** anything that can read the client's configuration file
+  can read the key and use it for those reads and pushes; a person who hands the client a `documents` key instead
+  gets no warning. A route added later is closed to `mcp` keys unless it is added to `apikeys.MCP_ROUTES`.
 - **I (credentials in the push path)**: the API writes the request and its job only; the deliver service builds the
   body or cells and holds the webhook secrets and Sheets tokens, as before. The `api` role can't read a secret or a
   token, write an outbox row or change an export
@@ -803,5 +808,40 @@ results it can read, and the destinations a push reaches. Never run against a re
   (`::test_an_interrupted_last_attempt_buries_the_row`); a hand-off that can't be done closes the export as `failed`
   (`::test_a_hand_off_that_cant_be_done_closes_the_export_as_failed`); a job under another tenant sees nothing
   (`::test_a_job_under_another_tenant_sees_no_export`); a stalled job is retried by maintenance
-  (`::test_a_stalled_export_job_is_retried_while_attempts_remain_then_ended`).
+  (`::test_a_stalled_export_job_is_retried_while_attempts_remain_then_ended`), and one ended out of attempts closes
+  its export as its own last attempt would, through a definer for `maintenance` that changes only an export whose
+  own job is `doing` under the tenant set (migration 0038;
+  `::test_ending_a_stalled_export_job_closes_its_export_and_buries_its_delivery`, `api/test_rls_matrix.py`).
   **Residual:** the queue-age alert doesn't watch the `export` queue yet.
+- **I/T (the output contract)**: every connector carries one event (`intake_schemas.events`, version 1), built in the
+  deliver service from the accepted result and validated before any plug gets it; it holds the receipt, validation
+  flags and provenance, never the file, its text, its filename or a rule's free-text detail
+  (`api/test_events.py::test_a_webhook_carries_the_contract_event`, `::test_every_connector_takes_the_same_event`). A
+  stored result that doesn't fit is refused naming locations only, never a value
+  (`::test_a_stored_verdict_outside_the_contract_is_refused_without_its_values`). **Residual:** every value in it was
+  read from a document and is untrusted text at the receiver; the contract says so (`docs/outputs.md`), Intake can't
+  make a receiver treat it that way.
+- **The Drive plug** (`apps/api/src/intake_api/drive_output.py`, migration 0036; scripted transport only, never run
+  against Google):
+  - **E/I (scope and token):** it uses the Sheets connection's `drive.file` grant and refresh token (ADR 0025): no new
+    scope, flow or token. `drive.file` reaches only files the app created, so a stolen access token can't read or
+    change the person's other files; the plug writes only into its own folder. The token stays readable by `deliver`
+    alone: the `api` role reads no token and writes no file row, folder ID or body
+    (`api/test_drive_output.py::test_the_api_role_reads_no_token_and_writes_no_file_or_folder`). Logs carry IDs and
+    error classes only (`::test_the_exporter_makes_its_folder_once_and_uploads_each_file_as_json`).
+  - **T (content in Drive):** the file is the event as JSON, not run by Drive; its name is built from IDs only
+    (`::test_a_file_name_carries_ids_only`), so no document text becomes a file name a person sees in their Drive.
+  - **T/D (duplicates and failures):** one file row per document generation, found again by a second write
+    (`::test_the_deliver_stage_and_a_push_write_one_file_row_holding_the_event`); the folder and each file carry a
+    private app property, so a create or upload that timed out after Google stored it is found, not repeated
+    (`::test_a_timeout_after_drive_stored_the_file_never_uploads_it_twice`); 429 and 5xx back off with jitter and too
+    many failures dead-letter (`::test_a_rate_limit_backs_off_and_too_many_failures_dead_letter`); a deleted folder
+    fails the output and a retry makes a new one (`::test_a_deleted_folder_fails_the_output_and_a_retry_makes_a_new_one`);
+    a refused grant waits for the reconnect without using an attempt
+    (`::test_a_refused_grant_waits_for_the_sheets_reconnect_using_no_attempt`).
+  - **I (tenancy):** both tables are under forced RLS; another tenant sees no output and can't retry one
+    (`::test_enabling_needs_a_sheets_connection_and_is_one_per_tenant`); the exporter's due list is a definer for
+    `deliver` only (`api/test_rls_matrix.py`, `api/test_catalog.py`).
+  - **Residual:** files and the folder stay in the person's Drive after a disconnect; anyone the person shares the
+    folder with sees the receipts. A person can move or edit a file; the plug never reads one back, so an edit
+    changes nothing in Intake.

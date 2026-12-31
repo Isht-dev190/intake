@@ -109,6 +109,31 @@ revoke under `revoke`; a `failed` or `skipped_shared` one means the access must 
 Finished revokes are deleted by the maintenance worker 30 days after they finished, except each tenant's newest
 (migration 0034; `docs/runbooks/workers.md`).
 
+## 6. Drive output (a JSON file per receipt)
+
+The Drive output connector (6.6, ADR 0026, migration 0036) writes each delivered receipt as one JSON file, the
+output contract's event ([outputs.md](../outputs.md)), into a Drive folder. It uses this Sheets connection's
+`drive.file` grant and token: there is nothing more to set up at Google, and no Drive output without a Sheets
+connection. Never run against Google yet (scripted transport only).
+
+- **Enable:** `POST /integrations/google-drive-output` with `{"folder_name": "Intake receipts"}` (optional, 1 to 100
+  characters). The exporter creates that folder in the connected account's Drive on its next run. `drive.file` only
+  reaches files the app created, so the folder can't be one you made, and the app can't see anything else in Drive.
+- **Status:** `GET /integrations/google-drive-output`: the output's status (`creating`, `active`, `failed`), its last
+  error class, and how many files are `pending`, `exported` or `dead`. Delivered documents get a file from the moment
+  the output exists; earlier ones only by a push (`POST /documents/{id}/exports` with the output's ID from
+  `GET /destinations`).
+- **Runs in the Sheets exporter** (profile `sheets`, `intake-worker sheets`), with the same limits per run; nothing
+  else to start.
+- **`failed`:** after too many failures in a row, or a refusal that won't pass (403, 404, 400). A folder someone
+  deleted shows `DriveFolderNotFound`; `POST /integrations/google-drive-output/retry` re-arms the output and its dead
+  files, and a missing folder is made again. `InvalidGrant` means the Sheets connection needs a reconnect (section 4);
+  the output waits for it.
+- **Remove:** `DELETE /integrations/google-drive-output`. Disconnecting Sheets removes it too. The folder and its
+  files stay in Drive.
+- Intake never reads the files back: an edit changes nothing in Intake, and a file you delete is not written again
+  (a push of an exported document finds its row and sends nothing new; reprocess it for a new generation).
+
 ## Notes
 - Rows are written with `valueInputOption=RAW`, and values that look like formulas get a leading apostrophe (rule
   `sheet-cell-guard-v1`): a receipt can't put a working formula into the sheet or its CSV export.

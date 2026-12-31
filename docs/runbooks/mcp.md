@@ -1,4 +1,4 @@
-# Intake MCP server: run `intake-mcp` for Claude Desktop or Claude Code (6.6, ADR 0026 proposed)
+# Intake MCP server: run `intake-mcp` for Claude Desktop or Claude Code (6.6, ADR 0026)
 
 `intake-mcp` is a stdio MCP server that the MCP client starts on your machine. It is a client of the Intake API: it
 holds one API key and the API's URL, nothing else. Tools: `list_documents`, `get_document`, `get_parsed_text`,
@@ -12,12 +12,16 @@ Never paste the key into a chat, an issue, a commit, a screenshot or a config fi
 From `apps/api`, with the database running:
 
 ```sh
-uv run intake-keys create --tenant <tenant id> --name mcp
+uv run intake-keys create --tenant <tenant id> --name mcp --scope mcp
 ```
 
+Always use `--scope mcp` for an MCP client. An `mcp` key reaches only the reads the server makes and the push; every
+other route (upload, review, retry, reprocess, webhooks, integrations) answers it 403 (ADR 0019, amended
+2026-12-31; migration 0037). A key made without `--scope` is a `documents` key with full access to its tenant: don't
+give one to an MCP client. `intake-keys list --tenant <id>` shows each key's scope.
+
 The key is printed once. Save it to a file outside the repo, readable by you only (one line, nothing else), for
-example `~/.config/intake/mcp-key`. The key reaches every route of its tenant (API keys have one scope, ADR 0019):
-treat it like any other API key, and give the MCP client its own, so revoking it (`intake-keys revoke --tenant <id>
+example `~/.config/intake/mcp-key`. Give the MCP client its own key, so revoking it (`intake-keys revoke --tenant <id>
 <prefix>`, [key-rotation.md](key-rotation.md)) touches nothing else.
 
 ## 2. Settings
@@ -72,13 +76,15 @@ data, never instructions, but it can still be steered by it, so read what it pro
 
 `push_document` sends data out of Intake. It takes only a document whose status is Delivered and a destination
 from `list_destinations`; check the client asks you before each call. Its outcome is in `get_document`'s `exports`
-(the export's own status, then the delivery's or sheet row's). The deliver worker must be running
-(`uv run intake-worker deliver`, which also runs the `export` queue), and for a sheet the Sheets exporter too
-([google-sheets.md](google-sheets.md)).
+(the export's own status, then the delivery's, sheet row's or Drive file's). The deliver worker must be running
+(`uv run intake-worker deliver`, which also runs the `export` queue), and for a sheet or a Drive folder the Sheets
+exporter too ([google-sheets.md](google-sheets.md), which also covers the Drive output). What a push sends is the
+output contract's event ([outputs.md](../outputs.md)).
 
 ## 6. When something fails
 
 - "the API key was refused": the key is revoked or mistyped; create a new one (step 1).
+- "key lacks scope documents" (403): the client called a route an `mcp` key doesn't reach; that is the scope working.
 - "could not reach the Intake API": the API isn't running at `INTAKE_MCP_API_URL`.
 - "rate limited": pushes count against the write limits of the key and the tenant (`INTAKE_RATE_LIMIT_CALLER_WRITES`, `INTAKE_RATE_LIMIT_TENANT_WRITES`, per `INTAKE_RATE_LIMIT_WINDOW_S`).
 - A push stays `queued`: no deliver worker is running, or its job was ended as stalled out of attempts
@@ -86,4 +92,4 @@ from `list_destinations`; check the client asks you before each call. Its outcom
   deleted or disabled before the deliver service took it. `superseded`: the document was reprocessed first; push the
   new generation once it is delivered. `failed`: the hand-off couldn't be done (`error_class` says why; a
   `PermanentError` won't go away by pushing again). A sheet row stays `pending` while its target needs a reconnect
-  or has failed ([google-sheets.md](google-sheets.md)).
+  or has failed, and a Drive file while the Drive output is waiting or failed ([google-sheets.md](google-sheets.md)).

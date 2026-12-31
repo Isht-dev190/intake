@@ -1,120 +1,130 @@
-# 0026 MCP access to Intake's data and pushing a delivered output on request
+# 0026 One output contract, a connector interface, and MCP access
 
-Status: proposed (2026-12-31; built in 6.6, waiting for the maintainer's decision). Nothing has been run against a
-real MCP client yet: the tools were tested in-process with the SDK's own client and once over stdio against no API.
+Status: Accepted 2026-12-31 (the maintainer's direction; wording to be reviewed in the PR). Built in 6.6. Nothing has
+run against a real receiver, a real Google account or a real MCP client: the connectors were tested against a local
+receiver and a scripted Google transport, and the MCP tools in-process with the SDK's own client.
 
 ## Context
-- **The maintainer's requirement (2026-12-31):** "Intake does its job as it is, gets the output, but that output can
-  also be pushed out to Drive/Sheets or other services", plus MCP (Model Context Protocol) access to Intake's data,
-  so an assistant such as Claude Desktop or Claude Code can read what Intake holds and send a finished result on.
-- **What exists:** the REST API with per-tenant API keys (ADR 0019) and RLS (ADR 0017); the deliver stage, which
-  sends an accepted document to every enabled webhook endpoint (ADR 0018) and writes its Sheets outbox row (ADR
-  0025). Both run once, when the document is accepted: an endpoint or a sheet added later never gets the documents
-  delivered before it. A delivery that fails for good makes the deliver stage `dead` and leaves the document at
-  `accepted`; its recovery is a manual retry of that stage.
-- **CLAUDE.md §8:** documents and everything extracted from them are untrusted data, never instructions; each
-  credential lives only where it is used (webhook secrets and Sheets tokens in the deliver service); least privilege.
-  §5: third-party calls run through the durable queue with retries, idempotency keys and dead letters.
-- **The scope set by the maintainer:** reads over MCP, and one write: pushing a finished document's output to a
-  destination. No upload, approve, reject, retry or reprocess over MCP.
-- **MCP:** the official Python SDK (`mcp` on PyPI, MIT licence; 2.4.1 locked) serves tools over stdio or HTTP. A
-  stdio server is a process the MCP client starts on the person's machine, with the environment the client gives it.
-- **Confidence / what I could not verify:** how each MCP client shows tool annotations (`readOnlyHint`,
-  `destructiveHint`) and the server's instructions to its model, and whether it asks the person before a call: the
-  annotations are hints by the protocol's own definition, so the server relies on none of them.
+- **Requirement (2026-12-31):** Intake keeps doing its job (parse, extract, validate, review) and its output can
+  also go out to other systems: Drive, Sheets, a CRM, a receiver's own software. Further destinations are added one
+  at a time, when one is needed. MCP (Model Context Protocol) gives an assistant read access and a push.
+- **What existed:** the deliver stage sends an accepted document to every enabled webhook endpoint (ADR 0018) and
+  writes its Sheets outbox row (ADR 0025), once, when the document is accepted. The webhook body was a dict built in
+  `deliver._event_body` with no schema; the Sheets row was cut from that dict. A new destination meant copying one of
+  them, with nothing to say which fields a receiver may rely on or how they change.
+- **CLAUDE.md §8:** documents and everything extracted from them are untrusted data; each credential lives only where
+  it is used (webhook secrets and Google tokens in the deliver service); least privilege. §5: third-party calls go
+  through the durable queue with retries, idempotency keys and dead letters.
+- **Drive:** Drive intake holds `drive.readonly` (ADR 0024), which can't write. The Sheets connection holds
+  `drive.file` (ADR 0025) in the deliver service; `drive.file` reaches only files the app itself created.
+- **MCP:** the official Python SDK (`mcp`, MIT; 2.4.1 locked) serves tools over stdio or HTTP. A stdio server is a
+  process the MCP client starts on the person's machine.
+- **Confidence / what I could not verify:** how each MCP client shows tool annotations and the server's instructions
+  to its model, and whether it asks the person before a call; Google's behaviour beyond its documentation (the Drive
+  calls were scripted, never sent).
 
 ## Options
-Access:
-- **A1 no MCP (simplest):** the REST API and its OpenAPI document are already there; an assistant with an HTTP tool
-  or a generated client can call them. Nothing to build, but every client wires its own calls, nothing marks document
-  text as untrusted on the way to the model, and the key ends up in whatever tool the person configures.
-- **A2 a thin stdio MCP server that is a client of the REST API:** a separate process (`intake-mcp`) holding one API
-  key and the API's URL. Tenancy, RLS, rate limits and the write rules stay in the API; the server adds the tool
-  shapes and the untrusted-data labelling. One more process and one dependency, run by the person, not deployed.
-- **A3 MCP mounted inside the API over Streamable HTTP:** no separate process, but the API gains a second protocol
-  surface and its own auth path (MCP's OAuth or a bearer check), a session manager, and a dependency in the service
-  image; any bug in it runs with the API's database role.
-- **A4 Intake as an MCP client of other services:** Intake would call a Drive or Sheets MCP server to push. This
-  turns the requirement around (the push target is chosen by a third-party server) and puts a model-facing protocol
-  in the delivery path, where the deliver service's own signed, SSRF-checked sender already exists.
+- **O1 webhooks only (simplest):** keep one generic plug. Any other system takes the signed webhook and maps it
+  itself (an n8n flow, a small receiver). Nothing new to build, but there is still no written contract for the body,
+  and every Drive or Sheets user runs their own glue.
+- **O2 one connector per destination, each with its own payload:** fastest for each new destination, but every
+  connector shapes the data its own way; a field added or renamed for one silently diverges from the others, and a
+  receiver can't move from one plug to another.
+- **O3 one versioned output contract carried by every connector, behind one small interface (chosen):** the event is
+  written once, as a JSON Schema third parties can validate against; webhook, Sheets and Drive carry the same event
+  (Sheets as cells cut from it); a new plug implements one protocol and its own outbox and sender.
+- **O4 an integration platform inside Intake** (hosted n8n or similar, mapping per receiver): flexible, but a second
+  product to run, secure and keep up to date, with credentials for every receiver in one more place.
 
-The push:
-- **P1 none:** destinations get only what they got at delivery.
-- **P2 a push route that queues a request, handed to the existing outbox by the deliver service:** the API writes a
-  request row and its job; the deliver worker builds the body or cells from the accepted result itself, writes or
-  reuses the one outbox row of that document generation and destination, and sends it with the deliver stage's
-  sender and retry policy (Sheets rows go out through the Sheets exporter). The API holds no new credential.
-- **P3 the API sends it directly:** simplest to read, but the API would need the webhook secrets and Sheets tokens,
-  which §8 keeps in the deliver service, and the send would not be behind the durable queue.
+Access, for MCP: **A1** no MCP (an assistant calls the REST API itself; the key lands in whatever tool the person
+configures, and nothing marks document text as untrusted); **A2** a thin stdio server that is a client of the REST
+API (chosen); **A3** MCP over Streamable HTTP inside the API (a second protocol surface and auth path running with
+the API's database role); **A4** Intake as an MCP client of other services (a model-facing protocol in the delivery
+path, beside the signed, SSRF-checked sender that exists).
 
 ## Decision
-A2 and P2.
+O3 and A2.
 
-- **`intake-mcp`** (`apps/api/src/intake_api/mcp_server.py`, the optional `mcp` extra, so the service images don't
-  carry it): stdio only. Settings `INTAKE_MCP_API_URL` (https, or plain http only to loopback), and the key from
-  `INTAKE_MCP_API_KEY` or a file `INTAKE_MCP_API_KEY_FILE` names; never an argument. It sends the key only as the
-  `Authorization` header to that URL, follows no redirect and takes no proxy from the environment; no tool output,
-  error or log line contains it. It has no database, object-store or OAuth credential.
-- **Tools.** Reads: `list_documents` (position, stage status and source filters; keyset cursor), `get_document`
-  (status, timeline from `GET /runs/stages?document_id=`, extraction provenance, validation decision, deliveries,
-  pushes; the extracted fields and verdict), `get_parsed_text` (the visible text `GET /documents/{id}/layout`
-  serves, so hidden text never reaches the model), `get_page_image` (the parser's PNG of a page, at most 5 MiB),
-  `list_review_tasks`, `list_eval_results`, `list_destinations`. Write: `push_document`. The uploaded original is not
-  served: the API's object-store identity may only put uploads, never read them back (ADR 0013), and changing that
-  is a decision of its own; the page image is what a person sees on the review screen. There is no text search over
-  documents (the inbox has none either).
-- **Untrusted content.** Every string read from a document (filename, extracted values, the verdict, parsed text, a
-  page image), a reviewer's free text (a review task's reason, a document's reject reason) and the tenant's own
-  destination labels (a sheet's title, an endpoint's host) are returned under `untrusted_document_data`, never beside
-  Intake's own fields; every answer carries a notice saying so, and so do the server's instructions and each tool's description.
-  The instructions also ask the model to confirm each push with the person and to quote accuracy figures only with
-  their run ID.
-- **`POST /documents/{id}/exports`** (`apps/api/src/intake_api/exports.py`, migration 0035): `Idempotency-Key`
-  required, unique per tenant (same key, same document and destination: the first export, 200; other ones: 422); a
-  write counted against the caller's and the tenant's write limits; 404 for a document or destination the tenant
-  doesn't have; 409 unless the document is `delivered`, so only values the rules accepted or a reviewer approved leave,
-  and 409 for a disabled endpoint. It inserts an `exports` row and its job (`intake_enqueue_export`, task
-  `intake.export` on queue `export`) in one transaction; the `api` role may insert only the request's own columns.
-  `GET /destinations` lists enabled endpoints by host only
-  (a URL's path or query can carry a receiver's token) and the Sheets target. `GET /documents/{id}/exports` lists a
-  document's pushes with their outbox row's status. The MCP tool's key is `mcp:<document>:<generation>:<destination>`,
-  so a model that calls it twice queues one push; a `request_id` makes a deliberate second push.
-- **The job** runs in the deliver worker as `deliver` with the deliver stage's sender and retry policy, under the
-  document's queue lock (the stage jobs' lock), so two pushes of one document, or a push and a stage job of it, never
-  run at once. One hand-off, with the document row share-locked: a stale generation is `superseded`, a gone or
-  disabled destination `refused`, and a hand-off that fails permanently, or transiently on its last attempt, closes
-  the export as `failed` with the error's class. Then the webhook row is sent if it isn't delivered yet and is still
-  of the document's current generation (same `webhook-id` as the original event, so a receiver deduplicates), its
-  last attempt, or an interrupted one the queue won't retry, marking it `dead`; a dead Sheets row is set pending
-  again for the exporter, which sends it once its target is active. A stalled export job is retried by maintenance
-  under the same policy; one ended out of attempts leaves the export and its delivery row as they were (maintenance
-  writes neither table).
-- **Not built in this wave: Drive as a destination.** ADR 0024 gives Drive intake `drive.readonly`, which can't write.
-  Writing a file to Drive needs `drive.file`, which the Sheets client of ADR 0025 already holds, in the deliver
-  service. The next step is a third destination kind, `drive`: the exporter (or a sibling of it in the deliver
-  service) creates one JSON or CSV file per pushed document in an app-made folder, with Sheets' token, leases and
-  backoff, and the push route takes the new kind unchanged. It needs the maintainer's decision on the file format and
-  on reusing the Sheets grant, and a first real Google connect (the Sheets export has not had one).
+### The output contract
+- **One event, `document.accepted`, version 1** (`intake_schemas.events.DocumentAcceptedEvent`; JSON Schema committed
+  as `packages/schemas/src/intake_schemas/document-accepted.v1.schema.json`, regenerated with
+  `uv run python -m intake_schemas`). Top level: `id` (the delivery id, `evt_` and 32 hex digits, one per document
+  generation), `type`, `version`, `timestamp`, `data`. `data`: document id, generation, source (upload, api, email,
+  drive, dataset), the file's sha256 and content type, the receipt schema version and the receipt, the validation
+  flags (rules version, decision, each field's state, each rule's outcome and fields, without the rule's free-text
+  detail), and provenance (extraction run, provider, model served, input mode, schema and pipeline versions; or the
+  review that approved it). The filename is not in it.
+- **Built once, in the deliver service** (`deliver.build_event`), from the accepted result in the database, and
+  validated against the model before any connector gets it. A stored result that doesn't fit is a permanent error
+  that names the failing locations only, never a value.
+- **Versioning:** within a version, fields may be added and never removed, renamed or retyped; the published schema
+  allows unknown keys for that reason. Anything else is a new version with its own schema file, sent beside the old
+  one until receivers move. Receivers deduplicate on `id`.
+- **Documented for receivers** in `docs/outputs.md`: the event, the signed webhook (Standard Webhooks headers, ADR
+  0018), versioning, retries and idempotency.
+
+### The connector interface
+- `intake_api.connectors.Connector`: a `kind`, a `config` model (the shape its destination takes), `credential`
+  (where its secret lives; always the deliver service), `destinations(session)` (what `GET /destinations` and the MCP
+  `list_destinations` tool show), and `send(session, destination_id, doc, event)`. `send` writes or finds the plug's
+  own outbox row for that document generation and destination, so it is idempotent on the delivery id; a destination
+  that is gone or disabled raises `Refused`, a permanent error; other errors are the queue's permanent or transient
+  errors as before.
+- Registered plugs: **webhook** and **Sheets**, as thin adapters over the code of ADRs 0018 and 0025 (not rewritten),
+  and **Drive** (below). The deliver stage writes every outbox (`DeliverStageWithConnectors`); the push job hands an
+  export to the connector of its kind.
+- A further plug (a CRM, a receiver's own system) is a new connector: its config model, its outbox table with RLS,
+  its sender behind the queue, its credential in the deliver service only, and a threat-model section. It carries
+  the same event. None is built now.
+
+### The Drive plug
+- One JSON file per delivered document generation, holding the event exactly as the webhook body carries it, named
+  `intake-receipt-<document>-<generation>.json` (IDs only), in a folder the app creates (default name "Intake
+  receipts", 1 to 100 characters). CSV is not built.
+- It uses the Sheets connection's `drive.file` grant and refresh token in the deliver service: no new OAuth flow,
+  scope or token, and it can't be enabled without a Sheets connection. `drive.file` sees only files the app created,
+  so the plug can't write into a folder a person made, nor read anything else in their Drive. Removing the Sheets
+  connection removes the Drive output (cascade).
+- Outbox `drive_files` and settings row `drive_outputs` (migration 0036, RLS forced). The exporter runs in the Sheets
+  exporter process with its own lease and backoff. The folder and each file carry a private app property, so a
+  create or upload that timed out after Google stored it is found again, not repeated. A deleted folder fails the
+  output and is recreated on retry. A refused grant waits for the Sheets reconnect without using an attempt.
+
+### Pull and push over MCP
+- **`intake-mcp`** (A2; `apps/api/src/intake_api/mcp_server.py`, the optional `mcp` extra, so service images don't
+  carry it): stdio only, one API key and the API's URL (https, or http only to loopback); the key is sent only as the
+  `Authorization` header to that URL, never in tool output, errors or logs. No database, object-store or OAuth
+  credential. Reads: documents, a document with its timeline and result, parsed visible text, a page image, review
+  tasks, eval results, destinations. One write: `push_document`.
+- **Untrusted content:** every string read from a document, a reviewer's free text and the tenant's destination
+  labels come back under `untrusted_document_data`, with a notice in every answer, in the instructions and in each
+  tool's description; the instructions ask the model to confirm each push with the person.
+- **The push** (`POST /documents/{id}/exports`, migration 0035): `Idempotency-Key` required; only a `delivered`
+  document; only the tenant's own destinations; counted against the write limits. The API writes the request and its
+  job only and holds no new credential; the deliver worker builds the event and hands it to the connector, under the
+  document's queue lock.
+- **Scoped keys** (ADR 0019, amended 2026-12-31; migration 0037): an `mcp` key reaches only the reads above and the
+  push; every other route answers 403. The runbook (`docs/runbooks/mcp.md`) uses one.
 
 ## Consequences
-- An assistant can read one tenant's documents and results and send a delivered result on, with the API's checks
-  in force; a key that leaks through the MCP setup reaches only what the API lets that key reach, which today is all
-  of its tenant's routes (API keys have one scope, `documents`). A read-only key scope would make a read-only MCP
-  setup possible; it is not built.
-- Document text still reaches the client's model. Labelling it is a request to the model, not a control: a model can
-  be steered by what it reads. The controls that hold regardless are server-side: only `delivered` outputs can be
-  pushed, only to the tenant's own registered destinations, at most once per key, under the write limits.
-- Destinations added after a document was delivered can now get it. A delivery row can be sent again without a stage
-  retry only while the document is `delivered`: when its endpoint was disabled during delivery, or an earlier push
-  ended `dead`. A document whose deliver stage went dead stays `accepted` and can't be pushed; whether it should be
-  is a question for the maintainer. A push to a destination that already has the generation sends nothing new (the
-  outbox row exists).
-- One more task on a new queue: the stage queue-age alert doesn't watch `export` yet, and the deliver worker now
-  listens on two queues.
-- `exports` rows are kept, like the delivery log; nothing prunes them yet.
+- A receiver can be built against one schema, and moving from one plug to another changes the transport, not the
+  data. The contract is now a public surface: changing it means a new version, run beside the old one.
+- The webhook body changed once, before any real receiver existed, by additions only: the top level gained `id` and
+  `version`, `data` gained `source`, `receipt_schema_version` and `validation`.
+- Every plug's credential stays in the deliver service; the API and the MCP server hold none of them.
+- Document text still reaches an MCP client's model; labelling it is a request to the model, not a control. The
+  controls that hold regardless are server-side: only `delivered` outputs leave, only to the tenant's registered
+  destinations, once per key, under the write limits, with an `mcp` key unable to change anything else.
+- Drive shares Sheets' grant: one disconnect stops both, and a person who wants Drive output only still connects
+  Sheets first. The Drive files and folder stay in the person's Drive after a disconnect (the app can't reach them
+  any more to delete them).
+- One more task (`intake.export`) on a new queue and one more exporter loop in the Sheets process; the stage
+  queue-age alert doesn't watch `export` yet. `exports` and `drive_files` rows are kept; nothing prunes them yet.
 
 ## Revisit when
-- API keys get scopes (a read-only MCP key, a push-only key).
-- An MCP server over HTTP is needed (a hosted Intake): then A3's auth questions have to be answered, not avoided.
-- Drive becomes a destination (above), or another destination kind is added.
+- A receiver needs a field removed or changed (version 2), or an event other than `document.accepted` (a rejection,
+  a review outcome).
+- A plug needs a different grant (a Drive folder the person chose needs a broader scope than `drive.file`), or a CRM
+  or receiver-specific plug is needed.
+- An MCP server over HTTP is needed (a hosted Intake): then A3's auth questions have to be answered.
 - A real MCP client shows that it ignores the instructions or the annotations in a way that changes the risk.

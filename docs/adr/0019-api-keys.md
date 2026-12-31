@@ -113,3 +113,17 @@ unchanged and this note decides nothing. The per-key limit the decision deferred
 - **Revisit:** the first "Revisit when" item still holds: before the API is deployed beyond loopback, set the limits
   from measured traffic and alert on the limiter's error line (today it is a log line only: Sentry receives no
   log lines, `default_integrations=False`).
+
+## Amendment 2026-12-31: key scopes (amended 2026-12-31 by the maintainer)
+Answers the "a second scope is needed" revisit item. A key carries one of two scopes (migration 0037 widens the
+column's CHECK; `intake_api.apikeys`):
+- **`documents`**, the default: every route of the key's tenant, as before. Keys made before keep it unchanged.
+- **`mcp`**, for the MCP server (ADR 0026): only the read routes the server calls and the push route
+  (`POST /documents/{id}/exports`), listed in `apikeys.MCP_ROUTES` and matched on the route's path template, never
+  the raw path. Every other route answers it 403 ("key lacks scope documents"): upload, email, retry, reprocess,
+  every review action (fetching a single task too, since that refreshes a claim), webhook and integration settings,
+  the runs summary. A route added later is closed to `mcp` keys until it is added to the list; a test checks every
+  listed route exists.
+- Made with `intake-keys create --scope mcp`; `intake-keys list` shows each key's scopes. Keys are still created
+  only by the CLI: there are no key-management HTTP routes for any key to reach.
+- Rate limits are unchanged: an `mcp` key is a caller like any other key.
