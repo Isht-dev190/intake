@@ -1,6 +1,7 @@
 # The dev holdout: `qwen3.5:9b` or `qwen3.5:27b`
 
-Written and committed on 2026-12-31, **before any run on these documents**. No number in this file is a result.
+Everything down to "Outcome" was written and committed on 2026-12-31 (52b072e), **before any run on these documents**.
+No number in this file is a published result.
 
 ## Why
 On the seeded 30-document dev sample, Ollama hybrid scored 0.9320 with `qwen3.5:9b` (`eval-20261231-135027-894-b5b3`)
@@ -60,3 +61,38 @@ Wider, not by name in a design note:
 The prompt, schema and rules are the same for both models, so contamination would lift both scores rather than favour
 one. The comparison is still repeated without the documents in the table, and again without the wider group too (the
 plan's two exclusion sets). The verdict is the one on all 70. Looking that nobody wrote down can't be ruled out.
+
+## Outcome (added after the runs)
+Dev holdout, selection only, labels unaudited; 70 documents, 3 repeats, 210 live calls each, none failed.
+
+| | `qwen3.5:9b` (`eval-20261231-173111-084-0d0f`) | `qwen3.5:27b` (`eval-20261231-182030-131-694f`) |
+|---|---|---|
+| Field accuracy | 0.9208 (244 of 265) | 0.9542 (250 of 262) |
+| Fully correct | 0.6571 | 0.7000 |
+| Items: precision, recall | 0.8235, 0.8750 | 0.8598, 0.8812 |
+| Add-ons: precision, recall | 0.8333, 0.7500 | 0.9000, 0.9000 |
+| Median latency per document | 9.181 s | 25.263 s |
+
+Spread across the repeats is 0 on every score: the three repeats are identical, so they say nothing about noise.
+
+**Verdict by the rule: `qwen3.5:9b`.** The 27B scored higher, by 0.0334, but the 95 % interval is -0.0105 to 0.0802 and
+its lower end is not above 0 (`paired-comparison-20261231-200204-997-ff73`). It made fewer field errors on 9 documents, more on
+5, and as many on 56. The larger model may well be better; 70 documents don't settle it.
+
+| Documents | 27B minus 9B | Interval | Rule |
+|---|---|---|---|
+| All 70 | +0.0334 | -0.0105 to 0.0802 | 9B |
+| 63, without those looked at by name | +0.0207 | -0.0206 to 0.0665 | 9B |
+| 51, also without the wider group | +0.0317 | -0.0060 to 0.0792 | 9B |
+| 62, post hoc: the 63 without `cord-v2-dev-0003` | +0.0211 | -0.0216 to 0.0680 | 9B |
+
+- **Contamination found after the runs:** the prompt's add-on example `70%` appears in one dev label only,
+  `cord-v2-dev-0003`, a holdout document. The last row, not pre-registered, leaves it out too
+  (`paired-comparison-20261231-200252-911-f7c5`). Both models got all its fields right.
+- **Where they differ:** on six documents the 9B got tax or service charge wrong, and the 27B got both right on all
+  six. The 27B missed the subtotal on 5 documents, the 9B on 2.
+- **Latency:** the 9B was slower here than on the 30 documents (5.083 s). The same document, with the same output, took
+  about twice as long in its slowest repeat as in its fastest (median), and one call took 110.9 s, near the 120 s
+  bound. Other work on the GPU machine is the likely cause, not checked, so 9.181 s overstates the 9B's own time.
+- **The holdout is used.** Its scores and error list are known now, so a prompt changed from them needs other documents
+  to be measured on.
