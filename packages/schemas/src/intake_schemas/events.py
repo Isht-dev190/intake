@@ -96,7 +96,10 @@ class EventData(_Closed):
     source: DocumentSource = Field(description="How the document came in.")
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$", description="Of the document's bytes.")
     content_type: _Name
-    receipt_schema_version: _Name
+    receipt_schema_version: _Name = Field(
+        description="`intake_schemas.receipt.SCHEMA_VERSION` when the event was built: which"
+        " receipt schema `receipt` follows."
+    )
     receipt: Receipt
     validation: Validation
     provenance: Provenance
@@ -136,8 +139,32 @@ def _open(node: Any) -> Any:
     return node
 
 
+RECEIPT_SCHEMA_REF: Final = "receipt.schema.json"  # beside this file, `$id`-relative
+
+
+def _receipt_by_reference(schema: dict[str, Any]) -> dict[str, Any]:
+    """The receipt is not copied into the event's schema: `data.receipt` refers to the receipt
+    schema `intake_schemas.receipt` publishes (its version in `data.receipt_schema_version`), so
+    a new receipt version changes that file, not this one."""
+    receipt_defs = {"Receipt", *Receipt.model_json_schema(mode="serialization").get("$defs", {})}
+    defs = {k: v for k, v in schema.get("$defs", {}).items() if k not in receipt_defs}
+    data = defs["EventData"]
+    data["properties"]["receipt"] = {
+        "$ref": RECEIPT_SCHEMA_REF,
+        "description": "The receipt, under the receipt schema of `receipt_schema_version`"
+        " (receipt.schema.json beside this file).",
+    }
+    text = json.dumps(defs)
+    left = [name for name in receipt_defs if f'"#/$defs/{name}"' in text]
+    if left:  # an event model used a receipt type directly: it would need its own copy
+        raise ValueError(f"the event schema still refers to receipt types: {left}")
+    return {**schema, "$defs": defs}
+
+
 def event_json_schema() -> dict[str, Any]:
-    schema = _open(DocumentAcceptedEvent.model_json_schema(mode="serialization"))
+    schema = _open(
+        _receipt_by_reference(DocumentAcceptedEvent.model_json_schema(mode="serialization"))
+    )
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": EVENT_SCHEMA_ID,

@@ -32,7 +32,7 @@ The receipt inside it has its own schema,
     "source": "upload | api | email | drive | dataset",
     "sha256": "<of the document's bytes>",
     "content_type": "<the file's media type>",
-    "receipt_schema_version": "<for example receipt-v2>",
+    "receipt_schema_version": "<the receipt schema version>",
     "receipt": { "<the receipt's fields>": "..." },
     "validation": {
       "rules_version": "<rules version>",
@@ -65,7 +65,10 @@ The receipt inside it has its own schema,
 - Within a version, fields may be **added**, never removed, renamed or retyped. The published schema allows keys it
   doesn't list, so a receiver that validates against it keeps working when one is added. Ignore keys you don't use.
 - Any other change is a new `version` with its own schema file, sent beside the old one until receivers have moved.
-- The receipt's own schema version (`data.receipt_schema_version`) follows the same rule.
+- The receipt has its own version (`data.receipt_schema_version`), and the event's schema refers to the receipt
+  schema instead of copying it. Under event version 1 a new receipt version only adds fields (announced by that
+  field); a receipt change that removes, renames or retypes one comes with a new event version. Check
+  `receipt_schema_version` before reading fields a later receipt version added.
 
 ## Delivery, retries and duplicates
 

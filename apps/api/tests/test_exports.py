@@ -29,6 +29,7 @@ from intake_api.deliver import (
 from intake_api.exports import ExportJob
 from intake_api.queue import JobInfo, PermanentError, RetryPolicy
 from intake_api.sheets import row_key
+from intake_schemas.receipt import SCHEMA_VERSION
 from tests.conftest import ClientFor, Db, SessionsFor, api_settings
 from tests.test_deliver import Receiver, receiver, verify  # noqa: F401 (fixture)
 
@@ -67,9 +68,9 @@ def seed_document(
         "INSERT INTO extraction_runs (tenant_id, document_id, generation, stage_run_id, provider,"
         " model_requested, model_served, input_mode, thinking, prompt_hash, schema_version,"
         " pipeline_version, output, outcome, latency_ms, cost_usd) VALUES (%s, %s, 1, %s,"
-        " 'fake', 'fake-model:1', 'fake-model:1', 'text', false, %s, 'receipt-v2', 'test', %s,"
+        " 'fake', 'fake-model:1', 'fake-model:1', 'text', false, %s, %s, 'test', %s,"
         " 'valid', 400, 0) RETURNING id",
-        (tenant, doc, extract, "a" * 64, json.dumps(RECEIPT)),
+        (tenant, doc, extract, "a" * 64, SCHEMA_VERSION, json.dumps(RECEIPT)),
     )
     check = _one(
         sql,

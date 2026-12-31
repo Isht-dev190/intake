@@ -10,6 +10,8 @@ import jsonschema
 import psycopg
 import pytest
 from pydantic import BaseModel
+from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
 
 from intake_api.connectors import CONNECTORS
 from intake_api.deliver import WebhookSender, WebhookSettings, build_event, event_id, new_client
@@ -21,11 +23,13 @@ from intake_api.tenancy import tenant_session
 from intake_schemas.events import (
     CONTRACT_VERSION,
     EVENT_SCHEMA_FILE,
+    EVENT_SCHEMA_ID,
+    RECEIPT_SCHEMA_REF,
     DocumentAcceptedEvent,
     event_json,
     render_event_schema,
 )
-from intake_schemas.receipt import SCHEMA_VERSION
+from intake_schemas.receipt import SCHEMA_FILE, SCHEMA_VERSION
 from tests.conftest import ClientFor, SessionsFor
 from tests.test_deliver import Receiver, receiver  # noqa: F401 (fixture)
 from tests.test_drive_output import _document, _output
@@ -48,9 +52,19 @@ def _schema() -> dict[str, Any]:
     return loaded
 
 
+def _registry() -> Registry:
+    """The receipt schema at the address the event schema refers to, as a receiver would
+    resolve `receipt.schema.json` beside the event schema."""
+    receipt = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
+    uri = EVENT_SCHEMA_ID.rsplit("/", 1)[0] + "/" + RECEIPT_SCHEMA_REF
+    return Registry().with_resource(uri, Resource.from_contents(receipt, DRAFT202012))
+
+
 def _validate(event: object) -> None:
     jsonschema.Draft202012Validator(
-        _schema(), format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
+        _schema(),
+        registry=_registry(),
+        format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
     ).validate(event)
 
 
@@ -71,7 +85,12 @@ def test_the_committed_schema_is_current_and_open_to_added_keys() -> None:
         "document-accepted.v1.schema.json is stale; regenerate it (python -m intake_schemas)"
     )
     jsonschema.Draft202012Validator.check_schema(_schema())
-    assert '"additionalProperties": false' not in EVENT_SCHEMA_FILE.read_text(encoding="utf-8")
+    text = EVENT_SCHEMA_FILE.read_text(encoding="utf-8")
+    assert '"additionalProperties": false' not in text
+    # The receipt is referred to, not copied: a new receipt version leaves this file alone.
+    receipt_properties = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))["properties"]
+    assert [name for name in receipt_properties if f'"{name}"' in text] == []
+    assert _schema()["$defs"]["EventData"]["properties"]["receipt"]["$ref"] == RECEIPT_SCHEMA_REF
 
 
 async def test_a_webhook_carries_the_contract_event(
@@ -162,7 +181,9 @@ def test_an_event_missing_a_field_or_of_another_version_fails_the_schema() -> No
         "timestamp": "2026-12-31T00:00:00Z",
         "data": {},
     }
+    receipt = {"not_a_receipt_field": "1"}  # the receipt schema (closed) refuses it
     for broken in (
+        {**good, "data": {"receipt": receipt}},
         {k: v for k, v in good.items() if k != "id"},
         {**good, "version": 2},
         {**good, "type": "document.rejected"},

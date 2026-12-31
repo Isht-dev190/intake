@@ -23,9 +23,11 @@
           "$ref": "#/$defs/Provenance"
         },
         "receipt": {
-          "$ref": "#/$defs/Receipt"
+          "$ref": "receipt.schema.json",
+          "description": "The receipt, under the receipt schema of `receipt_schema_version` (receipt.schema.json beside this file)."
         },
         "receipt_schema_version": {
+          "description": "`intake_schemas.receipt.SCHEMA_VERSION` when the event was built: which receipt schema `receipt` follows.",
           "maxLength": 128,
           "minLength": 1,
           "title": "Receipt Schema Version",
@@ -65,65 +67,6 @@
         "provenance"
       ],
       "title": "EventData",
-      "type": "object"
-    },
-    "LineItem": {
-      "description": "One purchased item line.",
-      "properties": {
-        "name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Item name exactly as printed, or null.",
-          "title": "Name"
-        },
-        "price": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Amount for this line exactly as printed, or null if not printed.",
-          "title": "Price"
-        },
-        "quantity": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Quantity exactly as printed, or null if not printed.",
-          "title": "Quantity"
-        },
-        "unit_price": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Price of one unit exactly as printed, or null if not printed.",
-          "title": "Unit Price"
-        }
-      },
-      "title": "LineItem",
       "type": "object"
     },
     "Provenance": {
@@ -221,112 +164,6 @@
         "rules_decision"
       ],
       "title": "Provenance",
-      "type": "object"
-    },
-    "Receipt": {
-      "description": "One receipt. Copy each value exactly as printed; null if not shown; never compute one.",
-      "properties": {
-        "cash": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Cash paid exactly as printed, or null.",
-          "title": "Cash"
-        },
-        "change": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Change given exactly as printed, or null.",
-          "title": "Change"
-        },
-        "discount": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Receipt-level discount exactly as printed, including any sign, or null.",
-          "title": "Discount"
-        },
-        "line_items": {
-          "description": "Purchased items in printed order, one entry per item line. Empty if none.",
-          "items": {
-            "$ref": "#/$defs/LineItem"
-          },
-          "title": "Line Items",
-          "type": "array"
-        },
-        "service_charge": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Service charge exactly as printed, or null.",
-          "title": "Service Charge"
-        },
-        "subtotal": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Subtotal exactly as printed, or null.",
-          "title": "Subtotal"
-        },
-        "tax": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Tax amount exactly as printed, or null.",
-          "title": "Tax"
-        },
-        "total": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Total amount due exactly as printed, or null.",
-          "title": "Total"
-        }
-      },
-      "title": "Receipt",
       "type": "object"
     },
     "Review": {

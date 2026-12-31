@@ -53,7 +53,10 @@ O3 and A2.
   drive, dataset), the file's sha256 and content type, the receipt schema version and the receipt, the validation
   flags (rules version, decision, each field's state, each rule's outcome and fields, without the rule's free-text
   detail), and provenance (extraction run, provider, model served, input mode, schema and pipeline versions; or the
-  review that approved it). The filename is not in it.
+  review that approved it). The filename is not in it. The receipt is embedded by reference: the event's schema
+  points `data.receipt` at the receipt schema `intake_schemas.receipt` publishes (`receipt.schema.json`) and the event
+  carries that module's `SCHEMA_VERSION`, so a new receipt version (sub-items, say) changes the receipt schema and
+  `receipt_schema_version`, not the event's schema or its version.
 - **Built once, in the deliver service** (`deliver.build_event`), from the accepted result in the database, and
   validated against the model before any connector gets it. A stored result that doesn't fit is a permanent error
   that names the failing locations only, never a value.
