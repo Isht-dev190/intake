@@ -13,6 +13,7 @@ Receipts, texts and layouts are drawn from fixed seeds: synthetic, no result. Pu
 import hashlib
 import json
 import random
+import re
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -134,12 +135,13 @@ def _line(verdict: dict[str, Any]) -> str:
 
 
 def _priced(receipt: Receipt) -> list[str]:
-    """The paths of the add-on prices that read as an amount other than zero."""
+    """The paths of the add-on prices that read as an amount other than zero, told from what the
+    generator printed (`PRICES`, `UNPRICED`, `UNREADABLE`), not by the rules under test."""
     return [
         f"line_items[{i}].add_ons[{j}].price"
         for i, item in enumerate(receipt.line_items)
         for j, add_on in enumerate(item.add_ons)
-        if amount_minor(add_on.price)
+        if add_on.price not in UNREADABLE and re.search(r"[1-9]", add_on.price or "")
     ]
 
 

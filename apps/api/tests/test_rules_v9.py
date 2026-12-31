@@ -7,6 +7,8 @@ number is a result. Pure: no database."""
 
 from typing import Any
 
+import pytest
+
 from intake_api import rules
 from intake_api.rules import RULES_VERSION, check
 from intake_schemas.receipt import Receipt
@@ -170,8 +172,41 @@ def test_add_on_priced_names_the_add_on_by_number_never_by_its_text() -> None:
         ("fail", (ADD_ON_PRICE,)),
         ("fail", ("line_items[1].add_ons[1].price",)),
     ]
-    assert [r.detail.split(" has a price")[0] for r in found] == [
+    assert [
+        r.detail.split(" has a price")[0].removeprefix("in the extraction, ") for r in found
+    ] == [
         "line 1, add-on 1",
         "line 2, add-on 2",
     ]
     assert not any("Ice" in r.detail or "1.000" in r.detail for r in found)
+
+
+@pytest.mark.parametrize(
+    "price",
+    [
+        "1.50",
+        "Rp 1.50",
+        "(1.50)",
+        "-0.01",
+        "0.001",
+        "$1",
+        "0 RIBU LIMA",
+        "0 \u4e94\u5341",
+        "FREE 0 5",
+    ],
+)
+def test_a_price_other_than_plain_zeros_is_never_accepted(price: str) -> None:
+    """The words after a 0 too, which `amount_minor` drops: a price that isn't plainly zero fails
+    `add_on_priced`, or `amount_readable` when it doesn't read as an amount at all."""
+    verdict = check(_receipt(add_on_price=price), ON_TOP.replace("Ice 1 1.000", f"Ice 1 {price}"))
+    failed = {r.rule for r in verdict.rules if r.status == "fail" and r.fields == (ADD_ON_PRICE,)}
+    assert failed & {"add_on_priced", "amount_readable"}
+    assert verdict.decision == "needs_review"
+
+
+@pytest.mark.parametrize(
+    "price", [None, "0", "0.00", "Rp 0", "RM0.00", "-0", "(0)", "0,-", "0 IDR"]
+)
+def test_a_zero_price_is_not_a_priced_add_on(price: str | None) -> None:
+    verdict = check(_receipt(add_on_price=price), ON_TOP)
+    assert _rule(verdict, "add_on_priced") == []

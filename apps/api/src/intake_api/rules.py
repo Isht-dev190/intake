@@ -139,8 +139,9 @@ that states an add-on with a price other than zero always goes to review (`recei
 each such price fails `add_on_priced`, which names the line and the add-on by number, never by
 the document's text. Every other check still runs, and the sums still pass either way, so the
 reviewer sees what they found. The strict default until there is evidence to loosen it (975).
-What it can't catch is an add-on with no price or priced 0: one planted, one with a changed
-quantity, a zero-priced item filed as one.
+What it can't catch is an add-on whose `price` is null or 0: one planted, one with a changed
+quantity, a zero-priced item filed as one (1010, 1014), or one whose printed price the model left
+out (1015) or put in its name or quantity (1017).
 
 Open question for the maintainer (review 1.6): a field that no arithmetic rule could check (an
 item name, or a tax the "included in prices" reading leaves unchecked) is trusted on grounding
@@ -244,6 +245,10 @@ _INCLUDED = re.compile(r"\bincl")
 _CHANGE = re.compile(r"\bchange\b|\bkembali(?:an)?\b")
 _CASH = re.compile(r"\bcash\b|\btunai\b|\bbayar\b")
 _TOTAL = re.compile(r"\btotal\b|\bjumlah\b|\bamount\s*due\b")
+# A price of nothing but zeros, with a sign or a currency mark: "0", "Rp 0", "0.00", "0,-".
+_ZERO_PRICE = re.compile(
+    r"[\s(\-]*(?:rp\.?|\$|idr|rm)?[\s\-]*0[\s0.,]*[\s)\-]*(?:rp|idr|rm)?", re.IGNORECASE
+)
 _AMOUNT_TOKEN = re.compile(r"^\(?-?(?:rp\.?|\$|idr|rm)?-?\d[\d.,]*\)?$")
 
 
@@ -297,6 +302,14 @@ def price_step(printed: str | None) -> int | None:
     ("8,7"), 100 for none ("8.750", "875"); None if it doesn't read as an amount."""
     read = _read_amount(printed)
     return None if read is None else read[1]
+
+
+def _states_a_price(printed: str | None) -> bool:
+    """Whether an add-on's price reads as an amount and is more than zeros. `amount_minor` drops
+    words, so "0 RIBU LIMA" reads as 0 there: only plain zeros count as zero here."""
+    if amount_minor(printed) is None:
+        return False  # unpriced, or `amount_readable`'s to fail
+    return not _ZERO_PRICE.fullmatch(unicodedata.normalize("NFKC", printed or "").strip())
 
 
 def _read_amount(printed: str | None) -> tuple[int, int] | None:
@@ -993,11 +1006,10 @@ def check(
 
     for i, item in enumerate(receipt.line_items):
         for j, add_on in enumerate(item.add_ons):
-            # A price that doesn't read is `amount_readable`'s to fail (above).
-            if amount_minor(add_on.price):
+            if _states_a_price(add_on.price):
                 detail = (
-                    f"line {i + 1}, add-on {j + 1} has a price, and the rules can't tell whether"
-                    " the line's price already includes it: a person decides"
+                    f"in the extraction, line {i + 1}, add-on {j + 1} has a price; it may be"
+                    " charged on top of the line's price or already be in it, so a person checks"
                 )
                 path = f"line_items[{i}].add_ons[{j}].price"
                 results.append(_check("add_on_priced", [path], False, detail))

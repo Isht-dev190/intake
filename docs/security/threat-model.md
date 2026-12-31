@@ -514,13 +514,17 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   (`add_on_priced`), honest ones included, until there is evidence to loosen it (975). What it still accepts, each on a
   hand-written receipt (`api/test_rules_add_on_attacks.py`, strict xfails; no model was run):
   - a planted add-on with no price or priced 0, and any quantity on such an add-on (1010);
-  - an add-on whose printed price the model leaves out: no rule sees that a price is missing (1015);
+  - an add-on whose printed price the model leaves out (1015) or puts in its name or quantity (1017): the check reads
+    only the price field;
   - a zero-priced item listed as another item's add-on (1014);
   - an included tax filed as an add-on with no price, which passes just as it does when the tax is left out (1012);
-  - the same moves with items instead of add-ons, which predate add-ons: a service charge filed as an item (1012), and
-    nameless items that repeat printed amounts to reach a changed total (1013).
+  - the same moves with items instead of add-ons, which predate add-ons: a planted item with a printed total that counts
+    it, or an included add-on listed as an item (1011); a service charge filed as an item (1012); nameless items that
+    repeat printed amounts to reach a changed total (1013); and one item with no price, which turns the items' sum off
+    when no subtotal is stated, so any printed total passes (1016).
 
-  In the add-on cases the money totals stay right and the delivered lines are wrong; the last bullet can change a total.
+  In the add-on cases the money totals stay right and the delivered lines are wrong; the item cases of 1011, 1013 and
+  1016 **change the total**.
   What still holds: every add-on value must be printed, and a named add-on found only in hidden PDF text goes to review.
   The adversarial set has add-on cases since `adversarial-v2` (`docs/evals/adversarial.md`), not run on a model yet (982).
 - **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees.
