@@ -827,11 +827,8 @@ async def retry(request: Request, tenant_id: RunTenant) -> OutputStatus:
                     updated_at=func.now(),
                 )
             )
-            await session.execute(
-                update(drive_files)
-                .where(drive_files.c.output_id == row.id, drive_files.c.status == "dead")
-                .values(status="pending", updated_at=func.now())
-            )
+            # `api` can't write `drive_files`: a definer sets dead rows pending (follow-up 968).
+            await session.execute(text("SELECT intake_rearm_drive_files(:id)"), {"id": row.id})
             return await _status(session)
     except DBAPIError as exc:
         raise _db_error(exc, "retry the Drive output") from exc

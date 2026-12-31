@@ -225,7 +225,6 @@ EXPECTED_UPDATE_COLUMNS[("api", "sheets_targets")] = {
     "updated_at",
 }
 EXPECTED_UPDATE_COLUMNS[("api", "sheets_oauth_states")] = {"used_at"}
-EXPECTED_UPDATE_COLUMNS[("api", "sheet_exports")] = {"status", "updated_at"}
 EXPECTED_UPDATE_COLUMNS[("deliver", "sheets_targets")] = {
     "status",
     "spreadsheet_id",
@@ -438,7 +437,8 @@ EXPECTED_UPDATE_COLUMNS[("api", "drive_outputs")] = {
     "last_error_class",
     "updated_at",
 }
-EXPECTED_UPDATE_COLUMNS[("api", "drive_files")] = {"status", "updated_at"}
+# `api` writes neither `sheet_exports` nor `drive_files` since migration 0039 (follow-up 968):
+# it re-arms dead rows through two definers.
 EXPECTED_UPDATE_COLUMNS[("deliver", "drive_outputs")] = {
     "status",
     "folder_id",
@@ -574,7 +574,12 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
         "intake_end_stalled_export(uuid)",  # migration 0038 (follow-up 962)
     ):
         assert [r for r in ROLES if can_execute(r, signature)] == ["maintenance"], signature
-    for signature in ("intake_sheets_queue_revoke()", "intake_sheets_supersede_revokes()"):
+    for signature in (
+        "intake_sheets_queue_revoke()",
+        "intake_sheets_supersede_revokes()",
+        "intake_rearm_sheet_exports(uuid)",  # migration 0039 (follow-up 968)
+        "intake_rearm_drive_files(uuid)",
+    ):
         assert [r for r in ROLES if can_execute(r, signature)] == ["api"], signature
     for signature in (
         "intake_sheets_revokes_due(integer)",
@@ -636,6 +641,8 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "intake_model_spend_today()",
         "intake_prune_sheets_revokes(integer,integer)",  # migration 0034 (follow-up 168)
         "intake_prune_swept_objects(integer)",  # migration 0033 (follow-up 319)
+        "intake_rearm_drive_files(uuid)",  # migration 0039 (follow-up 968)
+        "intake_rearm_sheet_exports(uuid)",  # migration 0039 (follow-up 968)
         "intake_release_idempotency_key(text)",  # migration 0017 (follow-up 90)
         "intake_reparse_public_sample(uuid,integer,boolean)",  # migration 0028 (follow-up 327)
         "intake_reserve_model_spend(numeric,numeric,integer)",  # migration 0022 (follow-up 38)

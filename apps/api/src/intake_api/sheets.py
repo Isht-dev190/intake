@@ -1269,10 +1269,10 @@ async def _rearm(
                 await session.execute(
                     update(sheets_targets).where(sheets_targets.c.id == current.id).values(**values)
                 )
+                # `api` can't write `sheet_exports`: a definer sets dead rows pending
+                # (follow-up 968).
                 await session.execute(
-                    update(sheet_exports)
-                    .where(sheet_exports.c.status == "dead")
-                    .values(status="pending", updated_at=func.now())
+                    text("SELECT intake_rearm_sheet_exports(:id)"), {"id": current.id}
                 )
             target = await _target(session)
             counts = await _counts(session)
