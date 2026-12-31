@@ -200,4 +200,5 @@ def test_the_prompt_and_the_grounding_read_the_same_text_up_to_the_cut_line() ->
     assert block == validate.grounding_text(parse_text, "text") == head[:-1]
     assert "TOTAL" not in block  # the model is not shown the value it could not be trusted on
     hybrid = extract.build_prompt("hybrid", parse_text)
-    assert "TOTAL" not in hybrid
+    # The field rules name TOTAL lines, so look in the document block only.
+    assert "TOTAL" not in hybrid[hybrid.index("<document>\n") :]

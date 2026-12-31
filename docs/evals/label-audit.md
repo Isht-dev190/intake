@@ -103,8 +103,32 @@ the CORD snapshot, so `--verify` runs by hand only.
 `gate-ci`, `gate-changes`, `score` and `winner` read only `eval-*.json` and ignore these records
 (`tests/test_audit.py`).
 
+## Image checks from the dev error analysis (2026-12-31)
+While tracing the scalar and item errors of the Ollama hybrid dev run `eval-20261229-194707-281-9dc0` (all three
+repeats gave the same outputs), these dev images were looked at by eye against their labels. Dev split only; no test
+label, output or image was opened. This is not ADR 0016's blind audit: the overlay stays `audited: false`.
+
+Labels that no correct extraction can match (label noise; the prompt was **not** changed to fit them):
+- `cord-v2-dev-0029`, discount: the receipt prints `Discount (0 %)` with no amount beside it. The label holds that
+  text (`Discount(0%)`, already `parse_label` above), so the right output, null, scores as `missed`.
+- `cord-v2-dev-0016`, line item: the item line prints a quantity, a name blurred by the dataset's anonymisation and
+  20,000; a separate line `TT 20,000` sits under it. CORD labels the item's name as `TT`, so the item's key can't
+  be matched. No line labelled as a subtotal is printed.
+- `cord-v2-dev-0086`, line item: printed `LEMONADE 22OZ` with a narrow space; the label is `LEMONADE22OZ`.
+
+Labels that matched the image (the errors were the model's):
+- No subtotal line is printed on `cord-v2-dev-0006`, `-0009`, `-0024`, `-0033` or `-0064` (nor a line labelled as
+  a subtotal on `-0016`); the label's absent subtotal is right, and the model's subtotal (the total, each time) is
+  spurious.
+- `cord-v2-dev-0086` is paid by e-money (`OVO 0176 26,000`), not cash; the label's absent cash is right.
+
+Not a label error but a mapping convention for the maintainer: CORD's `menu.sub` lines (add-ons such as `Ice 1.000`
+or `PEARL (R) 4,000` under an item; dev 0022, 0071, 0084) are dropped by `cord.map_gt_parse`, while the model lists
+them as their own items, which lowers item precision. The receipt schema has no field for them.
+
 ## Confidence / what I could not verify
-- Whether any flagged label is actually wrong: no image was looked at.
+- Whether any flagged label is actually wrong: the audit looked at no image (the dev images named in the section
+  above were looked at by eye, once, by one reviewer).
 - The rounding units (100, 500) and the 1-unit tolerance are first values. They are generous, so a real error of
   that size counts as `ambiguous`.
 - `unmapped_present` and the combined `tax_inclusive&...` readings are permissive by design. They prefer `ambiguous`
