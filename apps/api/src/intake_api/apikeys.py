@@ -7,6 +7,11 @@ same 401, and a request that sends a key is never served by the loopback dev ten
 
 Keys are created, listed and revoked by `intake-keys`, run by an operator as `migrator`. The
 `api` role can only read keys and stamp their last use.
+
+Scopes (ADR 0019, amended 2026-12-31 by the maintainer; migration 0037): `documents`, the
+default, reaches every route of the key's tenant. `mcp`, for the Intake MCP server (ADR 0026),
+reaches only `MCP_ROUTES`, the reads it makes and the push; anything else answers it 403, so a
+leaked MCP key can't upload, review, retry, reprocess or change an integration.
 """
 
 import argparse
@@ -18,7 +23,7 @@ import logging
 import re
 import secrets
 import sys
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
@@ -41,7 +46,28 @@ from intake_api.tenancy import PUBLIC_SAMPLES_TENANT_ID, tenant_session
 log = logging.getLogger(__name__)
 
 KEY_PREFIX = "intk_"
-SCOPES = ("documents",)
+SCOPES = ("documents", "mcp")
+DEFAULT_SCOPES: Final = ("documents",)
+# The routes an `mcp` key may call: what `intake_api.mcp_server` reads, and the push. A test
+# checks each is a real route. Not `GET /review/tasks/{task_id}`: fetching a task refreshes a
+# reviewer's claim, a write.
+MCP_ROUTES: Final = frozenset(
+    {
+        ("GET", "/whoami"),
+        ("GET", "/documents"),
+        ("GET", "/documents/{document_id}"),
+        ("GET", "/documents/{document_id}/result"),
+        ("GET", "/documents/{document_id}/layout"),
+        ("GET", "/documents/{document_id}/pages/{page}/image"),
+        ("GET", "/documents/{document_id}/deliveries"),
+        ("GET", "/documents/{document_id}/exports"),
+        ("POST", "/documents/{document_id}/exports"),
+        ("GET", "/runs/stages"),
+        ("GET", "/runs/evals"),
+        ("GET", "/review/tasks"),
+        ("GET", "/destinations"),
+    }
+)
 PREFIX_CHARS = 8
 _SECRET_BYTES = 32
 _KEY = re.compile(r"intk_([a-z2-7]{26})_([a-z2-7]{52})")
@@ -98,10 +124,14 @@ class MissingScopeError(Exception):
 
 
 async def verify_key(
-    sessions: async_sessionmaker[AsyncSession], key: str, scope: str = "documents"
+    sessions: async_sessionmaker[AsyncSession],
+    key: str,
+    scope: str | Collection[str] = "documents",
 ) -> UUID:
-    """The key's tenant, or InvalidKeyError. The lookup runs alone in its own transaction,
-    under the key's tenant (ADR 0017)."""
+    """The key's tenant, or InvalidKeyError; MissingScopeError when the key carries none of the
+    accepted scopes. The lookup runs alone in its own transaction, under the key's tenant
+    (ADR 0017)."""
+    accepted = {scope} if isinstance(scope, str) else set(scope)
     parsed = parse_key(key)
     if parsed is None:
         raise InvalidKeyError("malformed")
@@ -122,8 +152,8 @@ async def verify_key(
             raise InvalidKeyError("unknown key")
         if row.revoked_at is not None:
             raise InvalidKeyError("revoked")
-        if scope not in row.scopes:
-            raise MissingScopeError(scope)
+        if not accepted & set(row.scopes):
+            raise MissingScopeError(" or ".join(sorted(accepted)))
         stale = func.now() - timedelta(seconds=LAST_USED_RESOLUTION_S)
         await session.execute(
             update(api_keys)
@@ -182,12 +212,13 @@ async def _authenticate(request: Request) -> UUID:
         web = await authenticate_session(request, key, from_cookie=False)
         return web.tenant_id
     try:
-        tenant_id = await verify_key(request.app.state.sessions, key)
+        tenant_id = await verify_key(request.app.state.sessions, key, route_scopes(request))
     except InvalidKeyError as exc:
         # The reason only; never the key, its prefix or anything derived from it.
         log.info("api key refused: %s", exc)
         raise _invalid_key() from None
     except MissingScopeError as exc:
+        log.info("api key refused: scope does not reach this route")
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"key lacks scope {exc}") from None
     except DBAPIError as exc:
         if isinstance(exc, (OperationalError, InterfaceError)):
@@ -203,6 +234,15 @@ async def _authenticate(request: Request) -> UUID:
     # the review queue's reviewer (follow-up 68). Never set on the dev tenant path.
     request.state.api_key_prefix = key.rsplit("_", 1)[1][:PREFIX_CHARS]
     return tenant_id
+
+
+def route_scopes(request: Request) -> frozenset[str]:
+    """The key scopes that may call the matched route: `documents` always, `mcp` too for
+    `MCP_ROUTES`. Matched by the route's path template, never the raw path."""
+    path = getattr(request.scope.get("route"), "path", None)
+    if (request.method, path) in MCP_ROUTES:
+        return frozenset({"documents", "mcp"})
+    return frozenset({"documents"})
 
 
 # Headers a reverse proxy adds to name the client it forwards (follow-up 543, review M2).
@@ -272,10 +312,17 @@ def _tenant_tx(conn: psycopg.Connection[Any], tenant_id: UUID) -> None:
     conn.execute(_SET_TENANT, (str(tenant_id),))
 
 
-def create_key(migrator_dsn: str, tenant_id: UUID, name: str = "") -> tuple[str, KeyInfo]:
+def create_key(
+    migrator_dsn: str,
+    tenant_id: UUID,
+    name: str = "",
+    scopes: Sequence[str] = DEFAULT_SCOPES,
+) -> tuple[str, KeyInfo]:
     """A new key for the tenant. The key is returned once and stored only as its hash."""
     if tenant_id == PUBLIC_SAMPLES_TENANT_ID:
         raise ValueError("no API key is issued for the public-samples tenant")
+    if not scopes or not set(scopes) <= set(SCOPES):
+        raise ValueError(f"scopes must be some of {', '.join(SCOPES)}")
     key = generate_key(tenant_id)
     prefix = key.rsplit("_", 1)[1][:PREFIX_CHARS]
     with psycopg.connect(migrator_dsn) as conn, conn.transaction():
@@ -284,7 +331,7 @@ def create_key(migrator_dsn: str, tenant_id: UUID, name: str = "") -> tuple[str,
             "INSERT INTO api_keys (tenant_id, prefix, key_hash, scopes, name)"
             " VALUES (%s, %s, %s, %s, %s)"
             " RETURNING id, prefix, name, scopes, created_at, last_used_at, revoked_at",
-            (tenant_id, prefix, key_hash(key), list(SCOPES), name),
+            (tenant_id, prefix, key_hash(key), sorted(set(scopes)), name),
         ).fetchone()
     if row is None:
         raise RuntimeError("insert returned no row")
@@ -322,6 +369,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     create = actions.add_parser("create", help="create a key; it is printed once")
     create.add_argument("--tenant", type=UUID, required=True)
     create.add_argument("--name", default="", help="a label to tell keys apart")
+    create.add_argument(
+        "--scope",
+        choices=SCOPES,
+        default=DEFAULT_SCOPES[0],
+        help="documents: every route (the default); mcp: the MCP server's reads and push only",
+    )
     listing = actions.add_parser("list", help="list a tenant's keys (prefixes only)")
     listing.add_argument("--tenant", type=UUID, required=True)
     revoke = actions.add_parser("revoke", help="revoke a key by its prefix")
@@ -335,7 +388,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.action == "create":
         try:
-            key, info = create_key(dsn, args.tenant, args.name)
+            key, info = create_key(dsn, args.tenant, args.name, (args.scope,))
         except (ValueError, psycopg.errors.ForeignKeyViolation) as exc:
             print(
                 f"intake-keys: {exc if isinstance(exc, ValueError) else 'no such tenant'}",
@@ -343,7 +396,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 1
         print(
-            f"created key {info.prefix} for tenant {args.tenant}; it is shown only now:",
+            f"created {','.join(info.scopes)} key {info.prefix} for tenant {args.tenant};"
+            " it is shown only now:",
             file=sys.stderr,
         )
         print(key)

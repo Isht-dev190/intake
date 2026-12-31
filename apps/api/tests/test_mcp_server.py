@@ -78,7 +78,7 @@ class Keyed:
 @pytest.fixture
 def keyed(db: Db, new_tenant: Callable[[], UUID], admin_sql: psycopg.Connection) -> Keyed:
     tenant = new_tenant()
-    key, _ = create_key(SecretUrl(libpq_dsn(db.url("migrator"))), tenant, "mcp-test")
+    key, _ = create_key(SecretUrl(libpq_dsn(db.url("migrator"))), tenant, "mcp-test", ("mcp",))
     return Keyed(tenant, key, admin_sql)
 
 
