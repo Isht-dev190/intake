@@ -12,10 +12,18 @@ function cell(value) {
   return FORMULA_START.test(text) && !PLAIN_NUMBER.test(text) ? `'${text}` : text;
 }
 
-function lineItem(entry) {
+function printed(entry) {
   return [entry.quantity, entry.name, entry.price]
     .filter((part) => part !== null && part !== undefined && part !== '')
     .join(' ');
+}
+
+// An item, then its add-ons in brackets: "1 Thai Tea 19.000 (+ 1 Ice 1.000, + Less Sugar)".
+// Whether an add-on's price is already in its item's price depends on the receipt: never sum them.
+function lineItem(entry) {
+  const addOns = Array.isArray(entry.add_ons) ? entry.add_ons : [];
+  const extra = addOns.map((addOn) => `+ ${printed(addOn)}`).join(', ');
+  return extra ? `${printed(entry)} (${extra})`.trimStart() : printed(entry);
 }
 
 const items = $input.all();

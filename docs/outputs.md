@@ -57,6 +57,13 @@ The receipt inside it has its own schema,
 - `provenance.source` is `review` when a person approved the values (`review.corrected` says whether they changed
   any); `validation.decision` is then the rules' own decision before the review, usually `needs_review`.
 - The event never holds the document's bytes, its filename or its parsed text.
+- `receipt.line_items[].add_ons` (since `receipt-v3`) lists the add-on or option lines printed under an item (a
+  topping, "Less Ice", a set's parts) in printed order, each `{name, quantity, price}` as printed or null; it is empty
+  when there are none. Which lines are add-ons is the model's reading, or the reviewer's: a receipt can print one so
+  that it looks like an item of its own.
+- **An add-on's price may or may not already be included in its item's price.** Receipts do both, and the event
+  doesn't say which one this receipt does. Never derive the total by summing items and add-ons: use `receipt.total`,
+  as printed (null when the receipt doesn't print one).
 - **Every value in `receipt` was read from a document.** Treat it as untrusted text: escape it before showing it in
   HTML, never run it, and never pass it to a model as instructions.
 
@@ -69,6 +76,9 @@ The receipt inside it has its own schema,
   schema (`$ref: receipt.schema.json`, resolved beside the event schema; the `$id` host `intake.invalid` is not
   served, so load both files locally). Under event version 1 a new receipt version only adds fields; a receipt
   change that removes, renames or retypes one comes with a new event version.
+- `data.receipt_schema_version` names the version of the receipt as sent. A receipt extracted under an earlier version
+  is sent in the current shape (a `receipt-v2` one with empty `add_ons`), and `provenance.schema_version` keeps the
+  version it was extracted under, so the two can differ. Empty `add_ons` on such a receipt can mean they were never looked for.
 - Unlike the event schema, the receipt schema is exact for its version: it refuses keys it doesn't list. Only the
   current receipt schema is published, so a receiver that validates receipts must update its copy when
   `receipt_schema_version` changes, or resolve `receipt.schema.json` to a schema of its own that accepts unknown keys.

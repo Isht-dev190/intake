@@ -28,7 +28,12 @@ from intake_api.mcp_server import (
     main,
 )
 from tests.conftest import ClientFor, Db, SecretUrl, api_settings
-from tests.test_exports import seed_document, seed_endpoint
+from tests.test_exports import (
+    ADD_ON_ITEM,
+    ADD_ON_RECEIPT,
+    seed_document,
+    seed_endpoint,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -150,6 +155,17 @@ async def test_document_strings_come_back_only_as_untrusted_data(
     for result in (listed, one):
         assert keyed.key not in all_text(result)
     assert keyed.key not in caplog.text
+
+
+async def test_an_add_on_comes_back_only_as_untrusted_data(api: IntakeApi, keyed: Keyed) -> None:
+    """receipt-v3: an add-on's text and price are under `untrusted_document_data` with the rest
+    of the extracted receipt, never beside Intake's own fields."""
+    doc = seed_document(keyed.sql, keyed.tenant, receipt=ADD_ON_RECEIPT)
+    async with Client(build_server(api)) as mcp:
+        answer = payload(await mcp.call_tool("get_document", {"document_id": str(doc)}))
+    assert answer[UNTRUSTED_FIELD]["extracted_fields"]["line_items"] == [ADD_ON_ITEM]
+    leaked = [s for s in outside_untrusted(answer) if "INSTRUCTIONS" in s or "0.75" in s]
+    assert leaked == []
 
 
 async def test_another_tenants_document_is_not_found_and_the_error_carries_no_key(

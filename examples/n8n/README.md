@@ -49,6 +49,9 @@ These steps assume Intake and n8n run on one machine, with Intake started as in 
    `INTAKE_WEBHOOK_LOOPBACK_PORTS=5678` (n8n's default port). Use those two settings only for local testing.
 5. **Receiver workflow.** Import `intake-receipt-webhook.workflow.json` and activate it. Each accepted document
    writes `/data/intake-receipts/receipt-<document_id>-g<generation>.csv`, one header row and one data row.
+   The `line_items` cell lists each item with its add-ons in brackets (`1 Thai Tea 19.000 (+ 1 Ice 1.000)`);
+   `line_item_count` counts items only. An add-on's price may or may not already be in its item's price, so
+   take the total from the `total` column, never from a sum.
    `GET /documents/{id}/deliveries` shows each attempt's status code.
 
 ## Threat model in brief

@@ -410,16 +410,26 @@ async def test_the_exporter_loop_runs_the_revoke_pass_after_the_exports(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Review L11: `intake-worker sheets` (`run_exporter`) runs `revoke_due` on every tick,
-    after `run_due`, whatever the setting (revokes queued while it was on are still sent)."""
+    after `run_due`, whatever the setting (revokes queued while it was on are still sent), then
+    the Drive output, which writes with the same grant (6.6, ADR 0026)."""
     calls: list[str] = []
 
     class Recording:
+        sessions = http = None
+
         async def run_due(self) -> list[Any]:
             calls.append("run_due")
             return []
 
         async def revoke_due(self) -> list[Any]:
             calls.append("revoke_due")
+            return []
+
+    class Outputs:
+        def __init__(self, *_: Any) -> None: ...
+
+        async def run_due(self) -> list[Any]:
+            calls.append("drive_outputs")
             return []
 
     @asynccontextmanager
@@ -433,11 +443,12 @@ async def test_the_exporter_loop_runs_the_revoke_pass_after_the_exports(
     monkeypatch.setattr(sheets.observability, "init", lambda *a, **k: None)
     monkeypatch.setattr(sheets, "load_oauth_client", lambda *a: object())
     monkeypatch.setattr(sheets, "_exporter", exporter)
+    monkeypatch.setattr("intake_api.drive_output.OutputExporter", Outputs)
     for flag in ("true", "false"):
         monkeypatch.setenv("INTAKE_SHEETS_REVOKE_ON_DISCONNECT", flag)
         calls.clear()
         assert await sheets.run_exporter(once=True) == 0
-        assert calls == ["run_due", "revoke_due"], flag
+        assert calls == ["run_due", "revoke_due", "drive_outputs"], flag
 
 
 async def _due(sessions_for: SessionsFor, google: FakeGoogle) -> list[tuple[UUID, UUID]]:

@@ -94,6 +94,13 @@ function hasOnly(value: object, fields: readonly (readonly [string, string])[]):
   );
 }
 
+function isAddOnList(value: unknown): value is AddOn[] {
+  return (
+    Array.isArray(value) &&
+    value.every((a) => typeof a === "object" && a !== null && hasOnly(a, ADD_ON_FIELDS))
+  );
+}
+
 /** A whole line list as the review form sends it (`line_items` replaced): every item has exactly
  * the item fields as text or null, and `add_ons` (optional) is a list of add-ons with exactly
  * their fields. Anything else is refused before it reaches the API. */
@@ -103,14 +110,19 @@ export function isLineItemList(value: unknown): value is LineItem[] {
     value.every((item) => {
       if (typeof item !== "object" || item === null) return false;
       const { add_ons: addOns, ...fields } = item as Record<string, unknown>;
-      return (
-        hasOnly(fields, ITEM_FIELDS) &&
-        (addOns === undefined ||
-          (Array.isArray(addOns) &&
-            addOns.every((a) => typeof a === "object" && a !== null && hasOnly(a, ADD_ON_FIELDS))))
-      );
+      return hasOnly(fields, ITEM_FIELDS) && (addOns === undefined || isAddOnList(addOns));
     })
   );
+}
+
+const ADD_ONS_PATH = /^line_items\/[0-9]{1,4}\/add_ons$/;
+
+/** Whether the review form can send `value` for `path`: text or null for any field, a list only
+ * where the receipt has that list (`line_items`, or one item's `add_ons`). */
+export function isEditValue(path: string, value: unknown): value is string | null | LineItem[] | AddOn[] {
+  if (path === "line_items") return isLineItemList(value);
+  if (ADD_ONS_PATH.test(path)) return isAddOnList(value);
+  return isText(value);
 }
 
 /** The validation verdict's name for a field (rules use `line_items[0].price`). */
@@ -126,4 +138,14 @@ export function addOnVerdictPath(line: number, index: number, field: AddOnField)
 /** The review API's path for a field (`total`, `line_items/0/price`). */
 export function editPath(field: HeaderField | ItemField, line?: number): string {
   return line === undefined ? field : `line_items/${line}/${field}`;
+}
+
+/** The review API's path for one item's whole add-on list (`line_items/0/add_ons`). */
+export function addOnsEditPath(line: number): string {
+  return `line_items/${line}/add_ons`;
+}
+
+/** The review API's path for an add-on's field (`line_items/0/add_ons/1/price`). */
+export function addOnEditPath(line: number, index: number, field: AddOnField): string {
+  return `${addOnsEditPath(line)}/${index}/${field}`;
 }
