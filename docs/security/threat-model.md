@@ -507,6 +507,21 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   system extracts what the document says and does not judge whether a receipt is genuine. Fraud detection is out of
   scope. A value moved to the wrong field that the arithmetic doesn't check (a tax under the "included" reading, an
   item name) is trusted on grounding alone, a maintainer decision of 2026-12-24 (follow-up 47).
+- **Attacks through an add-on (`receipt-rules-v9`, 2026-12-31).** v9 accepts the items' sum with or without the priced
+  add-ons, so for one set of lines two totals pass. Wrong receipts it accepts, each on a hand-written receipt
+  (`api/test_rules_v9_attacks.py`, strict xfails; no model was run):
+  - a planted add-on beside the honest total: the items alone give the total, so nothing checks the add-on's price, and
+    nothing ever checks its quantity. The same line planted as an item breaks the sum and goes to review (1010);
+  - a total changed by the price of an add-on already included in its item (1011);
+  - with no subtotal extracted, a service charge or a discount filed as an add-on: the sum still holds and the field is
+    lost. This needs no attacker, only a misfiled line (1012);
+  - an add-on with no name, or with another line's price: one printed amount grounds any number of values, so amounts
+    already on the page make up a difference. Repeated items could already do this under v8 (1013).
+
+  What still holds: every add-on value must be printed, a named add-on found only in hidden PDF text goes to review, a
+  stated subtotal stops a changed total, and a total must sit at a total label. The adversarial set has add-on cases since
+  `adversarial-v2` (`docs/evals/adversarial.md`), not run on a model yet (982). The rules are unchanged until the
+  maintainer picks among the fixes proposed in those rows.
 - **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees.
   Since §7 (2026-12-26, extended 2026-12-27) a value found only in text the parser or validate marks as unseen, or in
   no line the parser checked, goes to review; the vectors still open are in §7. In image or hybrid mode the model may
