@@ -4,6 +4,7 @@ synthetic."""
 
 import hashlib
 import json
+import random
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -245,8 +246,11 @@ async def _poller(
     **settings: Any,
 ) -> AsyncIterator[Poller]:
     drive = DriveRuntime(DriveSettings(**settings), _oauth())
+    # Seeded: full jitter draws from 0 up, so an unseeded back-off can be over before the test's
+    # next statement (follow-up 981). The first five draws are 0.07 of the bound or more.
+    rng = random.Random(7)
     async with httpx.AsyncClient(transport=httpx.MockTransport(google.handler)) as http:
-        yield Poller(sessions_for("api"), store, drive, http, upload_max_bytes)
+        yield Poller(sessions_for("api"), store, drive, http, upload_max_bytes, rng)
 
 
 def _connection(admin: psycopg.Connection, connection_id: UUID) -> dict[str, Any]:

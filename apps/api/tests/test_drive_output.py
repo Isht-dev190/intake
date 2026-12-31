@@ -5,6 +5,7 @@ synthetic and made at run time."""
 import asyncio
 import json
 import logging
+import random
 import re
 import secrets
 from collections.abc import AsyncIterator, Callable
@@ -35,7 +36,7 @@ from intake_api.sheets import SCOPE, SheetsRuntime, SheetsSettings
 from intake_schemas.events import DocumentAcceptedEvent
 from tests.conftest import ClientFor, SessionsFor, api_settings
 from tests.test_exports import ADD_ON_ITEM, ADD_ON_RECEIPT, _document, _queued, seed_document
-from tests.test_sheets import ACCESS, REFRESH, FakeGoogle, _api, _oauth, _target
+from tests.test_sheets import ACCESS, JITTER_SEED, REFRESH, FakeGoogle, _api, _oauth, _target
 
 pytestmark = pytest.mark.anyio
 
@@ -154,7 +155,7 @@ async def _exporter(
 ) -> AsyncIterator[OutputExporter]:
     sheets = SheetsRuntime(SheetsSettings(**settings), _oauth())
     async with httpx.AsyncClient(transport=httpx.MockTransport(google.handler)) as http:
-        yield OutputExporter(sessions_for("deliver"), sheets, http)
+        yield OutputExporter(sessions_for("deliver"), sheets, http, random.Random(JITTER_SEED))
 
 
 def _output(sql: psycopg.Connection, tenant: UUID, folder: str | None = None) -> UUID:
