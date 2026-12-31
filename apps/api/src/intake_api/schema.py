@@ -584,8 +584,62 @@ exports = Table(
     Column("status", Text, nullable=False, server_default=FetchedValue()),
     Column("delivery_id", Uuid),
     Column("sheet_export_id", Uuid),
+    Column("drive_file_id", Uuid),  # migration 0036
     Column("error_class", Text),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    ForeignKeyConstraint(["tenant_id", "document_id"], ["documents.tenant_id", "documents.id"]),
+)
+
+# -- migration 0036 (the Drive output connector, 6.6; ADR 0026) ---------------------------------
+# One per tenant, on its Sheets connection's grant (`intake_api.drive_output`).
+drive_outputs = Table(
+    "drive_outputs",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, ForeignKey("tenants.id"), nullable=False),
+    Column("target_id", Uuid, nullable=False),
+    Column("status", Text, nullable=False, server_default=FetchedValue()),
+    Column("folder_name", Text, nullable=False),
+    Column("folder_id", Text),
+    Column("create_key", Uuid, nullable=False, server_default=FetchedValue()),
+    Column("next_run_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("run_lease", Uuid),
+    Column("consecutive_failures", Integer, nullable=False, server_default=FetchedValue()),
+    Column("last_error_class", Text),
+    Column("connected_by", Text, nullable=False),
+    Column("files_written", Integer, nullable=False, server_default=FetchedValue()),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("last_run_at", DateTime(timezone=True)),
+    Column("last_success_at", DateTime(timezone=True)),
+    ForeignKeyConstraint(
+        ["tenant_id", "target_id"], ["sheets_targets.tenant_id", "sheets_targets.id"]
+    ),
+)
+
+# The outbox: one JSON file per document generation.
+drive_files = Table(
+    "drive_files",
+    metadata,
+    Column("id", Uuid, primary_key=True, server_default=FetchedValue()),
+    Column("tenant_id", Uuid, nullable=False),
+    Column("output_id", Uuid, nullable=False),
+    Column("document_id", Uuid, nullable=False),
+    Column("generation", Integer, nullable=False),
+    Column("file_key", Text, nullable=False),
+    Column("body", Text, nullable=False),
+    Column("status", Text, nullable=False, server_default=FetchedValue()),
+    Column("attempts", Integer, nullable=False, server_default=FetchedValue()),
+    Column("last_status_code", Integer),
+    Column("last_error_class", Text),
+    Column("file_id", Text),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
+    Column("last_attempt_at", DateTime(timezone=True)),
+    Column("exported_at", DateTime(timezone=True)),
+    ForeignKeyConstraint(
+        ["tenant_id", "output_id"], ["drive_outputs.tenant_id", "drive_outputs.id"]
+    ),
     ForeignKeyConstraint(["tenant_id", "document_id"], ["documents.tenant_id", "documents.id"]),
 )

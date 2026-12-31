@@ -45,6 +45,8 @@ intake-evals = { path = "../../evals", editable = true }
 [dependency-groups]
 dev = [
     "intake-evals",
+    # Tests validate the output contract's published JSON Schema (6.6, ADR 0026).
+    "jsonschema>=4.26.0",
     "mcp>=2.4.1",
     "mypy>=2.5.0",
     "pytest>=9.2.0",

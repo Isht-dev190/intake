@@ -513,7 +513,8 @@ def build_server(api: IntakeApi) -> MCPServer:
 
     @tool(
         "Where a delivered document can be pushed: the tenant's enabled webhook endpoints (by"
-        " host) and its Google Sheets target, each with the destination_id push_document takes."
+        " host), its Google Sheets target and its Drive output folder, each with the"
+        " destination_id push_document takes."
     )
     async def list_destinations() -> dict[str, Any]:
         listed = await api.get("/destinations")

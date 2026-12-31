@@ -23,7 +23,6 @@ import base64
 import hashlib
 import hmac
 import ipaddress
-import json
 import logging
 import re
 import secrets
@@ -49,6 +48,7 @@ from intake_api.queue import PermanentError, RetryPolicy
 from intake_api.review import reviewed_receipt
 from intake_api.schema import (
     deliveries,
+    documents,
     extraction_runs,
     review_tasks,
     stage_runs,
@@ -58,13 +58,14 @@ from intake_api.schema import (
 )
 from intake_api.stages import Document, StageJob, StageResult
 from intake_api.tenancy import tenant_session
-from intake_schemas.receipt import Receipt
+from intake_schemas import events
+from intake_schemas.receipt import SCHEMA_VERSION, Receipt
 
 # httpx logs every request's URL at INFO, and a webhook URL can carry a token (ADR 0018):
 # `intake_api.logs.configure` quiets it in every worker process.
 log = logging.getLogger(__name__)
 
-EVENT_TYPE: Final = "document.accepted"
+EVENT_TYPE: Final = events.EVENT_TYPE
 SECRET_PREFIX: Final = "whsec_"  # noqa: S105 (a prefix, not a secret)
 MAX_URL_LENGTH: Final = 2048
 # At most this many enabled endpoints per tenant: one run is then at most this many attempts of
@@ -609,13 +610,20 @@ class DeliverStage:
 
 
 async def _event_body(session: AsyncSession, doc: Document) -> str:
-    """The event: the accepted receipt and its provenance, never document bytes or text."""
+    """The event as every connector carries it (`intake_schemas.events.event_json`)."""
+    return events.event_json(await build_event(session, doc))
+
+
+async def build_event(session: AsyncSession, doc: Document) -> events.DocumentAcceptedEvent:
+    """The output contract's event (`intake_schemas.events`, ADR 0026): the accepted receipt,
+    its validation flags and its provenance, never document bytes, filename or text."""
     accepted = (
         await session.execute(
             select(
                 validation_results.c.id.label("validation_result_id"),
                 validation_results.c.decision,
                 validation_results.c.rules_version,
+                validation_results.c.verdict,
                 extraction_runs.c.id.label("extraction_run_id"),
                 extraction_runs.c.provider,
                 extraction_runs.c.model_served,
@@ -664,15 +672,23 @@ async def _event_body(session: AsyncSession, doc: Document) -> str:
         if corrected is not None:
             receipt = corrected
         review = {"task_id": str(task_id), "corrected": corrected is not None}
+    source = (
+        await session.execute(select(documents.c.source).where(documents.c.id == doc.id))
+    ).scalar_one()
     event = {
+        "id": event_id(doc.id, doc.generation),
         "type": EVENT_TYPE,
+        "version": events.CONTRACT_VERSION,
         "timestamp": datetime.now(UTC).isoformat(),
         "data": {
             "document_id": str(doc.id),
             "generation": doc.generation,
+            "source": source,
             "sha256": doc.sha256,
             "content_type": doc.content_type,
+            "receipt_schema_version": SCHEMA_VERSION,
             "receipt": _receipt_json(receipt),
+            "validation": _flags(accepted.rules_version, accepted.decision, accepted.verdict),
             "provenance": {
                 "source": "review" if review else "extraction",
                 "review": review,
@@ -688,7 +704,32 @@ async def _event_body(session: AsyncSession, doc: Document) -> str:
             },
         },
     }
-    return json.dumps(event, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    try:
+        return events.DocumentAcceptedEvent.model_validate(event)
+    except ValidationError as exc:
+        count = exc.error_count()
+        where = ", ".join(sorted({".".join(map(str, e["loc"][:2])) for e in exc.errors()}))
+    # Locations only, raised after the `except` (as `_receipt_json`): never the input values.
+    raise PermanentError(f"the event does not match the output contract: {count} errors ({where})")
+
+
+def _flags(rules_version: str, decision: str, verdict: Any) -> dict[str, Any]:
+    """The validation flags of the contract from a stored verdict (`rules.Verdict.as_json`):
+    each field's state and each rule's status, never a rule's free-text detail."""
+    stored: dict[str, Any] = verdict if isinstance(verdict, dict) else {}
+    listed = stored.get("rules")
+    rules: list[Any] = listed if isinstance(listed, list) else []
+    fields = stored.get("fields")
+    return {
+        "rules_version": rules_version,
+        "decision": decision,
+        "fields": fields if isinstance(fields, dict) else {},
+        "rules": [
+            {"rule": r.get("rule"), "status": r.get("status"), "fields": r.get("fields") or []}
+            for r in rules
+            if isinstance(r, dict)
+        ],
+    }
 
 
 def _receipt_json(receipt: dict[str, Any]) -> dict[str, Any]:

@@ -1140,6 +1140,45 @@ def _check_sheets_due(world: World, function: str) -> list[str]:
     return problems
 
 
+def _check_drive_outputs_due(world: World, function: str) -> list[str]:
+    """Migration 0036 (ADR 0026): the Drive output exporter's list of due outputs, across
+    tenants by design (as `intake_sheets_due`). Only `deliver` may call it; it returns tenant
+    and output IDs only, and the tenant set changes nothing."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["deliver"]:
+        problems.append(f"callers: {callers}")
+    rows = [world.rows.row("drive_outputs", t) for t in (world.a, world.b)]
+    ids = [r["id"] for r in rows]
+    before = world.admin.execute(
+        "SELECT id, status, next_run_at FROM drive_outputs WHERE id = ANY(%s)", (ids,)
+    ).fetchall()
+    world.admin.execute(
+        "UPDATE drive_outputs SET status = 'creating', next_run_at = now() - interval '1 minute'"
+        " WHERE id = ANY(%s)",
+        (ids,),
+    )
+    try:
+        seen = set()
+        for tenant in (world.a, world.b, NO_TENANT):
+            with as_tenant(world.conns["deliver"], tenant) as conn:
+                cursor = conn.execute("SELECT * FROM intake_drive_outputs_due(1000)")
+                names = [c.name for c in cursor.description or []]
+                if names != ["tenant_id", "output_id"]:
+                    problems.append(f"returns columns {names}")
+                found = {(r[0], r[1]) for r in cursor.fetchall()}
+                seen.add(frozenset(f for f in found if f[1] in ids))
+        if seen != {frozenset({(world.a, ids[0]), (world.b, ids[1])})}:
+            problems.append(f"due list depends on the tenant set or misses rows: {seen}")
+    finally:
+        for row in before:
+            world.admin.execute(
+                "UPDATE drive_outputs SET status = %s, next_run_at = %s WHERE id = %s",
+                (row["status"], row["next_run_at"], row["id"]),
+            )
+    return problems
+
+
 # Migration 0025: what each backlog-age function reads, the column it ages by, the status that
 # counts, and the columns it returns.
 _BACKLOGS = {
@@ -1670,6 +1709,7 @@ DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
     "intake_release_idempotency_key": _check_release_key,  # migration 0017
     "intake_drive_due": _check_drive_due,  # migration 0019
     "intake_sheets_due": _check_sheets_due,  # migration 0021
+    "intake_drive_outputs_due": _check_drive_outputs_due,  # migration 0036
     "intake_reserve_model_spend": _check_spend_holds,  # migration 0022
     "intake_settle_model_spend": _check_spend_holds,  # migration 0022
     "intake_imap_due_age": _check_backlog_age,  # migration 0025

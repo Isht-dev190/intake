@@ -10,9 +10,10 @@ that went dead while the document still reached `delivered` (its endpoint was di
 delivery, or an earlier push's last attempt failed). A document whose deliver stage went dead
 stays `accepted`, so it can't be pushed: its recovery is the stage retry (ADR 0018).
 
-- `GET /destinations`: the tenant's enabled webhook endpoints and its Sheets target, by ID. A
-  webhook is labelled by its host only: a URL's path or query can carry a receiver's token
-  (ADR 0018), and an MCP client hands this answer to a model.
+- `GET /destinations`: every registered connector's destinations (enabled webhook endpoints,
+  the Sheets target, the Drive output), by ID. A webhook is labelled by its host only: a URL's
+  path or query can carry a receiver's token (ADR 0018), and an MCP client hands this answer to
+  a model.
 - `POST /documents/{id}/exports` (`Idempotency-Key` required): one push, queued. Only a
   `delivered` document is pushed (a 409 otherwise), so only values the rules accepted or a
   reviewer approved ever leave. Another tenant's document or destination, or one that doesn't
@@ -31,12 +32,13 @@ signing secrets and Sheets refresh tokens stay readable by `deliver` alone (CLAU
 The job (`ExportJob`, task `intake.export` on queue `export`, run by the deliver worker as the
 `deliver` role, with the deliver stage's retry policy, ADR 0015):
 1. Hand-off, once, in one transaction: a generation a reprocess made stale is `superseded`; a
-   destination now gone or disabled is `refused`; otherwise the existing outbox row of this
-   document generation and destination is found, or written with the body (`deliver._event_body`)
-   or the cells (`sheets.row_cells`) the deliver service builds itself from the accepted result,
-   exactly as the deliver stage does, and the export is `handed_off` to it. The outbox's unique
-   keys make it one row whatever the number of pushes: a receiver gets the same `webhook-id`
-   (`deliver.event_id`), a sheet the same row key. The job runs under the document's queue lock
+   destination now gone or disabled is `refused`; otherwise the connector of the export's kind
+   (`intake_api.connectors`: webhook, Sheets, Drive) takes the output contract's event
+   (`deliver.build_event`, `intake_schemas.events`) into its own outbox, finding the row of
+   this document generation and destination or writing it, and the export is `handed_off` to
+   it. The outbox's unique keys make it one row whatever the number of pushes: a receiver gets
+   the same `webhook-id`, a sheet the same row key, a Drive folder the same file key. The job
+   runs under the document's queue lock
    (the stage jobs' lock, migration 0035), so two pushes of one document, or a push and that
    document's stage job, never send at the same time. A hand-off that can't be done (the
    accepted result no longer builds an event, or an error on the last attempt) closes the
@@ -47,7 +49,8 @@ The job (`ExportJob`, task `intake.export` on queue `export`, run by the deliver
    backoff and jitter, and the last attempt (or an interrupted one the queue won't retry) marks
    the row `dead`. Sheets: a `dead` row is set `pending` again, and the Sheets exporter
    (`intake-worker sheets`) appends it with its own leases, backoff and idempotency; a target
-   waiting for a reconnect or failed holds it until the person acts (ADR 0025).
+   waiting for a reconnect or failed holds it until the person acts (ADR 0025). Drive: the
+   file row waits for the Drive output exporter, which runs in the same process.
 
 A job maintenance ends as stalled out of attempts leaves the export as it was (`queued` or
 `handed_off`, its delivery row `failed`): the maintenance role writes neither table, and another
@@ -57,14 +60,12 @@ Logs carry IDs and error classes only: never a URL, a secret, a body or a cell.
 """
 
 import asyncio
-import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final
 from uuid import UUID
 
-import httpx
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel
 from sqlalchemy import Select, func, select, update
@@ -73,14 +74,13 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from intake_api import logs
+from intake_api.connectors import CONNECTORS, Kind, Refused, all_destinations
 from intake_api.deliver import (
-    EVENT_TYPE,
     DeliverStage,
     DeliveryFailed,
     SendResult,
     WebhookSender,
-    _event_body,
-    event_id,
+    build_event,
 )
 from intake_api.documents import IDEMPOTENCY_KEY, REPLAYED, RunTenant, Tenant, _db_error
 from intake_api.queue import JobInfo, PermanentError, RetryPolicy, enqueue_export
@@ -88,20 +88,20 @@ from intake_api.ratelimit import caller_scope
 from intake_api.schema import (
     deliveries,
     documents,
+    drive_files,
+    drive_outputs,
     exports,
     sheet_exports,
     sheets_targets,
     webhook_endpoints,
     webhook_secrets,
 )
-from intake_api.sheets import row_cells, row_key
 from intake_api.stages import Document
 from intake_api.tenancy import tenant_session
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["exports"])
 
-Kind = Literal["webhook", "sheets"]
 # The only position a push takes: the document's output was accepted (rules or review) and its
 # own delivery ran.
 PUSHABLE: Final = "delivered"
@@ -162,25 +162,24 @@ def _error_class(exc: BaseException) -> str:
     return name or "Error"
 
 
-def _webhook_label(url: str) -> str:
-    try:
-        return httpx.URL(url).host or "webhook"
-    except httpx.InvalidURL:
-        return "webhook"
-
-
 def _read_exports() -> Select[Any]:
     return (
         select(
             *(exports.c[name] for name in ExportOut.model_fields if name in exports.c),
-            func.coalesce(deliveries.c.status, sheet_exports.c.status).label("destination_status"),
-            func.coalesce(deliveries.c.attempts, sheet_exports.c.attempts).label("attempts"),
-            func.coalesce(deliveries.c.delivered_at, sheet_exports.c.exported_at).label("sent_at"),
+            func.coalesce(deliveries.c.status, sheet_exports.c.status, drive_files.c.status).label(
+                "destination_status"
+            ),
+            func.coalesce(
+                deliveries.c.attempts, sheet_exports.c.attempts, drive_files.c.attempts
+            ).label("attempts"),
+            func.coalesce(
+                deliveries.c.delivered_at, sheet_exports.c.exported_at, drive_files.c.exported_at
+            ).label("sent_at"),
         )
         .select_from(
-            exports.outerjoin(deliveries, deliveries.c.id == exports.c.delivery_id).outerjoin(
-                sheet_exports, sheet_exports.c.id == exports.c.sheet_export_id
-            )
+            exports.outerjoin(deliveries, deliveries.c.id == exports.c.delivery_id)
+            .outerjoin(sheet_exports, sheet_exports.c.id == exports.c.sheet_export_id)
+            .outerjoin(drive_files, drive_files.c.id == exports.c.drive_file_id)
         )
         .order_by(exports.c.created_at.desc(), exports.c.id.desc())
     )
@@ -220,38 +219,28 @@ async def _destination(session: AsyncSession, destination_id: UUID) -> tuple[Kin
             select(sheets_targets.c.id).where(sheets_targets.c.id == destination_id)
         )
     ).scalar_one_or_none()
-    return None if target is None else ("sheets", True)
+    if target is not None:
+        return "sheets", True
+    output = (
+        await session.execute(
+            select(drive_outputs.c.id).where(drive_outputs.c.id == destination_id)
+        )
+    ).scalar_one_or_none()
+    return None if output is None else ("drive", True)
 
 
 @router.get("/destinations", responses={503: {"description": "Database unavailable"}})
 async def list_destinations(request: Request, tenant_id: Tenant) -> list[DestinationOut]:
-    """Where a delivered document can be pushed: the tenant's enabled webhook endpoints, oldest
-    first, then its Sheets target if it has one."""
+    """Where a delivered document can be pushed: every registered connector's destinations
+    (`intake_api.connectors`): the tenant's enabled webhook endpoints, oldest first, labelled by
+    host only (a URL's path or query can carry a receiver's token), then its Sheets target and
+    its Drive output."""
     try:
         async with tenant_session(request.app.state.sessions, tenant_id) as session:
-            endpoints = (
-                await session.execute(
-                    select(webhook_endpoints.c.id, webhook_endpoints.c.url)
-                    .where(webhook_endpoints.c.enabled)
-                    .order_by(webhook_endpoints.c.created_at, webhook_endpoints.c.id)
-                )
-            ).all()
-            targets = (
-                await session.execute(
-                    select(
-                        sheets_targets.c.id, sheets_targets.c.sheet_title, sheets_targets.c.status
-                    )
-                )
-            ).all()
+            found = await all_destinations(session)
     except DBAPIError as exc:
         raise _db_error(exc, "list destinations") from exc
-    return [
-        *(DestinationOut(id=e.id, kind="webhook", label=_webhook_label(e.url)) for e in endpoints),
-        *(
-            DestinationOut(id=t.id, kind="sheets", label=t.sheet_title, status=t.status)
-            for t in targets
-        ),
-    ]
+    return [DestinationOut(id=d.id, kind=d.kind, label=d.label, status=d.status) for d in found]
 
 
 @router.post(
@@ -376,7 +365,7 @@ _DOC_COLUMNS = [documents.c[f] for f in Document.__dataclass_fields__]
 class _HandedOff:
     kind: Kind
     document: Document  # at the export's generation
-    delivery_id: UUID | None
+    delivery_id: UUID | None  # a webhook's row, sent by this job; other plugs' exporters send
 
 
 @dataclass(frozen=True)
@@ -404,7 +393,7 @@ class ExportJob:
                 raise
             if isinstance(handed, str):
                 return handed
-            if handed.kind == "sheets" or handed.delivery_id is None:
+            if handed.kind != "webhook" or handed.delivery_id is None:
                 return "pending"
             return await self._send(job, handed.document, handed.delivery_id)
 
@@ -436,9 +425,7 @@ class ExportJob:
             if row.position != PUSHABLE:
                 await self._close(session, export_id, "refused", "NotDelivered")
                 return "refused"
-            if export.destination_kind == "webhook":
-                return await self._hand_to_webhook(session, export, doc)
-            return await self._hand_to_sheet(session, export, doc)
+            return await self._hand_to(session, export, doc)
 
     async def _fail(self, tenant_id: UUID, export_id: UUID, exc: Exception) -> None:
         """The export closed as `failed` when its hand-off won't be retried, so it never stays
@@ -474,108 +461,31 @@ class ExportJob:
         )
         log.info("export %s (%s)", outcome, error_class or "-", extra={"export_id": str(export_id)})
 
-    async def _hand_to_webhook(
-        self, session: AsyncSession, export: Any, doc: Document
-    ) -> _HandedOff | str:
-        enabled = (
-            await session.execute(
-                select(webhook_endpoints.c.enabled).where(
-                    webhook_endpoints.c.id == export.destination_id
+    async def _hand_to(self, session: AsyncSession, export: Any, doc: Document) -> _HandedOff | str:
+        """The connector of the export's kind takes the event into its outbox
+        (`connectors.Connector.send`); the export records which row."""
+        connector = CONNECTORS[export.destination_kind]
+        try:
+            # A savepoint: a refusal must leave the export's own update to commit.
+            async with session.begin_nested():
+                handed = await connector.send(
+                    session, export.destination_id, doc, await build_event(session, doc)
                 )
-            )
-        ).scalar_one_or_none()
-        if enabled is None or not enabled:
-            reason = "DestinationGone" if enabled is None else "DestinationDisabled"
-            await self._close(session, export.id, "refused", reason)
+        except Refused as refused:
+            await self._close(session, export.id, "refused", refused.error_class)
             return "refused"
-        mine = [
-            deliveries.c.document_id == doc.id,
-            deliveries.c.generation == doc.generation,
-            deliveries.c.endpoint_id == export.destination_id,
-        ]
-        delivery_id = (
-            await session.execute(select(deliveries.c.id).where(*mine))
-        ).scalar_one_or_none()
-        if delivery_id is None:
-            await session.execute(
-                insert(deliveries)
-                .values(
-                    tenant_id=doc.tenant_id,
-                    document_id=doc.id,
-                    generation=doc.generation,
-                    endpoint_id=export.destination_id,
-                    event_id=event_id(doc.id, doc.generation),
-                    event_type=EVENT_TYPE,
-                    body=await _event_body(session, doc),
-                )
-                .on_conflict_do_nothing(index_elements=["document_id", "generation", "endpoint_id"])
-            )
-            delivery_id = (await session.execute(select(deliveries.c.id).where(*mine))).scalar_one()
         await session.execute(
             update(exports)
             .where(exports.c.id == export.id)
-            .values(status="handed_off", delivery_id=delivery_id, updated_at=func.now())
+            .values(status="handed_off", updated_at=func.now(), **{handed.column: handed.row_id})
         )
         log.info(
-            "export handed off to delivery %s", delivery_id, extra={"document_id": str(doc.id)}
+            "export handed off (%s row %s)",
+            export.destination_kind,
+            handed.row_id,
+            extra={"document_id": str(doc.id)},
         )
-        return _HandedOff("webhook", doc, delivery_id)
-
-    async def _hand_to_sheet(
-        self, session: AsyncSession, export: Any, doc: Document
-    ) -> _HandedOff | str:
-        target = (
-            await session.execute(
-                select(sheets_targets.c.id).where(sheets_targets.c.id == export.destination_id)
-            )
-        ).scalar_one_or_none()
-        if target is None:
-            await self._close(session, export.id, "refused", "DestinationGone")
-            return "refused"
-        mine = [
-            sheet_exports.c.target_id == target,
-            sheet_exports.c.document_id == doc.id,
-            sheet_exports.c.generation == doc.generation,
-        ]
-        existing = (
-            await session.execute(select(sheet_exports.c.id, sheet_exports.c.status).where(*mine))
-        ).one_or_none()
-        if existing is None:
-            cells = row_cells(json.loads(await _event_body(session, doc)))
-            await session.execute(
-                insert(sheet_exports)
-                .values(
-                    tenant_id=doc.tenant_id,
-                    target_id=target,
-                    document_id=doc.id,
-                    generation=doc.generation,
-                    row_key=row_key(doc.id, doc.generation),
-                    cells=cells,
-                )
-                .on_conflict_do_nothing(index_elements=["target_id", "document_id", "generation"])
-            )
-            existing = (
-                await session.execute(
-                    select(sheet_exports.c.id, sheet_exports.c.status).where(*mine)
-                )
-            ).one()
-        if existing.status == "dead":
-            # The row's dead letter, sent again on this request; the exporter's key check keeps
-            # a row Google already has from being appended twice.
-            await session.execute(
-                update(sheet_exports)
-                .where(sheet_exports.c.id == existing.id, sheet_exports.c.status == "dead")
-                .values(status="pending", updated_at=func.now())
-            )
-        await session.execute(
-            update(exports)
-            .where(exports.c.id == export.id)
-            .values(status="handed_off", sheet_export_id=existing.id, updated_at=func.now())
-        )
-        log.info(
-            "export handed off to sheet row %s", existing.id, extra={"document_id": str(doc.id)}
-        )
-        return _HandedOff("sheets", doc, None)
+        return _HandedOff(export.destination_kind, doc, handed.row_id if handed.send_now else None)
 
     async def _send(self, job: JobInfo, doc: Document, delivery_id: UUID) -> str:
         """One attempt at the delivery row, if it isn't delivered: recorded as the deliver stage

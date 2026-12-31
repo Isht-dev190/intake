@@ -508,7 +508,7 @@ async def test_a_hand_off_that_cant_be_done_closes_the_export_as_failed(
     async def broken_body(*_: object) -> str:
         raise errors_to_raise.pop(0)
 
-    monkeypatch.setattr(exports_module, "_event_body", broken_body)
+    monkeypatch.setattr(exports_module, "build_event", broken_body)
     job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy(max_attempts=2))
 
     permanent = await _queued(client_for, tenant, doc, hook)

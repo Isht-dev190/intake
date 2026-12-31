@@ -420,6 +420,48 @@ EXPECTED_UPDATE_COLUMNS[("deliver", "exports")] = {
     "updated_at",
 }
 FORCED_RLS_TABLES |= {"exports"}
+EXPECTED_UPDATE_COLUMNS[("deliver", "exports")].add("drive_file_id")  # migration 0036
+# Migration 0036 (6.6, ADR 0026): the Drive output connector. The API enables, re-arms and
+# removes an output and reads both tables; `deliver` writes the outbox and runs the exporter.
+EXPECTED_TABLE |= {
+    ("api", "drive_outputs", "SELECT"),
+    ("api", "drive_outputs", "DELETE"),
+    ("api", "drive_files", "SELECT"),
+    ("deliver", "drive_outputs", "SELECT"),
+    ("deliver", "drive_files", "SELECT"),
+    ("deliver", "drive_files", "INSERT"),
+}
+EXPECTED_UPDATE_COLUMNS[("api", "drive_outputs")] = {
+    "status",
+    "next_run_at",
+    "consecutive_failures",
+    "last_error_class",
+    "updated_at",
+}
+EXPECTED_UPDATE_COLUMNS[("api", "drive_files")] = {"status", "updated_at"}
+EXPECTED_UPDATE_COLUMNS[("deliver", "drive_outputs")] = {
+    "status",
+    "folder_id",
+    "next_run_at",
+    "run_lease",
+    "consecutive_failures",
+    "last_error_class",
+    "files_written",
+    "updated_at",
+    "last_run_at",
+    "last_success_at",
+}
+EXPECTED_UPDATE_COLUMNS[("deliver", "drive_files")] = {
+    "status",
+    "attempts",
+    "last_status_code",
+    "last_error_class",
+    "file_id",
+    "last_attempt_at",
+    "exported_at",
+    "updated_at",
+}
+FORCED_RLS_TABLES |= {"drive_outputs", "drive_files"}
 
 
 @pytest.fixture
@@ -537,6 +579,7 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
         "intake_sheets_revokes_due(integer)",
         "intake_sheets_claim_revoke(uuid, integer)",
         "intake_drive_shares_grant()",
+        "intake_drive_outputs_due(integer)",  # migration 0036
     ):
         assert [r for r in ROLES if can_execute(r, signature)] == ["deliver"], signature
     procrastinate = [
@@ -582,6 +625,7 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "intake_cancel_superseded_jobs(uuid,integer)",  # migration 0017 (follow-up 22)
         "intake_current_tenant_name()",  # migration 0026 (follow-up 273)
         "intake_drive_due(integer)",  # migration 0019 (Drive poller)
+        "intake_drive_outputs_due(integer)",  # migration 0036 (Drive output exporter)
         "intake_drive_shares_grant()",  # migration 0033 (follow-up 168)
         "intake_enqueue_export(uuid)",  # migration 0035 (6.6)
         "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
@@ -621,7 +665,8 @@ EXPECTED_INSERT_COLUMNS = {
         "destination_id",
         "idempotency_key",
         "requested_by",
-    }
+    },
+    ("api", "drive_outputs"): {"tenant_id", "target_id", "folder_name", "connected_by"},
 }
 
 

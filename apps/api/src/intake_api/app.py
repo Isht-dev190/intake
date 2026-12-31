@@ -25,6 +25,7 @@ from intake_api import (
 from intake_api.blobstore import BlobStore, open_s3
 from intake_api.db import create_engine
 from intake_api.drive import router as drive_router
+from intake_api.drive_output import router as drive_output_router
 from intake_api.eval_results import router as eval_results_router
 from intake_api.observability import SentryContext
 from intake_api.overview import router as overview_router
@@ -78,6 +79,7 @@ def create_app(settings: Settings | None = None, *, blobstore: BlobStore | None 
     app.include_router(sessions_router)
     app.include_router(drive_router)  # S6.2 Google Drive intake (ADR 0024)
     app.include_router(sheets_router)  # S6.5 Google Sheets export (ADR 0025)
+    app.include_router(drive_output_router)  # 6.6 Drive output connector (ADR 0026)
     app.include_router(imap.router)  # S6.3 IMAP status read (ADR 0022, follow-up 197)
     app.include_router(eval_results_router)  # S4.6 published eval results (migration 0024)
     app.include_router(overview_router)  # U13 home-page counts

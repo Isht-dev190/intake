@@ -198,11 +198,12 @@ async def stage_work(
                 allow_loopback=webhooks.allow_loopback,
                 loopback_ports=webhooks.allowed_loopback_ports,
             )
-            # S6.5 (ADR 0025): the same stage, also writing the Google Sheets outbox row of the
-            # accepted generation when the tenant has a sheet target (`intake_api.sheets`).
-            from intake_api.sheets import DeliverStageWithSheets
+            # S6.5 (ADR 0025) and 6.6 (ADR 0026): the same stage, also writing the Google Sheets
+            # row and the Drive output file of the accepted generation when the tenant has them
+            # (`intake_api.connectors`).
+            from intake_api.connectors import DeliverStageWithConnectors
 
-            yield DeliverStageWithSheets(sessions, sender, policy or queue.retry_policy(stage))
+            yield DeliverStageWithConnectors(sessions, sender, policy or queue.retry_policy(stage))
         return
     raise SystemExit(f"stage {stage!r} is not built yet")
 

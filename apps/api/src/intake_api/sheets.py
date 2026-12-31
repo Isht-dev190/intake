@@ -1941,12 +1941,17 @@ async def run_exporter(*, once: bool = False) -> int:
         log.error("google sheets exporter: no OAuth client file in the deliver credentials folder")
         return 2
     sheets = SheetsRuntime(sheets_settings, oauth)
+    # 6.6 (ADR 0026): the Drive output connector writes with the same grant, so it runs here.
+    from intake_api.drive_output import OutputExporter
+
     async with _exporter(settings, sheets) as exporter:
+        outputs = OutputExporter(exporter.sessions, sheets, exporter.http)
         log.info("google sheets exporter starting")
         while True:
             try:
                 await exporter.run_due()
                 await exporter.revoke_due()
+                await outputs.run_due()
             except DBAPIError as exc:
                 log.warning("google sheets exporter: database error: %s", type(exc.orig).__name__)
             if once:

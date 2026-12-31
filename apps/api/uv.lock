@@ -541,6 +541,7 @@ mcp = [
 [package.dev-dependencies]
 dev = [
     { name = "intake-evals" },
+    { name = "jsonschema" },
     { name = "mcp" },
     { name = "mypy" },
     { name = "pytest" },
@@ -569,6 +570,7 @@ provides-extras = ["mcp"]
 [package.metadata.requires-dev]
 dev = [
     { name = "intake-evals", editable = "../../evals" },
+    { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "mcp", specifier = ">=2.4.1" },
     { name = "mypy", specifier = ">=2.5.0" },
     { name = "pytest", specifier = ">=9.2.0" },
