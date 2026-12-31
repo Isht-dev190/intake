@@ -1698,7 +1698,52 @@ def _check_enqueue_export(world: World, function: str) -> list[str]:
     return problems
 
 
+def _check_end_stalled_export(world: World, function: str) -> list[str]:
+    """Migration 0038 (follow-up 962): only `maintenance` may call it; it changes only an
+    export of the tenant the caller set whose own job is `doing`, and refuses with no tenant."""
+    problems = []
+    callers = [r for r in SERVICE_ROLES if _can_execute(world, r, function)]
+    if callers != ["maintenance"]:
+        problems.append(f"callers: {callers}")
+    b_export = world.rows.row("exports", world.b)
+    job = world.admin.execute(
+        "INSERT INTO procrastinate_jobs (queue_name, task_name, args, status)"
+        " VALUES ('export', 'intake.export', %s, 'todo') RETURNING id",
+        (Jsonb({"tenant_id": str(world.b), "export_id": str(b_export["id"])}),),
+    ).fetchone()
+    assert job is not None
+    world.admin.execute(
+        "UPDATE procrastinate_jobs SET status = 'doing' WHERE id = %s", (job["id"],)
+    )
+    conn = world.conns["maintenance"]
+    call = "SELECT intake_end_stalled_export(%s)"
+    try:
+        with as_tenant(conn, world.a):
+            row = conn.execute(call, (b_export["id"],)).fetchone()
+            if row != ("no_job",):
+                problems.append(f"B's export under A: {row}")
+        with as_tenant(conn, NO_TENANT):
+            try:
+                conn.execute(call, (b_export["id"],))
+                problems.append("ran with no tenant set")
+            except errors.InsufficientPrivilege:
+                pass
+        with as_tenant(conn, world.b):  # the positive control, rolled back
+            row = conn.execute(call, (b_export["id"],)).fetchone()
+            if row != ("failed",):
+                problems.append(f"B's own stalled export: {row}")
+        after = world.admin.execute(
+            "SELECT status FROM exports WHERE id = %s", (b_export["id"],)
+        ).fetchone()
+        if after is None or after["status"] != b_export["status"]:
+            problems.append(f"B's export changed outside a rolled-back call: {after}")
+    finally:
+        world.admin.execute("DELETE FROM procrastinate_jobs WHERE id = %s", (job["id"],))
+    return problems
+
+
 DEFINER_CHECKS: dict[str, Callable[[World, str], list[str]]] = {
+    "intake_end_stalled_export": _check_end_stalled_export,  # migration 0038
     "intake_enqueue_export": _check_enqueue_export,  # migration 0035
     "intake_current_tenant_name": _check_tenant_name,  # migration 0026
     "intake_enqueue_stage": _check_enqueue,

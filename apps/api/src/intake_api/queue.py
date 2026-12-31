@@ -402,6 +402,9 @@ async def stalled_jobs(app: procrastinate.App, seconds_since_heartbeat: float) -
 class StalledExport:
     job_id: int
     attempts: int  # finished attempts before this one
+    # From the job's own arguments (`intake_enqueue_export`); None when they don't parse.
+    tenant_id: UUID | None = None
+    export_id: UUID | None = None
 
 
 async def stalled_export_jobs(
@@ -410,12 +413,24 @@ async def stalled_export_jobs(
     """Export jobs still `doing` whose worker stopped sending heartbeats. An export job is safe
     to run again (`intake_api.exports`: it hands off once and sends only an undelivered row)."""
     return [
-        StalledExport(job_id=job.id, attempts=job.attempts)
+        StalledExport(
+            job_id=job.id,
+            attempts=job.attempts,
+            tenant_id=_uuid_arg(job.task_kwargs, "tenant_id"),
+            export_id=_uuid_arg(job.task_kwargs, "export_id"),
+        )
         for job in await app.job_manager.get_stalled_jobs(
             queue=EXPORT_QUEUE, seconds_since_heartbeat=seconds_since_heartbeat
         )
         if job.id is not None and job.task_name == EXPORT_TASK
     ]
+
+
+def _uuid_arg(kwargs: Any, name: str) -> UUID | None:
+    try:
+        return UUID(str(kwargs[name]))
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 async def stalled_maintenance_jobs(

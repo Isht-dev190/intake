@@ -592,3 +592,65 @@ async def test_a_reprocess_after_the_hand_off_sends_nothing_more(
     )
     assert await job.run(JobInfo(None, 2), tenant.id, export_id) == "superseded"
     assert len(receiver.hits("/later")) == 1
+
+
+async def test_ending_a_stalled_export_job_closes_its_export_and_buries_its_delivery(
+    client_for: ClientFor,
+    tenant: Tenant,
+    receiver: Receiver,  # noqa: F811
+    sender: Callable[[], WebhookSender],
+    sessions_for: SessionsFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Follow-up 962 (migration 0038): out of attempts, a stalled job's `queued` export is
+    closed `failed` and a handed-off delivery not yet delivered is `dead`, as the job's own last
+    attempt would leave them; a job not `doing` changes nothing."""
+    # Two documents: one document's lock lets one job of it be `doing` at a time.
+    doc, other = seed_document(tenant.sql, tenant.id), seed_document(tenant.sql, tenant.id)
+    hook, _ = seed_endpoint(tenant.sql, tenant.id, receiver.url("/stalled"))
+    queued = await _queued(client_for, tenant, other, hook)
+    handed = await _queued(client_for, tenant, doc, hook)
+    receiver.script["/stalled"] = [500]
+    job = ExportJob(sessions_for("deliver"), sender(), RetryPolicy(max_attempts=3))
+    with pytest.raises(DeliveryFailed):  # transient: the queue would retry it
+        await job.run(JobInfo(None, 1), tenant.id, handed)
+    assert _export(tenant.sql, handed)[0] == "handed_off"
+    delivery = _export(tenant.sql, handed)[2]
+    not_doing = await _queued(client_for, tenant, doc, hook)
+    for export_id in (queued, handed):
+        tenant.sql.execute(
+            "UPDATE procrastinate_jobs SET status = 'doing' WHERE args->>'export_id' = %s",
+            (str(export_id),),
+        )
+    ended: list[int] = []
+
+    async def nothing(*_: object) -> list[object]:
+        return []
+
+    async def stalled(*_: object) -> list[queue.StalledExport]:
+        return [
+            queue.StalledExport(job_id=i, attempts=9, tenant_id=tenant.id, export_id=e)
+            for i, e in enumerate((queued, handed, not_doing))
+        ]
+
+    async def fail(_: object, job_id: int) -> None:
+        ended.append(job_id)
+
+    monkeypatch.setattr(queue, "stalled_maintenance_jobs", nothing)
+    monkeypatch.setattr(queue, "stalled_jobs", nothing)
+    monkeypatch.setattr(queue, "stalled_export_jobs", stalled)
+    monkeypatch.setattr(queue, "fail_stalled", fail)
+
+    class FakeApp:
+        pass
+
+    app: Any = FakeApp()
+    sessions = sessions_for("maintenance")
+    assert await maintenance.handle_stalled(app, sessions, RetryPolicy(max_attempts=10)) == 3
+    assert ended == [0, 1, 2]
+    assert _export(tenant.sql, queued)[:2] == ("failed", "StalledOutOfAttempts")
+    assert _export(tenant.sql, handed)[:2] == ("handed_off", None)
+    assert tenant.sql.execute(
+        "SELECT status FROM deliveries WHERE id = %s", (delivery,)
+    ).fetchone() == ("dead",)
+    assert _export(tenant.sql, not_doing)[:2] == ("queued", None)

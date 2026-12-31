@@ -448,7 +448,7 @@ async def handle_stalled(
             handled += 1
     for export_job in await queue.stalled_export_jobs(app, seconds_since_heartbeat):
         try:
-            await _handle_stalled_export(app, policy, export_job)
+            await _handle_stalled_export(app, sessions, policy, export_job)
         except Exception as exc:
             log.exception("stalled export job not handled; left for the next pass")
             report(exc, export_job.job_id, job_id=export_job.job_id)
@@ -461,15 +461,20 @@ async def handle_stalled(
 
 
 async def _handle_stalled_export(
-    app: procrastinate.App, policy: queue.RetryPolicy | None, job: queue.StalledExport
+    app: procrastinate.App,
+    sessions: async_sessionmaker[AsyncSession],
+    policy: queue.RetryPolicy | None,
+    job: queue.StalledExport,
 ) -> None:
     """A stalled export job (6.6, `intake_api.exports`) is retried under the deliver stage's
     policy, which uses up an attempt; out of attempts it is ended. Running it again is safe: it
-    hands off once and sends only an undelivered row. Its outbox row keeps its own status, and
-    another push of the document sends an undelivered one again."""
+    hands off once and sends only an undelivered row. Before it is ended, its export is closed
+    as the job's own last attempt would (follow-up 962, migration 0038): a `queued` one
+    `failed`, a handed-off webhook delivery not yet delivered `dead`. Another push of the
+    document sends a dead one again."""
     if policy is None:
         policy = queue.retry_policy("deliver")
-    ctx = {"job_id": job.job_id}
+    ctx: dict[str, object] = {"job_id": job.job_id}
     attempt = job.attempts + 1
     if attempt < policy.max_attempts:
         at = datetime.now(UTC) + timedelta(seconds=policy.wait_s(attempt))
@@ -478,8 +483,19 @@ async def _handle_stalled_export(
             "stalled export job %s", "ended" if status == "failed" else "retried", extra=ctx
         )
         return
+    outcome = "no_args"
+    if job.tenant_id is not None and job.export_id is not None:
+        # First, while the job is still `doing` (the definer checks it): if this fails the
+        # job stays stalled and the next pass tries again.
+        async with tenant_session(sessions, job.tenant_id) as session, session.begin():
+            outcome = str(
+                await session.scalar(
+                    text("SELECT intake_end_stalled_export(:id)"), {"id": job.export_id}
+                )
+            )
+        ctx["export_id"] = str(job.export_id)
     await queue.fail_stalled(app, job.job_id)
-    log.error("stalled export job out of attempts; ended", extra=ctx)
+    log.error("stalled export job out of attempts; ended (export %s)", outcome, extra=ctx)
 
 
 async def _handle_stalled_job(

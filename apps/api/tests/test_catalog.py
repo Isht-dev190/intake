@@ -571,6 +571,7 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
         "intake_expire_drive_revokes()",  # migration 0034 (follow-up 174)
         "intake_prune_swept_objects(integer)",
         "intake_prune_sheets_revokes(integer, integer)",  # migration 0034 (follow-up 168)
+        "intake_end_stalled_export(uuid)",  # migration 0038 (follow-up 962)
     ):
         assert [r for r in ROLES if can_execute(r, signature)] == ["maintenance"], signature
     for signature in ("intake_sheets_queue_revoke()", "intake_sheets_supersede_revokes()"):
@@ -627,6 +628,7 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "intake_drive_due(integer)",  # migration 0019 (Drive poller)
         "intake_drive_outputs_due(integer)",  # migration 0036 (Drive output exporter)
         "intake_drive_shares_grant()",  # migration 0033 (follow-up 168)
+        "intake_end_stalled_export(uuid)",  # migration 0038 (follow-up 962)
         "intake_enqueue_export(uuid)",  # migration 0035 (6.6)
         "intake_enqueue_stage(text,uuid,integer,timestamp with time zone)",
         "intake_expire_drive_revokes()",  # migration 0034 (follow-up 174; 0033's took a deadline)
