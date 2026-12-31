@@ -1044,6 +1044,13 @@ def _pinned(value: str | None, *, ollama: bool) -> str | None:
     return value
 
 
+# The most one model call may take in the extract worker: a stage makes up to two calls (first +
+# repair) and 2 x timeout must stay under StageRunner's 300 s, with margin for the database work
+# around them. A first value. An eval run may be configured above it (`call_timeout_s` in
+# `intake_evals.harness.RunConfig`); its record then says so.
+MAX_CALL_TIMEOUT_S: Final = 140.0
+
+
 class ProviderSettings(BaseSettings):
     """Model-provider settings for the extract worker (INTAKE_* variables). The Gemini key is
     read like the object-store keys in `settings.py`: from the environment, or a file named
@@ -1059,10 +1066,8 @@ class ProviderSettings(BaseSettings):
     # machine; `ollama_url_problem`, follow-up 218).
     ollama_url: str | None = None
     ollama_model: str | None = None
-    # Per-call timeouts, first guesses (ADR 0015). Capped at 140 s because a stage makes up to
-    # two calls (first + repair) and 2 x timeout must stay under StageRunner's 300 s, with margin
-    # for the database work around them. A first value.
-    ollama_timeout_s: float = Field(default=120.0, gt=0, le=140)
+    # Per-call timeouts, first guesses (ADR 0015), at most `MAX_CALL_TIMEOUT_S`.
+    ollama_timeout_s: float = Field(default=120.0, gt=0, le=MAX_CALL_TIMEOUT_S)
     ollama_max_output_tokens: int = Field(default=2048, gt=0, le=65_536)
     # Ollama's context window (`num_ctx`), sent on every call (follow-up 221). It must hold the
     # prompt (instructions, schema, parsed text, the image's tokens) and the output, thinking
@@ -1078,7 +1083,7 @@ class ProviderSettings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     gemini_model: str | None = None
     gemini_base_url: str = "https://generativelanguage.googleapis.com"
-    gemini_timeout_s: float = Field(default=60.0, gt=0, le=140)  # see ollama_timeout_s
+    gemini_timeout_s: float = Field(default=60.0, gt=0, le=MAX_CALL_TIMEOUT_S)
     gemini_max_output_tokens: int = Field(default=2048, gt=0, le=65_536)
     gemini_cost_per_1k_input_usd: Decimal = Field(default=Decimal(0), ge=0)
     gemini_cost_per_1k_output_usd: Decimal = Field(default=Decimal(0), ge=0)

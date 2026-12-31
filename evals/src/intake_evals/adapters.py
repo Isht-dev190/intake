@@ -107,6 +107,7 @@ from intake_api.extract import (
     validate_completion,
 )
 from intake_api.providers import (
+    MAX_CALL_TIMEOUT_S,
     TAILSCALE_IPV4,
     Completion,
     ModelRequest,
@@ -140,6 +141,7 @@ from intake_evals.harness import (
     IMAGE_SOURCE_RUNNING_PARSER,
     RUNS_DIR,
     StopRun,
+    check_call_timeout,
     check_gpu,
 )
 from intake_evals.types import ModelCall, Prediction, Sample
@@ -1209,6 +1211,10 @@ class CallKey:
     # PDF cases' page images from the parse, `ModelExtractor.page_images`), so a call made with
     # another parse's images is a miss. None otherwise: earlier keys are unchanged.
     images_sha256: str | None = None
+    # The run config's own per-call timeout (follow-up 979): an answer that took longer than
+    # another run allows is not that run's answer. None (the extract settings'), as every key
+    # before it.
+    call_timeout_s: float | None = None
 
     def as_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -1227,6 +1233,7 @@ _OPTIONAL_KEY_FIELDS: Final = (
     "context_tokens",
     "host_class",
     "images_sha256",
+    "call_timeout_s",
 )
 
 
@@ -1605,8 +1612,10 @@ class ModelExtractor:
       `page_image` artefacts; the first `MAX_PAGE_IMAGES`), as the worker's image and hybrid
       modes do; the call cache key then carries their sha256 (`CallKey.images_sha256`), and a
       parse that stored no page image is a failed prediction `NoPageImages` (the worker fails
-      such a document too). A document dead at parse is a failed prediction
-      `DocumentDeadError` in every mode that reads the parse (no call), as for the rules.
+      such a document in image mode and extracts it from its text in hybrid mode, follow-up
+      976; an eval run is of one mode, so it scores the failure). A document dead at parse is
+      a failed prediction `DocumentDeadError` in every mode that reads the parse (no call), as
+      for the rules.
       With `fixed_texts` (the adversarial set) the text modes read each sample's committed text
       instead of a parse: no pipeline, no parser version recorded (for its PDF cases, the
       running parser's text with its parser version, `intake_evals.pdf_parse`). With
@@ -1638,6 +1647,8 @@ class ModelExtractor:
     - Ollama image-first and hybrid (`image_check_runs`): the run refuses to start unless a
       passing image-use check for the requested tag at the pinned digest is recorded there
       (`intake_evals.image_check.find_pass`, ADR 0014); its run ID goes in the notes.
+    - Per-call timeout: the provider settings' (`ProviderConfig.timeout_s`), or the run
+      config's own (`use_call_timeout`, follow-up 979), which is then in the cache key.
     - Spend (CLAUDE.md §5): `SpendGuard.check` before every call with the stage's estimate. The
       eval's calls are not written to `extraction_runs`, so the factory refuses a Gemini
       provider with non-zero prices (follow-up 157); Ollama is $0.
@@ -1716,6 +1727,8 @@ class ModelExtractor:
     report: Callable[[str], None] = field(
         default=lambda line: print(line, file=sys.stderr, flush=True)
     )
+    # The run config's per-call timeout, once applied (`use_call_timeout`); None: the settings'.
+    call_timeout_s: float | None = field(default=None, init=False)
     _last_start: float | None = field(default=None, init=False)
     _quota_failures: int = field(default=0, init=False)
     _repeats: dict[str, int] = field(default_factory=dict, init=False)
@@ -1766,6 +1779,17 @@ class ModelExtractor:
                     "page images in place of the sample's file go only to providers that allow"
                     f" no human review of content; this router has {', '.join(reviewed)}"
                 )
+
+    def use_call_timeout(self, seconds: float) -> None:
+        """Run this extractor's model calls under the run config's `call_timeout_s` instead of the
+        provider settings' (follow-up 979): the CLI calls it before `prepare`. The first call and
+        its repair each get the whole of it, as each does the settings' value."""
+        if self._digest is not None or self._calls_attempted or self._repeats:
+            raise ValueError("the per-call timeout is set before the run starts")
+        value = check_call_timeout(seconds)
+        for provider in self.router.providers:
+            provider.config = replace(provider.config, timeout_s=value)
+        self.call_timeout_s = value
 
     @property
     def _mode(self) -> InputMode:
@@ -2058,6 +2082,17 @@ class ModelExtractor:
                     f"image use checked for this digest: {self._image_check} (synthetic"
                     " one-colour images, intake_evals.image_check; ADR 0014)"
                 )
+        if self.call_timeout_s is not None:
+            over = (
+                f"; over the extract worker's bound of {MAX_CALL_TIMEOUT_S:g} s, so the worker"
+                " would cut a call this run waits for"
+                if self.call_timeout_s > MAX_CALL_TIMEOUT_S
+                else ""
+            )
+            notes.append(
+                f"per-call timeout {self.call_timeout_s:g} s from the run config (call_timeout_s),"
+                f" not the extract settings; in the call cache key{over}"
+            )
         notes += [
             f"data guard: {cfg.name} "
             + ("allows human review" if cfg.allows_human_review else "allows no human review")
@@ -2086,7 +2121,8 @@ class ModelExtractor:
         if no_pages:
             notes.append(
                 "the parse stored no page image (failed predictions NoPageImages, never sent; the"
-                f" extract worker fails such a document too): {', '.join(no_pages)}"
+                " extract worker fails such a document in image mode and extracts it from its text"
+                f" in hybrid mode, which this run does not measure): {', '.join(no_pages)}"
             )
         if too_large:
             notes.append(
@@ -2125,6 +2161,8 @@ class ModelExtractor:
             fields["model_digest_requested"] = digest
         if isinstance(provider, OllamaProvider) and self.gpu is not None:
             fields["gpu"] = self.gpu  # must agree with the record's (`harness.fill_config`)
+        if self.call_timeout_s is not None:
+            fields["call_timeout_s"] = self.call_timeout_s
         return fields
 
     def _page_notes(self, samples: Sequence[Sample]) -> list[str]:
@@ -2238,6 +2276,7 @@ class ModelExtractor:
             images_sha256=(
                 images_sha256(images) if self.page_images is not None or self._parse_pages else None
             ),
+            call_timeout_s=self.call_timeout_s,
         )
 
     def _cache_note(self, cached: Sequence[CachedCall]) -> str:

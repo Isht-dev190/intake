@@ -289,7 +289,8 @@ retries, the spend check and the data guard work as described there.
   them as before; an entry cached before the pages were kept gets them from its own parse, with no re-parse (its
   document must still be in the local database). Image-first with page images reads the parse too, so the record
   fills `parser_version` and a document dead at parse is `DocumentDeadError`; a parse that stored no page image is a
-  failed prediction `NoPageImages` (the worker fails such a document). The call cache key carries the images' sha256
+  failed prediction `NoPageImages` (the worker fails such a document in image mode and extracts it from its text in
+  hybrid mode, follow-up 976; a run is of one mode, so the eval scores the failure). The call cache key carries the images' sha256
   (`images_sha256`), so a call made with other page images is a miss; the file-mode keys are unchanged. Like the
   adversarial PDF cases' page images, they go only to a provider that allows no human review (Ollama). The committed
   file-mode image configs, the dev winner `ollama/hybrid` and its test-split config included, pin `image_source: file`,
@@ -323,6 +324,15 @@ retries, the spend check and the data guard work as described there.
   applied. The URL's class (`loopback` or `tailnet`, never the address) is in the notes and the cache key, so a resume
   on the other machine class calls again instead of mixing latencies. A digest the chat's deadline left no time to read
   is read once more (10 s) before the run stops for it.
+- **Per-call timeout of one run** (follow-up 979): a config may set `"call_timeout_s"`, 1 to 600 seconds (first
+  values), for that run's model calls in place of `INTAKE_OLLAMA_TIMEOUT_S` or `INTAKE_GEMINI_TIMEOUT_S`; the first
+  call and its repair each get the whole of it. The record keeps it in `configuration`, the notes and the summary, which
+  also say when it is over the extract worker's own bound (140 s, `providers.MAX_CALL_TIMEOUT_S`): the worker would cut
+  a call such a run waits for. It is in the call cache key when set, so its calls and a default run's are never
+  mixed; it is not in the prompt hash. Left out or null, the extract settings apply as before, and every earlier cache
+  key is unchanged. The winner rule and the gate refuse to compare model records with different values (left out is a
+  value of its own), so give such a run its own configuration name. The rules baseline refuses it, and so does an
+  extractor that makes no model call.
 - **Ollama context window**: `INTAKE_OLLAMA_NUM_CTX` (default 8192, a first value) is sent as `num_ctx` on every call
   and is in the notes and the cache key. A call whose `prompt_eval_count + eval_count` reach 95 % of it is a failed
   prediction `ContextLimit` with no repair (Ollama may have cut the prompt without an error); a reply stopped by the

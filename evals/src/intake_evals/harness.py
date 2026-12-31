@@ -260,6 +260,12 @@ class RunConfig:
     # other provider (`check_run_config`). Records written before it have none: "not recorded".
     # Not in the call cache key or the prompt hash.
     gpu: str | None = None
+    # Follow-up 979: the per-call timeout of this run's model calls, in seconds, within
+    # `CALL_TIMEOUT_MIN_S`..`CALL_TIMEOUT_MAX_S` (`check_call_timeout`). None (every record before
+    # the field, and the default): the extract worker's own setting for the provider
+    # (`INTAKE_OLLAMA_TIMEOUT_S`, `INTAKE_GEMINI_TIMEOUT_S`). When set, it is in the call cache
+    # key; never in the prompt hash.
+    call_timeout_s: float | None = None
     # A test-split run is published (ADR 0014): it runs only as a winner recorded in
     # evals/configs/winners.json, and this equals that entry's reference (`check_run_config`).
     # Null on every other split.
@@ -315,6 +321,11 @@ GPU_REFUSED_TEXT: Final = ("|", "`", "AIza", "ya29.", "1//", "AQ.")
 REFERENCE_MAX_CHARS: Final = 200  # `winner_decision` and `rerun_reason`
 WINNER_DECISION_MAX_CHARS: Final = REFERENCE_MAX_CHARS
 TEST_SPLIT: Final = "test"
+# Bounds of `RunConfig.call_timeout_s`: first values, not measured. The upper one is above the
+# extract worker's own (`providers.MAX_CALL_TIMEOUT_S`) on purpose: a model slower than the worker
+# allows can still be measured, and its record says so (`summary_lines`, the adapters' notes).
+CALL_TIMEOUT_MIN_S: Final = 1.0
+CALL_TIMEOUT_MAX_S: Final = 600.0
 
 
 def _bounded_text(limit: int) -> re.Pattern[str]:
@@ -340,6 +351,20 @@ def check_gpu(value: object) -> str:
     return value
 
 
+def check_call_timeout(value: object) -> float:
+    """A run's per-call timeout in seconds, or ValueError."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not CALL_TIMEOUT_MIN_S <= value <= CALL_TIMEOUT_MAX_S  # false for NaN too
+    ):
+        raise ValueError(
+            f"call_timeout_s must be a number of seconds from {CALL_TIMEOUT_MIN_S:g} to"
+            f" {CALL_TIMEOUT_MAX_S:g}, not {value!r}"
+        )
+    return float(value)
+
+
 def _check_reference(name: str, value: object) -> None:
     if value is not None and not (isinstance(value, str) and _REFERENCE_TEXT.fullmatch(value)):
         raise ValueError(
@@ -359,6 +384,8 @@ def check_run_config(
     before the samples load, so nothing is parsed first). ValueError otherwise.
 
     - `image_source`, when set, is one of `IMAGE_SOURCES`, in an image mode (follow-up 220).
+    - `call_timeout_s`, when set, is within its bounds (`check_call_timeout`) and for a model run
+      (the rules baseline makes no call).
     - `gpu`, when set, is bounded text (`check_gpu`); outside test fixtures an Ollama run must
       state it (follow-up 660) and a run of any other provider must not (a rules or Gemini run
       does not run on our GPU).
@@ -376,6 +403,10 @@ def check_run_config(
     runs_dir = runs_dir or RUNS_DIR  # read at call time (`RUNS_DIR` by default)
     if config.gpu is not None:
         check_gpu(config.gpu)
+    if config.call_timeout_s is not None:
+        check_call_timeout(config.call_timeout_s)
+        if config.provider == "rules":
+            raise ValueError("call_timeout_s is for a model run: the rules make no model call")
     if config.image_source is not None and (
         config.image_source not in IMAGE_SOURCES or config.input_mode not in _IMAGE_MODES
     ):
@@ -719,6 +750,14 @@ def run_eval(
         )
     # The GPU of an Ollama run; the recorded winner of a test-split run.
     check_run_config(config, winners_file=winners_file, runs_dir=runs_dir, out_dir=out_dir)
+    # The record states the per-call timeout: it must be the one the extractor's calls run under
+    # (`adapters.ModelExtractor.use_call_timeout`), whoever built the two.
+    applied = getattr(extractor, "call_timeout_s", None)
+    if applied != config.call_timeout_s:
+        raise ValueError(
+            f"config call_timeout_s={config.call_timeout_s!r}, the extractor's calls run under"
+            f" {applied!r} (None: the extract worker's setting)"
+        )
     if not samples:
         raise ValueError("no samples")
     ids = [s.id for s in samples]
@@ -1378,7 +1417,8 @@ def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
     record its sample seed (a test-split run takes every document and records no seed); all
     agree on those, on the seed, on the metric, normalisation and schema versions, and on the
     sample ids and their truth; the image-mode records also on what they sent as images
-    (`image_source_of`; follow-up 220). The winner rule (`check_comparable`) and the CI gate
+    (`image_source_of`; follow-up 220), and the model records on their configured per-call timeout
+    (`call_timeout_s`; follow-up 979). The winner rule (`check_comparable`) and the CI gate
     (`intake_evals.gate`) both use it.
     """
     if not records:
@@ -1417,6 +1457,20 @@ def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
         raise ValueError(
             f"image-mode records sent different images ({named}): a difference would partly be"
             " the images'; not comparable"
+        )
+    # A call cut by its timeout is a failed prediction, so a run allowed longer calls can score
+    # higher on that alone. None (the extract worker's setting) is a value of its own.
+    timeouts = {
+        r["configuration"].get("call_timeout_s")
+        for r in records
+        if r["configuration"].get("provider") != "rules"
+    }
+    if len(timeouts) > 1:
+        named = ", ".join(sorted("not set" if t is None else f"{t:g} s" for t in timeouts))
+        raise ValueError(
+            f"model records ran under different per-call timeouts (call_timeout_s: {named}): a"
+            " difference would partly be the timeout's; not comparable (a run with its own"
+            " timeout needs its own configuration name)"
         )
 
 
@@ -1464,6 +1518,7 @@ def summary_lines(record: Mapping[str, Any]) -> list[str]:
         f"{record['run_id']} ({config['name']}; {record['purpose']}; split {config['split']}; "
         f"{labels}; {s['docs']} docs x {s['repeats']} repeats)",
         *hardware_lines(config),
+        *call_timeout_lines(config),
         rate("field_accuracy"),
         rate("fully_correct"),
         rate("item_precision"),
@@ -1506,6 +1561,22 @@ def hardware_lines(config: Mapping[str, Any]) -> list[str]:
     if gpu is None:
         return ["gpu: not recorded (the record predates follow-up 660)"]
     return [f"gpu: {gpu} (as stated by the operator; Ollama does not report it)"]
+
+
+def call_timeout_lines(config: Mapping[str, Any]) -> list[str]:
+    """The summary line of a run with its own per-call timeout (follow-up 979); none without."""
+    from intake_api.providers import MAX_CALL_TIMEOUT_S
+
+    seconds = config.get("call_timeout_s")
+    if seconds is None:
+        return []
+    line = f"per-call timeout: {seconds:g} s (set by the run config)"
+    if seconds > MAX_CALL_TIMEOUT_S:
+        line += (
+            f"; over the extract worker's bound of {MAX_CALL_TIMEOUT_S:g} s: the worker would cut"
+            " a call this run waited for"
+        )
+    return [line]
 
 
 def _adversarial_lines(results: Mapping[str, Any]) -> list[str]:
