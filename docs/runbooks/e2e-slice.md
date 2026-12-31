@@ -40,8 +40,12 @@ cd apps/api
 uv run --no-sync python ../../scripts/e2e_slice.py --expect-digest <digest from the latest passing probe>
 ```
 
+This runs the pipeline's own default mode (Ollama: hybrid): the extract worker is started with no
+`INTAKE_EXTRACT_MODE` and picks it itself, and the record's mode check compares its choice with the expected one
+(follow-up 984). A document whose parse stored no page image is then extracted from its text and fails that check.
+
 Options: `--documents N` (default 3: the first N of the eval's dev selection sample), `--mode image|text|hybrid`
-(default `image`, not the pipeline's default, which is `hybrid`), `--expect-digest` (refuse
+(default: the pipeline's own default for the provider; a named mode is set as `INTAKE_EXTRACT_MODE`), `--expect-digest` (refuse
 unless Ollama serves the model at this digest), `--timeout-s` (default 1200, for all documents together; a first
 value), `--database intake_e2e_x` (must start with `intake_e2e`; the dev database is refused), `--out-dir`
 (default `docs/runs`), `--log-dir` (worker logs; default a new temp folder, never committed), `--keep-db`
@@ -68,7 +72,7 @@ one, no image-use check, or a sample whose bytes are not the committed CORD v2 i
 1. Builds the scratch database (default `intake_e2e`) with the tests' admin bootstrap and the migrations, and one
    tenant with a random ID (its objects never share keys with the dev tenant's).
 2. Starts the API on a free loopback port, acting for that tenant (`INTAKE_DEV_TENANT_ID`, the dev-tenant path),
-   the extract worker (`INTAKE_EXTRACT_PROVIDER=ollama`, the chosen `INTAKE_EXTRACT_MODE`, Gemini switched off),
+   the extract worker (`INTAKE_EXTRACT_PROVIDER=ollama`, `INTAKE_EXTRACT_MODE` only with `--mode`, Gemini switched off),
    validate, deliver (loopback webhooks for the script's receiver only) and the parse-driver container.
    `INTAKE_PIPELINE_VERSION` is the commit (`+dirty` on a dirty tree). No maintenance worker: its orphan sweep
    judges the shared object store by its own database's rows, and this is not the dev database (a maintenance
@@ -100,7 +104,8 @@ webhook answered 2xx with a valid signature.
 `record_format` `e2e-slice-v1`, `kind` "end-to-end smoke, not an eval result". Top level: `commit`,
 `tree_dirty`, `pipeline_version`, `stack` (Python, Procrastinate, Postgres, the Compose services' images, the
 parse-driver image), `provider` (name, `fake`, and for Ollama the model, the pinned digest, `url_class`
-`tailnet` or `loopback`, `num_ctx`, timeout, output cap, the image-check run ID), `extract_mode`, `prompt_hash`,
+`tailnet` or `loopback`, `num_ctx`, timeout, output cap, the image-check run ID), `extract_mode`, `extract_mode_is_default` (true: the worker
+chose the mode itself), `prompt_hash`,
 schema, metric and normalisation versions, `dataset` (revision, overlay, `labels_audited`, sample IDs),
 `attribution`, `config` (with the run's `tenant_id` and `database_dropped`), `checks`, `passed`,
 `delivery_exercised`, `setup_error`, `interrupted`, `store_cleanup`, `teardown_error`, `not_covered`, `events`.
