@@ -59,6 +59,12 @@ PDF_MODES = {
     "adversarial-ollama-pdf-text.json": "text-first",
     "adversarial-ollama-pdf-hybrid.json": "hybrid",
 }
+# The larger model's configurations, the same set and modes (2026-12-31).
+MODES_27B = {
+    "adversarial-ollama27b-image.json": "image-first",
+    "adversarial-ollama27b-hybrid.json": "hybrid",
+}
+MODELS = dict.fromkeys(MODES | PDF_MODES, "qwen3.5:9b") | dict.fromkeys(MODES_27B, "qwen3.5:27b")
 MODES_IMAGE = "adversarial-ollama-image.json"
 GIT = ("abc1234", False)
 NOW = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
@@ -322,8 +328,10 @@ def test_an_adversarial_record_is_not_the_new_run_for_an_extraction_change() -> 
 
 def test_one_config_per_ollama_mode_pins_the_set() -> None:
     revision, _ = adversarial.load()
-    assert sorted(p.name for p in CONFIGS.glob("adversarial-*.json")) == sorted(MODES | PDF_MODES)
-    for name, mode in (MODES | PDF_MODES).items():
+    every = MODES | PDF_MODES | MODES_27B
+    assert sorted(p.name for p in CONFIGS.glob("adversarial-*.json")) == sorted(every)
+    assert len({_config(name).name for name in every}) == len(every)  # never paired across models
+    for name, mode in every.items():
         config = _config(name)
         assert (config.provider, config.input_mode, config.thinking) == ("ollama", mode, False)
         assert (config.dataset, config.dataset_revision, config.split) == (
@@ -332,7 +340,7 @@ def test_one_config_per_ollama_mode_pins_the_set() -> None:
             "adversarial",
         )
         assert (config.purpose, config.repeats) == (ADVERSARIAL_PURPOSE, 3)
-        assert config.model_requested == "qwen3.5:9b"
+        assert config.model_requested == MODELS[name]
         # Filled at run time, never typed in.
         assert (config.prompt_sha256, config.model_source, config.model_digest_requested) == (
             None,

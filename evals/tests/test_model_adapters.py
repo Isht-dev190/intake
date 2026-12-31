@@ -46,6 +46,7 @@ from intake_schemas.receipt import SCHEMA_VERSION, LineItem, Receipt
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 GEMINI = "gemini-3.6-flash"
 QWEN = "qwen3.5:9b"
+QWEN27 = "qwen3.5:27b"
 DIGEST = "a" * 64
 REPULLED = "b" * 64
 TAILNET_URL = "http://100.101.102.103:11434"
@@ -813,6 +814,16 @@ EVAL0_CONFIGS = {
         "text-first",
         True,
         QWEN,
+    ),
+    # 2026-12-31: the larger model the maintainer pulled, under names of its own (the gate keys
+    # baselines on the name, so a 27B run never pairs with a 9B baseline).
+    "eval0-dev-ollama27b-hybrid.json": ("ollama-27b/hybrid", "ollama", "hybrid", False, QWEN27),
+    "eval0-dev-ollama27b-image.json": (
+        "ollama-27b/image-first",
+        "ollama",
+        "image-first",
+        False,
+        QWEN27,
     ),
 }
 

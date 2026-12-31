@@ -23,13 +23,18 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Annotated, Any, Final
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 
+# receipt-v3 (2026-12-31): each line item gains `add_ons`, the add-on or option lines printed under
+# it (CORD's `menu.sub`: "Ice 1.000", "PEARL (R) 4,000", "Less Ice"), each a name, quantity and
+# price as printed, at most MAX_ADD_ONS per item (the maintainer's decision of 2026-12-31). The
+# JSON schema changes, so its sha256 does too; a receipt-v2 receipt (no `add_ons`) still
+# validates, with every item's list empty.
 # receipt-v2 (2026-12-26): the same JSON schema as receipt-v1, but validation strips invisible
 # characters and bounds every value (`plain_text`, MAX_NAME_CHARS, MAX_VALUE_CHARS; follow-up
 # 89), so one model reply can validate differently. Any change to what validation accepts or
 # returns is a new version: tests/test_schemas.py pins a fingerprint of it per version.
-SCHEMA_VERSION: Final = "receipt-v2"
+SCHEMA_VERSION: Final = "receipt-v3"
 
 SCHEMA_FILE: Final = Path(__file__).with_name("receipt.schema.json")
 
@@ -43,12 +48,12 @@ _DROPPED_KEYWORDS: Final = frozenset({"title", "default"})
 # CORD v2 `gt_parse` label -> path in this schema, for the eval scorer (3.1, ADR 0016).
 # `[]` means "each item". Label names checked against the CORD v2 test split on the
 # Hugging Face hub (naver-clova-ix/cord-v2, 2026-12-24).
-# Gaps for 3.1 to decide on (not mapped here):
-# - `menu` is a single object, not a list, when a receipt has one item;
-# - `menu.sub` holds nested sub-items (modifiers);
+# `menu.sub` (nested add-on lines, one object or a list) maps to `line_items[].add_ons[]`
+# (`CORD_V2_ADD_ON_FIELDS`, receipt-v3); `menu` is a single object, not a list, when a receipt
+# has one item (the loader handles both). Not mapped:
 # - no field here for `menu.num`, `menu.discountprice`, `menu.itemsubtotal`, `menu.etc`,
 #   `sub_total.etc`, `total.creditcardprice`, `total.emoneyprice`, `total.menuqty_cnt`,
-#   `total.menutype_cnt`, `total.total_etc`.
+#   `total.menutype_cnt`, `total.total_etc`, `menu.sub.unitprice`, `menu.sub.etc`.
 CORD_V2_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "menu.nm": "line_items[].name",
@@ -62,6 +67,16 @@ CORD_V2_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
         "total.total_price": "total",
         "total.cashprice": "cash",
         "total.changeprice": "change",
+    }
+)
+# CORD v2 `menu.sub` label -> field of one add-on (`line_items[].add_ons[]`), receipt-v3. The
+# names nm, cnt and price are the ones CORD v2's dev split uses under `menu.sub` (counted
+# 2026-12-31: 49 nm, 32 cnt, 14 price on 18 receipts).
+CORD_V2_ADD_ON_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "menu.sub.nm": "line_items[].add_ons[].name",
+        "menu.sub.cnt": "line_items[].add_ons[].quantity",
+        "menu.sub.price": "line_items[].add_ons[].price",
     }
 )
 
@@ -79,6 +94,10 @@ _UNSTORABLE: Final = re.compile(r"[\x00\ud800-\udfff]")
 # outside the portable subset), so the prompt hash is too. First values, not measured.
 MAX_NAME_CHARS: Final = 256
 MAX_VALUE_CHARS: Final = 64
+# Add-on lines under one item (receipt-v3). CORD v2 dev's most is 10 (a set meal's parts); a
+# longer list is not one item's options. Refused like an over-long value, by validation only
+# (`maxItems` is outside the portable subset). A first value, not measured.
+MAX_ADD_ONS: Final = 32
 
 # Characters a person never sees printed (follow-up 89): C0 and C1 controls (ESC sequences for
 # terminals, CR/LF for CSV and log lines), Unicode format characters (bidi embeddings, overrides,
@@ -140,6 +159,24 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class AddOn(_Strict):
+    """One add-on or option line printed under an item (a topping, "Less Ice", a set's part)."""
+
+    name: AsPrintedName = Field(None, description="Add-on name exactly as printed, or null.")
+    quantity: AsPrinted = Field(
+        None, description="Quantity of the add-on exactly as printed, or null if not printed."
+    )
+    price: AsPrinted = Field(
+        None, description="Price of the add-on exactly as printed, or null if not printed."
+    )
+
+
+def _bounded_add_ons(value: list[AddOn]) -> list[AddOn]:
+    if len(value) > MAX_ADD_ONS:
+        raise ValueError(f"more than {MAX_ADD_ONS} add-ons under one item")
+    return value
+
+
 class LineItem(_Strict):
     """One purchased item line."""
 
@@ -152,6 +189,14 @@ class LineItem(_Strict):
     )
     price: AsPrinted = Field(
         None, description="Amount for this line exactly as printed, or null if not printed."
+    )
+    add_ons: Annotated[list[AddOn], AfterValidator(_bounded_add_ons)] = Field(
+        default_factory=list,
+        description=(
+            "Add-on or option lines printed under this item (toppings, sizes, sugar or ice"
+            " level, a set's parts), in printed order; never a separate purchased item."
+            " Empty if none."
+        ),
     )
 
 

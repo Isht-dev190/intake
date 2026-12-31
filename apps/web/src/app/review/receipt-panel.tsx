@@ -1,6 +1,6 @@
 "use client";
 
-import type { Ref } from "react";
+import { Fragment, type Ref } from "react";
 
 import { buttonClass, panelInputClass } from "@/components/controls";
 import { StatusMark } from "@/components/status-mark";
@@ -8,8 +8,10 @@ import type { Validation } from "@/lib/api";
 import {
   HEADER_FIELDS,
   ITEM_FIELDS,
+  addOnVerdictPath,
   editPath,
   verdictPath,
+  type AddOn,
   type HeaderField,
   type ItemField,
   type LineItem,
@@ -20,21 +22,24 @@ import { EDITED_MARK, FIELD_MARK, NOT_VALIDATED_MARK, type Mark } from "@/lib/st
 
 import { flaggedFirst } from "./field-order";
 
-/** Field values while editing, as typed. An empty input means "not printed" (null). */
-export type Draft = { header: Record<HeaderField, string>; items: Record<ItemField, string>[] };
+/** Field values while editing, as typed. An empty input means "not printed" (null). An item's
+ * add-ons (receipt-v3) ride along unchanged: they are shown but not yet editable here, so a
+ * line list replaced in review keeps them with their item. */
+export type DraftItem = Record<ItemField, string> & { add_ons: AddOn[] };
+export type Draft = { header: Record<HeaderField, string>; items: DraftItem[] };
 
 export function toDraft(receipt: Receipt): Draft {
   const header = {} as Record<HeaderField, string>;
   for (const [key] of HEADER_FIELDS) header[key] = receipt[key] ?? "";
   return {
     header,
-    items: receipt.line_items.map(
-      (item) =>
-        Object.fromEntries(ITEM_FIELDS.map(([key]) => [key, item[key] ?? ""])) as Record<
-          ItemField,
-          string
-        >,
-    ),
+    items: receipt.line_items.map((item) => ({
+      name: item.name ?? "",
+      quantity: item.quantity ?? "",
+      unit_price: item.unit_price ?? "",
+      price: item.price ?? "",
+      add_ons: item.add_ons,
+    })),
   };
 }
 
@@ -44,9 +49,13 @@ function stored(value: string): string | null {
 }
 
 export function draftItems(draft: Draft): LineItem[] {
-  return draft.items.map(
-    (item) => Object.fromEntries(ITEM_FIELDS.map(([key]) => [key, stored(item[key])])) as LineItem,
-  );
+  return draft.items.map((item) => ({
+    name: stored(item.name),
+    quantity: stored(item.quantity),
+    unit_price: stored(item.unit_price),
+    price: stored(item.price),
+    add_ons: item.add_ons,
+  }));
 }
 
 export function draftHeader(draft: Draft, key: HeaderField): string | null {
@@ -279,8 +288,9 @@ export function ReceiptPanel({
                 </tr>
               </thead>
               <tbody>
-                {rows.map((_, i) => (
-                  <tr key={i} className="border-b border-border align-top last:border-b-0">
+                {rows.map((row, i) => (
+                  <Fragment key={i}>
+                  <tr className="border-b border-border align-top last:border-b-0">
                     <th scope="row" className="px-3 py-2 text-right font-normal tabular-nums">
                       {i + 1}
                     </th>
@@ -355,6 +365,39 @@ export function ReceiptPanel({
                       </td>
                     ) : null}
                   </tr>
+                  {row.add_ons.map((addOn, j) => (
+                    <tr
+                      key={`${i}-${j}`}
+                      className="border-b border-border align-top text-small last:border-b-0"
+                    >
+                      <th scope="row" className="px-3 py-2 text-right font-normal text-muted">
+                        <span aria-hidden="true">↳</span>
+                        <span className="sr-only">
+                          Line {i + 1} add-on {j + 1}
+                        </span>
+                      </th>
+                      {ITEM_FIELDS.map(([key]) =>
+                        key === "unit_price" ? (
+                          <td key={key} className="px-3 py-2" />
+                        ) : (
+                          <td key={key} className={key === "name" ? "py-2 pr-3 pl-6" : "px-3 py-2"}>
+                            <span className="flex flex-col items-start gap-1">
+                              <Value value={addOn[key]} />
+                              {linesMatchExtraction && !listEdited ? (
+                                <Marks marks={[fieldMark(addOnVerdictPath(i, j, key))]} />
+                              ) : null}
+                            </span>
+                          </td>
+                        ),
+                      )}
+                      {draft ? (
+                        <td className="px-3 py-2 text-muted">
+                          {j === 0 ? "Add-ons can’t be edited here yet" : null}
+                        </td>
+                      ) : null}
+                    </tr>
+                  ))}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -370,7 +413,7 @@ export function ReceiptPanel({
                   ...draft,
                   items: [
                     ...draft.items,
-                    { name: "", quantity: "", unit_price: "", price: "" },
+                    { name: "", quantity: "", unit_price: "", price: "", add_ons: [] },
                   ],
                 })
               }

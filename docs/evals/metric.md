@@ -1,6 +1,12 @@
-# Eval metric (`metric-v1`, normalisation `norm-v1`)
+# Eval metric (`metric-v2`, normalisation `norm-v1`)
 
 Status: accepted by the maintainer on 2026-12-24 as the Eval 0 metric (`metric-v1`, normalisation `norm-v1`).
+`metric-v2` (2026-12-31, with schema receipt-v3) adds the add-on rates below and changes nothing else: every
+metric-v1 number (field accuracy, fully correct, item and exact-item precision and recall) is computed by the same
+rule, on the line items alone, so a metric-v2 record's metric-v1 numbers compare with a metric-v1 record's on the
+same samples and outputs. It is a new version because the record's results gain the add-on numbers and the truth
+gains add-ons (receipt-v3); metric-v1 is retired (`harness.RETIRED_METRIC_VERSIONS`), and records made under it are
+not re-scored by this code.
 
 Fixed in 3.2, before the first real run (ADR 0016). The code is the reference:
 `evals/src/intake_evals/normalise.py` and `metrics.py`; the winner rule is
@@ -73,6 +79,21 @@ values count as errors, so inventing a field the receipt does not show costs acc
 - **Exact items** repeat the matching on all four fields (quantity and unit price included);
   reported as exact precision and recall.
 - Line items are reported, not used by the winner rule.
+- An item's add-ons are not part of its key or its exact key (metric-v2): an item matches with its add-ons wrong
+  or missing, so item matching stays metric-v1's.
+
+## Add-ons (metric-v2)
+
+- Add-ons (`line_items[].add_ons[]`, receipt-v3: CORD's `menu.sub`) are pooled per document over its items and
+  matched one-to-one as multisets on (normalised name, normalised price), whatever item they sit under; exact
+  add-ons on (name, quantity, price). The parent is left out so a wrong parent name is not counted twice.
+- **Add-on precision** = matched / predicted add-ons (undefined when none was predicted); **add-on recall** =
+  matched / labelled add-ons (undefined when none is labelled); exact precision and recall likewise. Pooled per
+  repeat, mean and spread across repeats as for every rate.
+- An add-on line the model lists as an item of its own costs item precision and add-on recall.
+- **Fully correct with add-ons**: fully correct (below) and every predicted and every labelled add-on has an exact
+  match. Reported next to fully correct, which keeps metric-v1's definition.
+- Add-ons are reported, not used by the winner rule or the gate.
 
 ## Document fully correct
 

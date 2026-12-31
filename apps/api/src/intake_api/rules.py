@@ -118,6 +118,21 @@ for digits included, so the homoglyph attack the text rules refuse ("12.5O" for 
 accepted from a photo, where it is what the pixels show; a value that is itself a lookalike still
 fails `amount_readable`, and the arithmetic and label rules run as before.
 
+Add-ons (`receipt-rules-v9`, schema receipt-v3): the add-on lines under an item
+(`line_items[i].add_ons[j]`: name, quantity, price) are values like any other: each is grounded
+(with OCR tolerance as an item's name, quantity or price), and a stated add-on price must read
+as an amount. Whether a receipt's sums count add-on prices depends on the till: on CORD v2 dev,
+looked at by eye, a priced add-on is charged on top of its item ("Dum Dum Thai Coffee 19.000" +
+"Ice 1.000" = subtotal 20.000 on dev-0071; dev-0084 and dev-0091 the same), while other tills
+print an option's price already counted in the item's line. So the items' sum (for
+`items_sum_to_subtotal`, and for `sums_to_total` without a subtotal) passes either with the
+item prices alone or with the add-on prices added. Only the reading with the add-on prices
+confirms them: when the items alone give the sum, the add-on prices sit in no arithmetic rule
+and are trusted on grounding alone, as an item name is (a short CORD-style price such as
+"1.000" grounds easily, follow-up 975). A failed sum marks them untrusted with the items'. A
+receipt with no add-on gets v8's verdict; one whose add-ons are all unpriced or priced 0 gets
+v8's arithmetic.
+
 Open question for the maintainer (review 1.6): a field that no arithmetic rule could check (an
 item name, or a tax the "included in prices" reading leaves unchecked) is trusted on grounding
 alone (since v6, a summary amount on grounding and `near_label`).
@@ -139,6 +154,9 @@ Status = Literal["pass", "fail", "not_applicable"]
 FieldState = Literal["trusted", "untrusted", "absent"]
 Decision = Literal["accepted", "needs_review"]
 
+# v9 (2026-12-31): add-ons under items (receipt-v3): grounded and `amount_readable` like item
+# values, and the items' sum may count their prices (see the module docstring). A receipt
+# without add-ons gets v8's verdict.
 # v8 (2026-12-29): a line naming a subtotal or an item count also labels a whole-word total of
 # its own, and on such a line the total is placed only by the text after its label (follow-up
 # 610). An honest receipt whose layout gives SUBTOTAL and TOTAL on one line can now be accepted.
@@ -163,7 +181,7 @@ Decision = Literal["accepted", "needs_review"]
 # v3 (2026-12-26): a text-mode extraction is grounded only in the whole lines within the
 # extraction's text bound (`validate.grounding_text`), so a long document can get another
 # verdict than under v2. Any change to what a verdict can be is a new version.
-RULES_VERSION: Final = "receipt-rules-v8"
+RULES_VERSION: Final = "receipt-rules-v9"
 MAX_AMOUNT_CHARS: Final = 32  # longer is not a receipt amount, and keeps int() bounded
 AMOUNT_FIELDS: Final = ("subtotal", "tax", "service_charge", "discount", "total", "cash", "change")
 # A fractional quantity's line may be off by less than this many steps of the price as printed
@@ -887,6 +905,9 @@ def _values(receipt: Receipt) -> list[tuple[str, str | None]]:
     for i, item in enumerate(receipt.line_items):
         for name in ("name", "quantity", "unit_price", "price"):
             out.append((f"line_items[{i}].{name}", getattr(item, name)))
+        for j, add_on in enumerate(item.add_ons):
+            for name in ("name", "quantity", "price"):
+                out.append((f"line_items[{i}].add_ons[{j}].{name}", getattr(add_on, name)))
     return out
 
 
@@ -980,15 +1001,39 @@ def check(
     prices = [amount_minor(item.price) for item in receipt.line_items]
     items_total = _sum_or_none(prices) if prices else None
     item_paths = [f"line_items[{i}].price" for i in range(len(prices))]
+    # The items' sum read two ways when an add-on is priced (v9): without and with the add-on
+    # prices. Unreadable add-on prices leave only the first (amount_readable has failed them).
+    add_on_prices = [
+        (f"line_items[{i}].add_ons[{j}].price", amount_minor(add_on.price))
+        for i, item in enumerate(receipt.line_items)
+        for j, add_on in enumerate(item.add_ons)
+        if add_on.price is not None
+    ]
+    add_on_paths = [path for path, _ in add_on_prices]
+    add_ons_total = _sum_or_none(minor for _, minor in add_on_prices)
+    item_bases: list[tuple[int | None, list[str]]] = [(items_total, item_paths)]
+    if items_total is not None and add_on_prices and add_ons_total:
+        item_bases.append((items_total + add_ons_total, [*item_paths, *add_on_paths]))
     if sub is not None:
-        ok = None if items_total is None else items_total == sub
-        results.append(_check("items_sum_to_subtotal", [*item_paths, "subtotal"], ok))
+        if items_total is None:
+            results.append(_check("items_sum_to_subtotal", [*item_paths, "subtotal"], None))
+        else:
+            passed = next((paths for base, paths in item_bases if base == sub), None)
+            if passed is not None:
+                results.append(_check("items_sum_to_subtotal", [*passed, "subtotal"], True))
+            else:
+                read = dict.fromkeys(p for _, paths in item_bases for p in paths)
+                results.append(_check("items_sum_to_subtotal", [*read, "subtotal"], False))
 
     # Subtotal (or, without one, the items) plus tax, service and less discount must give the
     # total. A stated extra that doesn't read makes this not applicable (amount_readable has
     # already failed it). Tax may also be already included in the prices: then the total
     # checks without it, and the tax itself is left unchecked (not passed).
-    base, base_paths = (sub, ["subtotal"]) if sub is not None else (items_total, item_paths)
+    bases: list[tuple[int | None, list[str]]] = (
+        [(sub, ["subtotal"])] if sub is not None else item_bases
+    )
+    base, base_paths = bases[0]
+    all_base_paths = list(dict.fromkeys(p for _, paths in bases for p in paths))
     stated = [
         (f, receipt_value, minor)
         for f, receipt_value, minor in (
@@ -1003,16 +1048,22 @@ def check(
             results.append(_check("sums_to_total", [*base_paths, "total"], None))
         else:
             extras = (svc or 0) - abs(disc or 0)
-            on_top = base + (tax or 0) + extras
             others = [f for f, _, _ in stated if f != "tax"]
-            if total == on_top:
-                fields = [*base_paths, *[f for f, _, _ in stated], "total"]
+            readable = [(b, paths) for b, paths in bases if b is not None]
+            on_top = next((ps for b, ps in readable if total == b + (tax or 0) + extras), None)
+            included = (
+                next((ps for b, ps in readable if total == b + extras), None)
+                if tax is not None and on_top is None
+                else None
+            )
+            if on_top is not None:
+                fields = [*on_top, *[f for f, _, _ in stated], "total"]
                 results.append(_check("sums_to_total", fields, True))
-            elif tax is not None and total == base + extras:
-                results.append(_check("sums_to_total", [*base_paths, *others, "total"], True))
+            elif included is not None:
+                results.append(_check("sums_to_total", [*included, *others, "total"], True))
                 results.append(_check("tax_included", ["tax"], None, "tax not checked"))
             else:
-                fields = [*base_paths, *[f for f, _, _ in stated], "total"]
+                fields = [*all_base_paths, *[f for f, _, _ in stated], "total"]
                 results.append(_check("sums_to_total", fields, False))
 
     cash, change = amount_minor(receipt.cash), amount_minor(receipt.change)

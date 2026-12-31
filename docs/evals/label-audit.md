@@ -124,7 +124,8 @@ Labels that matched the image (the errors were the model's):
 
 Not a label error but a mapping convention for the maintainer: CORD's `menu.sub` lines (add-ons such as `Ice 1.000`
 or `PEARL (R) 4,000` under an item; dev 0022, 0071, 0084) are dropped by `cord.map_gt_parse`, while the model lists
-them as their own items, which lowers item precision. The receipt schema has no field for them.
+them as their own items, which lowers item precision. The receipt schema has no field for them. Resolved
+2026-12-31 (the maintainer's decision): receipt-v3 maps them to the item's add-ons and metric-v2 scores add-ons apart.
 
 ## Confidence / what I could not verify
 - Whether any flagged label is actually wrong: the audit looked at no image (the dev images named in the section

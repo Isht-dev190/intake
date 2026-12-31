@@ -139,7 +139,8 @@ PROJECT.md registry.
    last commit. The schema version names the validator too: a change to what validation accepts or returns, with the
    JSON schema unchanged, bumps `SCHEMA_VERSION` and lists the old one in `RETIRED_SCHEMA_VERSIONS` (receipt-v1 to
    receipt-v2, 2026-12-26; `apps/api/tests/test_schemas.py` pins a validator fingerprint per version and fails
-   otherwise). The Gemini call cache's key names the schema version (and `prompt_hash` includes it), so a bump
+   otherwise). receipt-v3 (2026-12-31) changed the JSON schema too (add-ons under items), so its bump retired
+   receipt-v2's version and sha256 together, with metric-v1 (add-ons scored apart in metric-v2). The Gemini call cache's key names the schema version (and `prompt_hash` includes it), so a bump
    misses entries made under the old version.
 5. Add the run ID to the PROJECT.md results registry, marked "dev, selection only" (ADR 0014).
 6. Gate the new record against its baseline (`docs/evals/gate.md`): exit 0 pass, 1 regression, 2 not comparable.

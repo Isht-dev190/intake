@@ -12,7 +12,7 @@ import { cookies } from "next/headers";
 
 import { sessionHeaders, sessionToken } from "@/lib/auth";
 import { layoutEtag } from "@/lib/layout-cache";
-import { ITEM_FIELDS, type LineItem } from "@/lib/receipt";
+import { isLineItemList } from "@/lib/receipt";
 import {
   approveTask,
   claimNext,
@@ -62,19 +62,6 @@ function isText(value: unknown): value is string | null {
   return value === null || typeof value === "string";
 }
 
-function isLineItems(value: unknown): value is LineItem[] {
-  return (
-    Array.isArray(value) &&
-    value.every(
-      (item) =>
-        typeof item === "object" &&
-        item !== null &&
-        Object.keys(item).every((k) => ITEM_FIELDS.some(([f]) => f === k)) &&
-        ITEM_FIELDS.every(([f]) => isText((item as Record<string, unknown>)[f])),
-    )
-  );
-}
-
 function isEdits(value: unknown): value is FieldEdit[] {
   return (
     Array.isArray(value) &&
@@ -86,7 +73,7 @@ function isEdits(value: unknown): value is FieldEdit[] {
         e !== null &&
         typeof e.path === "string" &&
         EDIT_PATH.test(e.path) &&
-        (isText(e.value) || isLineItems(e.value)),
+        (isText(e.value) || isLineItemList(e.value)),
     )
   );
 }

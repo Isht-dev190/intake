@@ -213,7 +213,8 @@ def test_a_malformed_gpu_is_refused_even_on_a_fixture() -> None:
 def test_older_ollama_records_stay_valid_and_say_not_recorded(file_name: str) -> None:
     record = load_record(RUNS / file_name)
     assert "gpu" not in record["configuration"]
-    assert rescore(record)[1] is True
+    # Recorded under receipt-v2 and metric-v1, both retired since: not re-scored, still read.
+    assert harness.version_differences(record)
     assert "gpu: not recorded (the record predates follow-up 660)" in summary_lines(record)
     RunConfig.from_json(record["configuration"])  # an older configuration still loads
 

@@ -2,13 +2,14 @@ from fractions import Fraction
 
 from intake_evals.metrics import (
     ITEM_FIELDS,
+    METRIC_VERSION,
     SCALAR_FIELDS,
     FieldStatus,
     mean_and_spread,
     score_document,
     score_repeat,
 )
-from intake_schemas.receipt import LineItem, Receipt
+from intake_schemas.receipt import AddOn, LineItem, Receipt
 
 
 def item(name: str, price: str, qty: str | None = "1", unit: str | None = None) -> LineItem:
@@ -135,3 +136,92 @@ def test_mean_and_spread() -> None:
     assert s["spread"]["value"] == 0.5
     assert mean_and_spread([Fraction(1), None]) is None
     assert mean_and_spread([]) is None
+
+
+# --- metric-v2: add-ons (receipt-v3) --------------------------------------------------------
+
+COFFEE_TRUTH = Receipt(
+    line_items=[
+        LineItem(
+            name="Dum Dum Thai Coffee",
+            quantity="1",
+            price="19.000",
+            add_ons=[AddOn(name="Ice", quantity="1", price="1.000")],
+        ),
+        item("Roti", "5.000"),
+    ],
+    subtotal="24.000",
+    total="24.000",
+)
+
+
+def test_metric_version_is_v2() -> None:
+    assert METRIC_VERSION == "metric-v2"
+
+
+def test_add_ons_do_not_change_parent_item_matching() -> None:
+    """Items are matched and exact-matched on their four fields only, as under metric-v1: a
+    prediction that leaves the add-on out matches every item and is fully correct by the
+    metric-v1 rule, but not with add-ons."""
+    pred = Receipt(
+        line_items=[item("Dum Dum Thai Coffee", "19.000"), item("Roti", "5.000")],
+        subtotal="24.000",
+        total="24.000",
+    )
+    doc = score_document("d", COFFEE_TRUTH, pred)
+    assert (doc.items_matched, doc.items_exact) == (2, 2)
+    assert doc.fully_correct is True
+    assert (doc.add_ons_truth, doc.add_ons_predicted, doc.add_ons_matched) == (1, 0, 0)
+    assert doc.fully_correct_with_add_ons is False
+
+
+def test_add_on_under_its_item_matches_and_is_fully_correct() -> None:
+    doc = score_document("d", COFFEE_TRUTH, COFFEE_TRUTH)
+    assert (doc.add_ons_matched, doc.add_ons_exact) == (1, 1)
+    assert doc.fully_correct_with_add_ons is True
+    score = score_repeat([("d", COFFEE_TRUTH, COFFEE_TRUTH)])
+    assert score.add_on_precision == score.add_on_recall == Fraction(1)
+
+
+def test_add_on_listed_as_an_item_costs_item_precision_and_add_on_recall() -> None:
+    """Negative: the error the receipt-v3 mapping makes visible."""
+    pred = Receipt(
+        line_items=[
+            item("Dum Dum Thai Coffee", "19.000"),
+            item("Ice", "1.000"),
+            item("Roti", "5.000"),
+        ],
+        subtotal="24.000",
+        total="24.000",
+    )
+    score = score_repeat([("d", COFFEE_TRUTH, pred)])
+    assert score.item_precision == Fraction(2, 3)
+    assert score.item_recall == Fraction(1)
+    assert score.add_on_recall == Fraction(0)
+    assert score.add_on_precision is None  # no add-on predicted: undefined, not 0 or 1
+
+
+def test_add_ons_match_whatever_item_they_sit_under_and_quantity_counts_for_exact() -> None:
+    pred = Receipt(
+        line_items=[
+            item("Dum Dum Thai Coffe", "19.000"),  # parent name wrong
+            LineItem(
+                name="Roti",
+                quantity="1",
+                price="5.000",
+                add_ons=[AddOn(name="ICE", quantity="2", price="1,000")],
+            ),
+        ],
+        subtotal="24.000",
+        total="24.000",
+    )
+    doc = score_document("d", COFFEE_TRUTH, pred)
+    assert (doc.add_ons_matched, doc.add_ons_exact) == (1, 0)
+    assert doc.items_matched == 1
+
+
+def test_add_on_rates_are_in_the_repeat_json() -> None:
+    data = score_repeat([("d", COFFEE_TRUTH, COFFEE_TRUTH)]).to_json()
+    for key in ("add_on_precision", "add_on_recall", "fully_correct_with_add_ons"):
+        assert data[key]["value"] == 1.0
+    assert (data["add_ons_truth"], data["add_ons_predicted"]) == (1, 1)

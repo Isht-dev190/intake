@@ -96,7 +96,7 @@ def _statuses(verdict: rules.Verdict, rule: str) -> list[str]:
 
 
 def test_the_rules_version_is_v8() -> None:
-    assert RULES_VERSION == "receipt-rules-v8"
+    assert RULES_VERSION == "receipt-rules-v9"
 
 
 # -- honest OCR noise -------------------------------------------------------------------------

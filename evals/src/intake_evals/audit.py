@@ -38,7 +38,8 @@ Each finding has a class:
   carry an amount nobody labelled. Only these make a document an exclusion candidate.
 - `ambiguous`: a mismatch or oddity that a known receipt convention could explain, named in
   `explanations`: rounding (`rounding:1`, `rounding:100`, `rounding:500`), tax-inclusive prices,
-  amounts our mapping drops (sub-item prices, item discounts, `sub_total.etc`, other payments)
+  amounts our item sums leave out (sub-item prices, which receipt-v3 keeps as add-ons but the
+  audit reads from the released label; item discounts, `sub_total.etc`, other payments)
   that reconcile it (`with_...`) or are merely present (`unmapped_present:<path>`), a repeated
   item, a missing field.
 - `parse_ours`: our mapping or normaliser can't read a value the label holds as printed (a unit
@@ -521,7 +522,11 @@ def _missing_fields(label: _Label) -> list[dict[str, Any]]:
         found.append(_finding("missing_fields", AMBIGUOUS, {"line_items": []}, ["no_line_items"]))
     for i, item in enumerate(receipt.line_items):
         if item.name is None:
-            fields = {f"line_items[{i}].{k}": v for k, v in item.model_dump().items()}
+            # The parent's four fields only: label-audit-v1 predates add-ons (receipt-v3), and
+            # reads sub-item prices from the released label (`menu.sub.price` below).
+            fields = {
+                f"line_items[{i}].{k}": v for k, v in item.model_dump(exclude={"add_ons"}).items()
+            }
             found.append(_finding("missing_fields", AMBIGUOUS, fields, ["item_without_name"]))
     return found
 
@@ -547,7 +552,10 @@ def _duplicate_items(label: _Label) -> tuple[list[dict[str, Any]], Decimal | Non
         if len(indices) < 2:
             continue
         first = items[indices[0]]
-        fields = {f"line_items[{indices[0]}].{k}": v for k, v in first.model_dump().items()}
+        fields = {
+            f"line_items[{indices[0]}].{k}": v
+            for k, v in first.model_dump(exclude={"add_ons"}).items()
+        }
         fields["indices"] = indices
         found.append(
             _finding("duplicate_items", AMBIGUOUS, fields, [f"repeated_item:{len(indices)}"])
