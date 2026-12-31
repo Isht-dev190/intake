@@ -42,7 +42,7 @@ uv run --no-sync python ../../scripts/e2e_slice.py --expect-digest <digest from 
 
 This runs the pipeline's own default mode (Ollama: hybrid): the extract worker is started with no
 `INTAKE_EXTRACT_MODE` and picks it itself, and the record's mode check compares its choice with the expected one
-(follow-up 984). A document whose parse stored no page image is then extracted from its text and fails that check.
+(follow-up 984). A document whose parse stored no page image is then extracted from its text and fails that check and the prompt-hash check.
 
 Options: `--documents N` (default 3: the first N of the eval's dev selection sample), `--mode image|text|hybrid`
 (default: the pipeline's own default for the provider; a named mode is set as `INTAKE_EXTRACT_MODE`), `--expect-digest` (refuse

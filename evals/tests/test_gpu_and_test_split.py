@@ -505,6 +505,8 @@ def test_the_committed_rules_test_run_makes_another_one_a_second_attempt() -> No
         ({"winner_decision": None}, "winner_decision must equal"),
         ({"winner_decision": DECISION}, "winner_decision must equal"),
         ({"sample_seed": 20261221}, "sample_seed must be null"),
+        # The winner was screened under the settings' timeout, not a longer one (follow-up 979).
+        ({"call_timeout_s": 600, "rerun_reason": "synthetic"}, "ran under None"),
         ({"winner_decision": "two\nlines"}, "printable ASCII"),
         ({"winner_decision": "x" * (harness.REFERENCE_MAX_CHARS + 1)}, "printable ASCII"),
         # A fixture purpose does not open the real test split (the review's M1).
@@ -548,6 +550,19 @@ def test_a_cited_record_missing_or_of_another_model_refuses_the_winner(tmp_path:
     path2.write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="not a eval0-winners-v1 file"):
         check_run_config(config, winners_file=path2, runs_dir=runs2)
+
+
+def test_a_winner_screened_under_its_own_timeout_is_tested_under_it(tmp_path: Path) -> None:
+    path, runs = write_winner(tmp_path, "ollama/hybrid", "ollama", QWEN)
+    [cited] = runs.glob("eval-*.json")
+    record = json.loads(cited.read_text(encoding="utf-8"))
+    record["configuration"]["call_timeout_s"] = 300
+    cited.write_text(json.dumps(record), encoding="utf-8")
+    config = _config("eval0-test-ollama-hybrid.json", gpu=GPU, winner_decision=DECISION)
+    same = replace(config, call_timeout_s=300)
+    check_run_config(same, winners_file=path, runs_dir=runs)
+    with pytest.raises(ValueError, match="call_timeout_s is None"):  # negative
+        check_run_config(config, winners_file=path, runs_dir=runs)
 
 
 def test_a_second_test_split_run_needs_a_recorded_reason(tmp_path: Path) -> None:

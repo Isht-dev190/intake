@@ -244,6 +244,13 @@ def published_row(
                 f"{run_id}: the run used label exclusions, which the published row can't show "
                 "yet (follow-up 188)"
             )
+        # The same for a run with its own per-call timeout (follow-up 1001): over 140 s it counts
+        # answers the extract worker would have cut, and nothing on the page would say so.
+        if config.get("call_timeout_s") is not None:
+            raise PublishRefused(
+                f"{run_id}: the run set its own per-call timeout (call_timeout_s), which the"
+                " published row can't show yet (follow-up 1001)"
+            )
         split, purpose = config["split"], record["purpose"]
         if PURPOSE_FOR_SPLIT.get(split) != purpose or config.get("purpose") != purpose:
             raise PublishRefused(f"{run_id}: purpose {purpose!r} is not the {split!r} split's")

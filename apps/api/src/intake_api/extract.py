@@ -705,7 +705,7 @@ class ExtractStage:
             raise PermanentError("image mode needs page images; the parse stored none")
         if mode == "hybrid" and not images:
             log.warning(
-                "the parse stored no page image (%s): extracted in text mode instead of hybrid",
+                "the parse stored no page image (%s): extracting in text mode instead of hybrid",
                 _dropped_images(text_row["metadata"]),
                 extra={"document_id": str(doc.id)},
             )

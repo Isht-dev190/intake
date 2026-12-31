@@ -1418,8 +1418,9 @@ def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
     agree on those, on the seed, on the metric, normalisation and schema versions, and on the
     sample ids and their truth; the image-mode records also on what they sent as images
     (`image_source_of`; follow-up 220), and the model records on their configured per-call timeout
-    (`call_timeout_s`; follow-up 979). The winner rule (`check_comparable`) and the CI gate
-    (`intake_evals.gate`) both use it.
+    (`call_timeout_s`; follow-up 979; two runs that left it out but ran under different
+    `INTAKE_OLLAMA_TIMEOUT_S` are not told apart, their notes state the value). The
+    winner rule (`check_comparable`) and the CI gate (`intake_evals.gate`) both use it.
     """
     if not records:
         raise ValueError("no records")

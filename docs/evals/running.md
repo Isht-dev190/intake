@@ -331,8 +331,10 @@ retries, the spend check and the data guard work as described there.
   a call such a run waits for. It is in the call cache key when set, so its calls and a default run's are never
   mixed; it is not in the prompt hash. Left out or null, the extract settings apply as before, and every earlier cache
   key is unchanged. The winner rule and the gate refuse to compare model records with different values (left out is a
-  value of its own), so give such a run its own configuration name. The rules baseline refuses it, and so does an
-  extractor that makes no model call.
+  value of its own), so give such a run its own configuration name. Two runs that both left it out under different
+  `INTAKE_OLLAMA_TIMEOUT_S` values are not told apart by that check; their notes state the value. On the test split it
+  must equal the one the recorded winner's dev runs ran under (`intake_evals.winners`), and `publish` refuses a run
+  that sets it (follow-up 1001). The rules baseline refuses it, and so does an extractor that makes no model call.
 - **Ollama context window**: `INTAKE_OLLAMA_NUM_CTX` (default 8192, a first value) is sent as `num_ctx` on every call
   and is in the notes and the cache key. A call whose `prompt_eval_count + eval_count` reach 95 % of it is a failed
   prediction `ContextLimit` with no repair (Ollama may have cut the prompt without an error); a reply stopped by the

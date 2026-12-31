@@ -53,7 +53,7 @@ D1–D38 are the major decisions known today (D26–D38 added 2026-12-21). New o
 | D9 | S1 | Job queue | **[DECIDED]** Procrastinate on Postgres, behind a thin interface. ADR 0011 |
 | D10 | S1 | Job per stage vs per document | **[DECIDED]** one job per stage, document state machine. ADR 0012 |
 | D11 | S1 | File storage | **[DECIDED]** local S3-compatible object store (server chosen in 1.2). ADR 0013 |
-| D12 | S1 | Extraction approach and models | **[DECIDED]** text-first default; Eval 0 measures input modes; Pydantic as schema source. ADR 0014 |
+| D12 | S1 | Extraction approach and models | **[DECIDED]** text-first until Eval 0 names a model's winner, which becomes its provider's default (Ollama hybrid; Gemini still text); Pydantic as schema source. ADR 0014 |
 | D13 | S2 | Failure strategy | **[DECIDED]** full containment set. ADR 0015 |
 | D14 | S3 | Eval dataset and metric | **[DECIDED]** CORD v2 first; exact match after normalisation. ADR 0016 |
 | D15 | S4 | Inbox layout | **[DECIDED]** dense table, saved views, fetch-next review queue. ADR at the S4 gate |

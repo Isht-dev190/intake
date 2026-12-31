@@ -37,8 +37,8 @@ router itself picks one provider per run (the first the data guard allows, or `I
 moves a failed call to another one.
 
 Hybrid with no page image (follow-up 976; a proposed note in ADR 0014, waiting for the maintainer): the document is
-extracted in text mode, and the worker logs `the parse stored no page image (<reason>): extracted in text mode instead
-of hybrid` with the `document_id`. The reason is the parser's (`not_rendered`, `over_budget`, `unreadable`). To list
+extracted in text mode, and the worker logs `the parse stored no page image (<reason>): extracting in text mode instead
+of hybrid` with the `document_id`, once per attempt (a deferred or retried document logs it again). The reason is the parser's (`not_rendered`, `over_budget`, `unreadable`). To list
 such runs of a worker whose mode is hybrid, look for `input_mode = 'text'` with `provider = 'ollama'` in
 `extraction_runs`; the row does not say that hybrid was configured, only the log line does.
 

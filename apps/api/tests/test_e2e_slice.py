@@ -236,15 +236,18 @@ def test_the_slice_defaults_to_the_pipelines_own_mode() -> None:
 
 def test_a_default_run_that_fell_back_to_text_fails_its_mode_check() -> None:
     """Negative: a document whose parse stored no page image is extracted from its text
-    (follow-up 976); the slice must show that, not pass it as a hybrid run."""
+    (follow-up 976), recorded with the text prompt's hash; the slice must show that, not pass
+    it as a hybrid run."""
     record = _record(extract_mode="hybrid")
     for doc in record["documents"]:
         for run in doc["extraction_runs"]:
             run["input_mode"] = "hybrid"
     assert _failed(e2e.run_checks(record, fake=False)) == []
-    record["documents"][0]["extraction_runs"][0]["input_mode"] = "text"
-    failed = _failed(e2e.run_checks(record, fake=False))
-    assert failed == ["every extraction run used the requested provider and mode"]
+    record["documents"][0]["extraction_runs"][0].update(input_mode="text", prompt_hash="t" * 16)
+    assert _failed(e2e.run_checks(record, fake=False)) == [
+        "every extraction run used the requested provider and mode",
+        "every extraction run used the expected thinking, prompt hash and schema version",
+    ]
 
 
 def test_the_stack_must_be_running_and_healthy() -> None:
