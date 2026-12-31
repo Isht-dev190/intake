@@ -224,7 +224,7 @@ function ReceiptSection({
         {HEADER_FIELDS.map(([key, label]) => (
           <div key={key} className="contents">
             <dt className="text-muted">{label}</dt>
-            <dd>
+            <dd className="min-w-0">
               <FieldValue value={output[key]} path={key} validation={validation} />
             </dd>
           </div>

@@ -60,7 +60,7 @@ from urllib.parse import urljoin, urlparse
 from uuid import UUID
 
 import a11y_checks as a11y
-from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, Page, Request, sync_playwright
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
@@ -3494,6 +3494,13 @@ def check_add_on_form(page: Page, screen: Screen) -> None:
         return
     steps = _Steps(page)
     at_start = steps.state()
+    sent: list[str] = []  # methods of requests that could write (a Server Action is a POST)
+
+    def watch(request: Request) -> None:
+        if request.method not in ("GET", "HEAD"):
+            sent.append(request.method)
+
+    page.on("request", watch)
     had, lines = _add_two(page, steps)
     s = steps.state()
     steps.expect(s["add_ons"][0] == had + 2, "Add add-on did not add a row under line 1")
@@ -3541,6 +3548,8 @@ def check_add_on_form(page: Page, screen: Screen) -> None:
         same = (s["lines"], s["add_ons"]) == (at_start["lines"], at_start["add_ons"])
         steps.expect(same, "Discard did not leave the receipt's rows as they were")
         page.locator("main form button", has_text="Discard edits").first.click()
+    page.remove_listener("request", watch)
+    steps.expect(not sent, f"the form sent {len(sent)} request(s) that could write, unsaved")
     screen.facts["add_on_form"] = {"lines": lines, "add_ons_of_line_1": had}
     screen.add(
         name,

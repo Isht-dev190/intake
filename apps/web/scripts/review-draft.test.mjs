@@ -4,7 +4,7 @@
  * removes and adds add-ons under a line item, and the edits sent are the review API's paths
  * (`apps/api/tests/test_deliver.py` sends the same ones through to a delivery). They run the
  * draft functions the panel's inputs and buttons call; the rendered form is checked in a browser
- * by tools/browser-check ("review add-ons"). A removed row takes its problems with it (995), and
+ * by tools/browser-check ("review form: add-ons …"). A removed row takes its problems with it (995), and
  * the focus and the "Edited" marks follow the rows (974).
  *
  * Usage: node --test scripts/review-draft.test.mjs (run by `pnpm lint` and `pnpm test`).
@@ -44,7 +44,9 @@ const {
   pathLabel,
   problemsAfterRemoval,
   problemsInDraft,
+  refAfterDiscard,
   refAfterRemoval,
+  refAfterSave,
   refEditPath,
   refValue,
   refVerdictPath,
@@ -127,11 +129,33 @@ describe("editing an add-on", () => {
     const draft = toDraft(before);
     // Line 1 removed (Toast moves up) and a new line added: the count is unchanged.
     const swapped = { ...draft, items: [draft.items[1], { ...EMPTY_ITEM, name: "Cake" }] };
-    const sent = edits(before, swapped);
-    assert.deepEqual(
-      sent.find((e) => e.path === "line_items/0/add_ons"),
-      { path: "line_items/0/add_ons", value: [] },
-    );
+    const cake = { name: "Cake", quantity: null, unit_price: null, price: null, add_ons: [] };
+    assert.deepEqual(edits(before, swapped), [
+      { path: "line_items", value: [before.line_items[1], cake] },
+    ]);
+  });
+
+  test("one removed and one added in the same save send the list, not edits of other rows", () => {
+    const before = receipt();
+    const draft = withoutAddOn(toDraft(before), 0, 0);
+    const jam = { ...EMPTY_ADD_ON, name: "Jam" };
+    const sent = edits(before, withItem(draft, 0, { add_ons: [...draft.items[0].add_ons, jam] }));
+    const added = { name: "Jam", quantity: null, price: null };
+    assert.deepEqual(sent, [{ path: "line_items/0/add_ons", value: [PEARL, added] }]);
+    // Pearl, which nobody touched, is not marked as edited; Jam is, whole.
+    const log = [{ field_path: sent[0].path, old_value: [ICE, PEARL], new_value: sent[0].value }];
+    assert.deepEqual([...editedPaths(log)], ["line_items/0/add_ons", "line_items/0/add_ons/1"]);
+  });
+
+  test("negative: a row removed and typed again as it was changes nothing", () => {
+    const before = receipt();
+    const draft = withoutAddOn(toDraft(before), 0, 1);
+    const pearl = { ...EMPTY_ADD_ON, name: "Pearl", price: "4.000" };
+    const again = withItem(draft, 0, { add_ons: [...draft.items[0].add_ons, pearl] });
+    assert.deepEqual(edits(before, again), []);
+    const toast = { ...EMPTY_ITEM, name: "Toast", quantity: "1", price: "5.000" };
+    const lines = withoutRow(toDraft(before), { line: 1 });
+    assert.deepEqual(edits(before, { ...lines, items: [...lines.items, toast] }), []);
   });
 
   test("more changes than one request holds replace the whole list, add-ons included", () => {
@@ -182,6 +206,15 @@ describe("a wholly blank row is never sent (negative)", () => {
       line_items: [{ name: "Toast", quantity: "1", unit_price: null, price: "5.000", add_ons: [blank] }],
     });
     assert.deepEqual(edits(before, toDraft(before)), []);
+  });
+
+  test("a line that was already blank in the receipt stays when one before it is removed", () => {
+    const blank = { name: null, quantity: null, unit_price: null, price: null, add_ons: [] };
+    const [tea, toast] = receipt().line_items;
+    const before = toReceipt({ line_items: [tea, blank, toast] });
+    assert.deepEqual(edits(before, withoutRow(toDraft(before), { line: 0 })), [
+      { path: "line_items", value: [blank, toast] },
+    ]);
   });
 });
 
@@ -309,6 +342,30 @@ describe("problems after a refused save stay beside their rows (follow-up 995)",
     assert.equal(refAfterRemoval(header, { line: 0 }), header);
     assert.equal(pathAfterRemoval("line_items/0/price", { line: 0 }), null);
   });
+
+  test("discarding puts the outline back on its row's place in the receipt", () => {
+    const draft = withoutRow(toDraft(receipt()), { line: 0 }); // Toast is now line 1
+    assert.deepEqual(refAfterDiscard(itemRef("price", 0), draft), itemRef("price", 1));
+    const pearl = withoutRow(toDraft(receipt()), { line: 0, index: 0 });
+    assert.deepEqual(refAfterDiscard(addOnRef("price", 0, 0), pearl), addOnRef("price", 0, 1));
+    const added = { ...draft, items: [...draft.items, EMPTY_ITEM] };
+    assert.equal(refAfterDiscard(itemRef("price", 1), added), null); // an added row is gone
+    const header = { kind: "header", key: "total", label: "Total" };
+    assert.equal(refAfterDiscard(header, draft), header);
+  });
+
+  test("saving moves the outline up past a blank row the save left out", () => {
+    const before = receipt();
+    const cake = { ...EMPTY_ITEM, name: "Cake" };
+    let draft = toDraft(before);
+    draft = { ...draft, items: [...draft.items, EMPTY_ITEM, cake] };
+    draft = withItem(draft, 1, { add_ons: [EMPTY_ADD_ON, { ...EMPTY_ADD_ON, name: "Jam" }] });
+    assert.deepEqual(refAfterSave(itemRef("name", 3), before, draft), itemRef("name", 2));
+    assert.deepEqual(refAfterSave(addOnRef("name", 1, 1), before, draft), addOnRef("name", 1, 0));
+    assert.deepEqual(refAfterSave(itemRef("name", 0), before, draft), itemRef("name", 0));
+    assert.equal(refAfterSave(itemRef("name", 2), before, draft), null);
+    assert.equal(refAfterSave(addOnRef("name", 1, 0), before, draft), null);
+  });
 });
 
 describe("the focus after a row is removed (follow-up 974)", () => {
@@ -383,6 +440,36 @@ describe("the Edited mark follows its row (follow-up 974)", () => {
       marks(priced, edit("line_items", [TOAST, tea], [{ ...tea, add_ons: [pearl] }])),
       ["line_items", "line_items/0/add_ons", "line_items/0/add_ons/0/price"],
     );
+  });
+
+  test("a removed row's mark never lands on a neighbour with the same quantity and price", () => {
+    const line = (name, price) => ({ name, quantity: "1", unit_price: null, price, add_ons: [] });
+    const priced = edit("line_items/0/price", "4", "5");
+    // Tea (price edited) removed, "Toats" corrected to "Toast": renamed in the same save, so the
+    // log can't say which it was, and it is marked whole.
+    assert.deepEqual(
+      marks(priced, edit("line_items", [line("Tea", "5"), line("Toats", "5")], [line("Toast", "5")])),
+      ["line_items", "line_items/0"],
+    );
+    assert.deepEqual(
+      marks(priced, edit("line_items", [line("Tea", "5"), line("Toast", "5")], [line("Toast", "5")])),
+      ["line_items"],
+    );
+  });
+
+  test("one of two alike rows left: marked whole if one was edited, else not at all", () => {
+    const two = [ICE, ICE];
+    const removal = edit("line_items/0/add_ons", two, [ICE]);
+    assert.deepEqual(marks(removal), ["line_items/0/add_ons"]);
+    assert.deepEqual(marks(edit("line_items/0/add_ons/1/price", "2.000", "1.000"), removal), [
+      "line_items/0/add_ons",
+      "line_items/0/add_ons/0",
+    ]);
+    // Another like it added: the new one is marked, the first is not.
+    assert.deepEqual(marks(edit("line_items/0/add_ons", [ICE], two)), [
+      "line_items/0/add_ons",
+      "line_items/0/add_ons/1",
+    ]);
   });
 
   test("negative: a removal alone marks no value, and no edits mark nothing", () => {

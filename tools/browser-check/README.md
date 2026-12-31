@@ -347,7 +347,8 @@ Interactions (the app only), from a fresh `/documents`:
   This runs on whatever task the queue hands out first; the same outlines on the run's own CORD upload are a
   separate check, with `--sign-in --allow-writes` only (the sign-in mode above).
 - Add-ons in the review form (follow-ups 974, 995), on the same claimed task, with `--allow-writes` because the
-  claim is a write; **Save is never pressed, so nothing is sent**: two add-ons are added under line 1 and every
+  claim is a write; **Save is never pressed, and any request that could write (not GET or HEAD)
+  fails the check**: two add-ons are added under line 1 and every
   line-item input must have its own label ("Line 1 add-on 2 price"); Tab must go name, quantity, price, Remove; the
   line-item table must fit its panel at 1280 px and the page a 375 px window (there the table may scroll in its own
   box); after Remove the focus must be on the next row's Remove, else the one before, else Add add-on; Discard must

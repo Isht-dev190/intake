@@ -19,7 +19,8 @@ input{width:80px}
      document's task, or generation 1. Faults: ?nolabel (an add-on's price has no label), ?order
      (Remove comes before the price), ?wide (the table is wider than its panel), ?wide375 (the
      page is wider than a phone), ?drop (a removal drops the focus to the page), ?dropdiscard,
-     ?dropsave (so does Discard, or a save), ?keeps (Discard keeps the draft), ?wrongrow (a
+     ?dropsave (so does Discard, or a save), ?keeps (Discard keeps the draft), ?sends (Discard
+     sends a POST), ?wrongrow (a
      message stays at its row number when a row is removed: follow-up 995), ?silent (a refused
      input has no message), ?accepts (nothing is refused), ?wrongmark (the Edited mark stays at
      its row number: follow-up 974), ?dropline (a line's removal drops the focus). -->
@@ -90,6 +91,7 @@ $("form").addEventListener("click", (event) => {
   if (id === "add-line-item") { draft.push({ name: "", price: "", addOns: [] }); render(); focus(id); }
   else if (id === "discard") {
     if (has("keeps")) saved = draft;
+    if (has("sends")) fetch("/", { method: "POST" }).catch(() => {});
     draft = null; problem = null; $("notice").textContent = ""; render();
     if (!has("dropdiscard")) $("edit").focus();
   } else if ((m = /^line-(\d+)-add-add-on$/.exec(id))) {

@@ -74,6 +74,7 @@ def test_the_form_check_passes_and_saves_nothing(
         ("?drop", "after a removal the focus is on the page"),
         ("?drop", "after the last add-on's removal the focus is on the page"),
         ("?dropdiscard", "after Discard the focus is not on Edit fields"),
+        ("?sends", "request(s) that could write, unsaved"),
         ("?keeps&bare", "Discard did not leave the receipt's rows as they were"),
     ],
 )

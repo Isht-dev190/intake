@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useEffectEvent, useRef, useState, useTransition, type Ref } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useTransition, type Ref } from "react";
 import { flushSync } from "react-dom";
 
 import { buttonClass, panelInputClass, primaryButtonClass } from "@/components/controls";
@@ -34,7 +34,9 @@ import {
   pathLabel,
   problemsAfterRemoval,
   problemsInDraft,
+  refAfterDiscard,
   refAfterRemoval,
+  refAfterSave,
   refEditPath,
   refValue,
   refVerdictPath,
@@ -104,6 +106,8 @@ export function ReviewWorkbench({
   const [notice, setNotice] = useState<Notice | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [problems, setProblems] = useState<FieldProblem[]>([]);
+  // The field outlined on the page image (follow-up 299), for one task and generation only.
+  const [picked, setPicked] = useState<{ scope: string; ref: FieldRef } | null>(null);
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState<string | null>(null);
   const [pending, setPending] = useState<Action | null>(null);
@@ -129,6 +133,12 @@ export function ReviewWorkbench({
   const actionable = task !== null && !decided && !detail?.stale && !blocked;
   const canNext = !isPending && !actionable;
   const editing = draft !== null;
+  const scope = task ? `${task.id}:${task.generation}` : null;
+  const selectedRef = picked !== null && picked.scope === scope ? picked.ref : null;
+
+  function pick(ref: FieldRef | null) {
+    setPicked(ref === null || scope === null ? null : { scope, ref });
+  }
 
   // Move focus to the task when a new one arrives or its status changes, so it is announced.
   const focusKey = task ? `${task.id}:${task.status}` : null;
@@ -234,6 +244,7 @@ export function ReviewWorkbench({
     const edits = diff(receipt, draft);
     if (edits.length === 0) {
       focusNext.current = "edit";
+      if (selectedRef) pick(refAfterSave(selectedRef, receipt, draft));
       setDraft(null);
       setProblems([]);
       setNotice({ tone: "ok", text: "No changes to save." });
@@ -252,6 +263,11 @@ export function ReviewWorkbench({
         return;
       }
       focusNext.current = "edit";
+      // The one outlined now: "Show on page" can be pressed while a save is on its way.
+      setPicked((now) => {
+        const ref = now?.scope === scope ? refAfterSave(now.ref, receipt, draft) : null;
+        return ref === null || scope === null ? null : { scope, ref };
+      });
       showTask(out.data, null);
       const n = edits.length;
       setNotice({ tone: "ok", text: `Saved ${n} ${n === 1 ? "change" : "changes"}.` });
@@ -266,6 +282,7 @@ export function ReviewWorkbench({
 
   function discard() {
     focusNext.current = "edit";
+    if (draft && selectedRef) pick(refAfterDiscard(selectedRef, draft));
     setDraft(null);
     clearProblems();
   }
@@ -273,6 +290,7 @@ export function ReviewWorkbench({
   function removeRow(row: RowRef) {
     if (!draft) return;
     setDraft(withoutRow(draft, row));
+    if (selectedRef) pick(refAfterRemoval(selectedRef, row));
     const left = problemsAfterRemoval(problems, row);
     if (problems.length > 0 && left.length === 0) clearProblems();
     else setProblems(left);
@@ -485,6 +503,8 @@ export function ReviewWorkbench({
           draft={draft}
           onDraft={setDraft}
           onRemove={removeRow}
+          selectedRef={selectedRef}
+          onPick={pick}
           problems={problems}
           firstField={firstField}
           editButton={editButton}
@@ -643,6 +663,8 @@ function TaskView({
   draft,
   onDraft,
   onRemove,
+  selectedRef,
+  onPick,
   problems,
   firstField,
   editButton,
@@ -665,6 +687,8 @@ function TaskView({
   draft: Draft | null;
   onDraft: (draft: Draft) => void;
   onRemove: (row: RowRef) => void;
+  selectedRef: FieldRef | null;
+  onPick: (ref: FieldRef | null) => void;
   problems: FieldProblem[];
   firstField: Ref<HTMLInputElement>;
   editButton: Ref<HTMLButtonElement>;
@@ -686,15 +710,11 @@ function TaskView({
   const toCheck = Object.entries(validation?.verdict.fields ?? {})
     .filter(([, state]) => state === "untrusted")
     .map(([path]) => path);
-  const edited = editedPaths(edits);
+  const edited = useMemo(() => editedPaths(edits), [edits]);
   const extracted = result.extraction?.output.line_items;
   const linesMatchExtraction =
     Array.isArray(extracted) && extracted.length === receipt.line_items.length;
   const editing = draft !== null;
-  // The field outlined on the page image (follow-up 299), for this task and generation only.
-  const scope = `${task.id}:${task.generation}`;
-  const [picked, setPicked] = useState<{ scope: string; ref: FieldRef } | null>(null);
-  const selectedRef = picked !== null && picked.scope === scope ? picked.ref : null;
   const selection =
     selectedRef === null
       ? null
@@ -711,17 +731,11 @@ function TaskView({
           ),
         };
 
-  /** The outline goes with its row, and the focus, which the pressed button held, to the row
-   * that took its place (`focusAfterRemoval`). */
+  /** The focus, which the pressed button held, goes to the row that took the removed one's
+   * place (`focusAfterRemoval`). */
   function remove(row: RowRef) {
     if (!draft) return;
-    flushSync(() => {
-      onRemove(row);
-      if (selectedRef !== null) {
-        const ref = refAfterRemoval(selectedRef, row);
-        setPicked(ref === null ? null : { scope, ref });
-      }
-    });
+    flushSync(() => onRemove(row));
     document.getElementById(focusAfterRemoval(withoutRow(draft, row), row))?.focus();
   }
 
@@ -774,7 +788,7 @@ function TaskView({
             generation={task.generation}
             filename={result.filename}
             selection={selection}
-            onClearSelection={() => setPicked(null)}
+            onClearSelection={() => onPick(null)}
           />
         </div>
         <div className="flex min-w-0 flex-col gap-8">
@@ -941,7 +955,7 @@ function TaskView({
                 firstInput={firstField}
                 disabled={busy}
                 selected={selectedRef}
-                onSelect={(ref) => setPicked(ref === null ? null : { scope, ref })}
+                onSelect={onPick}
               />
               {editing ? (
                 <div className="flex flex-wrap items-center gap-3">
