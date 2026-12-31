@@ -52,7 +52,8 @@ function FieldValue({
       {text === null ? (
         <span className="text-muted italic">not printed</span>
       ) : (
-        <span className="font-mono whitespace-pre-wrap break-all">{text}</span>
+        // Broken only between words: an amount split over two lines reads as another amount.
+        <span className="block max-w-md font-mono whitespace-pre-wrap break-words">{text}</span>
       )}
       <span className="text-small">
         <StatusMark mark={mark} />
@@ -165,39 +166,41 @@ function DecisionSection({ validation }: { validation: Validation | null }) {
         <summary className="cursor-pointer px-3 py-2">
           Rule results: {rules.length} run, {failed} failed
         </summary>
-        <table className="w-full border-collapse text-left">
-          <caption className="sr-only">Rule results</caption>
-          <thead className="text-muted">
-            <tr className="border-y border-border">
-              <th scope="col" className="px-3 py-2 font-medium">
-                Rule
-              </th>
-              <th scope="col" className="px-3 py-2 font-medium">
-                Result
-              </th>
-              <th scope="col" className="px-3 py-2 font-medium">
-                Fields
-              </th>
-              <th scope="col" className="px-3 py-2 font-medium">
-                Detail
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {rules.map((rule, i) => (
-              <tr key={i} className="border-b border-border last:border-b-0">
-                <th scope="row" className="px-3 py-2 font-mono font-normal">
-                  {rule.rule}
+        <div className="relative overflow-x-auto">
+          <table className="w-full border-collapse text-left">
+            <caption className="sr-only">Rule results</caption>
+            <thead className="text-muted">
+              <tr className="border-y border-border">
+                <th scope="col" className="px-3 py-2 font-medium">
+                  Rule
                 </th>
-                <td className="px-3 py-2">
-                  <StatusMark mark={RULE_MARK[rule.status]} />
-                </td>
-                <td className="px-3 py-2 font-mono break-all">{rule.fields.join(", ")}</td>
-                <td className="px-3 py-2 text-muted">{rule.detail}</td>
+                <th scope="col" className="px-3 py-2 font-medium">
+                  Result
+                </th>
+                <th scope="col" className="px-3 py-2 font-medium">
+                  Fields
+                </th>
+                <th scope="col" className="px-3 py-2 font-medium">
+                  Detail
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rules.map((rule, i) => (
+                <tr key={i} className="border-b border-border last:border-b-0">
+                  <th scope="row" className="px-3 py-2 font-mono font-normal">
+                    {rule.rule}
+                  </th>
+                  <td className="px-3 py-2">
+                    <StatusMark mark={RULE_MARK[rule.status]} />
+                  </td>
+                  <td className="px-3 py-2 font-mono break-all">{rule.fields.join(", ")}</td>
+                  <td className="px-3 py-2 text-muted">{rule.detail}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </details>
     </section>
   );
@@ -221,7 +224,7 @@ function ReceiptSection({
         {HEADER_FIELDS.map(([key, label]) => (
           <div key={key} className="contents">
             <dt className="text-muted">{label}</dt>
-            <dd>
+            <dd className="min-w-0">
               <FieldValue value={output[key]} path={key} validation={validation} />
             </dd>
           </div>

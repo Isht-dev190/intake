@@ -13,34 +13,43 @@ import {
   addOnsEditPath,
   editPath,
   verdictPath,
+  type ItemField,
   type Receipt,
 } from "@/lib/receipt";
 import type { FieldProblem } from "@/lib/review";
 import { EDITED_MARK, FIELD_MARK, NOT_VALIDATED_MARK, type Mark } from "@/lib/status";
 
 import {
+  ADD_LINE_ID,
   EMPTY_ADD_ON,
   EMPTY_ITEM,
+  addAddOnId,
+  addOnRef,
+  itemRef,
   refEditPath,
+  removeId,
   withAddOn,
   withItem,
-  withoutAddOn,
   type Draft,
   type FieldRef,
+  type RowRef,
 } from "./draft";
 import { flaggedFirst } from "./field-order";
 
-/** The toggle that outlines a field's lines on the page image; pressed while it is shown. */
+/** The toggle that outlines a field's lines on the page image; pressed while it is shown. In a
+ * line item's cell (`wrap`) its label may take two lines, so all five columns fit the panel. */
 function ShowOnPage({
   field,
   selected,
   onSelect,
   disabled,
+  wrap = false,
 }: {
   field: FieldRef;
   selected: FieldRef | null;
   onSelect: (ref: FieldRef | null) => void;
   disabled: boolean;
+  wrap?: boolean;
 }) {
   const pressed = selected !== null && refEditPath(selected) === refEditPath(field);
   return (
@@ -49,10 +58,14 @@ function ShowOnPage({
       aria-pressed={pressed}
       disabled={disabled}
       onClick={() => onSelect(pressed ? null : field)}
-      className={`${buttonClass} whitespace-nowrap text-small`}
+      className={`${buttonClass} text-small ${wrap ? "text-left" : "whitespace-nowrap"}`}
     >
-      <span aria-hidden="true">{pressed ? "■ " : "□ "}</span>
-      Show on page<span className="sr-only">: {field.label}</span>
+      <span className="whitespace-nowrap">
+        <span aria-hidden="true">{pressed ? "■ " : "□ "}</span>
+        Show
+      </span>{" "}
+      <span className="whitespace-nowrap">on page</span>
+      <span className="sr-only">: {field.label}</span>
     </button>
   );
 }
@@ -60,12 +73,15 @@ function ShowOnPage({
 type Props = {
   receipt: Receipt;
   validation: Validation | null;
-  // Edit paths a reviewer changed in this task (`total`, `line_items/0/add_ons`, `line_items`).
+  // Edit paths a reviewer changed in this task, as the rows stand now (`draft.editedPaths`):
+  // `total`, `line_items/0/add_ons`, `line_items`.
   editedPaths: ReadonlySet<string>;
   // Per-line validation marks line up only while the line list is the extraction's.
   linesMatchExtraction: boolean;
   draft: Draft | null;
   onDraft: (draft: Draft) => void;
+  // Removes a row with its problems, and moves the keyboard focus to the next one.
+  onRemove: (row: RowRef) => void;
   problems: readonly FieldProblem[];
   firstInput: Ref<HTMLInputElement>;
   disabled: boolean;
@@ -78,7 +94,8 @@ function Value({ value }: { value: string | null }) {
   return value === null ? (
     <span className="text-muted italic">not printed</span>
   ) : (
-    <span className="font-mono whitespace-pre-wrap break-all">{value}</span>
+    // Broken only between words: an amount split over two lines reads as another amount.
+    <span className="block max-w-md font-mono whitespace-pre-wrap break-words">{value}</span>
   );
 }
 
@@ -101,6 +118,14 @@ function Marks({ marks }: { marks: Mark[] }) {
     </span>
   );
 }
+
+/** Narrowest inputs that show a usual value, so the table fits the panel with its buttons. */
+const CELL_WIDTH: Record<ItemField, string> = {
+  name: "min-w-20",
+  quantity: "min-w-14",
+  unit_price: "min-w-20",
+  price: "min-w-20",
+};
 
 /** One editable cell of the line-item table: a line's or an add-on's, with its problems. */
 function CellInput({
@@ -133,7 +158,8 @@ function CellInput({
         aria-describedby={problems.length > 0 ? `${id}-problem` : undefined}
         onFocus={() => onSelect(field)}
         onChange={(e) => onChange(e.target.value)}
-        className={`w-full min-w-24 font-mono ${panelInputClass}`}
+        size={1} // the column's share sets the width, not the browser's 20 characters
+        className={`w-full font-mono ${field.kind === "header" ? "" : CELL_WIDTH[field.key]} ${panelInputClass}`}
       />
       <Problems id={`${id}-problem`} problems={problems} />
     </span>
@@ -161,7 +187,7 @@ function CellValue({
       <Value value={value} />
       {marks.length > 0 ? <Marks marks={marks} /> : null}
       {value !== null ? (
-        <ShowOnPage field={field} selected={selected} onSelect={onSelect} disabled={disabled} />
+        <ShowOnPage wrap field={field} selected={selected} onSelect={onSelect} disabled={disabled} />
       ) : null}
     </span>
   );
@@ -174,6 +200,7 @@ export function ReceiptPanel({
   linesMatchExtraction,
   draft,
   onDraft,
+  onRemove,
   problems,
   firstInput,
   disabled,
@@ -193,6 +220,8 @@ export function ReceiptPanel({
   const addOnsEditedLines = showLineMarks
     ? rows.flatMap((_, i) => (addOnsEdited(i) ? [i + 1] : []))
     : [];
+  // Tighter while editing, so five columns of inputs and the row's buttons fit the panel.
+  const cell = draft ? "px-2 py-2" : "px-3 py-2";
   // U5: flagged fields first (Check, Absent, Trusted), from the verdict, so the order holds
   // while editing. Line items stay in printed order: their numbers are the receipt's lines.
   const headerFields = flaggedFirst(HEADER_FIELDS, ([key]) => validation?.verdict.fields[verdictPath(key)]);
@@ -279,13 +308,13 @@ export function ReceiptPanel({
         <h3 className="font-semibold">Line items</h3>
         {!showLineMarks ? (
           <p className="text-small text-muted">
-            <StatusMark mark={EDITED_MARK} /> The line list was changed in review, so per-line
+            <StatusMark mark={EDITED_MARK} />: the line list was changed in review, so per-line
             validation marks are hidden: they refer to the extraction’s lines.
           </p>
         ) : null}
         {addOnsEditedLines.length > 0 ? (
           <p className="text-small text-muted">
-            <StatusMark mark={EDITED_MARK} /> Add-ons were added or removed in review under line{" "}
+            <StatusMark mark={EDITED_MARK} />: add-ons were added or removed in review under line{" "}
             {addOnsEditedLines.join(", ")}, so their validation marks are hidden: they refer to the
             extraction’s add-ons.
           </p>
@@ -300,17 +329,22 @@ export function ReceiptPanel({
               <caption className="sr-only">Line items, in printed order</caption>
               <thead className="text-muted">
                 <tr className="border-b border-border">
-                  <th scope="col" className="px-3 py-2 text-right font-medium">
+                  <th scope="col" className={`${cell} text-right font-medium`}>
                     <span aria-hidden="true">#</span>
                     <span className="sr-only">Line</span>
                   </th>
                   {ITEM_FIELDS.map(([key, label]) => (
-                    <th key={key} scope="col" className="px-3 py-2 font-medium">
+                    <th
+                      key={key}
+                      scope="col"
+                      // While editing, a name gets the width the other inputs don't need.
+                      className={`${cell} font-medium ${draft && key === "name" ? "w-full" : ""}`}
+                    >
                       {label}
                     </th>
                   ))}
                   {draft ? (
-                    <th scope="col" className="px-3 py-2 font-medium">
+                    <th scope="col" className={`${cell} font-medium`}>
                       <span className="sr-only">Actions</span>
                     </th>
                   ) : null}
@@ -320,24 +354,19 @@ export function ReceiptPanel({
                 {rows.map((row, i) => (
                   <Fragment key={i}>
                   <tr className="border-b border-border align-top last:border-b-0">
-                    <th scope="row" className="px-3 py-2 text-right font-normal tabular-nums">
+                    <th scope="row" className={`${cell} text-right font-normal tabular-nums`}>
                       {i + 1}
                     </th>
-                    {ITEM_FIELDS.map(([key, label]) => {
+                    {ITEM_FIELDS.map(([key]) => {
                       const path = editPath(key, i);
-                      const field: FieldRef = {
-                        kind: "item",
-                        key,
-                        line: i,
-                        label: `Line ${i + 1} ${label.toLowerCase()}`,
-                      };
+                      const field = itemRef(key, i);
                       const marks: Mark[] = [];
                       if (showLineMarks) marks.push(fieldMark(verdictPath(key, i)));
                       if (editedPaths.has(path) || editedPaths.has(`line_items/${i}`)) {
                         marks.push(EDITED_MARK);
                       }
                       return (
-                        <td key={key} className="px-3 py-2">
+                        <td key={key} className={cell}>
                           {draft ? (
                             <CellInput
                               id={`line-${i}-${key}`}
@@ -362,19 +391,19 @@ export function ReceiptPanel({
                       );
                     })}
                     {draft ? (
-                      <td className="px-3 py-2">
+                      <td className={cell}>
                         <span className="flex flex-col items-start gap-1">
                           <button
+                            id={removeId({ line: i })}
                             type="button"
                             disabled={disabled}
-                            onClick={() =>
-                              onDraft({ ...draft, items: draft.items.filter((_, j) => j !== i) })
-                            }
+                            onClick={() => onRemove({ line: i })}
                             className={`${buttonClass} whitespace-nowrap`}
                           >
                             Remove<span className="sr-only"> line {i + 1}</span>
                           </button>
                           <button
+                            id={addAddOnId(i)}
                             type="button"
                             disabled={disabled}
                             onClick={() =>
@@ -397,23 +426,17 @@ export function ReceiptPanel({
                       key={`${i}-${j}`}
                       className="border-b border-border align-top text-small last:border-b-0"
                     >
-                      <th scope="row" className="px-3 py-2 text-right font-normal text-muted">
+                      <th scope="row" className={`${cell} text-right font-normal text-muted`}>
                         <span aria-hidden="true">↳</span>
                         <span className="sr-only">
                           Line {i + 1} add-on {j + 1}
                         </span>
                       </th>
-                      {ITEM_FIELDS.map(([key, label]) => {
+                      {ITEM_FIELDS.map(([key]) => {
                         // An add-on has no unit price (receipt-v3).
-                        if (key === "unit_price") return <td key={key} className="px-3 py-2" />;
+                        if (key === "unit_price") return <td key={key} className={cell} />;
                         const path = addOnEditPath(i, j, key);
-                        const field: FieldRef = {
-                          kind: "add_on",
-                          key,
-                          line: i,
-                          index: j,
-                          label: `Line ${i + 1} add-on ${j + 1} ${label.toLowerCase()}`,
-                        };
+                        const field = addOnRef(key, i, j);
                         const marks: Mark[] = [];
                         if (showLineMarks && !addOnsEdited(i)) {
                           marks.push(fieldMark(addOnVerdictPath(i, j, key)));
@@ -426,7 +449,7 @@ export function ReceiptPanel({
                           marks.push(EDITED_MARK);
                         }
                         return (
-                          <td key={key} className={key === "name" ? "py-2 pr-3 pl-6" : "px-3 py-2"}>
+                          <td key={key} className={key === "name" ? `${cell} pl-6` : cell}>
                             {draft ? (
                               <CellInput
                                 id={`line-${i}-add-on-${j}-${key}`}
@@ -453,11 +476,12 @@ export function ReceiptPanel({
                         );
                       })}
                       {draft ? (
-                        <td className="px-3 py-2">
+                        <td className={cell}>
                           <button
+                            id={removeId({ line: i, index: j })}
                             type="button"
                             disabled={disabled}
-                            onClick={() => onDraft(withoutAddOn(draft, i, j))}
+                            onClick={() => onRemove({ line: i, index: j })}
                             className={`${buttonClass} whitespace-nowrap`}
                           >
                             Remove
@@ -479,6 +503,7 @@ export function ReceiptPanel({
         {draft ? (
           <div>
             <button
+              id={ADD_LINE_ID}
               type="button"
               disabled={disabled}
               onClick={() =>

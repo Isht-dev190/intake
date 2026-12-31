@@ -66,7 +66,7 @@ function Boxes({ boxes }: { boxes: readonly FieldBox[] }) {
             height: `${box.height}%`,
           }}
         >
-          <span className="absolute -top-5 left-0 rounded-control bg-foreground px-1 font-mono text-small text-background">
+          <span className="absolute -top-5 left-0 rounded-control bg-foreground px-1 font-mono text-small text-background ring-1 ring-background">
             {i + 1}
           </span>
         </span>
