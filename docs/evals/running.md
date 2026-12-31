@@ -451,3 +451,19 @@ tolerance's first values (480) on predictions already recorded. It writes `docs/
   rules version, rules source sha256 (`RULES_SOURCES`: the rules, validate, the receipt schema and the report module) or
   classes version, a changed source record or texts, and `--parser-version` (the report names its own).
 - Run it on a clean commit for a committed record; the numbers go in the PROJECT.md registry only from that record.
+
+## Rule candidates: what stricter rules would newly review (follow-ups 1011, 1012, 1013, 1016)
+`uv run --no-sync python -m intake_evals rule-candidates RECORD.json... --parse-cache DIR --parser-version V` (from
+`apps/api`; no stack, no model call) asks, for each stored prediction of image-first or hybrid dev records, which
+candidate rules would send it to review. No rule changes: it is evidence for a decision. The module's docstring
+(`intake_evals.rule_candidates`) states each candidate in one sentence, and `evals/tests/test_rule_candidates.py`
+(`STOPPED`, `HONEST`) which attack and honest receipts each one stops. It writes `docs/runs/rule-candidates-<id>.json`
+with names of rules and candidates only, no document text; `--verify REPORT` re-runs one (exit 1 if it differs).
+- **Views**: as deployed; with OCR tolerance; ignoring grounding failures (most photos fail grounding); every prediction, accepted
+  or not (`*_all`); and the rules and candidates on the lines CORD's annotators
+  typed from the photo in place of our OCR (`printed_lines`), which needs the local snapshot (`INTAKE_EVALS_CORD_DIR`).
+- **Counts** per repeat: accepted receipts a candidate would newly review, split into fully correct (false reviews) and
+  holding an error (catches; and how many of those have a wrong total), and `not_judged`: receipts whose values the text
+  lacks, so a 0 beside it is missing evidence. A catch can be a coincidence: the error need not be what the rule saw.
+- **Refused** (exit 2), beyond the grounding report's refusals: any split but dev and any sample outside the 30-document
+  selection sample, so the test split and the dev holdout are never read.
