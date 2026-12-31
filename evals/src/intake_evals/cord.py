@@ -21,9 +21,11 @@ Mapping rules (also in `docs/evals/dataset.md`; the scorer depends on them):
   different values is a `CordFormatError` naming the document, which an overlay exclusion or
   correction resolves.
 - Menu entries with none of nm/cnt/unitprice/price are dropped (they carry only labels we drop).
-- Every labelled field outside `CORD_V2_FIELDS` is dropped and counted per path in
-  `CordSplit.dropped`, so a report can say what was not scored. Nested sub-items (`menu.sub`)
-  are dropped, not flattened into line items: they are modifiers of the item above them.
+- Every labelled field outside `CORD_V2_FIELDS` and `CORD_V2_ADD_ON_FIELDS` is dropped and
+  counted per path in `CordSplit.dropped`, so a report can say what was not scored.
+- Nested sub-items (`menu.sub`, one object or a list) become the item's `add_ons` (receipt-v3),
+  in label order, never line items of their own: they are add-ons or options of the item above
+  them. A sub-item with none of nm/cnt/price is dropped and counted, like an empty menu entry.
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from intake_evals.types import Sample
-from intake_schemas.receipt import CORD_V2_FIELDS, LineItem, Receipt
+from intake_schemas.receipt import CORD_V2_ADD_ON_FIELDS, CORD_V2_FIELDS, AddOn, LineItem, Receipt
 
 DATASET: Final = "naver-clova-ix/cord-v2"
 # The Hugging Face commit every run reads (accessed 2026-12-24; last change on the hub 2022-07-19).
@@ -66,6 +68,10 @@ _ITEM_FIELDS: Final[Mapping[str, str]] = {
     k.removeprefix("menu."): v.removeprefix("line_items[].")
     for k, v in CORD_V2_FIELDS.items()
     if k.startswith("menu.")
+}
+_ADD_ON_FIELDS: Final[Mapping[str, str]] = {
+    k.removeprefix("menu.sub."): v.removeprefix("line_items[].add_ons[].")
+    for k, v in CORD_V2_ADD_ON_FIELDS.items()
 }
 _SECTION_FIELDS: Final[Mapping[str, Mapping[str, str]]] = {
     section: {
@@ -120,6 +126,24 @@ def _count_dropped(value: Any, path: str, dropped: Counter[str]) -> None:
         dropped[path] += 1
 
 
+def _add_ons(value: Any, dropped: Counter[str]) -> list[AddOn]:
+    """`menu.sub` (one object or a list) as add-ons, in label order (receipt-v3)."""
+    add_ons: list[AddOn] = []
+    for entry in _objects(value, "menu.sub"):
+        fields: dict[str, str | None] = {}
+        for key, sub in entry.items():
+            if key in _ADD_ON_FIELDS:
+                fields[_ADD_ON_FIELDS[key]] = _scalar(sub, f"menu.sub.{key}")
+            else:
+                _count_dropped(sub, f"menu.sub.{key}", dropped)
+        add_on = AddOn(**fields)
+        if add_on == AddOn():
+            dropped["menu.sub (entry with no mapped field)"] += 1
+        else:
+            add_ons.append(add_on)
+    return add_ons
+
+
 def map_gt_parse(gt_parse: Mapping[str, Any]) -> Mapped:
     """Map one CORD v2 `gt_parse` object to `Receipt`, counting what is dropped."""
     dropped: Counter[str] = Counter()
@@ -130,12 +154,15 @@ def map_gt_parse(gt_parse: Mapping[str, Any]) -> Mapped:
         if section == "menu":
             for entry in _objects(value, "menu"):
                 fields: dict[str, str | None] = {}
+                add_ons: list[AddOn] = []
                 for key, sub in entry.items():
                     if key in _ITEM_FIELDS:
                         fields[_ITEM_FIELDS[key]] = _scalar(sub, f"menu.{key}")
+                    elif key == "sub":
+                        add_ons = _add_ons(sub, dropped)
                     else:
                         _count_dropped(sub, f"menu.{key}", dropped)
-                item = LineItem(**fields)
+                item = LineItem(**fields, add_ons=add_ons)
                 if item == LineItem():
                     dropped["menu (entry with no mapped field)"] += 1
                 else:

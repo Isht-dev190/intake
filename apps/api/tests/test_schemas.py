@@ -9,9 +9,11 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from intake_schemas import SCHEMA_VERSION, LineItem, Receipt, receipt_json_schema
+from intake_schemas import SCHEMA_VERSION, AddOn, LineItem, Receipt, receipt_json_schema
 from intake_schemas.receipt import (
+    CORD_V2_ADD_ON_FIELDS,
     CORD_V2_FIELDS,
+    MAX_ADD_ONS,
     SCHEMA_FILE,
     SUPPORTED_KEYWORDS,
     _portable,
@@ -21,8 +23,20 @@ from intake_schemas.receipt import (
 # A CORD-style receipt: Indonesian separators, kept as printed.
 EXAMPLE: dict[str, Any] = {
     "line_items": [
-        {"name": "JASMINE MT ( L )", "quantity": "1", "unit_price": None, "price": "24,000"},
-        {"name": "COCONUT JELLY", "quantity": None, "unit_price": None, "price": "4,000"},
+        {
+            "name": "JASMINE MT ( L )",
+            "quantity": "1",
+            "unit_price": None,
+            "price": "24,000",
+            "add_ons": [{"name": "LESS ICE", "quantity": None, "price": None}],
+        },
+        {
+            "name": "COCONUT JELLY",
+            "quantity": None,
+            "unit_price": None,
+            "price": "4,000",
+            "add_ons": [],
+        },
     ],
     "subtotal": "28,000",
     "tax": None,
@@ -42,7 +56,7 @@ def test_committed_schema_matches_models() -> None:
 
 
 def test_schema_version_is_pinned() -> None:
-    assert SCHEMA_VERSION == "receipt-v2"
+    assert SCHEMA_VERSION == "receipt-v3"
 
 
 # What validation does to a fixed set of probe values, hashed, per schema version (review of
@@ -52,6 +66,7 @@ def test_schema_version_is_pinned() -> None:
 # `intake_evals.harness.RETIRED_SCHEMA_VERSIONS`, and add the new pin here. Never edit a pin.
 VALIDATOR_FINGERPRINTS = {
     "receipt-v2": "04272c154a57760763fa1ff6ffba6c01c2e6d024e4ecb76360993a4a2d9e28cc",
+    "receipt-v3": "ef0db13749f304a2c6b5847ae562b16cd11aed39a4c731545392dcedbd11fc61",
 }
 PROBES: list[object] = [
     None,
@@ -83,15 +98,31 @@ PROBES: list[object] = [
 
 def _validator_fingerprint() -> str:
     outcomes = []
+    # From receipt-v3 on, an add-on's name and price are probed too, and the add-on count bound.
+    fields = ("total", "name", "add_on_name", "add_on_price")
     for probe in PROBES:
-        for field in ("total", "name"):
-            data = {"line_items": [{field: probe}]} if field == "name" else {field: probe}
+        for field in fields:
+            if field == "name":
+                data: dict[str, Any] = {"line_items": [{field: probe}]}
+            elif field.startswith("add_on_"):
+                add_on = {field.removeprefix("add_on_"): probe}
+                data = {"line_items": [{"add_ons": [add_on]}]}
+            else:
+                data = {field: probe}
             try:
                 receipt = Receipt.model_validate(data)
             except ValidationError as exc:
                 outcomes.append([field, "refused", sorted(e["type"] for e in exc.errors())])
             else:
                 outcomes.append([field, receipt.model_dump(mode="json")])
+    for count in (MAX_ADD_ONS, MAX_ADD_ONS + 1):
+        data = {"line_items": [{"add_ons": [{"name": "x"}] * count}]}
+        try:
+            Receipt.model_validate(data)
+        except ValidationError as exc:
+            outcomes.append(["add_ons", count, "refused", sorted(e["type"] for e in exc.errors())])
+        else:
+            outcomes.append(["add_ons", count, "kept"])
     material = json.dumps([render_receipt_schema(), outcomes], ensure_ascii=True)
     return hashlib.sha256(material.encode("ascii")).hexdigest()
 
@@ -246,3 +277,49 @@ def test_cord_mapping_covers_the_labels_adr_0016_scores() -> None:
 def test_unknown_schema_path_does_not_resolve() -> None:
     with pytest.raises(KeyError):
         _resolve(receipt_json_schema(), "line_items[].sku")
+
+
+# --- receipt-v3: add-ons -------------------------------------------------------------------
+
+
+def test_add_ons_follow_the_value_rules() -> None:
+    item = LineItem.model_validate(
+        {"name": "TEA", "add_ons": [{"name": " Less\u200bIce ", "price": "  ", "quantity": "1"}]}
+    )
+    assert item.add_ons == [AddOn(name=" LessIce ", quantity="1")]  # invisible out, blank null
+
+
+def test_add_on_bounds_are_the_item_bounds() -> None:
+    """Negative: an add-on value over its bound, or more add-ons than MAX_ADD_ONS, is refused."""
+    LineItem.model_validate({"add_ons": [{"name": "n" * 256, "price": "x" * 64}]})
+    with pytest.raises(ValidationError, match="longer than 256"):
+        LineItem.model_validate({"add_ons": [{"name": "n" * 257}]})
+    with pytest.raises(ValidationError, match="longer than 64"):
+        LineItem.model_validate({"add_ons": [{"price": "x" * 65}]})
+    with pytest.raises(ValidationError, match="NUL"):
+        LineItem.model_validate({"add_ons": [{"quantity": "1\x00"}]})
+    LineItem.model_validate({"add_ons": [{"name": "x"}] * MAX_ADD_ONS})
+    with pytest.raises(ValidationError, match=f"more than {MAX_ADD_ONS} add-ons"):
+        LineItem.model_validate({"add_ons": [{"name": "x"}] * (MAX_ADD_ONS + 1)})
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        LineItem.model_validate({"add_ons": [{"name": "x", "unit_price": "1"}]})
+
+
+def test_a_receipt_v2_item_without_add_ons_still_validates() -> None:
+    receipt = Receipt.model_validate({"line_items": [{"name": "X", "price": "1"}]})
+    assert receipt.line_items[0].add_ons == []
+
+
+def test_add_ons_are_in_the_model_schema_and_every_key_is_required() -> None:
+    item = receipt_json_schema()["properties"]["line_items"]["items"]
+    assert item["required"] == ["name", "quantity", "unit_price", "price", "add_ons"]
+    add_on = item["properties"]["add_ons"]["items"]
+    assert add_on["required"] == ["name", "quantity", "price"]
+    assert add_on["additionalProperties"] is False
+    assert "maxItems" not in json.dumps(item)  # the bound is validation only (portable subset)
+
+
+def test_cord_add_on_mapping_targets_add_on_fields() -> None:
+    assert set(CORD_V2_ADD_ON_FIELDS) == {"menu.sub.nm", "menu.sub.cnt", "menu.sub.price"}
+    for path in CORD_V2_ADD_ON_FIELDS.values():
+        assert path.removeprefix("line_items[].add_ons[].") in AddOn.model_fields

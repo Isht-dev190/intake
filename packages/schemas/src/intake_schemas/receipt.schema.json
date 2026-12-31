@@ -41,6 +41,55 @@
         "additionalProperties": false,
         "description": "One purchased item line.",
         "properties": {
+          "add_ons": {
+            "description": "Add-on or option lines printed under this item (toppings, sizes, sugar or ice level, a set's parts), in printed order; never a separate purchased item. Empty if none.",
+            "items": {
+              "additionalProperties": false,
+              "description": "One add-on or option line printed under an item (a topping, \"Less Ice\", a set's part).",
+              "properties": {
+                "name": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Add-on name exactly as printed, or null."
+                },
+                "price": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Price of the add-on exactly as printed, or null if not printed."
+                },
+                "quantity": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Quantity of the add-on exactly as printed, or null if not printed."
+                }
+              },
+              "required": [
+                "name",
+                "quantity",
+                "price"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "name": {
             "anyOf": [
               {
@@ -90,7 +139,8 @@
           "name",
           "quantity",
           "unit_price",
-          "price"
+          "price",
+          "add_ons"
         ],
         "type": "object"
       },

@@ -90,14 +90,18 @@ Mapping choices (fixed before any run):
    label order.
 4. **Section groups are merged.** The same key in two groups with different values is a `CordFormatError` naming the
    document. It is fixed with an overlay entry, never by picking one value silently.
-5. **Sub-items (`menu.sub`) are dropped, not flattened into line items.** They are modifiers of the item above them
-   (extra toppings, options), and their prices may or may not be included in the parent's price. Flattening them
-   would ask the model to list modifiers as purchases. This is a scoring choice. The item-matching rule for line items
-   lives in the scorer.
+5. **Sub-items (`menu.sub`) are the item's add-ons, never line items of their own** (receipt-v3, the maintainer's
+   decision of 2026-12-31; before it they were dropped). They are add-ons or options of the item above them (extra
+   toppings, sugar or ice level, a set's parts), and their prices may or may not be included in the parent's price.
+   `menu.sub.nm`, `.cnt` and `.price` map to the add-on's name, quantity and price
+   (`intake_schemas.receipt.CORD_V2_ADD_ON_FIELDS`); other sub-item keys are dropped and counted, and a sub-item with
+   none of the three is dropped as `menu.sub (entry with no mapped field)`. The scorer matches add-ons apart from
+   items (`docs/evals/metric.md`, metric-v2).
 6. **A menu entry with none of nm/cnt/unitprice/price** is dropped (counted as `menu (entry with no mapped field)`).
 7. **Every other labelled field is dropped and counted** per path in `CordSplit.dropped`, so a run can report what was
    not scored:
-   - `menu`: `num`, `discountprice`, `itemsubtotal`, `vatyn`, `etc`, `sub.*` (and any flat `sub_*` keys);
+   - `menu`: `num`, `discountprice`, `itemsubtotal`, `vatyn`, `etc`, `sub.unitprice`, `sub.etc` (and any flat `sub_*`
+     keys);
    - `void_menu.*` and `void_total.*` (cancelled lines: not part of what was paid);
    - `sub_total`: `subtotal_count`, `othersvc_price`, `tax_and_service`, `etc`;
    - `total`: `total_etc`, `creditcardprice`, `emoneyprice`, `menutype_cnt`, `menuqty_cnt`.

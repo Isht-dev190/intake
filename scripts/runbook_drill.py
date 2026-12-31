@@ -96,8 +96,8 @@ FINAL_POSITIONS: Final = frozenset({"delivered", "needs_review", "rejected"})
 RECEIPT_LINES: Final = ("LATTE 4.50", "MUFFIN 3.25", "TAX 0.62", "TOTAL 8.37")
 DRILL_RECEIPT: Final[Mapping[str, Any]] = {
     "line_items": [
-        {"name": "LATTE", "quantity": None, "unit_price": None, "price": "4.50"},
-        {"name": "MUFFIN", "quantity": None, "unit_price": None, "price": "3.25"},
+        {"name": "LATTE", "quantity": None, "unit_price": None, "price": "4.50", "add_ons": []},
+        {"name": "MUFFIN", "quantity": None, "unit_price": None, "price": "3.25", "add_ons": []},
     ],
     "subtotal": None,
     "tax": "0.62",

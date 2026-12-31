@@ -1,10 +1,11 @@
 /**
- * The receipt shape (packages/schemas/src/intake_schemas/receipt.py, `receipt-v2`) for display
+ * The receipt shape (packages/schemas/src/intake_schemas/receipt.py, `receipt-v3`) for display
  * and review. Every value is the text as printed, or null when the receipt doesn't show it.
  * Values are untrusted document data: render them as text only.
  */
 
 export type ItemField = "name" | "quantity" | "unit_price" | "price";
+export type AddOnField = "name" | "quantity" | "price";
 export type HeaderField =
   | "subtotal"
   | "tax"
@@ -14,7 +15,9 @@ export type HeaderField =
   | "cash"
   | "change";
 
-export type LineItem = Record<ItemField, string | null>;
+/** An add-on or option line printed under an item (receipt-v3: a topping, "Less Ice"). */
+export type AddOn = Record<AddOnField, string | null>;
+export type LineItem = Record<ItemField, string | null> & { add_ons: AddOn[] };
 export type Receipt = Record<HeaderField, string | null> & { line_items: LineItem[] };
 
 // Header fields and line-item fields in schema order.
@@ -35,27 +38,89 @@ export const ITEM_FIELDS: readonly (readonly [ItemField, string])[] = [
   ["price", "Price"],
 ];
 
+export const ADD_ON_FIELDS: readonly (readonly [AddOnField, string])[] = [
+  ["name", "Name"],
+  ["quantity", "Quantity"],
+  ["price", "Price"],
+];
+
 function text(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+/** An item's add-ons read defensively: a receipt-v2 item (no `add_ons`) has none. */
+export function toAddOns(raw: unknown): AddOn[] {
+  const list = Array.isArray(raw) ? (raw as unknown[]) : [];
+  return list.map((entry) => {
+    const row = record(entry);
+    return { name: text(row.name), quantity: text(row.quantity), price: text(row.price) };
+  });
+}
+
+/** One line item read defensively from API JSON: unknown keys dropped, non-strings as JSON text. */
+export function toLineItem(raw: unknown): LineItem {
+  const row = record(raw);
+  return {
+    name: text(row.name),
+    quantity: text(row.quantity),
+    unit_price: text(row.unit_price),
+    price: text(row.price),
+    add_ons: toAddOns(row.add_ons),
+  };
+}
+
 /** A receipt read defensively from API JSON: unknown keys dropped, non-strings as JSON text. */
 export function toReceipt(raw: Record<string, unknown>): Receipt {
   const items = Array.isArray(raw.line_items) ? (raw.line_items as unknown[]) : [];
-  const receipt = {
-    line_items: items.map((item) => {
-      const row = typeof item === "object" && item !== null ? (item as Record<string, unknown>) : {};
-      return Object.fromEntries(ITEM_FIELDS.map(([key]) => [key, text(row[key])])) as LineItem;
-    }),
-  } as Receipt;
+  const receipt = { line_items: items.map(toLineItem) } as Receipt;
   for (const [key] of HEADER_FIELDS) receipt[key] = text(raw[key]);
   return receipt;
+}
+
+function isText(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function hasOnly(value: object, fields: readonly (readonly [string, string])[]): boolean {
+  const row = value as Record<string, unknown>;
+  return (
+    Object.keys(row).every((k) => fields.some(([f]) => f === k)) &&
+    fields.every(([f]) => isText(row[f]))
+  );
+}
+
+/** A whole line list as the review form sends it (`line_items` replaced): every item has exactly
+ * the item fields as text or null, and `add_ons` (optional) is a list of add-ons with exactly
+ * their fields. Anything else is refused before it reaches the API. */
+export function isLineItemList(value: unknown): value is LineItem[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item) => {
+      if (typeof item !== "object" || item === null) return false;
+      const { add_ons: addOns, ...fields } = item as Record<string, unknown>;
+      return (
+        hasOnly(fields, ITEM_FIELDS) &&
+        (addOns === undefined ||
+          (Array.isArray(addOns) &&
+            addOns.every((a) => typeof a === "object" && a !== null && hasOnly(a, ADD_ON_FIELDS))))
+      );
+    })
+  );
 }
 
 /** The validation verdict's name for a field (rules use `line_items[0].price`). */
 export function verdictPath(field: HeaderField | ItemField, line?: number): string {
   return line === undefined ? field : `line_items[${line}].${field}`;
+}
+
+/** The verdict's name for an add-on's field (`line_items[0].add_ons[1].price`, rules v9). */
+export function addOnVerdictPath(line: number, index: number, field: AddOnField): string {
+  return `line_items[${line}].add_ons[${index}].${field}`;
 }
 
 /** The review API's path for a field (`total`, `line_items/0/price`). */

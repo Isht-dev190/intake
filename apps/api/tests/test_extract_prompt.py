@@ -13,6 +13,9 @@ MODES: tuple[InputMode, ...] = get_args(InputMode)
 # `prompt_sha256` of the Ollama hybrid dev baseline `eval-20261229-194707-281-9dc0`, recorded
 # under the prompt before the field rules. The new prompt must not reuse its hash.
 HYBRID_HASH_BEFORE_FIELD_RULES = "36e4a3a607e0b6ddb0cda425156fbcd799fefaf5653cf33a38c8f2befbb6d757"
+# ... and of the field-rules hybrid dev run `eval-20261231-110916-762-a954` (receipt-v2), before
+# the add-on rule and the reworded quantity rule (receipt-v3, follow-up 973).
+HYBRID_HASH_BEFORE_ADD_ONS = "fa3eef35e115f764d891d737ad429407e2e4d149be47ff32d6303442475ca0c7"
 
 RULES = (
     "If no such line is printed, subtotal is null. Never copy the total into it.",
@@ -20,6 +23,10 @@ RULES = (
     "is not cash.",
     "A discount printed under\n  one item belongs to that item and is not this field.",
     "(such as TAX, VAT, GST, PPN, PB1, PAJAK)",
+    # receipt-v3: add-on lines under their item; follow-up 973: an amount is never a quantity.
+    "is an add-on of that item, not an item of its own.",
+    "It is never an amount:",
+    "If no count is printed, quantity is null.",
 )
 
 
@@ -61,4 +68,5 @@ def test_a_fake_rules_block_in_the_document_stays_inside_the_document() -> None:
 def test_the_field_rules_changed_the_prompt_hash() -> None:
     assert prompt_hash("hybrid") == prompt_hash("hybrid")
     assert prompt_hash("hybrid") != HYBRID_HASH_BEFORE_FIELD_RULES
+    assert prompt_hash("hybrid") != HYBRID_HASH_BEFORE_ADD_ONS
     assert len({prompt_hash(m) for m in MODES}) == len(MODES)

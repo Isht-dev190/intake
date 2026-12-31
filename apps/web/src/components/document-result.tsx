@@ -10,7 +10,7 @@ import { Fragment, type ReactNode } from "react";
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
 import type { DocumentResult, Extraction, Validation } from "@/lib/api";
-import { HEADER_FIELDS, ITEM_FIELDS } from "@/lib/receipt";
+import { HEADER_FIELDS, ITEM_FIELDS, addOnVerdictPath, toAddOns } from "@/lib/receipt";
 import {
   DECISION_MARK,
   FIELD_MARK,
@@ -253,21 +253,51 @@ function ReceiptSection({
                   typeof item === "object" && item !== null
                     ? (item as Record<string, unknown>)
                     : {};
+                // Add-ons (receipt-v3) indented under their item, in printed order.
+                const addOns = toAddOns(row.add_ons);
                 return (
-                  <tr key={i} className="border-b border-border align-top last:border-b-0">
-                    <th scope="row" className="px-3 py-2 text-right font-normal tabular-nums">
-                      {i + 1}
-                    </th>
-                    {ITEM_FIELDS.map(([key]) => (
-                      <td key={key} className="px-3 py-2">
-                        <FieldValue
-                          value={row[key]}
-                          path={`line_items[${i}].${key}`}
-                          validation={validation}
-                        />
-                      </td>
+                  <Fragment key={i}>
+                    <tr className="border-b border-border align-top last:border-b-0">
+                      <th scope="row" className="px-3 py-2 text-right font-normal tabular-nums">
+                        {i + 1}
+                      </th>
+                      {ITEM_FIELDS.map(([key]) => (
+                        <td key={key} className="px-3 py-2">
+                          <FieldValue
+                            value={row[key]}
+                            path={`line_items[${i}].${key}`}
+                            validation={validation}
+                          />
+                        </td>
+                      ))}
+                    </tr>
+                    {addOns.map((addOn, j) => (
+                      <tr
+                        key={`${i}-${j}`}
+                        className="border-b border-border align-top text-small last:border-b-0"
+                      >
+                        <th scope="row" className="px-3 py-2 text-right font-normal text-muted">
+                          <span aria-hidden="true">↳</span>
+                          <span className="sr-only">
+                            Line {i + 1} add-on {j + 1}
+                          </span>
+                        </th>
+                        {ITEM_FIELDS.map(([key]) =>
+                          key === "unit_price" ? (
+                            <td key={key} className="px-3 py-2" />
+                          ) : (
+                            <td key={key} className={key === "name" ? "py-2 pr-3 pl-6" : "px-3 py-2"}>
+                              <FieldValue
+                                value={addOn[key]}
+                                path={addOnVerdictPath(i, j, key)}
+                                validation={validation}
+                              />
+                            </td>
+                          ),
+                        )}
+                      </tr>
                     ))}
-                  </tr>
+                  </Fragment>
                 );
               })}
             </tbody>

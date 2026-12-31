@@ -5,6 +5,14 @@
   "purpose": "test fixture (not a result)",
   "pipeline_sha": "fixture",
   "working_tree_dirty": false,
+  "working_tree": {
+    "verified": false,
+    "dirty": null,
+    "dirty_tracked": null,
+    "untracked_count": null,
+    "untracked_other_count": null,
+    "untracked_records": []
+  },
   "configuration": {
     "name": "fixture/scripted",
     "purpose": "test fixture (not a result)",
@@ -17,20 +25,27 @@
     "model_digest_requested": null,
     "prompt_sha256": null,
     "parser_version": null,
+    "text_export_sha256": null,
+    "image_source": null,
     "dataset": "synthetic",
     "dataset_revision": "fixture-v2",
     "overlay_version": "none",
     "overlay_sha256": "none",
     "labels_audited": null,
+    "label_exclusions": null,
+    "label_exclusions_sha256": null,
     "sample_seed": 0,
     "repeats": 3,
+    "gpu": null,
+    "winner_decision": null,
+    "rerun_reason": null,
     "notes": "gate test fixture: scripted predictions on hand-written truth; not a result"
   },
   "schema": {
-    "version": "receipt-v2",
-    "sha256": "7fa5c741a0027af4b1d25463aaa4c5b444af4bc1fbae701186298f4e81d63a96"
+    "version": "receipt-v3",
+    "sha256": "a4b67688cb46784cba43ed931efb823a1740897499b6910893a720ed23a1d593"
   },
-  "metric_version": "metric-v1",
+  "metric_version": "metric-v2",
   "normalisation_version": "norm-v1",
   "attribution": "Synthetic test fixture written for Intake's tests; no third-party content. Not a result.",
   "samples": [
@@ -98,7 +113,9 @@
           "output_tokens": null,
           "model_served": "fake",
           "repair_calls": 0,
-          "pipeline_version": null
+          "pipeline_version": null,
+          "calls": null,
+          "cached": null
         },
         {
           "sample_id": "fx-0002",
@@ -120,7 +137,9 @@
           "output_tokens": null,
           "model_served": "fake",
           "repair_calls": 0,
-          "pipeline_version": null
+          "pipeline_version": null,
+          "calls": null,
+          "cached": null
         },
         {
           "sample_id": "fx-0003",
@@ -142,7 +161,9 @@
           "output_tokens": null,
           "model_served": "fake",
           "repair_calls": 0,
-          "pipeline_version": null
+          "pipeline_version": null,
+          "calls": null,
+          "cached": null
         }
       ]
     },
@@ -169,7 +190,9 @@
           "output_tokens": null,
           "model_served": "fake",
           "repair_calls": 0,
-          "pipeline_version": null
+          "pipeline_version": null,
+          "calls": null,
+          "cached": null
         },
         {
           "sample_id": "fx-0002",
@@ -191,7 +214,9 @@
           "output_tokens": null,
           "model_served": "fake",
           "repair_calls": 0,
-          "pipeline_version": null
+          "pipeline_version": null,
+          "calls": null,
+          "cached": null
         },
         {
           "sample_id": "fx-0003",
@@ -213,7 +238,9 @@
           "output_tokens": null,
           "model_served": "fake",
           "repair_calls": 0,
-          "pipeline_version": null
+          "pipeline_version": null,
+          "calls": null,
+          "cached": null
         }
       ]
     },
@@ -240,7 +267,9 @@
           "output_tokens": null,
           "model_served": "fake",
           "repair_calls": 0,
-          "pipeline_version": null
+          "pipeline_version": null,
+          "calls": null,
+          "cached": null
         },
         {
           "sample_id": "fx-0002",
@@ -262,7 +291,9 @@
           "output_tokens": null,
           "model_served": "fake",
           "repair_calls": 0,
-          "pipeline_version": null
+          "pipeline_version": null,
+          "calls": null,
+          "cached": null
         },
         {
           "sample_id": "fx-0003",
@@ -284,11 +315,24 @@
           "output_tokens": null,
           "model_served": "fake",
           "repair_calls": 0,
-          "pipeline_version": null
+          "pipeline_version": null,
+          "calls": null,
+          "cached": null
         }
       ]
     }
   ],
+  "call_provenance": {
+    "predictions": 9,
+    "predictions_unknown": 9,
+    "predictions_no_call": 0,
+    "predictions_live": 0,
+    "predictions_replayed": 0,
+    "calls_live": null,
+    "calls_replayed": null,
+    "replayed_call_dates": [],
+    "replayed_call_gpus": []
+  },
   "results": {
     "summary": {
       "docs": 3,
@@ -323,6 +367,22 @@
       },
       "item_precision": null,
       "item_recall": null,
+      "fully_correct_with_add_ons": {
+        "mean": {
+          "num": 7,
+          "den": 9,
+          "value": 0.7777777777777778
+        },
+        "spread": {
+          "num": 1,
+          "den": 3,
+          "value": 0.3333333333333333
+        },
+        "best": 1.0,
+        "worst": 0.6666666666666666
+      },
+      "add_on_precision": null,
+      "add_on_recall": null,
       "latency_s": {
         "median_per_doc": 0.25,
         "per_repeat_median_spread": 0.0
@@ -365,6 +425,17 @@
         "item_recall": null,
         "item_exact_precision": null,
         "item_exact_recall": null,
+        "fully_correct_with_add_ons": {
+          "num": 2,
+          "den": 3,
+          "value": 0.6666666666666666
+        },
+        "add_on_precision": null,
+        "add_on_recall": null,
+        "add_on_exact_precision": null,
+        "add_on_exact_recall": null,
+        "add_ons_truth": 0,
+        "add_ons_predicted": 0,
         "failed_calls": 0,
         "per_field": {
           "subtotal": {
@@ -439,8 +510,15 @@
               "matched": 0,
               "exact": 0
             },
+            "add_ons": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
             "failed": false,
-            "fully_correct": true
+            "fully_correct": true,
+            "fully_correct_with_add_ons": true
           },
           {
             "sample_id": "fx-0002",
@@ -459,8 +537,15 @@
               "matched": 0,
               "exact": 0
             },
+            "add_ons": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
             "failed": false,
-            "fully_correct": false
+            "fully_correct": false,
+            "fully_correct_with_add_ons": false
           },
           {
             "sample_id": "fx-0003",
@@ -479,8 +564,15 @@
               "matched": 0,
               "exact": 0
             },
+            "add_ons": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
             "failed": false,
-            "fully_correct": true
+            "fully_correct": true,
+            "fully_correct_with_add_ons": true
           }
         ]
       },
@@ -500,6 +592,17 @@
         "item_recall": null,
         "item_exact_precision": null,
         "item_exact_recall": null,
+        "fully_correct_with_add_ons": {
+          "num": 1,
+          "den": 1,
+          "value": 1.0
+        },
+        "add_on_precision": null,
+        "add_on_recall": null,
+        "add_on_exact_precision": null,
+        "add_on_exact_recall": null,
+        "add_ons_truth": 0,
+        "add_ons_predicted": 0,
         "failed_calls": 0,
         "per_field": {
           "subtotal": {
@@ -574,8 +677,15 @@
               "matched": 0,
               "exact": 0
             },
+            "add_ons": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
             "failed": false,
-            "fully_correct": true
+            "fully_correct": true,
+            "fully_correct_with_add_ons": true
           },
           {
             "sample_id": "fx-0002",
@@ -594,8 +704,15 @@
               "matched": 0,
               "exact": 0
             },
+            "add_ons": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
             "failed": false,
-            "fully_correct": true
+            "fully_correct": true,
+            "fully_correct_with_add_ons": true
           },
           {
             "sample_id": "fx-0003",
@@ -614,8 +731,15 @@
               "matched": 0,
               "exact": 0
             },
+            "add_ons": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
             "failed": false,
-            "fully_correct": true
+            "fully_correct": true,
+            "fully_correct_with_add_ons": true
           }
         ]
       },
@@ -635,6 +759,17 @@
         "item_recall": null,
         "item_exact_precision": null,
         "item_exact_recall": null,
+        "fully_correct_with_add_ons": {
+          "num": 2,
+          "den": 3,
+          "value": 0.6666666666666666
+        },
+        "add_on_precision": null,
+        "add_on_recall": null,
+        "add_on_exact_precision": null,
+        "add_on_exact_recall": null,
+        "add_ons_truth": 0,
+        "add_ons_predicted": 0,
         "failed_calls": 0,
         "per_field": {
           "subtotal": {
@@ -709,8 +844,15 @@
               "matched": 0,
               "exact": 0
             },
+            "add_ons": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
             "failed": false,
-            "fully_correct": true
+            "fully_correct": true,
+            "fully_correct_with_add_ons": true
           },
           {
             "sample_id": "fx-0002",
@@ -729,8 +871,15 @@
               "matched": 0,
               "exact": 0
             },
+            "add_ons": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
             "failed": false,
-            "fully_correct": true
+            "fully_correct": true,
+            "fully_correct_with_add_ons": true
           },
           {
             "sample_id": "fx-0003",
@@ -749,8 +898,15 @@
               "matched": 0,
               "exact": 0
             },
+            "add_ons": {
+              "truth": 0,
+              "predicted": 0,
+              "matched": 0,
+              "exact": 0
+            },
             "failed": false,
-            "fully_correct": false
+            "fully_correct": false,
+            "fully_correct_with_add_ons": false
           }
         ]
       }

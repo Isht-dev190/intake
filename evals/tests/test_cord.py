@@ -26,7 +26,7 @@ from intake_evals.cord import (
     split_dir,
     write_split,
 )
-from intake_schemas.receipt import LineItem, Receipt
+from intake_schemas.receipt import AddOn, LineItem, Receipt
 
 FIXTURE = Path(__file__).with_name("fixtures") / "cord_synthetic.json"
 PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic"  # not a decodable image; the loader only stores paths
@@ -84,16 +84,20 @@ def test_single_menu_object_and_missing_sections_map_to_null() -> None:
     assert mapped.receipt.cash is None and mapped.receipt.change is None
 
 
-def test_sub_items_void_and_unmapped_labels_are_dropped_and_counted() -> None:
+def test_sub_items_become_add_ons_and_void_and_unmapped_labels_are_dropped() -> None:
+    """receipt-v3: `menu.sub` (one object or a list) is the item's add-ons, in label order, never
+    line items of their own."""
     mapped = map_gt_parse(_rows()[2]["gt_parse"])
     assert [i.name for i in mapped.receipt.line_items] == ["MIE AYAM TEST", "NASI TEST"]
+    assert mapped.receipt.line_items[0].add_ons == [AddOn(name="EXTRA PANGSIT", price="3.000")]
+    assert mapped.receipt.line_items[1].add_ons == [
+        AddOn(name="TELUR"),
+        AddOn(name="SAMBAL", quantity="1"),
+    ]
     assert mapped.receipt.total == "28.000"
     assert mapped.dropped == {
         "menu.num": 1,
         "menu.discountprice": 1,
-        "menu.sub.nm": 3,
-        "menu.sub.price": 1,
-        "menu.sub.cnt": 1,
         "void_menu.nm": 1,
         "void_menu.price": 1,
         "total.creditcardprice": 1,
@@ -114,6 +118,29 @@ def test_list_values_join_sections_merge_and_blank_is_null() -> None:
         "menu (entry with no mapped field)": 1,
         "sub_total.etc": 1,
     }
+
+
+def test_sub_item_fields_outside_the_mapping_are_dropped_and_counted() -> None:
+    gt = {
+        "menu": {
+            "nm": "TEA",
+            "price": "19.000",
+            "sub": [{"nm": "Ice", "unitprice": "1.000", "etc": "x"}, {"etc": "only"}],
+        }
+    }
+    mapped = map_gt_parse(gt)
+    assert mapped.receipt.line_items[0].add_ons == [AddOn(name="Ice")]
+    assert mapped.dropped == {
+        "menu.sub.unitprice": 1,
+        "menu.sub.etc": 2,
+        "menu.sub (entry with no mapped field)": 1,
+    }
+
+
+def test_a_non_object_sub_item_is_a_format_error() -> None:
+    """Negative: `menu.sub` must hold objects, as `menu` must."""
+    with pytest.raises(CordFormatError, match=r"menu\.sub"):
+        map_gt_parse({"menu": {"nm": "TEA", "sub": ["Ice"]}})
 
 
 def test_conflicting_duplicate_label_is_a_format_error() -> None:
@@ -143,7 +170,8 @@ def test_write_and_load_split(tmp_path: Path) -> None:
     assert first.image_path.read_bytes() == PNG
     assert loaded.overlay_version == "test" and loaded.revision == REVISION
     assert loaded.labels_audited is False
-    assert loaded.dropped["menu.sub.nm"] == 3
+    assert "menu.sub.nm" not in loaded.dropped  # mapped to add-ons since receipt-v3
+    assert sum(len(i.add_ons) for s in loaded.samples for i in s.truth.line_items) == 3
 
 
 def test_jpeg_suffix_and_row_index_fallback(tmp_path: Path) -> None:

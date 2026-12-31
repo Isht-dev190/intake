@@ -56,8 +56,15 @@ from tests.test_queue import NO_WAIT, _doc, _jobs, _runs
 
 pytestmark = pytest.mark.anyio
 
+ITEM: dict[str, Any] = {
+    "name": "FLAT WHITE",
+    "quantity": "1",
+    "unit_price": None,
+    "price": "4.50",
+    "add_ons": [],
+}
 RECEIPT = {
-    "line_items": [{"name": "FLAT WHITE", "quantity": "1", "unit_price": None, "price": "4.50"}],
+    "line_items": [ITEM],
     "subtotal": None,
     "tax": None,
     "service_charge": None,
@@ -520,6 +527,11 @@ async def test_re_extract_reads_the_parse_written_at_the_earlier_generation(
         "{}",
         json.dumps({"total": "4.50"}),
         json.dumps({**RECEIPT, "line_items": [{"name": "FLAT WHITE"}]}),
+        # receipt-v3: an item without `add_ons`, and an add-on that leaves out its price.
+        json.dumps({**RECEIPT, "line_items": [{k: v for k, v in ITEM.items() if k != "add_ons"}]}),
+        json.dumps(
+            {**RECEIPT, "line_items": [{**ITEM, "add_ons": [{"name": "OAT", "quantity": None}]}]}
+        ),
     ],
 )
 async def test_a_reply_that_leaves_out_required_keys_is_invalid(

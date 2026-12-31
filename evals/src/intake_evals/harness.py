@@ -201,13 +201,20 @@ class UnknownVersion(ValueError):
 # skips it with a warning); any other version that differs from the code's, or a missing or
 # malformed one, is an error: otherwise editing a record's results and its version field would
 # turn re-scoring off for it, and a cosmetic schema edit would silently stop re-scoring them all.
-RETIRED_METRIC_VERSIONS: Final[Mapping[str, str]] = {}
+# metric-v1 to metric-v2 (2026-12-31): add-ons scored apart, items as before (metrics.py).
+RETIRED_METRIC_VERSIONS: Final[Mapping[str, str]] = {"metric-v1": "3683854"}
 RETIRED_NORMALISATION_VERSIONS: Final[Mapping[str, str]] = {}
-RETIRED_SCHEMA_SHA256S: Final[Mapping[str, str]] = {}
+# receipt-v2's JSON schema (receipt-v1's too): receipt-v3 added `add_ons` to every line item.
+RETIRED_SCHEMA_SHA256S: Final[Mapping[str, str]] = {
+    "7fa5c741a0027af4b1d25463aaa4c5b444af4bc1fbae701186298f4e81d63a96": "3683854"
+}
 # The schema version names the validator as well as the JSON schema: receipt-v2 kept the JSON
 # (and its sha256) and changed what validation accepts (intake_schemas.receipt), so a record
 # validated under receipt-v1 must not be re-scored as if under receipt-v2.
-RETIRED_SCHEMA_VERSIONS: Final[Mapping[str, str]] = {"receipt-v1": "76e848a"}
+RETIRED_SCHEMA_VERSIONS: Final[Mapping[str, str]] = {
+    "receipt-v1": "76e848a",
+    "receipt-v2": "3683854",
+}
 
 
 @dataclass(frozen=True)
@@ -983,6 +990,12 @@ def compute_results(record: Mapping[str, Any]) -> dict[str, Any]:
         "fully_correct": mean_and_spread([s.fully_correct_rate for s in scores]),
         "item_precision": mean_and_spread([s.item_precision for s in scores]),
         "item_recall": mean_and_spread([s.item_recall for s in scores]),
+        # metric-v2: add-ons apart (none of the numbers above counts them).
+        "fully_correct_with_add_ons": mean_and_spread(
+            [s.fully_correct_with_add_ons_rate for s in scores]
+        ),
+        "add_on_precision": mean_and_spread([s.add_on_precision for s in scores]),
+        "add_on_recall": mean_and_spread([s.add_on_recall for s in scores]),
         "latency_s": {
             "median_per_doc": statistics.median(p.latency_s for p in all_predictions),
             "per_repeat_median_spread": max(repeat_medians) - min(repeat_medians),
@@ -1455,6 +1468,7 @@ def summary_lines(record: Mapping[str, Any]) -> list[str]:
         rate("fully_correct"),
         rate("item_precision"),
         rate("item_recall"),
+        *_add_on_lines(s),
         f"median latency per doc {lat['median_per_doc']:.3f} s "
         f"(per-repeat median spread {lat['per_repeat_median_spread']:.3f} s)",
         f"failed calls {s['failed_calls']}, repair calls {s['repair_calls']}, "
@@ -1464,6 +1478,22 @@ def summary_lines(record: Mapping[str, Any]) -> list[str]:
         provenance_line(record),
         *_adversarial_lines(record["results"]),
     ]
+
+
+def _add_on_lines(summary: Mapping[str, Any]) -> list[str]:
+    """metric-v2's add-on rates; none for a record scored before them."""
+    lines = []
+    for key in ("fully_correct_with_add_ons", "add_on_precision", "add_on_recall"):
+        if key not in summary:
+            continue
+        v = summary[key]
+        lines.append(
+            f"{key}: undefined in at least one repeat"
+            if v is None
+            else f"{key}: mean {v['mean']['value']:.4f}, spread {v['spread']['value']:.4f} "
+            f"(best {v['best']:.4f}, worst {v['worst']:.4f})"
+        )
+    return lines
 
 
 def hardware_lines(config: Mapping[str, Any]) -> list[str]:

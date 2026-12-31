@@ -266,7 +266,7 @@ measurements, not results; the probe's record is not a registry row.
 ## Evals and the CI gate
 
 The harness (`evals/`, package `intake_evals`) scores extraction against CORD v2 receipts with exact match after
-normalisation (ADR 0016, metric `metric-v1`), at least 3 repeats per configuration, and writes a self-contained run
+normalisation (ADR 0016, metric `metric-v2`), at least 3 repeats per configuration, and writes a self-contained run
 record (`docs/runs/eval-*.json`) that stores the truth and every output, so it can be re-scored offline. The winner
 rule between extraction modes is fixed in advance (ADR 0014). How to run it: [`docs/evals/running.md`](docs/evals/running.md).
 

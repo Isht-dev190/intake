@@ -93,7 +93,7 @@ def test_record_has_provenance_and_computed_results() -> None:
     assert re.fullmatch(r"eval-20261224-120000-000-[0-9a-f]{4}", rec["run_id"])
     assert rec["pipeline_sha"] == "abc1234" and rec["working_tree_dirty"] is False
     assert rec["configuration"]["model_requested"] == "fake-model"  # type: ignore[index]
-    assert rec["schema"]["version"] == "receipt-v2"  # type: ignore[index]
+    assert rec["schema"]["version"] == "receipt-v3"  # type: ignore[index]
     assert len(rec["schema"]["sha256"]) == 64  # type: ignore[index]
     s = rec["results"]["summary"]  # type: ignore[index]
     # 3 scored fields per repeat. Repeat 1: 3/3; 2: 2/3 (wrong total); 3: 1/3 (failed call).

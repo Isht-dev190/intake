@@ -44,7 +44,7 @@ never trusted. For each gated metric, with per-repeat values:
 With tolerance 0 this is ADR 0014's "the baseline beats the candidate". Arithmetic is exact (fractions).
 
 Gated metrics:
-- the micro-averaged scalar field accuracy (the winner metric, `metric-v1`);
+- the micro-averaged scalar field accuracy (the winner metric; computed the same way in `metric-v1` and `metric-v2`);
 - each scalar field's own accuracy (`subtotal`, `tax`, `service_charge`, `discount`, `total`, `cash`, `change`):
   correct / scored for that field in that repeat. A field with no scored pair in some repeat of either record (no
   truth and no prediction for it anywhere) is printed as "not compared". Spurious values still count against the
