@@ -122,6 +122,7 @@ def _cited_problem(winner: Winner, runs_dir: Path) -> str | None:
             return f"cited run {run_id} is not a run record"
         if (
             config.get("split") != "dev"
+            or config.get("sample_set") is not None  # the dev holdout is not the screening
             or config.get("provider") != winner.provider
             or config.get("model_requested") != winner.model_requested
         ):

@@ -13,6 +13,8 @@ Refused (exit 2, nothing written; `PublishRefused`):
   record;
 - a run that used opt-in label exclusions (`configuration.label_exclusions`): the table and
   the page can't show them yet (follow-up 188);
+- a run on the dev holdout (`configuration.sample_set`): the table and the page have no place to
+  say which dev documents a run took (docs/evals/dev-holdout.md);
 - a test fixture (`harness.is_fixture`), a run on the adversarial set (`harness.is_adversarial`:
   an injection measurement, not an accuracy result), or a purpose its split does not allow
   (`harness.PURPOSE_FOR_SPLIT`), or fewer than `harness.MIN_REPEATS` repeats;
@@ -243,6 +245,11 @@ def published_row(
             raise PublishRefused(
                 f"{run_id}: the run used label exclusions, which the published row can't show "
                 "yet (follow-up 188)"
+            )
+        if config.get("sample_set") is not None:
+            raise PublishRefused(
+                f"{run_id}: a run on sample set {config['sample_set']!r}, which the published row"
+                " can't show: it would read as a run on the selection sample"
             )
         split, purpose = config["split"], record["purpose"]
         if PURPOSE_FOR_SPLIT.get(split) != purpose or config.get("purpose") != purpose:

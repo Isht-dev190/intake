@@ -55,6 +55,7 @@ RECORD_PREFIXES: Final = (
     "label-audit",
     "large-upload",
     "ollama-probe",
+    "paired-comparison",
     "parse-pages",
     "parse-soak",
     "runbook-drill",

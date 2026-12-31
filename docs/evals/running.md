@@ -396,6 +396,10 @@ uv run --no-sync python -m intake_evals run --config ../../evals/configs/eval0-t
   --samples intake_evals.adapters:test_split --extractor intake_evals.adapters:rules_extractor
 ```
 
+## The dev holdout (9B or 27B)
+`--samples intake_evals.adapters:dev_holdout` is the 70 dev documents outside the seeded sample, for one question: which
+Ollama model. The pre-registered rule, the commands and the contamination list are in `docs/evals/dev-holdout.md`.
+
 ## The synthetic adversarial set (follow-up 87)
 The same `run` command runs the Ollama image-first, text-first and hybrid configurations on the synthetic adversarial
 set (`evals/configs/adversarial-ollama-{image,text,hybrid}.json`, `--samples intake_evals.adversarial:samples`,

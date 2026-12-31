@@ -66,6 +66,10 @@
   differs, 2 refused. A record whose images were not the dataset's files (`image_source`
   `parse-page-images` or `running-parser-pages`) is refused: the report states that the eval sent
   each CORD PNG as stored (follow-up 220).
+- `paired --baseline RECORD.json --candidate RECORD.json [--plan PLAN.json] [--out-dir DIR]`: the
+  pre-registered paired comparison of two models on the dev holdout (`intake_evals.paired`,
+  docs/evals/dev-holdout.md): writes `docs/runs/paired-comparison-<id>.json`; exit 2 if the records
+  are not the plan's or not comparable. `--verify RECORD` re-runs one: exit 1 if it differs.
 """
 
 from __future__ import annotations
@@ -118,6 +122,7 @@ from intake_evals.harness import (
     summary_lines,
     write_record,
 )
+from intake_evals.paired import add_command as add_paired_command
 from intake_evals.publish import add_command as add_publish_command
 from intake_evals.publish import add_unpublish_command, stored_provenance_agrees
 from intake_evals.winner import choose
@@ -428,6 +433,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     add_grounding_command(sub)  # `grounding-report` (intake_evals.grounding)
     # ... refusing records that did not send the dataset's files (`_grounding_report`).
     sub.choices["grounding-report"].set_defaults(func=_grounding_report)
+    add_paired_command(sub)  # `paired --baseline B --candidate C` (intake_evals.paired)
     args = parser.parse_args(argv)
     result: int = args.func(args)
     return result

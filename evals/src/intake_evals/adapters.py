@@ -2,7 +2,8 @@
 
 For the CLI (`python -m intake_evals run`, docs/evals/running.md):
 
-- `--samples intake_evals.adapters:dev_sample` (the seeded 30-document selection sample) or
+- `--samples intake_evals.adapters:dev_sample` (the seeded 30-document selection sample),
+  `intake_evals.adapters:dev_holdout` (the other 70 dev documents, docs/evals/dev-holdout.md) or
   `intake_evals.adapters:test_split` (all of test). Both read the unpacked CORD v2 snapshot at
   `$INTAKE_EVALS_CORD_DIR` (default `evals/data/cord-v2/raw/<pinned revision>`) and report the
   revision, overlay version and seed, so the run config cannot claim another snapshot.
@@ -130,10 +131,12 @@ from intake_evals.cord import (
     REVISION,
     CordSplit,
     Split,
+    dev_holdout_ids,
     dev_sample_ids,
     load_split,
 )
 from intake_evals.harness import (
+    DEV_HOLDOUT,
     ENV_GPU,
     IMAGE_SOURCE_FILE,
     IMAGE_SOURCE_PAGES,
@@ -237,6 +240,23 @@ def dev_sample() -> SampleSet:
     if excluded:
         notes += f" (excluded: {', '.join(excluded)})"
     return SampleSet(samples, _fields(cord, DEV_SAMPLE_SEED, notes))
+
+
+def dev_holdout() -> SampleSet:
+    """The dev documents `dev_sample` leaves out (docs/evals/dev-holdout.md), minus any overlay
+    exclusions. `sample_seed` is the seed of the draw these are the rest of; `sample_set` keeps
+    the record apart from the selection sample's (`harness.DEV_HOLDOUT`)."""
+    cord = _load("dev")
+    ids = dev_holdout_ids(cord.all_ids)
+    samples = cord.select(ids)
+    excluded = sorted(set(ids) - {s.id for s in samples})
+    notes = (
+        f"dev holdout: the {len(ids)} dev ids outside the seeded selection sample, "
+        f"{len(samples)} after overlay exclusions"
+    )
+    if excluded:
+        notes += f" (excluded: {', '.join(excluded)})"
+    return SampleSet(samples, {**_fields(cord, DEV_SAMPLE_SEED, notes), "sample_set": DEV_HOLDOUT})
 
 
 def test_split() -> SampleSet:

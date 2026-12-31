@@ -350,8 +350,11 @@ class GateConfig:
         return cls(tolerance, tuple(baselines))
 
 
-def _key(record: Mapping[str, Any]) -> tuple[str, str]:
-    return record["configuration"]["name"], record["configuration"]["split"]
+def _key(record: Mapping[str, Any]) -> tuple[str, str, str | None]:
+    """What pairs a candidate with a baseline: the configuration name, the split and the sample set
+    (the dev holdout's records are never a selection-sample baseline's candidate)."""
+    config = record["configuration"]
+    return config["name"], config["split"], config.get("sample_set")
 
 
 def _date(record: Mapping[str, Any]) -> datetime:
@@ -523,7 +526,7 @@ def run_ci(
     baselines = [by_id[b] for b in config.baselines]
     keys = [_key(b) for b in baselines]
     if len(set(keys)) != len(keys):
-        print("eval gate: refused: two baselines share a configuration name and split")
+        print("eval gate: refused: two baselines share a configuration name, split and sample set")
         return 2
 
     root = dataset_root()

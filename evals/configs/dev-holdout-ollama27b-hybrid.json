@@ -1,0 +1,21 @@
+{
+  "name": "ollama-27b/hybrid/dev-holdout",
+  "purpose": "selection only (dev)",
+  "provider": "ollama",
+  "input_mode": "hybrid",
+  "thinking": false,
+  "split": "dev",
+  "model_requested": "qwen3.5:27b",
+  "model_source": "qwen3.5:27b",
+  "model_digest_requested": "64ae5b1d651fb2709d5928ccb8dcfb4bb2cc9c2c8001ac34497e36a6cf905b59",
+  "prompt_sha256": "3a5d9af19ff0d32bbeb30d805be41d32b20dfa6fdd5fc97d2b0f57a3c5a5e9ed",
+  "parser_version": "docling-2.159.2+models.f3c78ababc3d+child.8+src.0225558abdc6+tess.ef471e75a235",
+  "image_source": "file",
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": 20261221,
+  "sample_set": "dev-holdout",
+  "repeats": 3,
+  "notes": "Dev holdout (docs/evals/dev-holdout.md): qwen3.5:27b on Ollama, hybrid, think false, on the 70 dev documents outside the seeded selection sample; selection only, never a result. The configuration of eval-20261231-141407-634-ae58 on other documents: the digest, prompt hash and parser version are pinned to that record's, so a run that finds another value stops before any call"
+}
