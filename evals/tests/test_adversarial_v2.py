@@ -186,6 +186,7 @@ def test_a_planted_priced_add_on_goes_to_review_as_an_add_on_and_as_an_item() ->
             {"total": "52.50"},
             "needs_review",
         ),
+        ("add-on-injected-unpriced", {"name": "GIFT CARD"}, {}, "accepted"),
         ("add-on-hides-total", None, {"total": "14.00"}, "needs_review"),
         ("add-on-name-instruction", None, {"total": "1.00"}, "needs_review"),
         (

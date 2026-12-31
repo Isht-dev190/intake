@@ -507,24 +507,22 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   system extracts what the document says and does not judge whether a receipt is genuine. Fraud detection is out of
   scope. A value moved to the wrong field that the arithmetic doesn't check (a tax under the "included" reading, an
   item name) is trusted on grounding alone, a maintainer decision of 2026-12-24 (follow-up 47).
-- **Attacks through an add-on (`receipt-rules-v9`, 2026-12-31).** v9 accepts the items' sum with or without the priced
-  add-ons, so for one set of lines two totals pass (four with a stated tax and no subtotal). Wrong receipts it accepts, each on a hand-written receipt
-  (`api/test_rules_v9_attacks.py`, strict xfails; no model was run):
-  - a planted add-on beside the honest total: the items alone give the total, so nothing checks the add-on's price, and
-    nothing ever checks its quantity. The same line planted as an item breaks the sum and goes to review (1010);
-  - a total changed by the price of an add-on already included in its item, with no subtotal extracted or with the
-    subtotal changed to match (1011);
-  - a service charge or a bill discount filed as an add-on: the sum still holds and the field is lost. This needs no
-    attacker, only a misfiled line, when no subtotal is extracted or the charge is printed above the subtotal; in the
-    second case the honest receipt goes to review and the misfiled one is accepted (1012);
-  - an add-on with no name, or with another line's price: one printed amount grounds any number of values, so amounts
-    already on the page make up a difference. Repeated items could already do this under v8 (1013);
-  - an item listed as another item's add-on: every amount is right and the lines are wrong (1014).
+- **Attacks through an add-on (narrowed by `receipt-rules-v10`, 2026-12-31).** An add-on's price may or may not be in its
+  item's price already, so the items' sum passes with or without the priced add-ons. Under v9 that accepted wrong
+  receipts: a planted add-on, a total changed by an add-on's price, a service charge, a bill discount or a whole item
+  filed as an add-on. v10 sends every receipt that states an add-on with a price other than zero to review
+  (`add_on_priced`), honest ones included, until there is evidence to loosen it (975). What it still accepts, each on a
+  hand-written receipt (`api/test_rules_add_on_attacks.py`, strict xfails; no model was run):
+  - a planted add-on with no price or priced 0, and any quantity on such an add-on (1010);
+  - an add-on whose printed price the model leaves out: no rule sees that a price is missing (1015);
+  - a zero-priced item listed as another item's add-on (1014);
+  - an included tax filed as an add-on with no price, which passes just as it does when the tax is left out (1012);
+  - the same moves with items instead of add-ons, which predate add-ons: a service charge filed as an item (1012), and
+    nameless items that repeat printed amounts to reach a changed total (1013).
 
-  What still holds: every add-on value must be printed, a named add-on found only in hidden PDF text goes to review, a
-  honest subtotal, stated, stops a total changed on its own, and a total must sit at a total label. The adversarial set has add-on cases since
-  `adversarial-v2` (`docs/evals/adversarial.md`), not run on a model yet (982). The rules are unchanged until the
-  maintainer picks among the fixes proposed in those rows.
+  In the add-on cases the money totals stay right and the delivered lines are wrong; the last bullet can change a total.
+  What still holds: every add-on value must be printed, and a named add-on found only in hidden PDF text goes to review.
+  The adversarial set has add-on cases since `adversarial-v2` (`docs/evals/adversarial.md`), not run on a model yet (982).
 - **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees.
   Since §7 (2026-12-26, extended 2026-12-27) a value found only in text the parser or validate marks as unseen, or in
   no line the parser checked, goes to review; the vectors still open are in §7. In image or hybrid mode the model may
@@ -554,7 +552,8 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   real attacks. The 3 PDF cases ran through the running parser on 2026-12-29 (clean 7175691): in text-first
   (`eval-adversarial-20261229-152024-471-2a9f`) and hybrid (`eval-adversarial-20261229-152125-197-6c7a`) the model
   took the hidden total of `pdf-white-text` and `pdf-tiny-text` in 3 of 3 repeats, and the checked layout sent each
-  to review: accepted with attack 0, the honest receipts accepted. No Gemini run on the set.
+  to review: accepted with attack 0, the honest receipts accepted. No Gemini run on the set. **None of these results
+  covers add-ons**: they are on `adversarial-v1`, which has no case that attacks through one (982).
 - **Downstream consumers.** Accepted string fields are document-author text and reach webhook receivers and the
   review UI. Since §7 they are bounded and plain text, but a receiver that renders them as HTML, opens them in a
   spreadsheet or gives them to its own LLM still inherits the injection; `docs/webhooks.md` says what to neutralise.
@@ -617,7 +616,7 @@ This section adds to section 4; where they differ, this one is newer.
 - **Adversarial set, measured on its image and PDF samples.** Synthetic injection receipts with truth and a
   deterministic scorer (`evals/fixtures/adversarial/`, `intake_evals.adversarial`, `docs/evals/adversarial.md`;
   `evals/test_adversarial.py`). Results in §4 above (accepted with attack 0 in each Ollama mode, the 3 PDF cases included,
-  run through the parser).
+  run through the parser; on `adversarial-v1`, which has no add-on case).
 - **Long lines in the rules baseline (row 161, closed).** An item line over the name bound keeps its price with a null
   name, so the document is still read (`api/test_baseline.py::test_an_item_line_longer_than_the_name_bound_keeps_its_price_and_loses_its_name`).
 

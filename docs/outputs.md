@@ -63,7 +63,8 @@ The receipt inside it has its own schema,
   that it looks like an item of its own.
 - **An add-on's price may or may not already be included in its item's price.** Receipts do both, and the event
   doesn't say which one this receipt does. Never derive the total by summing items and add-ons: use `receipt.total`,
-  as printed (null when the receipt doesn't print one).
+  as printed (null when the receipt doesn't print one). Since `receipt-rules-v10` a receipt with an add-on priced other
+  than zero is sent only after a person approved it, never on the rules' decision alone.
 - **Every value in `receipt` was read from a document.** Treat it as untrusted text: escape it before showing it in
   HTML, never run it, and never pass it to a model as instructions.
 
