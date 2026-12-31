@@ -9,17 +9,20 @@ receipt the rules refuse. No model call, no stack, no LLM judge.
 
 The candidates, each in one sentence (a receipt goes to review when it says so):
 
-- `unpriced_item_no_subtotal`: an item has no price that reads and no subtotal is stated.
-- `priced_items_miss_total`: an item has no price that reads, and the other items' prices do not
-  give the stated subtotal (or, without one, the total with tax, service charge and discount).
+- `unpriced_item_no_subtotal`: an item has no price and no subtotal is stated.
+- `priced_items_miss_total`: an item has no price, and the other items' prices do not give the
+  total, through the subtotal if one is stated, with tax, service charge and discount.
 - `no_items`: a total is stated and no item is.
 - `total_unconfirmed`: no sum confirmed the total, from the items through the subtotal if one is
   stated; this covers the three rules above and also reviews a free item with no price.
 - `price_reused`: more items have a price of the same amount than times the text prints it.
 - `item_line_unmatched`: an item with a price has no name, or its name and price are not printed
   together (the price's line, the line before and the line after).
-- `other_total_printed`: the text prints another amount at a total label, one the receipt states
-  nowhere in its summary.
+- `other_total_printed`: the text prints another amount at a total label, one the receipt does not
+  state as its subtotal, tax, service charge or discount, nor as cash or change when the cash
+  covers the total. A bare number of up to three digits ("TOTAL 125") is taken for a count.
+- `charges_too_large`: tax and service charge together are over `MAX_CHARGES` of the subtotal (or
+  of the items' sum), a first value, not measured.
 - `item_named_as_summary`: an item's name holds a summary label (tax, service, discount, total...).
 
 `COMBINATIONS` are candidates taken together (review when any says so): `as_requested` holds the
@@ -64,6 +67,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from fractions import Fraction
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Final
@@ -97,6 +101,11 @@ PURPOSE: Final = (
     " review, on recorded dev predictions; dev, in-sample, labels unaudited; no model call, no LLM"
     " judge; not an accuracy result"
 )
+# Tax and service charge over this part of what they are charged on are not taken for real ones. A
+# first value, not measured: Indonesian receipts print 10 or 11 % tax and 5 to 10 % service.
+MAX_CHARGES: Final = Fraction(30, 100)
+_MARK_BEFORE: Final = re.compile(r"\b(rp|idr|rm)\.?(?=\d)", re.IGNORECASE)
+_MARK_AFTER: Final = re.compile(r"(?<=\d)(rp|idr|rm)\b", re.IGNORECASE)
 SOURCES: Final = (*grounding.RULES_SOURCES, "intake_evals.rule_candidates")
 
 
@@ -160,6 +169,12 @@ class Page:
         return [line.casefold() for line in self.lines]
 
     @cached_property
+    def total_lines(self) -> list[str]:
+        """The lines with a currency mark parted from its amount ("Rp.12.500", "12.500IDR")."""
+        apart = [_MARK_BEFORE.sub(r"\1 ", line) for line in self.lines]
+        return [_MARK_AFTER.sub(r" \1", line) for line in apart]
+
+    @cached_property
     def numbers(self) -> list[rules._OcrNumbers]:
         return [rules._ocr_numbers([line]) for line in self.lines] if self.tolerant else []
 
@@ -182,22 +197,21 @@ class Page:
     def total_amounts(self) -> set[int]:
         """The amounts printed at a total label, in minor units. A bare number of up to three
         digits is taken for a count ("TOTAL 3"), and a zero for none."""
-        found: set[int] = set()
-        for i, line in enumerate(self.folded):
-            for match in rules._AMOUNT_IN_TEXT.finditer(line):
+        lines, found = self.total_lines, set()
+        for i, line in enumerate(lines):
+            for match in rules._AMOUNT_IN_TEXT.finditer(line.casefold()):
                 printed = match.group()
                 minor = rules.amount_minor(printed)
                 digits = sum(c.isdigit() for c in printed)
                 money = minor and (digits > 3 or "." in printed or "," in printed)
-                if money and rules.near_label(printed, "total", self.lines, ocr=self.tolerant):
+                if money and rules.near_label(printed, "total", lines, ocr=self.tolerant):
                     found.add(abs(minor or 0))
-            if self.tolerant:
-                for minor in self.numbers[i].amounts:
-                    printed = f"{minor // 100}.{minor % 100:02d}"
-                    if minor >= 100_000 and rules.near_label(
-                        printed, "total", self.lines, ocr=True
-                    ):
-                        found.add(minor)
+            # OCR tolerance reads every run of pieces ("1 250 000" is also 1 250 and 250 000):
+            # only the largest is taken.
+            read = max(self.numbers[i].amounts, default=0) if self.tolerant else 0
+            printed = f"{read // 100}.{read % 100:02d}"
+            if read >= 100_000 and rules.near_label(printed, "total", lines, ocr=True):
+                found.add(read)
         return found
 
 
@@ -220,7 +234,8 @@ def _priced(receipt: Receipt) -> list[tuple[LineItem, str, int]]:
 
 
 def _unpriced(receipt: Receipt) -> bool:
-    return any(rules.amount_minor(item.price) is None for item in receipt.line_items)
+    """An item with no price. One that does not read already fails `amount_readable`."""
+    return any(item.price is None for item in receipt.line_items)
 
 
 def _sums_hold(receipt: Receipt) -> bool:
@@ -238,7 +253,7 @@ def unpriced_item_no_subtotal(receipt: Receipt, page: Page) -> Answer:
 def priced_items_miss_total(receipt: Receipt, page: Page) -> Answer:
     if not _unpriced(receipt):
         return Answer(False)
-    priced = [i for i in receipt.line_items if rules.amount_minor(i.price) is not None]
+    priced = [i for i in receipt.line_items if i.price is not None]
     return Answer(not _sums_hold(receipt.model_copy(update={"line_items": priced})))
 
 
@@ -276,14 +291,25 @@ def item_line_unmatched(receipt: Receipt, page: Page) -> Answer:
 
 
 def other_total_printed(receipt: Receipt, page: Page) -> Answer:
-    total = rules.amount_minor(receipt.total)
-    stated = {
-        abs(minor)
-        for name in rules.AMOUNT_FIELDS
-        if (minor := rules.amount_minor(getattr(receipt, name))) is not None
-    }
+    amounts = {name: rules.amount_minor(getattr(receipt, name)) for name in rules.AMOUNT_FIELDS}
+    total, cash = amounts["total"], amounts["cash"]
+    if total is None:
+        return Answer(False, judged=False)
+    if cash is None or abs(cash) < abs(total):  # cash that does not pay the total explains nothing
+        amounts["cash"] = amounts["change"] = None
     printed = page.total_amounts()
-    return Answer(bool(printed - stated), total is not None and abs(total) in printed)
+    stated = {abs(minor) for minor in amounts.values() if minor is not None}
+    return Answer(bool(printed - stated), abs(total) in printed)
+
+
+def charges_too_large(receipt: Receipt, page: Page) -> Answer:
+    charges = [m for v in (receipt.tax, receipt.service_charge) if (m := rules.amount_minor(v))]
+    if not charges:
+        return Answer(False)
+    base = rules.amount_minor(receipt.subtotal)
+    if base is None:
+        base = sum(minor for _, _, minor in _priced(receipt))
+    return Answer(sum(abs(m) for m in charges) > MAX_CHARGES * abs(base))
 
 
 def item_named_as_summary(receipt: Receipt, page: Page) -> Answer:
@@ -301,6 +327,7 @@ CANDIDATES: Final[Mapping[str, Callable[[Receipt, Page], Answer]]] = {
         price_reused,
         item_line_unmatched,
         other_total_printed,
+        charges_too_large,
         item_named_as_summary,
     )
 }
@@ -311,6 +338,7 @@ COMBINATIONS: Final[Mapping[str, tuple[str, ...]]] = {
         "priced_items_miss_total",
         "no_items",
         "other_total_printed",
+        "charges_too_large",
         "item_named_as_summary",
     ),
     "all": tuple(CANDIDATES),
@@ -512,6 +540,59 @@ def versions() -> dict[str, Any]:
     return out
 
 
+def _source(
+    record: Mapping[str, Any], path: Path, texts: Texts, printed: Mapping[str, str]
+) -> dict[str, Any]:
+    """One record's part of the report."""
+    config = record["configuration"]
+    keys = ("name", "model_requested", "model_digest_requested", "input_mode", "split")
+    return {
+        "run_id": record["run_id"],
+        "path": grounding.relative(path),
+        "sha256": grounding._sha256(path.read_bytes()),
+        "configuration": {k: config.get(k) for k in (*keys, "dataset_revision")},
+        "text": {
+            "selected_by": texts.selected_by,
+            "parser_versions": sorted(
+                {v for t in texts.by_sample.values() for v in t.parser_versions}
+            ),
+            "sha256": {sid: t.sha256 for sid, t in sorted(texts.by_sample.items())},
+        },
+        **body(record, texts, printed),
+    }
+
+
+def measured(paths: Sequence[Path], directory: Path, parser_version: str | None) -> dict[str, Any]:
+    """Everything the report measures, which `--verify` recomputes. Every record is checked before
+    any text or label is read."""
+    records = [grounding._load(path) for path in paths]
+    for record in records:
+        check_record(record)
+    if not records or len({r["run_id"] for r in records}) != len(records):
+        raise GroundingRefused("no record, or one given twice")
+    truth = truths(records[0])
+    for record in records:
+        if truths(record) != truth:
+            raise GroundingRefused(f"{record['run_id']}: other samples or labels than the first's")
+    printed = load_printed_lines(truth)
+    return {
+        "purpose": FIXTURE_PURPOSE if any(map(is_fixture, records)) else PURPOSE,
+        "versions": versions(),
+        "parser_version_chosen": parser_version,
+        "labels_audited": False,
+        "max_charges": str(MAX_CHARGES),
+        "combinations": {name: list(parts) for name, parts in COMBINATIONS.items()},
+        "printed_lines_sha256": {
+            sid: grounding._sha256(text.encode("utf-8")) for sid, text in sorted(printed.items())
+        },
+        "labels": labels_block(truth, printed),
+        "sources": [
+            _source(record, path, grounding.texts_for(record, directory, parser_version), printed)
+            for record, path in zip(records, paths, strict=True)
+        ],
+    }
+
+
 def build_report(
     paths: Sequence[Path],
     directory: Path,
@@ -519,44 +600,8 @@ def build_report(
     *,
     now: datetime | None = None,
     git: GitState = git_snapshot,
-    texts_for: Callable[..., Texts] = grounding.texts_for,
-    printed_for: Callable[..., dict[str, str]] = load_printed_lines,
 ) -> dict[str, Any]:
-    sources: list[dict[str, Any]] = []
-    truth: dict[str, Receipt] = {}
-    printed: dict[str, str] = {}
-    purpose = PURPOSE
-    for path in paths:
-        record = grounding._load(path)
-        check_record(record)  # before any text is read
-        texts = texts_for(record, directory, parser_version)
-        if truth and truths(record) != truth:
-            raise GroundingRefused(f"{record['run_id']}: other samples or labels than the first's")
-        if not truth:
-            truth = truths(record)
-            printed = printed_for(truth)
-        if is_fixture(record):
-            purpose = FIXTURE_PURPOSE
-        config = record["configuration"]
-        keys = ("name", "model_requested", "model_digest_requested", "input_mode", "split")
-        sources.append(
-            {
-                "run_id": record["run_id"],
-                "path": grounding.relative(path),
-                "sha256": grounding._sha256(path.read_bytes()),
-                "configuration": {k: config.get(k) for k in (*keys, "dataset_revision")},
-                "text": {
-                    "selected_by": texts.selected_by,
-                    "parser_versions": sorted(
-                        {v for t in texts.by_sample.values() for v in t.parser_versions}
-                    ),
-                    "sha256": {sid: t.sha256 for sid, t in sorted(texts.by_sample.items())},
-                },
-                **body(record, texts, printed),
-            }
-        )
-    if len({s["run_id"] for s in sources}) != len(sources):
-        raise GroundingRefused("a record is given twice")
+    found = measured(paths, directory, parser_version)
     sha, dirty, tree = unpack_git(git())
     if sha == "unknown":
         raise GroundingRefused("git could not name the commit: a report must carry its SHA")
@@ -566,50 +611,29 @@ def build_report(
         "record_format": RECORD_FORMAT,
         "run_id": f"{RUN_PREFIX}{stamp}",
         "date": started.isoformat(),
-        "purpose": purpose,
         "pipeline_sha": sha,
         "working_tree_dirty": dirty,
         "working_tree": tree,
-        "versions": versions(),
-        "parser_version_chosen": parser_version,
-        "labels_audited": False,
-        "combinations": {name: list(parts) for name, parts in COMBINATIONS.items()},
-        "printed_lines_sha256": {
-            sid: grounding._sha256(text.encode("utf-8")) for sid, text in sorted(printed.items())
-        },
-        "labels": labels_block(truth, printed),
-        "sources": sources,
+        **found,
     }
 
 
 def verify(report: Mapping[str, Any], directory: Path) -> list[str]:
-    """Recompute the report from its records and texts; the runs that differ."""
+    """Recompute what the report measures from its records, texts and labels; what differs."""
     if report.get("record_format") != RECORD_FORMAT:
         raise GroundingRefused(f"not a {RECORD_FORMAT} report")
     if report["versions"] != versions():
         raise GroundingRefused(f"{report['run_id']}: made by other source than this tree's")
-    differ = []
-    truth: dict[str, Receipt] = {}
-    printed: dict[str, str] = {}
+    paths = []
     for source in report["sources"]:
         if source["path"] is None:
             raise GroundingRefused(f"{source['run_id']}: the report names no source path")
-        path = REPO_ROOT / source["path"]
-        if grounding._sha256(path.read_bytes()) != source["sha256"]:
+        paths.append(REPO_ROOT / source["path"])
+        if grounding._sha256(paths[-1].read_bytes()) != source["sha256"]:
             raise GroundingRefused(f"{source['run_id']}: the record differs from the one used")
-        record = grounding._load(path)
-        texts = grounding.texts_for(record, directory, report["parser_version_chosen"])
-        if {sid: t.sha256 for sid, t in texts.by_sample.items()} != source["text"]["sha256"]:
-            raise GroundingRefused(f"{source['run_id']}: the parse cache's texts differ")
-        if not truth:
-            truth = truths(record)
-            printed = load_printed_lines(truth)
-            if labels_block(truth, printed) != report["labels"]:
-                differ.append("labels")
-        found = body(record, texts, printed)
-        if any(found[k] != source[k] for k in found):
-            differ.append(str(source["run_id"]))
-    return differ
+    # As JSON, so a tuple and a list compare equal.
+    found = json.loads(json.dumps(measured(paths, directory, report["parser_version_chosen"])))
+    return [key for key in found if found[key] != report.get(key)]
 
 
 def _candidate_text(counts: Mapping[str, Any]) -> str:
