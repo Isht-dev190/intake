@@ -438,7 +438,10 @@ def _ocr_tolerant_values(verdict: rules.Verdict) -> int:
 
 def _item_values(verdict: rules.Verdict, state: str) -> int:
     return sum(
-        1 for path, s in verdict.fields.items() if path.startswith("line_items[") and s == state
+        1
+        for path, s in verdict.fields.items()
+        # The item's own values only: add-ons (receipt-v3) are not in this report's classes.
+        if path.startswith("line_items[") and ".add_ons[" not in path and s == state
     )
 
 

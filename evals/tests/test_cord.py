@@ -321,3 +321,13 @@ def test_dev_sample_too_large_is_refused() -> None:
 
 
 PINNED_DRAW = ("cord-v2-dev-0001", "cord-v2-dev-0002", "cord-v2-dev-0004")
+
+
+def test_an_entry_with_only_sub_items_is_no_item() -> None:
+    """Negative: sub-items under an entry with no item field don't make an all-null item."""
+    mapped = map_gt_parse({"menu": [{"nm": "TEA", "price": "1"}, {"sub": [{"nm": "Ice"}]}]})
+    assert [i.name for i in mapped.receipt.line_items] == ["TEA"]
+    assert mapped.dropped == {
+        "menu (entry with no mapped field)": 1,
+        "menu.sub (under an entry with no mapped field)": 1,
+    }

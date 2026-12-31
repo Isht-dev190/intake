@@ -163,8 +163,12 @@ def map_gt_parse(gt_parse: Mapping[str, Any]) -> Mapped:
                     else:
                         _count_dropped(sub, f"menu.{key}", dropped)
                 item = LineItem(**fields, add_ons=add_ons)
-                if item == LineItem():
+                if LineItem(**fields) == LineItem():
+                    # No item field: not a purchased item, even with sub-items under it (no
+                    # CORD v2 dev or test entry is one, checked 2026-12-31).
                     dropped["menu (entry with no mapped field)"] += 1
+                    if add_ons:
+                        dropped["menu.sub (under an entry with no mapped field)"] += len(add_ons)
                 else:
                     items.append(item)
         elif section in _SECTION_FIELDS:

@@ -1487,10 +1487,11 @@ def _add_on_lines(summary: Mapping[str, Any]) -> list[str]:
         if key not in summary:
             continue
         v = summary[key]
+        label = f"{key} (parent item not checked)"
         lines.append(
-            f"{key}: undefined in at least one repeat"
+            f"{label}: undefined in at least one repeat"
             if v is None
-            else f"{key}: mean {v['mean']['value']:.4f}, spread {v['spread']['value']:.4f} "
+            else f"{label}: mean {v['mean']['value']:.4f}, spread {v['spread']['value']:.4f} "
             f"(best {v['best']:.4f}, worst {v['worst']:.4f})"
         )
     return lines

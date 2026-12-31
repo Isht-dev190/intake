@@ -126,9 +126,12 @@ looked at by eye, a priced add-on is charged on top of its item ("Dum Dum Thai C
 "Ice 1.000" = subtotal 20.000 on dev-0071; dev-0084 and dev-0091 the same), while other tills
 print an option's price already counted in the item's line. So the items' sum (for
 `items_sum_to_subtotal`, and for `sums_to_total` without a subtotal) passes either with the
-item prices alone or with the add-on prices added, and only the reading that passed confirms
-the add-on prices; a failed sum marks them untrusted with the items'. A receipt with no add-on
-gets v8's verdict; one whose add-ons are all unpriced or priced 0 gets v8's arithmetic.
+item prices alone or with the add-on prices added. Only the reading with the add-on prices
+confirms them: when the items alone give the sum, the add-on prices sit in no arithmetic rule
+and are trusted on grounding alone, as an item name is (a short CORD-style price such as
+"1.000" grounds easily, follow-up 975). A failed sum marks them untrusted with the items'. A
+receipt with no add-on gets v8's verdict; one whose add-ons are all unpriced or priced 0 gets
+v8's arithmetic.
 
 Open question for the maintainer (review 1.6): a field that no arithmetic rule could check (an
 item name, or a tax the "included in prices" reading leaves unchecked) is trusted on grounding
