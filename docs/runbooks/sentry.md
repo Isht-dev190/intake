@@ -164,6 +164,9 @@ Find a trace from a log line: a stage job's span has the `document_id` and `run_
 - Workers: a stage is reported once, when it goes dead (`worker.ReportingStageRunner`); attempts the queue retries
   are not. A document that dies costs one event, not one per attempt. The stalled-job handler and the sweeper also
   report each stage they end dead, once (`maintenance._report_dead`). Not reported: an operator's action.
+- Pushes (`intake.export`, tag `task` = `export`): one event when a push ends without a retry, from the deliver
+  worker, or from the stalled-job handler when it ends one. Not for a refused or superseded push, or an endpoint
+  someone disabled. A Drive output that stops is reported once, as a Sheets target is (`DriveOutputDeadLetter`).
 - Maintenance tasks: a periodic task (`sweep`, `stalled`, `cleanup`, `queue_age`, `rate_limits`, `orphans`) that
   raises out of itself is reported once per failure streak in its process (`worker.reported_task`, tag `task`): the
   first failure, then nothing until a pass of that task succeeds again. A persistent fault in a task that runs every

@@ -797,8 +797,13 @@ on a development machine on 2026-12-31 (reads only; observed, no record); not ye
   `::test_a_sheet_push_writes_one_pending_row_and_a_later_push_rearms_a_dead_one`). A push is a write, counted
   against the caller's and the tenant's write limits (`::test_a_push_counts_against_the_write_limit`). The job runs
   under the document's queue lock, so two pushes of one document never send at once
-  (`::test_a_push_queues_one_export_and_one_job_and_a_replay_queues_nothing` checks the lock; concurrency itself is
-  Procrastinate's and not tested here). **Residual:**
+  (`::test_a_push_queues_one_export_and_one_job_and_a_replay_queues_nothing` checks the lock;
+  `::test_two_export_jobs_of_one_document_never_run_at_once` runs two workers against it), and two requests racing
+  with one key make one export and one job
+  (`::test_a_push_that_loses_the_race_for_its_key_replays_and_queues_nothing`). A push of a dead sheet row or Drive
+  file cuts a back-off short once per death, never the failure count, and never restarts a target that needs a
+  person (`::test_pushing_a_dead_row_wakes_a_target_that_is_backing_off_once`,
+  `::test_a_push_to_a_stopped_target_waits_for_a_person_and_says_so`). **Residual:**
   with a fresh `request_id` per call a model can push a dead delivery again as often as the write limits allow; each
   attempt goes to the tenant's own receiver.
 - **D (the send)**: the export job runs on its own queue in the deliver worker with the deliver stage's sender (SSRF
@@ -813,7 +818,11 @@ on a development machine on 2026-12-31 (reads only; observed, no record); not ye
   its export as its own last attempt would, through a definer for `maintenance` that changes only an export whose
   own job is `doing` under the tenant set (migration 0038;
   `::test_ending_a_stalled_export_job_closes_its_export_and_buries_its_delivery`, `api/test_rls_matrix.py`).
-  **Residual:** the queue-age alert doesn't watch the `export` queue yet.
+  A push that ends without a retry is reported once
+  (`::test_a_push_that_ends_without_a_retry_is_reported_once_and_a_retry_never`), and the queue-age alert watches the
+  `export` queue (`api/test_containment.py::test_queue_age_watches_the_export_queue`). **Residual:** export jobs share
+  the deliver worker's concurrency with stage jobs, and nothing watches the age of a waiting Drive file (follow-up
+  961).
 - **I/T (the output contract)**: every connector carries one event (`intake_schemas.events`, version 1), built in the
   deliver service from the accepted result and validated before any plug gets it; it holds the receipt, validation
   flags and provenance, never the file, its text, its filename or a rule's free-text detail
@@ -827,8 +836,9 @@ on a development machine on 2026-12-31 (reads only; observed, no record); not ye
   - **E/I (scope and token):** it uses the Sheets connection's `drive.file` grant and refresh token (ADR 0025): no new
     scope, flow or token. `drive.file` reaches only files the app created, so a stolen access token can't read or
     change the person's other files; the plug writes only into its own folder. The token stays readable by `deliver`
-    alone: the `api` role reads no token and inserts no file row, folder ID or body (it may update a file's
-    `status`, for the retry's re-arm, so it could also mark a pending file `exported`: follow-up 968)
+    alone: the `api` role reads no token and writes no file row, folder ID or body; the retry re-arms
+    dead files through a definer that does only that (migration 0039, which took the same `status` grant on
+    `sheet_exports` away too; `api/test_rls_matrix.py`)
     (`api/test_drive_output.py::test_the_api_role_reads_no_token_and_writes_no_file_or_folder`). Logs carry IDs and
     error classes only (`::test_the_exporter_makes_its_folder_once_and_uploads_each_file_as_json`).
   - **T (content in Drive):** the file is the event as JSON, not run by Drive; its name is built from IDs only

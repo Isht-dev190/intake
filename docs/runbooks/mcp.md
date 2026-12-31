@@ -92,5 +92,9 @@ output contract's event ([outputs.md](../outputs.md)).
   again with a new `request_id`. `refused`: the destination was
   deleted or disabled before the deliver service took it. `superseded`: the document was reprocessed first; push the
   new generation once it is delivered. `failed`: the hand-off couldn't be done (`error_class` says why; a
-  `PermanentError` won't go away by pushing again). A sheet row stays `pending` while its target needs a reconnect
-  or has failed, and a Drive file while the Drive output is waiting or failed ([google-sheets.md](google-sheets.md)).
+  `PermanentError` won't go away by pushing again).
+- A push to a sheet or a Drive folder stays `pending` (`destination_status`): look at `connection_status` beside it.
+  `active` or `creating`: the exporter takes it on its next run, or at `waits_until` when it is backing off after a
+  failure. `failed` or `reconnect_needed`: nothing goes out until someone retries or reconnects it
+  ([google-sheets.md](google-sheets.md)); pushing again doesn't. A Drive output that waits for the Sheets connection
+  shows `active` with a `waits_until`: check `GET /integrations/google-drive-output`.

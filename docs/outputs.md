@@ -18,7 +18,7 @@ waiting for review, rejected or failed are never sent.
 JSON Schema (draft 2020-12): [`packages/schemas/src/intake_schemas/document-accepted.v1.schema.json`](../packages/schemas/src/intake_schemas/document-accepted.v1.schema.json).
 The receipt inside it has its own schema,
 [`receipt.schema.json`](../packages/schemas/src/intake_schemas/receipt.schema.json) (version in
-`data.receipt_schema_version`). Shape, with placeholders for values:
+`data.receipt_schema_version`; every version sent so far is kept beside it as `receipt.vN.schema.json`). Shape, with placeholders for values:
 
 ```json
 {
@@ -74,14 +74,20 @@ The receipt inside it has its own schema,
 - Any other change is a new `version` with its own schema file, sent beside the old one until receivers have moved.
 - The receipt has its own version (`data.receipt_schema_version`), and the event's schema refers to the receipt
   schema (`$ref: receipt.schema.json`, resolved beside the event schema; the `$id` host `intake.invalid` is not
-  served, so load both files locally). Under event version 1 a new receipt version only adds fields; a receipt
-  change that removes, renames or retypes one comes with a new event version.
+  served, so load both files locally). Under event version 1 a new receipt version only adds fields (a test compares
+  the published versions); a receipt change that removes, renames or retypes one, or stops always sending it, comes
+  with a new event version.
 - `data.receipt_schema_version` names the version of the receipt as sent. A receipt extracted under an earlier version
   is sent in the current shape (a `receipt-v2` one with empty `add_ons`), and `provenance.schema_version` keeps the
   version it was extracted under, so the two can differ. Empty `add_ons` on such a receipt can mean they were never looked for.
-- Unlike the event schema, the receipt schema is exact for its version: it refuses keys it doesn't list. Only the
-  current receipt schema is published, so a receiver that validates receipts must update its copy when
-  `receipt_schema_version` changes, or resolve `receipt.schema.json` to a schema of its own that accepts unknown keys.
+- Unlike the event schema, the receipt schema is exact for its version: it refuses keys it doesn't list.
+  `receipt.schema.json` is the current version; `receipt.v2.schema.json` and `receipt.v3.schema.json` are fixed
+  copies, one per version. A receiver that validates receipts must pick the file `receipt_schema_version` names
+  (`receipt-v3` is `receipt.v3.schema.json`) and add the new one when the version changes, or resolve
+  `receipt.schema.json` to a schema of its own that accepts unknown keys.
+- In a Google Sheet, the "Schema version" column is `data.receipt_schema_version`: the schema the row's own cells
+  follow. Rows written before 2026-12-31 hold `provenance.schema_version` there, the version the receipt was
+  extracted under.
 
 ## Delivery, retries and duplicates
 
@@ -122,3 +128,8 @@ What Intake does with the answer:
 queues one more send of a delivered document to one destination: an endpoint added after the document was delivered,
 or a delivery that ended `dead`. It sends the same event (same `id`); a destination that already has the generation
 gets nothing new. `GET /documents/{id}/exports` shows each push and the state of what it handed off.
+
+For Google Sheets and Drive a push hands over a row that an exporter sends, so it can wait: `connection_status` is
+the sheet target's or Drive output's own status, and `waits_until` its next run while it backs off after a failure.
+Pushing a `dead` row starts an exporter that is backing off at once; one that is `failed` or `reconnect_needed` waits
+for a person whatever is pushed.

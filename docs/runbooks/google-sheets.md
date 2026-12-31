@@ -85,6 +85,10 @@ connect are not exported.
 | `failed`, "export stopped (UnexpectedError)" | a run raised an exception of a class no check expects (a bug, or a Google answer of an unknown shape); the exporter log names the class | report it; `POST /integrations/google-sheets/retry` re-arms the target |
 | callback: 429 "too many callback requests" | more than `callback_limit` (20, a first value) callbacks from one address within `callback_window_s` (60 s) in this API process; with `INTAKE_SHEETS_CALLBACK_SHARED` on (off by default; ADR 0025 amendment of 2026-12-29, proposed) also across API processes, counted in `rate_limits` under the tenant the state names | wait the `Retry-After` seconds, then connect again |
 
+Pushing a document whose row is `dead` (`POST /documents/{id}/exports`) sets that row waiting again and runs a target
+that is backing off at once, without resetting its failure count. It doesn't restart a `failed` or
+`reconnect_needed` target: use the table above.
+
 Logs (`logs.md`) carry the target ID and an error class (`SheetsRateLimited`, `GoogleTimeout`, ...), never a token,
 a cell or a response body.
 
@@ -129,6 +133,8 @@ connection. Never run against Google yet (scripted transport only).
   deleted shows `DriveFolderNotFound`; `POST /integrations/google-drive-output/retry` re-arms the output and its dead
   files, and a missing folder is made again. `InvalidGrant` means the Sheets connection needs a reconnect (section 4);
   the output waits for it.
+- An output that stops (`failed`) is reported to Sentry once, as a stopped Sheets target is. A push of a `dead` file
+  runs an output that is backing off at once, but doesn't restart a `failed` one.
 - **Remove:** `DELETE /integrations/google-drive-output`. Disconnecting Sheets removes it too. The folder and its
   files stay in Drive.
 - Intake never reads the files back: an edit changes nothing in Intake, and a file you delete is not written again
