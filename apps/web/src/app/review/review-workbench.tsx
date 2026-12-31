@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState, useTransition, type Ref } from "react";
+import { flushSync } from "react-dom";
 
 import { buttonClass, panelInputClass, primaryButtonClass } from "@/components/controls";
 import { SignInAgain } from "@/components/sign-in-again";
@@ -25,14 +26,23 @@ import {
   saveEditsAction,
 } from "./actions";
 import {
+  changedValue,
   diff,
+  editedPaths,
+  focusAfterRemoval,
   inputPaths,
+  pathLabel,
+  problemsAfterRemoval,
+  problemsInDraft,
+  refAfterRemoval,
   refEditPath,
   refValue,
   refVerdictPath,
   toDraft,
+  withoutRow,
   type Draft,
   type FieldRef,
+  type RowRef,
 } from "./draft";
 import { PageViewer } from "./page-viewer";
 import { ReceiptPanel } from "./receipt-panel";
@@ -51,12 +61,6 @@ const PENDING_TEXT: Record<Action, string> = {
   approve: "Approving…",
   reject: "Rejecting…",
 };
-
-/** A JSON value from the edit log, as text. Untrusted: rendered as text only. */
-function printed(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  return typeof value === "string" ? value : JSON.stringify(value);
-}
 
 /** The API's 409 messages (review.py) in plain words. */
 function conflictText(message: string): string {
@@ -109,6 +113,11 @@ export function ReviewWorkbench({
   const reasonInput = useRef<HTMLInputElement>(null);
   const firstField = useRef<HTMLInputElement>(null);
   const taskHeading = useRef<HTMLHeadingElement>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const editForm = useRef<HTMLFormElement>(null);
+  // Where the keyboard focus goes when the form's controls changed under it: a disabled or
+  // removed control drops it to the page (follow-up 974).
+  const focusNext = useRef<"edit" | "form" | null>(null);
 
   const task = detail?.task ?? null;
   const receipt = task ? toReceipt(task.receipt) : null;
@@ -130,6 +139,22 @@ export function ReviewWorkbench({
   useEffect(() => {
     if (editing) firstField.current?.focus();
   }, [editing]);
+
+  // After a save or a discard: back to Edit fields; after a refused save, to the first field
+  // with a problem, else to Save. Only once the controls are enabled again.
+  useEffect(() => {
+    if (isPending || focusNext.current === null) return;
+    const to = focusNext.current;
+    focusNext.current = null;
+    if (document.activeElement !== document.body) return; // the reviewer has moved on
+    const form = editForm.current;
+    const target =
+      to === "edit"
+        ? editButton.current
+        : (form?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+          form?.querySelector<HTMLElement>('button[type="submit"]'));
+    target?.focus();
+  }, [isPending, editing]);
 
   function run(action: Action, work: () => Promise<void>) {
     setPending(action);
@@ -208,23 +233,49 @@ export function ReviewWorkbench({
     if (!task || !receipt || !draft || claimedAs === null) return;
     const edits = diff(receipt, draft);
     if (edits.length === 0) {
+      focusNext.current = "edit";
       setDraft(null);
+      setProblems([]);
       setNotice({ tone: "ok", text: "No changes to save." });
       return;
     }
     const { id, generation } = task;
     const reviewer = claimedAs;
     run("save", async () => {
+      focusNext.current = "form";
       const out = await saveEditsAction(id, generation, reviewer, edits);
       if (!out.ok) {
-        if (out.failure.kind === "invalid") setProblems(out.failure.problems);
+        if (out.failure.kind === "invalid") {
+          setProblems(problemsInDraft(out.failure.problems, receipt, draft));
+        }
         setNotice({ tone: "failure", failure: out.failure, during: "save" });
         return;
       }
+      focusNext.current = "edit";
       showTask(out.data, null);
       const n = edits.length;
       setNotice({ tone: "ok", text: `Saved ${n} ${n === 1 ? "change" : "changes"}.` });
     });
+  }
+
+  /** The refusal's notice goes once nothing it named is left in the form. */
+  function clearProblems() {
+    setProblems([]);
+    if (notice?.tone === "failure" && notice.failure.kind === "invalid") setNotice(null);
+  }
+
+  function discard() {
+    focusNext.current = "edit";
+    setDraft(null);
+    clearProblems();
+  }
+
+  function removeRow(row: RowRef) {
+    if (!draft) return;
+    setDraft(withoutRow(draft, row));
+    const left = problemsAfterRemoval(problems, row);
+    if (problems.length > 0 && left.length === 0) clearProblems();
+    else setProblems(left);
   }
 
   function approve() {
@@ -433,14 +484,14 @@ export function ReviewWorkbench({
           busy={isPending}
           draft={draft}
           onDraft={setDraft}
+          onRemove={removeRow}
           problems={problems}
           firstField={firstField}
+          editButton={editButton}
+          editForm={editForm}
           onEdit={startEditing}
           onSave={save}
-          onDiscard={() => {
-            setDraft(null);
-            setProblems([]);
-          }}
+          onDiscard={discard}
           onApprove={approve}
           reason={reason}
           onReason={setReason}
@@ -546,7 +597,7 @@ function NoticeView({
         <ul className="list-disc pl-6">
           {loose.map((p, i) => (
             <li key={i}>
-              {p.path ? <code>{p.path}</code> : null}
+              {p.path ? pathLabel(p.path) : null}
               {p.path ? ": " : null}
               {p.message}
             </li>
@@ -591,8 +642,11 @@ function TaskView({
   busy,
   draft,
   onDraft,
+  onRemove,
   problems,
   firstField,
+  editButton,
+  editForm,
   onEdit,
   onSave,
   onDiscard,
@@ -610,8 +664,11 @@ function TaskView({
   busy: boolean;
   draft: Draft | null;
   onDraft: (draft: Draft) => void;
+  onRemove: (row: RowRef) => void;
   problems: FieldProblem[];
   firstField: Ref<HTMLInputElement>;
+  editButton: Ref<HTMLButtonElement>;
+  editForm: Ref<HTMLFormElement>;
   onEdit: () => void;
   onSave: () => void;
   onDiscard: () => void;
@@ -629,7 +686,7 @@ function TaskView({
   const toCheck = Object.entries(validation?.verdict.fields ?? {})
     .filter(([, state]) => state === "untrusted")
     .map(([path]) => path);
-  const editedPaths = new Set(edits.map((e) => e.field_path));
+  const edited = editedPaths(edits);
   const extracted = result.extraction?.output.line_items;
   const linesMatchExtraction =
     Array.isArray(extracted) && extracted.length === receipt.line_items.length;
@@ -653,6 +710,20 @@ function TaskView({
             result.extraction ? refValue(selectedRef, toReceipt(result.extraction.output), null) : null,
           ),
         };
+
+  /** The outline goes with its row, and the focus, which the pressed button held, to the row
+   * that took its place (`focusAfterRemoval`). */
+  function remove(row: RowRef) {
+    if (!draft) return;
+    flushSync(() => {
+      onRemove(row);
+      if (selectedRef !== null) {
+        const ref = refAfterRemoval(selectedRef, row);
+        setPicked(ref === null ? null : { scope, ref });
+      }
+    });
+    document.getElementById(focusAfterRemoval(withoutRow(draft, row), row))?.focus();
+  }
 
   return (
     <article aria-labelledby="task-heading" className="flex flex-col gap-8">
@@ -788,39 +859,41 @@ function TaskView({
                   <summary className="cursor-pointer px-3 py-2">
                     All rule results: {rules.length} run, {failed.length} failed
                   </summary>
-                  <table className="w-full border-collapse text-left">
-                    <caption className="sr-only">All rule results</caption>
-                    <thead className="text-muted">
-                      <tr className="border-y border-border">
-                        <th scope="col" className="px-3 py-2 font-medium">
-                          Rule
-                        </th>
-                        <th scope="col" className="px-3 py-2 font-medium">
-                          Result
-                        </th>
-                        <th scope="col" className="px-3 py-2 font-medium">
-                          Fields
-                        </th>
-                        <th scope="col" className="px-3 py-2 font-medium">
-                          Detail
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rules.map((rule, i) => (
-                        <tr key={i} className="border-b border-border last:border-b-0">
-                          <th scope="row" className="px-3 py-2 font-mono font-normal">
-                            {rule.rule}
+                  <div className="relative overflow-x-auto">
+                    <table className="w-full border-collapse text-left">
+                      <caption className="sr-only">All rule results</caption>
+                      <thead className="text-muted">
+                        <tr className="border-y border-border">
+                          <th scope="col" className="px-3 py-2 font-medium">
+                            Rule
                           </th>
-                          <td className="px-3 py-2">
-                            <StatusMark mark={RULE_MARK[rule.status]} />
-                          </td>
-                          <td className="px-3 py-2 font-mono break-all">{rule.fields.join(", ")}</td>
-                          <td className="px-3 py-2 text-muted">{rule.detail}</td>
+                          <th scope="col" className="px-3 py-2 font-medium">
+                            Result
+                          </th>
+                          <th scope="col" className="px-3 py-2 font-medium">
+                            Fields
+                          </th>
+                          <th scope="col" className="px-3 py-2 font-medium">
+                            Detail
+                          </th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {rules.map((rule, i) => (
+                          <tr key={i} className="border-b border-border last:border-b-0">
+                            <th scope="row" className="px-3 py-2 font-mono font-normal">
+                              {rule.rule}
+                            </th>
+                            <td className="px-3 py-2">
+                              <StatusMark mark={RULE_MARK[rule.status]} />
+                            </td>
+                            <td className="px-3 py-2 font-mono break-all">{rule.fields.join(", ")}</td>
+                            <td className="px-3 py-2 text-muted">{rule.detail}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </details>
               </>
             )}
@@ -833,6 +906,7 @@ function TaskView({
               </h3>
               {!editing ? (
                 <button
+                  ref={editButton}
                   type="button"
                   onClick={onEdit}
                   disabled={!actionable || busy}
@@ -848,6 +922,7 @@ function TaskView({
               model’s output stays unchanged on the document’s result page.
             </p>
             <form
+              ref={editForm}
               className="flex flex-col gap-4"
               onSubmit={(e) => {
                 e.preventDefault();
@@ -857,10 +932,11 @@ function TaskView({
               <ReceiptPanel
                 receipt={receipt}
                 validation={validation}
-                editedPaths={editedPaths}
+                editedPaths={edited}
                 linesMatchExtraction={linesMatchExtraction}
                 draft={draft}
                 onDraft={onDraft}
+                onRemove={remove}
                 problems={problems}
                 firstInput={firstField}
                 disabled={busy}
@@ -913,19 +989,23 @@ function TaskView({
                   <tbody>
                     {edits.map((edit, i) => (
                       <tr key={i} className="border-b border-border align-top last:border-b-0">
-                        <th scope="row" className="px-3 py-2 font-mono font-normal">
-                          {edit.field_path}
+                        <th scope="row" className="px-3 py-2 font-normal">
+                          {pathLabel(edit.field_path)}
                         </th>
-                        {[edit.old_value, edit.new_value].map((value, j) => {
-                          const text = printed(value);
-                          return (
-                            <td key={j} className="px-3 py-2 font-mono break-all whitespace-pre-wrap">
-                              {text ?? <span className="font-sans text-muted italic">not printed</span>}
-                            </td>
-                          );
-                        })}
-                        <td className="px-3 py-2 font-mono">{edit.editor}</td>
-                        <td className="px-3 py-2 whitespace-nowrap text-muted">
+                        {[edit.old_value, edit.new_value].map((value, j) => (
+                          <td key={j} className="px-3 py-2">
+                            {changedValue(edit.field_path, value)?.map((line, k) => (
+                              <span
+                                key={k}
+                                className="block max-w-md pl-4 -indent-4 font-mono break-words whitespace-pre-wrap"
+                              >
+                                {line}
+                              </span>
+                            )) ?? <span className="text-muted italic">not printed</span>}
+                          </td>
+                        ))}
+                        <td className="px-3 py-2 font-mono break-words">{edit.editor}</td>
+                        <td className="px-3 py-2 text-muted">
                           <Timestamp iso={edit.created_at} />
                         </td>
                       </tr>

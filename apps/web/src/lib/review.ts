@@ -96,7 +96,9 @@ function problemsOf(body: unknown, edits: readonly FieldEdit[]): FieldProblem[] 
   return detail.map((item: unknown) => {
     const entry = typeof item === "object" && item !== null ? (item as Record<string, unknown>) : {};
     const loc = Array.isArray(entry.loc) ? entry.loc.map(String) : [];
-    const message = typeof entry.msg === "string" ? entry.msg : "Invalid value";
+    // Pydantic starts a validator's own message with "Value error, ".
+    const message =
+      typeof entry.msg === "string" ? entry.msg.replace(/^Value error, /, "") : "Invalid value";
     if (loc[0] === "body") {
       // A request field: `["body", "edits", 3, "value"]` belongs to the fourth edit sent.
       if (loc[1] === "edits" && loc[2] !== undefined && edits[Number(loc[2])]) {

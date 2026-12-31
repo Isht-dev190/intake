@@ -81,7 +81,8 @@ function Peek({ doc, ref }: { doc: InboxRow | null; ref: React.Ref<HTMLElement> 
     <aside
       ref={ref}
       aria-label="Selected document"
-      className="sticky bottom-0 rounded-panel border border-border bg-surface px-3 py-2"
+      // With no row chosen it is only a hint: on a phone it doesn't stay over the Find field.
+      className={`${doc === null ? "sm:sticky" : "sticky"} bottom-0 rounded-panel border border-border bg-surface px-3 py-2`}
     >
       {doc === null ? (
         <p className="text-small text-muted">

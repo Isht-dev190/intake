@@ -2,7 +2,9 @@
  * The review form's draft: the receipt as typed text while a reviewer edits it, and the changes
  * it makes, in the review API's edit paths. Add-ons (receipt-v3) are edited like line items: a
  * changed value is one edit, and an item whose add-ons were added or removed sends its whole
- * list. Its one value import is the receipt shape, so scripts/review-draft.test.mjs loads it.
+ * list. A removed row takes its problems and its outline with it and the rows after it keep
+ * theirs (follow-up 995), and an "Edited" mark follows its row (974). Its one value import is the
+ * receipt shape, so scripts/review-draft.test.mjs loads it.
  */
 
 import {
@@ -13,6 +15,8 @@ import {
   addOnVerdictPath,
   addOnsEditPath,
   editPath,
+  toAddOns,
+  toLineItem,
   verdictPath,
   type AddOn,
   type AddOnField,
@@ -21,7 +25,7 @@ import {
   type LineItem,
   type Receipt,
 } from "@/lib/receipt";
-import type { FieldEdit } from "@/lib/review";
+import type { FieldEdit, FieldProblem, ReviewEdit } from "@/lib/review";
 
 export const MAX_EDITS = 50; // review.py MAX_EDITS
 
@@ -79,21 +83,28 @@ function blankItem(item: LineItem): boolean {
   return ITEM_FIELDS.every(([key]) => item[key] === null) && item.add_ons.length === 0;
 }
 
+/** A line to send, with the draft rows it and its add-ons come from. */
+type SentRow = { line: number; addOns: number[]; item: LineItem };
+
 /** The lines to send: a row left (or made) wholly blank is dropped, so nothing empty is
  * delivered. One that was already blank in the receipt stays: the reviewer didn't touch it. */
-function sentItems(receipt: Receipt, draft: Draft): LineItem[] {
+function sentRows(receipt: Receipt, draft: Draft): SentRow[] {
   return draftItems(draft)
-    .map((item, i) => {
-      const before = receipt.line_items[i]?.add_ons ?? [];
-      const kept = item.add_ons.filter(
-        (addOn, j) => !blankAddOn(addOn) || (before[j] !== undefined && blankAddOn(before[j])),
+    .map((item, line) => {
+      const before = receipt.line_items[line]?.add_ons ?? [];
+      const addOns = item.add_ons.flatMap((addOn, j) =>
+        !blankAddOn(addOn) || (before[j] !== undefined && blankAddOn(before[j])) ? [j] : [],
       );
-      return { ...item, add_ons: kept };
+      return { line, addOns, item: { ...item, add_ons: addOns.map((j) => item.add_ons[j]) } };
     })
-    .filter((item, i) => {
-      const before = receipt.line_items[i];
+    .filter(({ line, item }) => {
+      const before = receipt.line_items[line];
       return !blankItem(item) || (before !== undefined && blankItem(before));
     });
+}
+
+function sentItems(receipt: Receipt, draft: Draft): LineItem[] {
+  return sentRows(receipt, draft).map((row) => row.item);
 }
 
 export function draftHeader(draft: Draft, key: HeaderField): string | null {
@@ -126,6 +137,80 @@ export function withoutAddOn(draft: Draft, line: number, index: number): Draft {
   return withItem(draft, line, {
     add_ons: draft.items[line].add_ons.filter((_, j) => j !== index),
   });
+}
+
+/** A row the reviewer removes: a line (with its add-ons), or one add-on (`index`) of a line. */
+export type RowRef = { line: number; index?: number };
+
+export function withoutRow(draft: Draft, { line, index }: RowRef): Draft {
+  if (index !== undefined) return withoutAddOn(draft, line, index);
+  return { ...draft, items: draft.items.filter((_, i) => i !== line) };
+}
+
+/** Where an edit path points once `removed` is gone: the rows after it move up by one. Null for
+ * a path of the removed row itself. A header field's path and a whole list's stay. */
+export function pathAfterRemoval(path: string, removed: RowRef): string | null {
+  const parts = path.split("/");
+  const at = removed.index === undefined ? 1 : 3;
+  if (parts[0] !== "line_items" || parts.length <= at) return path;
+  if (at === 3 && (parts[1] !== String(removed.line) || parts[2] !== "add_ons")) return path;
+  const gone = removed.index ?? removed.line;
+  const row = Number(parts[at]);
+  if (row === gone) return null;
+  if (row > gone) parts[at] = String(row - 1);
+  return parts.join("/");
+}
+
+/** The problems still to fix once a row is removed, each beside the row it was about. */
+export function problemsAfterRemoval(
+  problems: readonly FieldProblem[],
+  removed: RowRef,
+): FieldProblem[] {
+  return problems.flatMap((p) => {
+    if (p.path === null) return [p];
+    const path = pathAfterRemoval(p.path, removed);
+    return path === null ? [] : [{ ...p, path }];
+  });
+}
+
+/** The API's problems, which count the rows as sent, on the draft's own rows: a blank row the
+ * save left out still shows in the form, so the rows after it sit one further down there. */
+export function problemsInDraft(
+  problems: readonly FieldProblem[],
+  receipt: Receipt,
+  draft: Draft,
+): FieldProblem[] {
+  const rows = sentRows(receipt, draft);
+  return problems.map((p) => {
+    const parts = p.path?.split("/") ?? [];
+    const row = parts[0] === "line_items" ? rows[Number(parts[1])] : undefined;
+    if (row === undefined) return p;
+    parts[1] = String(row.line);
+    const addOn = parts[2] === "add_ons" ? row.addOns[Number(parts[3])] : undefined;
+    if (addOn !== undefined) parts[3] = String(addOn);
+    return { ...p, path: parts.join("/") };
+  });
+}
+
+/** The ids of the form's row buttons, where the keyboard focus goes after a removal. */
+export const ADD_LINE_ID = "add-line-item";
+export function addAddOnId(line: number): string {
+  return `line-${line}-add-add-on`;
+}
+export function removeId({ line, index }: RowRef): string {
+  return index === undefined ? `line-${line}-remove` : `line-${line}-add-on-${index}-remove`;
+}
+
+/** The button to focus once `removed` is gone from `after`: Remove on the row that took its
+ * place, else on the row before it, else the button that adds such a row. */
+export function focusAfterRemoval(after: Draft, removed: RowRef): string {
+  const { line, index } = removed;
+  if (index === undefined) {
+    const last = after.items.length - 1;
+    return last < 0 ? ADD_LINE_ID : removeId({ line: Math.min(line, last) });
+  }
+  const last = after.items[line].add_ons.length - 1;
+  return last < 0 ? addAddOnId(line) : removeId({ line, index: Math.min(index, last) });
 }
 
 function addOnEdits(before: AddOn[], after: AddOn[], line: number): FieldEdit[] {
@@ -185,6 +270,25 @@ export type FieldRef =
   | { kind: "item"; key: ItemField; line: number; label: string }
   | { kind: "add_on"; key: AddOnField; line: number; index: number; label: string };
 
+export function itemRef(key: ItemField, line: number): FieldRef {
+  return { kind: "item", key, line, label: pathLabel(editPath(key, line)) };
+}
+
+export function addOnRef(key: AddOnField, line: number, index: number): FieldRef {
+  return { kind: "add_on", key, line, index, label: pathLabel(addOnEditPath(line, index, key)) };
+}
+
+/** The outlined field once a row is removed: the same value at its new place, or none when it
+ * was in the removed row. */
+export function refAfterRemoval(ref: FieldRef, removed: RowRef): FieldRef | null {
+  if (ref.kind === "header") return ref;
+  const path = pathAfterRemoval(refEditPath(ref), removed);
+  if (path === null) return null;
+  const parts = path.split("/");
+  if (ref.kind === "item") return itemRef(ref.key, Number(parts[1]));
+  return addOnRef(ref.key, Number(parts[1]), Number(parts[3]));
+}
+
 /** The ref's value as the panel shows it now: the draft while editing, else the receipt. */
 export function refValue(ref: FieldRef, receipt: Receipt, draft: Draft | null): string | null {
   if (ref.kind === "header") return draft ? draftHeader(draft, ref.key) : receipt[ref.key];
@@ -205,4 +309,148 @@ export function refVerdictPath(ref: FieldRef): string {
   if (ref.kind === "header") return verdictPath(ref.key);
   if (ref.kind === "item") return verdictPath(ref.key, ref.line);
   return addOnVerdictPath(ref.line, ref.index, ref.key);
+}
+
+const LABELS = new Map<string, string>([...HEADER_FIELDS, ...ITEM_FIELDS]);
+
+/** An edit path as the form names it, counting from 1: `line_items/0/add_ons/1/price` is
+ * "Line 1 add-on 2 price". A path the receipt doesn't have stays as it is. */
+export function pathLabel(path: string): string {
+  if (path === "line_items") return "Line items";
+  const at = /^line_items\/([0-9]+)(?:\/(add_ons)(?:\/([0-9]+))?)?(?:\/([a-z_]+))?$/.exec(path);
+  if (at === null) return LABELS.get(path) ?? path;
+  const [, line, addOns, index, key] = at;
+  const field = key === undefined ? "" : LABELS.get(key)?.toLowerCase();
+  if (field === undefined || (key !== undefined && addOns !== undefined && index === undefined)) {
+    return path;
+  }
+  const row =
+    `Line ${Number(line) + 1}` +
+    (addOns === undefined ? "" : index === undefined ? " add-ons" : ` add-on ${Number(index) + 1}`);
+  return field === "" ? row : `${row} ${field}`;
+}
+
+/** A row in words: its name, then each other value under its field's name. */
+function rowText(row: LineItem | AddOn): string {
+  const parts = ITEM_FIELDS.flatMap(([key, label]) => {
+    const value = key in row ? (row as LineItem)[key] : null;
+    if (key === "name") return [value ?? "(no name)"];
+    return value === null ? [] : [`${label.toLowerCase()} ${value}`];
+  });
+  return parts.join(", ");
+}
+
+/** A changed value from the edit log as lines of text: a list or a row in words, an add-on
+ * indented under its line. Null when it is not printed. Untrusted: rendered as text only. */
+export function changedValue(path: string, value: unknown): string[] | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") return [value];
+  const addOnText = (addOn: AddOn) => `+ ${rowText(addOn)}`;
+  const items = (raw: unknown[]) =>
+    raw.map(toLineItem).flatMap((item) => [rowText(item), ...item.add_ons.map(addOnText)]);
+  if (path === "line_items" && Array.isArray(value)) return value.length > 0 ? items(value) : ["none"];
+  if (/^line_items\/[0-9]+$/.test(path) && !Array.isArray(value)) return items([value]);
+  if (/^line_items\/[0-9]+\/add_ons$/.test(path) && Array.isArray(value)) {
+    return value.length > 0 ? toAddOns(value).map(addOnText) : ["none"];
+  }
+  if (/^line_items\/[0-9]+\/add_ons\/[0-9]+$/.test(path) && !Array.isArray(value)) {
+    return toAddOns([value]).map(addOnText);
+  }
+  return [JSON.stringify(value)];
+}
+
+type Row = LineItem | AddOn;
+
+function cells(row: Row): (string | null)[] {
+  return ITEM_FIELDS.map(([key]) => (key in row ? (row as LineItem)[key] : null));
+}
+
+/** How many printed values two rows share; -1 when they are not the same row: fewer than half
+ * of the values the new one prints. Two wholly blank rows are the same. */
+function likeness(before: Row, after: Row): number {
+  const old = cells(before);
+  const now = cells(after);
+  const printed = now.filter((v) => v !== null).length;
+  if (printed === 0) return old.every((v) => v === null) ? 1 : -1;
+  const same = now.filter((v, k) => v !== null && v === old[k]).length;
+  return same * 2 >= printed ? same : -1;
+}
+
+/** For each row of `after`, the row of `before` it is (null: a new one), in order, keeping the
+ * most values. Two rows that print the same can't be told apart: either may be the one kept. */
+function matchRows(before: readonly Row[], after: readonly Row[]): (number | null)[] {
+  const best = Array.from({ length: before.length + 1 }, () =>
+    new Array<number>(after.length + 1).fill(0),
+  );
+  for (let i = before.length - 1; i >= 0; i--) {
+    for (let j = after.length - 1; j >= 0; j--) {
+      const score = likeness(before[i], after[j]);
+      const paired = score < 0 ? -1 : score + best[i + 1][j + 1];
+      best[i][j] = Math.max(best[i + 1][j], best[i][j + 1], paired);
+    }
+  }
+  const from = new Array<number | null>(after.length).fill(null);
+  for (let i = 0, j = 0; i < before.length && j < after.length; ) {
+    const score = likeness(before[i], after[j]);
+    if (score >= 0 && best[i][j] === score + best[i + 1][j + 1]) from[j++] = i++;
+    else if (best[i][j] === best[i + 1][j]) i++;
+    else j++;
+  }
+  return from;
+}
+
+/**
+ * The paths a reviewer changed, as the rows stand now: the edit log replayed in order. A cell's
+ * edit marks its cell. A list replaced (rows added or removed) marks the list, and each earlier
+ * mark follows its own row to its new place or goes with it, so none is left on the row that
+ * moved up (follow-up 974); a row the list gained is marked whole.
+ */
+export function editedPaths(edits: readonly ReviewEdit[]): Set<string> {
+  let marks = new Set<string>();
+  const replace = (list: string, before: readonly Row[], after: readonly Row[], old: Set<string>) => {
+    marks.add(list);
+    matchRows(before, after).forEach((i, j) => {
+      const to = `${list}/${j}`;
+      if (i === null) {
+        marks.add(to);
+        return;
+      }
+      const from = `${list}/${i}`;
+      const was = before[i];
+      const now = after[j];
+      const nested = "add_ons" in was && "add_ons" in now ? { was: was.add_ons, now: now.add_ons } : null;
+      // Add-ons that changed are matched on their own; the rest of the row's marks move as is.
+      const moved = nested !== null && JSON.stringify(nested.was) !== JSON.stringify(nested.now);
+      for (const path of old) {
+        if (path !== from && !path.startsWith(`${from}/`)) continue;
+        if (moved && path.startsWith(`${from}/add_ons/`)) continue;
+        marks.add(to + path.slice(from.length));
+      }
+      cells(now).forEach((value, k) => {
+        if (value !== cells(was)[k]) marks.add(`${to}/${ITEM_FIELDS[k][0]}`);
+      });
+      if (moved) {
+        const under = new Set([...old].map((p) => (p.startsWith(`${from}/`) ? to + p.slice(from.length) : "")));
+        replace(`${to}/add_ons`, nested.was, nested.now, under);
+      }
+    });
+  };
+  for (const { field_path: path, old_value: before, new_value: after } of edits) {
+    const lines = path === "line_items";
+    if (!lines && !/^line_items\/[0-9]+\/add_ons$/.test(path)) {
+      marks.add(path);
+      // A whole line replaced (the API allows it, the form never does) with other add-ons.
+      if (/^line_items\/[0-9]+$/.test(path)) {
+        const count = (value: unknown) => toLineItem(value).add_ons.length;
+        if (count(before) !== count(after)) marks.add(`${path}/add_ons`);
+      }
+      continue;
+    }
+    const old = marks;
+    marks = new Set([...old].filter((p) => !p.startsWith(`${path}/`)));
+    const rows = (value: unknown): Row[] =>
+      lines ? (Array.isArray(value) ? value.map(toLineItem) : []) : toAddOns(value);
+    replace(path, rows(before), rows(after), old);
+  }
+  return marks;
 }
