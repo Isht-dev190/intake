@@ -20,7 +20,7 @@ from intake_api.blobstore import open_inventory, open_s3
 from intake_api.db import create_engine
 from intake_api.dbadmin import libpq_dsn
 from intake_api.deliver import DeliverStage, WebhookSender, WebhookSettings, new_client
-from intake_api.extract import ExtractStage, spent_today
+from intake_api.extract import ExtractStage, default_input_mode, spent_today
 from intake_api.parse import ParserClient, ParseStage
 from intake_api.providers import (
     ProviderRouter,
@@ -161,6 +161,14 @@ async def stage_work(
         if settings.extract_provider is not None and settings.extract_provider not in names:
             # A typo would otherwise send every document dead (review 1.5, L7).
             raise SystemExit(f"INTAKE_EXTRACT_PROVIDER names no configured provider: {names}")
+        log.info(
+            "extract input modes: %s (%s)",
+            ", ".join(
+                f"{p.config.name} {settings.extract_mode or default_input_mode(p.config.kind)}"
+                for p in providers
+            ),
+            "INTAKE_EXTRACT_MODE" if settings.extract_mode else "each provider's default",
+        )
         async with open_s3(settings) as store:
             extract = ExtractStage(
                 store,

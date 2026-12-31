@@ -45,6 +45,12 @@ image-first and hybrid modes) to a validated receipt, through the provider route
   440). The bulkhead caps calls in
   flight per provider across every extract process (slot leases in Postgres; `ProviderBusy`
   defers). Neither applies to the rules mode.
+- Input mode (ADR 0014): `mode` when it is set (`INTAKE_EXTRACT_MODE`), else the default of the
+  provider the router chose for the document (`default_input_mode`). It is resolved on every run
+  of the stage, after the provider is chosen, and carried with the inputs (`_Inputs.mode`), so
+  the prompt, the page images read and the `extraction_runs` row are always of one mode: that of
+  the provider that serves the call. Hybrid for a parse that stored no page image reads the text
+  alone, recorded as `text` (follow-up 976; a proposed note in ADR 0014).
 - Free probes (follow-up 118; proposed, ADR 0015 amendment of 2026-12-29, off by default): with
   `free_probes` > 0 (`INTAKE_EXTRACT_FREE_PROBES`), a probe whose call fails transiently (not a
   429) defers its document to the new pause's end (`ProviderProbeFailed`) instead of using an
@@ -62,7 +68,7 @@ import logging
 import random
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -116,6 +122,21 @@ log = logging.getLogger(__name__)
 InputMode = Literal["text", "image", "hybrid"]
 # The extract worker's setting: a model input mode, or the rules baseline (no model).
 ExtractMode = Literal["text", "image", "hybrid", "rules"]
+
+# ADR 0014: "each model's winning mode becomes that provider's default", by provider kind. A
+# provider with no recorded winner gets the ADR's own default, text-first (its option 2).
+# `evals/tests/test_default_input_modes.py` holds this to `evals/configs/winners.json`.
+DEFAULT_INPUT_MODES: Final[Mapping[str, InputMode]] = {
+    "ollama": "hybrid",  # the Eval 0 winner (the maintainer, 2026-12-29)
+    "gemini": "text",  # no winner recorded yet
+}
+
+
+def default_input_mode(provider_kind: str) -> InputMode:
+    """The mode a provider of this kind (`ProviderConfig.kind`) runs when none is configured."""
+    return DEFAULT_INPUT_MODES.get(provider_kind, "text")
+
+
 SpentToday = Callable[[], Awaitable[Decimal]]
 
 # Bounds on what goes into one prompt (a first value; receipts are short). The text is cut back
@@ -301,6 +322,8 @@ class _Inputs:
     text: str
     text_artefact_id: UUID | None
     images: tuple[bytes, ...]
+    # The mode these inputs are really in: what the prompt is built for and what is recorded.
+    mode: InputMode
     truncated: bool = False
 
 
@@ -314,7 +337,8 @@ class ExtractStage:
     router: ProviderRouter
     spend: SpendGuard
     sessions: async_sessionmaker[AsyncSession]
-    mode: ExtractMode = "text"
+    # None (the setting's default): each provider's own default mode (`default_input_mode`).
+    mode: ExtractMode | None = None
     thinking: bool = False
     preferred_provider: str | None = None
     pipeline_version: str = "dev"
@@ -350,11 +374,11 @@ class ExtractStage:
     async def _extract(self, job: StageJob) -> StageResult:
         if self.mode == "rules":
             return await self._rules(job)
-        mode = self.mode
         doc = job.document
         provider = self.router.choose(
             is_public_sample=doc.is_public_sample, preferred=self.preferred_provider
         )
+        mode = self.mode or default_input_mode(provider.config.kind)
         # Before the inputs are read: a paused provider defers the document at no cost.
         ticket = (
             await self.pauses.admit(provider.config.name, probe_lease_s(provider.config))
@@ -362,8 +386,9 @@ class ExtractStage:
             else None
         )
         try:
-            inputs = await self._inputs(job)
-            request = model_request(mode, inputs.text, inputs.images, thinking=self.thinking)
+            inputs = await self._inputs(job, mode)
+            # `inputs.mode`, not `mode`: text when hybrid had no page image to send.
+            request = model_request(inputs.mode, inputs.text, inputs.images, thinking=self.thinking)
             # One slot for the first call and its repair: a repair never queues behind others.
             # A lease in Postgres: the cap holds across every extract process (follow-up 104).
             async with self.bulkhead.slot(provider.config, self.sessions):
@@ -394,8 +419,12 @@ class ExtractStage:
 
     async def _rules(self, job: StageJob) -> StageResult:
         """The rules baseline: no router, no spend guard, no provider. Recorded like a call."""
-        inputs = await self._inputs(job)
+        inputs = await self._inputs(job, "text")
         record: dict[str, Any] = {
+            # The rules read the parsed text; their configuration is hashed by the baseline.
+            "input_mode": inputs.mode,
+            "thinking": False,
+            "prompt_hash": baseline.config_hash(),
             "provider": baseline.PROVIDER_NAME,
             "model_requested": baseline.BASELINE_VERSION,
             "model_served": baseline.BASELINE_VERSION,
@@ -475,6 +504,9 @@ class ExtractStage:
         which also says whether the call's run was recorded."""
         cfg = provider.config
         record: dict[str, Any] = {
+            "input_mode": inputs.mode,
+            "thinking": request.thinking,
+            "prompt_hash": prompt_hash(inputs.mode),
             "provider": cfg.name,
             "model_requested": cfg.model,
             "repair_attempts": repair,
@@ -645,7 +677,10 @@ class ExtractStage:
         jitter = timedelta(seconds=self.rng.uniform(0, RESUME_JITTER_S))
         return Deferred(paused_until + jitter, PROBE_FAILED)
 
-    async def _inputs(self, job: StageJob) -> _Inputs:
+    async def _inputs(self, job: StageJob, mode: InputMode) -> _Inputs:
+        """The document's inputs for `mode`: its parsed text, and in the image modes its page
+        images. Hybrid with no page image stored becomes text (follow-up 976): the text is half of
+        what hybrid sends anyway. Image mode does not: it was configured to send no OCR text."""
         doc = job.document
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
             # The newest parse, whatever its generation: a re-extract at g+1 reads the parse
@@ -656,7 +691,7 @@ class ExtractStage:
                 await _one_producer(session, text_row)
             image_rows = (
                 await _pages(session, doc.id, text_row["generation"])
-                if text_row is not None and self.mode in ("image", "hybrid")
+                if text_row is not None and mode in ("image", "hybrid")
                 else []
             )
         if text_row is None:
@@ -666,10 +701,17 @@ class ExtractStage:
         except UnicodeDecodeError as exc:
             raise PermanentError("parsed text is not UTF-8") from exc
         images = tuple([await self._read(row) for row in image_rows[:MAX_PAGE_IMAGES]])
-        if self.mode in ("image", "hybrid") and not images:
-            raise PermanentError(f"{self.mode} mode needs page images; the parse stored none")
+        if mode == "image" and not images:
+            raise PermanentError("image mode needs page images; the parse stored none")
+        if mode == "hybrid" and not images:
+            log.warning(
+                "the parse stored no page image (%s): extracted in text mode instead of hybrid",
+                _dropped_images(text_row["metadata"]),
+                extra={"document_id": str(doc.id)},
+            )
+            mode = "text"
         truncated = len(text) > MAX_TEXT_CHARS or len(image_rows) > MAX_PAGE_IMAGES
-        return _Inputs(text, text_row["id"], images, truncated)
+        return _Inputs(text, text_row["id"], images, mode, truncated)
 
     async def _read(self, row: dict[str, Any]) -> bytes:
         # A row naming another tenant's object is never read, even if its bytes would match the
@@ -683,16 +725,6 @@ class ExtractStage:
 
     async def _record(self, job: StageJob, values: dict[str, Any]) -> None:
         doc = job.document
-        # The rules read the parsed text: input mode `text`, configuration hashed by the baseline.
-        config: dict[str, Any] = (
-            {"input_mode": "text", "thinking": False, "prompt_hash": baseline.config_hash()}
-            if self.mode == "rules"
-            else {
-                "input_mode": self.mode,
-                "thinking": self.thinking,
-                "prompt_hash": prompt_hash(self.mode),
-            }
-        )
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
             await session.execute(
                 insert(extraction_runs).values(
@@ -700,12 +732,23 @@ class ExtractStage:
                     document_id=doc.id,
                     generation=doc.generation,
                     stage_run_id=job.run_id,
-                    **config,
                     schema_version=SCHEMA_VERSION,
                     pipeline_version=self.pipeline_version,
                     **values,
                 )
             )
+
+
+_DROP_REASONS: Final = frozenset({"unreadable", "not_rendered", "over_budget"})
+
+
+def _dropped_images(metadata: Any) -> str:
+    """Why a parse stored no page image, for a log line: the reasons in its artefacts' metadata
+    (`parse.ImageNote`, parser `+child.6` on), known words only; an older parser gave none."""
+    notes = metadata.get("page_image_notes") if isinstance(metadata, dict) else None
+    found = notes.values() if isinstance(notes, dict) else ()
+    reasons = {str(n.get("reason")) for n in found if isinstance(n, dict)}
+    return ", ".join(sorted(reasons & _DROP_REASONS)) or "no reason recorded"
 
 
 def _missing_keys(data: dict[str, Any]) -> list[str]:

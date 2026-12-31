@@ -15,10 +15,32 @@ Each pipeline stage has its own queue and its own worker process, connected as t
 | Stage | Command | Runs as | Notes |
 |---|---|---|---|
 | parse | runs in Compose: `docker compose up -d parse-driver` (repo root) | `parse_driver` | `compose.yaml` runs `intake-worker parse` in the `intake-api:dev` image. The parser is only on the internal `parse` network and publishes no port, so a parse worker on the host cannot reach it |
-| extract | `uv run intake-worker extract` | `extract` | `INTAKE_EXTRACT_MODE` is `hybrid` (default, the Eval 0 winner for Ollama, ADR 0014), `text`, `image` or `rules` (`settings.py`); `rules` needs no provider. The model modes need `INTAKE_OLLAMA_URL`/`INTAKE_OLLAMA_MODEL` or the Gemini key (`providers.ProviderSettings`); the worker refuses to start on an `INTAKE_OLLAMA_URL` that is not a Tailscale IPv4 (100.64.0.0/10) or loopback address (ADR 0004, follow-up 218; a LAN or public address, a MagicDNS name and Tailscale IPv6 are refused, the error naming the setting, never its value; `ollama.md` step 11). The provider pause reads `INTAKE_EXTRACT_PAUSE_ON_QUOTA` (default `true`) and `INTAKE_EXTRACT_FREE_PROBES` (default 0, ADR 0015 as accepted; above 0, the proposed amendment of 2026-12-29, a failed probe defers its document as `ProviderProbeFailed` instead of using an attempt) at start (`provider-pause.md`) |
+| extract | `uv run intake-worker extract` | `extract` | `INTAKE_EXTRACT_MODE` is unset by default: each provider runs its own mode (Ollama `hybrid`, Gemini `text`; below). `text`, `image` or `hybrid` sets one mode for every provider; `rules` (the rules baseline) needs no provider. The model modes need `INTAKE_OLLAMA_URL`/`INTAKE_OLLAMA_MODEL` or the Gemini key (`providers.ProviderSettings`); the worker refuses to start on an `INTAKE_OLLAMA_URL` that is not a Tailscale IPv4 (100.64.0.0/10) or loopback address (ADR 0004, follow-up 218; a LAN or public address, a MagicDNS name and Tailscale IPv6 are refused, the error naming the setting, never its value; `ollama.md` step 11). The provider pause reads `INTAKE_EXTRACT_PAUSE_ON_QUOTA` (default `true`) and `INTAKE_EXTRACT_FREE_PROBES` (default 0, ADR 0015 as accepted; above 0, the proposed amendment of 2026-12-29, a failed probe defers its document as `ProviderProbeFailed` instead of using an attempt) at start (`provider-pause.md`) |
 | validate | `uv run intake-worker validate` | `validate` | |
 | deliver | `uv run intake-worker deliver`, or in Compose `docker compose --profile deliver up -d deliver` (repo root; one or the other, not both) | `deliver` | Webhooks must be `https`; local plain-http receivers need `INTAKE_WEBHOOK_ALLOW_LOOPBACK=true` and `INTAKE_WEBHOOK_LOOPBACK_PORTS` (`deliver.WebhookSettings`) and the native worker: in the container, loopback is the container itself. The Compose service's networks are below |
 | maintenance | `uv run intake-worker maintenance` | `maintenance` | Every minute: `sweep`, `stalled`, `queue_age`; hourly at :17 `cleanup`, at :41 the ended rate-limit counters and at :53 finished Sheets revokes (below); every 5 min `drive_revokes`, Drive revokes past their deadline; every 10 min the orphan sweep, in delete mode, only as below (`worker.register_maintenance`) |
+
+### The extract stage's input mode
+
+| `INTAKE_EXTRACT_MODE` | What the model is sent |
+|---|---|
+| unset (default) | the default of the provider that serves the document (`extract.DEFAULT_INPUT_MODES`, ADR 0014): Ollama `hybrid`, its Eval 0 winner; Gemini `text`, until it has a winner |
+| `text` | the parsed text |
+| `image` | the page images, no text; a document whose parse stored no page image goes `dead` |
+| `hybrid` | the page images and the parsed text |
+| `rules` | nothing: the rules baseline reads the parsed text, and no provider or key is loaded |
+
+At start the worker logs the modes in use: `extract input modes: ollama hybrid, gemini text (each provider's default)`.
+An empty value (`INTAKE_EXTRACT_MODE=`) is refused; leave the variable out. The mode follows the provider that serves
+the call: a document tried on one provider and later on another has each call recorded in that provider's mode. The
+router itself picks one provider per run (the first the data guard allows, or `INTAKE_EXTRACT_PROVIDER`) and never
+moves a failed call to another one.
+
+Hybrid with no page image (follow-up 976; a proposed note in ADR 0014, waiting for the maintainer): the document is
+extracted in text mode, and the worker logs `the parse stored no page image (<reason>): extracted in text mode instead
+of hybrid` with the `document_id`. The reason is the parser's (`not_rendered`, `over_budget`, `unreadable`). To list
+such runs of a worker whose mode is hybrid, look for `input_mode = 'text'` with `provider = 'ollama'` in
+`extraction_runs`; the row does not say that hybrid was configured, only the log line does.
 
 ### The orphan sweep and the shared object store
 
