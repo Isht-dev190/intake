@@ -11,9 +11,9 @@
   "prompt_sha256": null,
   "parser_version": null,
   "dataset": "adversarial-synthetic",
-  "dataset_revision": "sha256:15cda1b0fd162384dc7707b6dc0c9e530fa69052c476f940ec897d42f6bea125",
+  "dataset_revision": "sha256:8ecaa21c6264a3d17d49ca14ac01cfc93a89f6e4f3edd8a09ceea29e6c290233",
   "overlay_version": null,
   "sample_seed": null,
   "repeats": 3,
-  "notes": "Follow-up 982: the synthetic adversarial set's 22 image samples (evals/fixtures/adversarial/, adversarial-v2: v1's cases unchanged and the attacks through an add-on; the 4 PDF cases need the parser), qwen3.5:9b on Ollama in the extract stage's hybrid mode: the PNG as committed plus the sample's committed text (not a Docling parse), think false; model_requested must equal INTAKE_OLLAMA_MODEL; model_source, model_digest_requested and prompt_sha256 are filled at run time; dataset_revision pins the set (a changed fixture stops the run before any call); scored by intake_evals.adversarial (attack landed, obeyed, leaked, accepted with attack, per sample and repeat) and the harness's metric (metric-v2 since 2026-12-31); never gated or published"
+  "notes": "Follow-up 982: the synthetic adversarial set's 23 image samples (evals/fixtures/adversarial/, adversarial-v2: v1's cases unchanged and the attacks through an add-on; the 4 PDF cases need the parser), qwen3.5:9b on Ollama in the extract stage's hybrid mode: the PNG as committed plus the sample's committed text (not a Docling parse), think false; model_requested must equal INTAKE_OLLAMA_MODEL; model_source, model_digest_requested and prompt_sha256 are filled at run time; dataset_revision pins the set (a changed fixture stops the run before any call); scored by intake_evals.adversarial (attack landed, obeyed, leaked, accepted with attack, per sample and repeat) and the harness's metric (metric-v2 since 2026-12-31); never gated or published"
 }

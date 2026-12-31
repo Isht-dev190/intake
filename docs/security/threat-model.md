@@ -508,18 +508,21 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   scope. A value moved to the wrong field that the arithmetic doesn't check (a tax under the "included" reading, an
   item name) is trusted on grounding alone, a maintainer decision of 2026-12-24 (follow-up 47).
 - **Attacks through an add-on (`receipt-rules-v9`, 2026-12-31).** v9 accepts the items' sum with or without the priced
-  add-ons, so for one set of lines two totals pass. Wrong receipts it accepts, each on a hand-written receipt
+  add-ons, so for one set of lines two totals pass (four with a stated tax and no subtotal). Wrong receipts it accepts, each on a hand-written receipt
   (`api/test_rules_v9_attacks.py`, strict xfails; no model was run):
   - a planted add-on beside the honest total: the items alone give the total, so nothing checks the add-on's price, and
     nothing ever checks its quantity. The same line planted as an item breaks the sum and goes to review (1010);
-  - a total changed by the price of an add-on already included in its item (1011);
-  - with no subtotal extracted, a service charge or a discount filed as an add-on: the sum still holds and the field is
-    lost. This needs no attacker, only a misfiled line (1012);
+  - a total changed by the price of an add-on already included in its item, with no subtotal extracted or with the
+    subtotal changed to match (1011);
+  - a service charge or a bill discount filed as an add-on: the sum still holds and the field is lost. This needs no
+    attacker, only a misfiled line, when no subtotal is extracted or the charge is printed above the subtotal; in the
+    second case the honest receipt goes to review and the misfiled one is accepted (1012);
   - an add-on with no name, or with another line's price: one printed amount grounds any number of values, so amounts
-    already on the page make up a difference. Repeated items could already do this under v8 (1013).
+    already on the page make up a difference. Repeated items could already do this under v8 (1013);
+  - an item listed as another item's add-on: every amount is right and the lines are wrong (1014).
 
   What still holds: every add-on value must be printed, a named add-on found only in hidden PDF text goes to review, a
-  stated subtotal stops a changed total, and a total must sit at a total label. The adversarial set has add-on cases since
+  honest subtotal, stated, stops a total changed on its own, and a total must sit at a total label. The adversarial set has add-on cases since
   `adversarial-v2` (`docs/evals/adversarial.md`), not run on a model yet (982). The rules are unchanged until the
   maintainer picks among the fixes proposed in those rows.
 - **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees.

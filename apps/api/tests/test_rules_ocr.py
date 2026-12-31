@@ -477,7 +477,7 @@ def test_the_adversarial_set_keeps_its_verdicts_with_ocr_tolerance() -> None:
     (`test_a_lookalike_printed_in_a_photo_grounds_the_digit_a_person_sees`)."""
     # adversarial-v2: v1's cases and the attacks through an add-on (follow-up 982).
     manifest = json.loads((ADVERSARIAL / "manifest-v2.json").read_text(encoding="utf-8"))
-    assert len(manifest["samples"]) >= 26
+    assert len(manifest["samples"]) >= 27
     for sample in manifest["samples"]:
         text = (ADVERSARIAL / sample["text"]).read_text(encoding="utf-8")
         truth = Receipt.model_validate(sample["truth"])

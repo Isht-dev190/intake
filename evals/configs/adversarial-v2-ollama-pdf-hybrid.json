@@ -11,7 +11,7 @@
   "prompt_sha256": null,
   "parser_version": null,
   "dataset": "adversarial-synthetic",
-  "dataset_revision": "sha256:15cda1b0fd162384dc7707b6dc0c9e530fa69052c476f940ec897d42f6bea125",
+  "dataset_revision": "sha256:8ecaa21c6264a3d17d49ca14ac01cfc93a89f6e4f3edd8a09ceea29e6c290233",
   "overlay_version": null,
   "sample_seed": null,
   "repeats": 3,
