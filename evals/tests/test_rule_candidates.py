@@ -54,7 +54,7 @@ STOPPED: dict[str, tuple[Receipt, str, set[str]]] = {
         ITEMS + "GIFT WRAP\nTOTAL 52.50\n",
         {"unpriced_item_no_subtotal", "priced_items_miss_total", "total_unconfirmed"},
     ),
-    "no-items-at-all (1016)": (
+    "no-items-at-all (1019)": (
         _receipt(total="52.50"),
         ITEMS + "TOTAL 12.50\nTOTAL 52.50\n",
         {"no_items", "total_unconfirmed", "other_total_printed"},
@@ -361,13 +361,19 @@ def test_the_report_counts_per_repeat_and_holds_no_document_text(record_path: Pa
         printed_for=lambda truth: dict.fromkeys(truth, ITEMS + "TOTAL 12.50\n"),
     )
     [source] = report["sources"]
-    found = source["summary"]["as_deployed"]["candidates"]["other_total_printed"]
-    # Both receipts read a page with two totals: the right one is a false review.
-    assert found["catches_wrong_total"]["per_repeat"] == [1, 1, 1]
-    assert found["false_reviews"]["per_repeat"] == [1, 1, 1]
-    assert found["newly_reviewed"]["spread"] == 0
-    # The page CORD's annotators typed has one total: the wrong receipt's is not on it.
-    assert source["summary"]["printed_lines"]["base"]["per_repeat"] == [1, 1, 1]
+    assert len(source["repeats"]) == 3
+    for repeat in source["repeats"]:
+        found = repeat["views"]["as_deployed"]["candidates"]
+        # Both receipts read a page with two totals: the right one is a false review.
+        other = found["other_total_printed"]
+        assert (other["newly_reviewed"], other["false_reviews"]) == (2, 1)
+        assert other["catches_wrong_total"] == 1
+        assert found["totals"] == other and found["as_requested"]["newly_reviewed"] == 0
+        # The page CORD's annotators typed has one total: the wrong receipt's is not on it.
+        assert repeat["views"]["printed_lines"]["base"] == 1
+    assert source["spread"]["as_deployed"]["candidates"]["other_total_printed"] == dict.fromkeys(
+        rule_candidates.COUNTS, 0
+    )
     labels = report["labels"]["views"]["printed_lines"]
     assert labels["base"] == labels["base_fully_correct"] == 2
     assert not any(c["newly_reviewed"] for c in labels["candidates"].values())

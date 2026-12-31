@@ -379,8 +379,8 @@ def document(
         asked = answers(predicted, pages[t])
         out[t] = {
             "failed_rules": sorted({r.rule for r in found[t].rules if r.status == "fail"}),
-            "fires": [name for name in NAMES if asked[name].fires],
-            "not_judged": [name for name in NAMES if not asked[name].judged],
+            "fires": [name for name in CANDIDATES if asked[name].fires],
+            "not_judged": [name for name in CANDIDATES if not asked[name].judged],
         }
     return out
 
@@ -396,25 +396,30 @@ def _count(docs: Sequence[Mapping[str, Any]], view: str) -> dict[str, Any]:
         "candidates": {},
     }
     for name in NAMES:
-        newly = [d for d in base if name in d[g]["fires"]]
+        parts = set(COMBINATIONS.get(name, (name,)))
+        newly = [d for d in base if parts & set(d[g]["fires"])]
         out["candidates"][name] = {
             "newly_reviewed": len(newly),
             "false_reviews": sum(d["fully_correct"] for d in newly),
             "catches": sum(not d["fully_correct"] for d in newly),
             "catches_wrong_total": sum(d["wrong_total"] for d in newly),
-            "not_judged": sum(name in d[g]["not_judged"] for d in base),
+            "not_judged": sum(bool(parts & set(d[g]["not_judged"])) for d in base),
         }
     return out
 
 
-def _summary(repeats: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    stats = grounding._stats
+def _spread(repeats: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Every count's spread over the repeats (max minus min); the counts are in the repeats."""
+
+    def spread(values: Sequence[int]) -> int:
+        return max(values) - min(values)
+
     return {
         view: {
-            **{k: stats([r["views"][view][k] for r in repeats]) for k in BASE_COUNTS},
+            **{k: spread([r["views"][view][k] for r in repeats]) for k in BASE_COUNTS},
             "candidates": {
                 name: {
-                    k: stats([r["views"][view]["candidates"][name][k] for r in repeats])
+                    k: spread([r["views"][view]["candidates"][name][k] for r in repeats])
                     for k in COUNTS
                 }
                 for name in NAMES
@@ -494,7 +499,7 @@ def body(record: Mapping[str, Any], texts: Texts, printed: Mapping[str, str]) ->
         raise GroundingRefused(f"{run_id}: malformed record ({type(exc).__name__})") from exc
     if not repeats:
         raise GroundingRefused(f"{run_id}: no repeats")
-    return {"summary": _summary(repeats), "repeats": repeats}
+    return {"spread": _spread(repeats), "repeats": repeats}
 
 
 # --- the report ----------------------------------------------------------------------------------
