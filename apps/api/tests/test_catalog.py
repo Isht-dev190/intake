@@ -420,6 +420,7 @@ EXPECTED_UPDATE_COLUMNS[("deliver", "exports")] = {
 }
 FORCED_RLS_TABLES |= {"exports"}
 EXPECTED_UPDATE_COLUMNS[("deliver", "exports")].add("drive_file_id")  # migration 0036
+EXPECTED_UPDATE_COLUMNS[("deliver", "exports")].add("reported_dead_at")  # migration 0040
 # Migration 0036 (6.6, ADR 0026): the Drive output connector. The API enables, re-arms and
 # removes an output and reads both tables; `deliver` writes the outbox and runs the exporter.
 EXPECTED_TABLE |= {
@@ -572,6 +573,7 @@ def test_function_execute_rights(admin: psycopg.Connection) -> None:
         "intake_prune_swept_objects(integer)",
         "intake_prune_sheets_revokes(integer, integer)",  # migration 0034 (follow-up 168)
         "intake_end_stalled_export(uuid)",  # migration 0038 (follow-up 962)
+        "intake_drive_files_pending_age()",  # migration 0040 (follow-up 961)
     ):
         assert [r for r in ROLES if can_execute(r, signature)] == ["maintenance"], signature
     for signature in (
@@ -631,6 +633,7 @@ def test_definer_functions_cannot_be_shadowed(admin: psycopg.Connection) -> None
         "intake_cancel_superseded_jobs(uuid,integer)",  # migration 0017 (follow-up 22)
         "intake_current_tenant_name()",  # migration 0026 (follow-up 273)
         "intake_drive_due(integer)",  # migration 0019 (Drive poller)
+        "intake_drive_files_pending_age()",  # migration 0040 (follow-up 961)
         "intake_drive_outputs_due(integer)",  # migration 0036 (Drive output exporter)
         "intake_drive_shares_grant()",  # migration 0033 (follow-up 168)
         "intake_end_stalled_export(uuid)",  # migration 0038 (follow-up 962)

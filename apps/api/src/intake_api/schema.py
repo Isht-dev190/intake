@@ -586,6 +586,7 @@ exports = Table(
     Column("sheet_export_id", Uuid),
     Column("drive_file_id", Uuid),  # migration 0036
     Column("error_class", Text),
+    Column("reported_dead_at", DateTime(timezone=True)),  # migration 0040
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=FetchedValue()),
     ForeignKeyConstraint(["tenant_id", "document_id"], ["documents.tenant_id", "documents.id"]),

@@ -30,11 +30,12 @@
   which keeps pending ones and each tenant's newest (`SHEETS_REVOKE_PRUNE_CRON`).
 - `queue_age`: the queue-age alert (`containment.alert_queue_age`, the oldest due job of each
   stage and of the pushes' `export` queue)
-  plus two backlogs outside the job queue (follow-ups 197 and 173): the oldest active IMAP
-  mailbox due and not polled (`intake_imap_due_age`), and the oldest pending `sheet_exports`
-  row (`intake_sheets_pending_age`). Both definer functions (migration 0025) return a count and
-  an age only, across tenants, to `maintenance` alone. Each late backlog is a warning log line,
-  as a late stage is.
+  plus three backlogs outside the job queue (follow-ups 197, 173 and 961): the oldest active
+  IMAP mailbox due and not polled (`intake_imap_due_age`), and the oldest pending
+  `sheet_exports` and `drive_files` rows (`intake_sheets_pending_age`,
+  `intake_drive_files_pending_age`). The definer functions (migrations 0025 and 0040) return a
+  count and an age only, across tenants, to `maintenance` alone. Each late backlog is a warning
+  log line, as a late stage is.
 - `sweep_orphans` (follow-up 18): objects in `uploads` with no document row, and in `artefacts`
   with no artefact row, once older than a grace period: an upload whose insert failed, the
   losing upload of an Idempotency-Key race, a parse whose finishing transaction never landed.
@@ -472,8 +473,16 @@ async def _handle_stalled_export(
     hands off once and sends only an undelivered row. Before it is ended, its export is closed
     as the job's own last attempt would (follow-up 962, migration 0038): a `queued` one
     `failed`, a handed-off webhook delivery not yet delivered `dead`. Another push of the
-    document sends a dead one again. Reported once (follow-up 961), unless the export had
-    already finished (`unchanged`)."""
+    document sends a dead one again.
+
+    Reported once (follow-up 961). The definer takes the export's one report in the transaction
+    that closes it (`exports.reported_dead_at`, migration 0040), and the report goes out right
+    after that commit, before the job is ended: a job that then can't be ended is tried again on
+    the next pass, which finds the claim and reports nothing (`reported`), and so does the
+    worker thought lost, should it fail later. Only a crash between the commit and the report
+    loses it. Nothing is reported for an export that finished (`unchanged`), nor for a job that
+    is no longer `doing` (`no_job`): its worker came back and finished or requeued it after the
+    listing, so the job is left alone too."""
     if policy is None:
         policy = queue.retry_policy("deliver")
     ctx: dict[str, object] = {"job_id": job.job_id}
@@ -496,10 +505,18 @@ async def _handle_stalled_export(
                 )
             )
         ctx["export_id"] = str(job.export_id)
+        if outcome == "no_job":
+            log.warning("stalled export job is no longer running; left as it is", extra=ctx)
+            return
+        if outcome not in ("unchanged", "reported"):
+            _report_dead_export(job)
     await queue.fail_stalled(app, job.job_id)
     log.error("stalled export job out of attempts; ended (export %s)", outcome, extra=ctx)
-    if outcome == "unchanged":
-        return
+    if outcome == "no_args":  # no export to hold the claim: reported once the job is ended
+        _report_dead_export(job)
+
+
+def _report_dead_export(job: queue.StalledExport) -> None:
     try:
         with logs.bound(job_id=job.job_id):
             observability.capture_dead(
@@ -661,8 +678,10 @@ async def prune_rate_limits(
 # after a failure, its backoff; the stage queue's threshold is used for it.
 IMAP_DUE_ALERT: Final = timedelta(seconds=900)
 SHEETS_PENDING_ALERT: Final = containment.QUEUE_AGE_ALERT
+# A pending Drive file waits as a Sheets row does: the same exporter process sends both.
+DRIVE_PENDING_ALERT: Final = containment.QUEUE_AGE_ALERT
 
-Backlog = Literal["imap_mailboxes", "sheet_exports"]
+Backlog = Literal["imap_mailboxes", "sheet_exports", "drive_files"]
 
 
 @dataclass(frozen=True)
@@ -675,13 +694,28 @@ class BacklogAge:
 _BACKLOG_AGES: Final = {
     "imap_mailboxes": text("SELECT due AS waiting, oldest FROM intake_imap_due_age()"),
     "sheet_exports": text("SELECT pending AS waiting, oldest FROM intake_sheets_pending_age()"),
+    "drive_files": text("SELECT pending AS waiting, oldest FROM intake_drive_files_pending_age()"),
+}
+# What the alert calls the oldest of each, and the first thing to check.
+_BACKLOG_ALERTS: Final[dict[Backlog, tuple[str, str]]] = {
+    "imap_mailboxes": ("due IMAP mailbox", "is the IMAP poller running?"),
+    "sheet_exports": (
+        "pending Sheets export",
+        "is the Sheets exporter running, or is a target failed?",
+    ),
+    "drive_files": (
+        "pending Drive file",
+        "is the Sheets exporter running (it sends Drive files too), or is an output failed or"
+        " its connection waiting for a reconnect?",
+    ),
 }
 
 
 async def backlog_ages(sessions: async_sessionmaker[AsyncSession]) -> list[BacklogAge]:
     """Each backlog with something waiting: how many, and how long the oldest has waited (an
-    IMAP mailbox from when it fell due, a Sheets row from when deliver wrote it). Runs as
-    `maintenance`, through the definer functions only."""
+    IMAP mailbox from when it fell due, a Sheets row or Drive file from when deliver wrote it,
+    so one re-armed later counts its whole age). Runs as `maintenance`, through the definer
+    functions only."""
     ages = []
     async with sessions() as session, session.begin():
         for backlog, query in _BACKLOG_AGES.items():
@@ -697,12 +731,17 @@ async def queue_age(
     stage_threshold: timedelta = containment.QUEUE_AGE_ALERT,
     imap_threshold: timedelta = IMAP_DUE_ALERT,
     sheets_threshold: timedelta = SHEETS_PENDING_ALERT,
+    drive_threshold: timedelta = DRIVE_PENDING_ALERT,
 ) -> list[BacklogAge]:
     """The maintenance worker's queue-age check: the stage queues' alert, then a warning for
     each backlog past its threshold; returns those backlogs. A backlog read that fails is
     logged and never stops the stage alert (it ran first)."""
     await containment.alert_queue_age(sessions, stage_threshold)
-    thresholds = {"imap_mailboxes": imap_threshold, "sheet_exports": sheets_threshold}
+    thresholds: dict[Backlog, timedelta] = {
+        "imap_mailboxes": imap_threshold,
+        "sheet_exports": sheets_threshold,
+        "drive_files": drive_threshold,
+    }
     try:
         ages = await backlog_ages(sessions)
     except Exception as exc:
@@ -710,14 +749,13 @@ async def queue_age(
         return []
     late = [a for a in ages if a.oldest > thresholds[a.backlog]]
     for age in late:
+        what, check = _BACKLOG_ALERTS[age.backlog]
         log.warning(
-            "queue age alert: oldest %s has waited %s (%d waiting)%s",
-            "due IMAP mailbox" if age.backlog == "imap_mailboxes" else "pending Sheets export",
+            "queue age alert: oldest %s has waited %s (%d waiting): %s",
+            what,
             age.oldest,
             age.count,
-            ": is the IMAP poller running?"
-            if age.backlog == "imap_mailboxes"
-            else ": is the Sheets exporter running, or is a target failed?",
+            check,
             extra={"backlog": age.backlog},
         )
     return late

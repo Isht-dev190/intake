@@ -140,7 +140,29 @@ D1–D38 are the major decisions known today (D26–D38 added 2026-12-21). New o
 | Docker Desktop | Personal | Free for personal use, education, non-commercial open source, and small businesses (under 250 employees and under $10M revenue) | A paid subscription is required | Re-read the terms in the monthly check; $0 fallback is Docker Engine inside WSL2 (ADR 0006) |
 
 - Monthly tripwire check (usage against the table above, Ollama update, confirm the weekly dependency updates ran, teardown of unused resources). Last done: never (first check in January 2027, once Dependabot has run). Dependabot does not cover these, so bump them by hand: the SHA-pinned pre-commit hooks (`pre-commit autoupdate --freeze`), and in `ci.yml` the uv, pre-commit, zizmor and pytest versions and the gitleaks version with its SHA256.
-- Secret inventory (NAME | stored in | used by), names only; incomplete: `INTAKE_MCP_API_KEY` or `INTAKE_MCP_API_KEY_FILE` | a file outside git (locally under `infra/local/credentials/mcp`) | the `intake-mcp` process
+- Secret inventory, names and locations only (from the code and docs, 2027-01-01). `L` is the gitignored `infra/local/`; a deployed service would take the same names from its host's secret store. A file in `L/credentials/<service>/` is named after its variable in lower case, and `INTAKE_CREDENTIALS_DIR` names another folder.
+
+| Secret | Stored in | Used by |
+|---|---|---|
+| `POSTGRES_PASSWORD`, or `INTAKE_ADMIN_DATABASE_PASSWORD` (the Postgres superuser) | `L/postgres.env` | the `db` container; `intake-db setup` (creates `migrator`), `intake-dev set-db-superuser-password`, `scripts/fault_drill.py`. The admin CLIs below load it too, without using it |
+| `INTAKE_MIGRATOR_DATABASE_PASSWORD` | the environment, else `L/credentials/migrator/intake_database_password` | `intake-db` (migrations), `intake-keys`, `intake-users`, `intake-tenants` |
+| `INTAKE_DATABASE_PASSWORD`, one per role: `api`, `parse_driver`, `extract`, `validate`, `deliver`, `importer`, `maintenance`, `exporter` | `L/credentials/<role>/intake_database_password` | that role's process: the API with the Drive and IMAP pollers (`api`), each stage worker, the Sheets exporter (`deliver`), the importer, maintenance, the showcase export (`exporter`) |
+| a password inside `INTAKE_DATABASE_URL`, `INTAKE_ADMIN_DATABASE_URL` or `INTAKE_MIGRATOR_DATABASE_URL`, if someone puts one there | the environment; the first also from a file `intake_database_url` in the service's folder | as the rows above; it wins over the password variable |
+| `INTAKE_S3_ACCESS_KEY_ID`, `INTAKE_S3_SECRET_ACCESS_KEY`, one pair per service: `api`, `parse_driver`, `extract`, `validate`, `importer`, `maintenance` | `L/credentials/<service>/`; all pairs in `L/seaweedfs/s3.json` | that service (the Drive and IMAP pollers use the API's); the `seaweedfs` container |
+| `INTAKE_GEMINI_API_KEY` | `L/credentials/extract/` | the extract worker; the eval harness |
+| `google_oauth_client.json` (the client secret; `INTAKE_DRIVE_CLIENT_FILE` and `INTAKE_SHEETS_CLIENT_FILE` name another file) | `L/credentials/api/` and `L/credentials/deliver/` | the API and the Drive poller; the Sheets exporter |
+| Google refresh tokens, Drive intake | table `drive_tokens` | the API role (routes and the Drive poller) |
+| Google refresh tokens, Sheets and the Drive output | table `sheets_tokens`; `sheets_revokes` while a revoke waits | the Sheets exporter (role `deliver`); the API only writes them |
+| OAuth PKCE verifiers, short-lived | tables `drive_oauth_states`, `sheets_oauth_states` | the API |
+| webhook signing secrets (`whsec_`) | table `webhook_secrets`; at the receiver (`INTAKE_WEBHOOK_SECRET` in the n8n example) | the deliver worker signs; the API writes one and shows it once |
+| IMAP mailbox passwords | one file per mailbox, named by `password_file` in `mailboxes.json`, in `L/credentials/imap/` or `INTAKE_IMAP_CONFIG_DIR` | the IMAP poller |
+| Intake API keys (`intake-keys`) | only their hash, in `api_keys`; the key with its user | the API checks them |
+| ... as `INTAKE_MCP_API_KEY` or `INTAKE_MCP_API_KEY_FILE` | a file outside git (`L/credentials/mcp/` locally), or the MCP client's environment | `intake-mcp` |
+| ... as `INTAKE_EMAIL_API_KEY`, `INTAKE_UPLOAD_API_KEY` | the environment of that one run | `scripts/email_drop.py`, `scripts/upload_dataset.py` |
+| account passwords, session tokens | only their hashes, in `users` and `web_sessions`; the token in the browser's `intake_session` cookie | the API checks them; the web server passes the token on |
+| `INTAKE_SENTRY_DSN_API`, `INTAKE_SENTRY_DSN_WORKER`, `INTAKE_SENTRY_DSN_WEB` (an address to send events to; the web one is public by design) | `L/sentry.env`; the host's environment for a Compose container, which can't see that file | the API, the workers and pollers, the web app |
+
+- No CI secret: the workflows use only GitHub's own per-run token. Not secrets, but kept out of the repo: `INTAKE_OLLAMA_URL` (a tailnet address; Ollama has no key) and the `gh`, Tailscale and Docker logins, which their own tools hold.
 
 ## 8. Observability **[PROPOSED]**
 - Sentry projects: web, api, worker (D24: Sentry only; set up in 7.1)

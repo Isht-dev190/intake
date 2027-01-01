@@ -625,3 +625,57 @@ def test_the_0037_downgrade_refuses_while_an_mcp_key_exists(scratch: tuple[Confi
         assert conn.execute("SELECT scopes FROM api_keys").fetchall() == [(["mcp"],)]
         conn.execute("DELETE FROM api_keys")
         command.downgrade(cfg, "0036")
+
+
+# -- 0040 (follow-up 961) ----------------------------------------------------------------------
+
+
+def test_the_0040_downgrade_brings_back_the_0038_function(scratch: tuple[Config, str]) -> None:
+    """A round trip with a reported export in place: the function, the column and the age
+    definer go and come back, `maintenance` alone still calls both, and the 0038 body works
+    without the column."""
+    cfg, admin = scratch
+    command.upgrade(cfg, "0039")
+    source = "SELECT prosrc FROM pg_proc WHERE proname = 'intake_end_stalled_export'"
+    state = (
+        "SELECT to_regprocedure('intake_drive_files_pending_age()') IS NOT NULL,"
+        " EXISTS (SELECT 1 FROM information_schema.columns"
+        "   WHERE table_name = 'exports' AND column_name = 'reported_dead_at'),"
+        " has_function_privilege('maintenance', 'intake_end_stalled_export(uuid)', 'EXECUTE'),"
+        " has_function_privilege('deliver', 'intake_end_stalled_export(uuid)', 'EXECUTE')"
+    )
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:  # a superuser: no RLS
+        body_0038 = conn.execute(source).fetchone()
+        assert conn.execute(state).fetchone() == (False, False, True, False)
+        command.upgrade(cfg, "0040")
+        assert conn.execute(state).fetchone() == (True, True, True, False)
+        doc_id, _ = _seed_superseded_task(conn)
+        row = conn.execute(
+            "INSERT INTO exports (tenant_id, document_id, generation, destination_kind,"
+            " destination_id, idempotency_key, requested_by, reported_dead_at)"
+            " SELECT tenant_id, id, 1, 'webhook', gen_random_uuid(), 'k-0040', 'key:test', now()"
+            " FROM documents WHERE id = %s RETURNING id, tenant_id",
+            (doc_id,),
+        ).fetchone()
+        assert row is not None
+        command.downgrade(cfg, "0039")
+        assert conn.execute(state).fetchone() == (False, False, True, False)
+
+        def tokens(found: tuple[object, ...] | None) -> list[str]:
+            assert found is not None
+            return str(found[0]).split()
+
+        assert tokens(conn.execute(source).fetchone()) == tokens(body_0038)
+        conn.execute(
+            "WITH job AS (INSERT INTO procrastinate_jobs (queue_name, task_name, args, status)"
+            " VALUES ('export', 'intake.export', jsonb_build_object('tenant_id', %s::text,"
+            " 'export_id', %s::text), 'todo') RETURNING id) SELECT id FROM job",
+            (str(row[1]), str(row[0])),
+        )
+        conn.execute("UPDATE procrastinate_jobs SET status = 'doing'")
+        with conn.transaction():
+            conn.execute("SELECT set_config('app.tenant_id', %s, true)", (str(row[1]),))
+            ended = conn.execute("SELECT intake_end_stalled_export(%s)", (row[0],)).fetchone()
+        assert ended == ("failed",)
+        command.upgrade(cfg, "head")
+        assert conn.execute(state).fetchone() == (True, True, True, False)

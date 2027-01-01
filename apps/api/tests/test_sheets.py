@@ -4,6 +4,7 @@ synthetic, and the secrets are made at run time."""
 
 import asyncio
 import json
+import random
 import re
 import secrets
 from collections.abc import AsyncIterator, Callable
@@ -71,6 +72,10 @@ CLIENT_SECRET = "synthetic-" + secrets.token_hex(8)
 REFRESH = "synthetic-refresh-" + secrets.token_hex(8)
 ACCESS = "synthetic-access-" + secrets.token_hex(8)
 SHEET = "synthSheet01"
+# Full jitter (ADR 0015) draws from 0 up, so an unseeded back-off can be over before the test's
+# next statement, and "backing off: not due" fails (follow-up 981). This seed's first five draws
+# are 0.07 of the bound or more: over 2 s with the default 30 s base.
+JITTER_SEED = 7
 
 
 def _client_raw() -> bytes:
@@ -354,7 +359,7 @@ async def _exporter(
 ) -> AsyncIterator[Exporter]:
     sheets = SheetsRuntime(SheetsSettings(**settings), _oauth())
     async with httpx.AsyncClient(transport=httpx.MockTransport(google.handler)) as http:
-        yield Exporter(sessions_for("deliver"), sheets, http)
+        yield Exporter(sessions_for("deliver"), sheets, http, random.Random(JITTER_SEED))
 
 
 @asynccontextmanager
@@ -765,6 +770,14 @@ async def test_a_429_backs_off_with_jitter_then_dead_letters_and_retry_rearms(
         row = _target_row(admin_sql, target)
         assert (row["status"], row["consecutive_failures"], row["later"]) == ("active", 1, True)
         assert row["run_lease"] is None
+        # The wait is the jitter's own draw, from the first failure's bound (the 30 s base).
+        waited = admin_sql.execute(
+            "SELECT extract(epoch FROM next_run_at - updated_at)::float FROM sheets_targets"
+            " WHERE id = %s",
+            (target,),
+        ).fetchone()
+        assert waited is not None
+        assert waited[0] == pytest.approx(random.Random(JITTER_SEED).uniform(0, 30), abs=1e-3)
         assert _exports(admin_sql, tenant) == [
             (document, "pending", 1, 429, "SheetsRateLimited", None)
         ]

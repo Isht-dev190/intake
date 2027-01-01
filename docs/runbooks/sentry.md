@@ -165,8 +165,10 @@ Find a trace from a log line: a stage job's span has the `document_id` and `run_
   are not. A document that dies costs one event, not one per attempt. The stalled-job handler and the sweeper also
   report each stage they end dead, once (`maintenance._report_dead`). Not reported: an operator's action.
 - Pushes (`intake.export`, tag `task` = `export`): one event when a push ends without a retry, from the deliver
-  worker, or from the stalled-job handler when it ends one. Not for a refused or superseded push, or an endpoint
-  someone disabled. A Drive output that stops is reported once, as a Sheets target is (`DriveOutputDeadLetter`).
+  worker, or from the stalled-job handler when it ends one: whichever ends it first takes the export's one report
+  (`exports.reported_dead_at`, migration 0040). A database outage at the moment a push dies can still cost two: the
+  worker reports without the claim, and maintenance again if the job's end wasn't recorded either. Also when the delivery row no longer exists. Not for a refused or
+  superseded push, or an endpoint someone disabled. A Drive output that stops is reported once, as a Sheets target is (`DriveOutputDeadLetter`).
 - Maintenance tasks: a periodic task (`sweep`, `stalled`, `cleanup`, `queue_age`, `rate_limits`, `orphans`) that
   raises out of itself is reported once per failure streak in its process (`worker.reported_task`, tag `task`): the
   first failure, then nothing until a pass of that task succeeds again. A persistent fault in a task that runs every

@@ -842,12 +842,13 @@ on a development machine on 2026-12-31 (reads only; observed, no record); not ye
   own job is `doing` under the tenant set (migration 0038;
   `::test_ending_a_stalled_export_job_closes_its_export_and_buries_its_delivery`, `api/test_rls_matrix.py`).
   A push that ends without a retry is reported once
-  (`::test_a_push_that_ends_without_a_retry_is_reported_once_and_a_retry_never`), also when a
+  (`::test_a_push_that_ends_without_a_retry_is_reported_once_and_a_retry_never`), whichever of the worker and
+  maintenance ends it (`::test_a_worker_thought_lost_that_fails_after_maintenance_reported_reports_nothing`), also when a
   database write around its last send failed
   (`::test_a_database_error_around_the_last_send_still_ends_and_reports_the_push`), and the queue-age alert watches the
-  `export` queue (`api/test_containment.py::test_queue_age_watches_the_export_queue`). **Residual:** export jobs share
-  the deliver worker's concurrency with stage jobs, and nothing watches the age of a waiting Drive file (follow-up
-  961).
+  `export` queue (`api/test_containment.py::test_queue_age_watches_the_export_queue`) and the oldest waiting Drive file
+  (`api/test_backlog_age.py::test_the_queue_age_check_alerts_on_each_late_backlog`). **Residual:** export jobs share
+  the deliver worker's concurrency with stage jobs (follow-up 961).
 - **I/T (the output contract)**: every connector carries one event (`intake_schemas.events`, version 1), built in the
   deliver service from the accepted result and validated before any plug gets it; it holds the receipt, validation
   flags and provenance, never the file, its text, its filename or a rule's free-text detail

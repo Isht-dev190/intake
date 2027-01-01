@@ -73,6 +73,7 @@ The receipt inside it has its own schema,
 
 - Within a version, fields may be **added**, never removed, renamed or retyped. The published schema allows keys it
   doesn't list, so a receiver that validates against it keeps working when one is added. Ignore keys you don't use.
+  A test compares the event's schema with a fixed copy of each state published so far.
 - Any other change is a new `version` with its own schema file, sent beside the old one until receivers have moved.
 - The receipt has its own version (`data.receipt_schema_version`), and the event's schema refers to the receipt
   schema (`$ref: receipt.schema.json`, resolved beside the event schema; the `$id` host `intake.invalid` is not
