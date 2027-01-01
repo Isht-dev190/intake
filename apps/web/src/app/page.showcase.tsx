@@ -103,10 +103,11 @@ export default function ShowcaseHome() {
           runs are listed too.
         </p>
         <p className="font-medium">
-          First published result, labels unaudited: on all 100 CORD v2 test receipts, a local{" "}
-          <code>qwen3.5:9b</code> reading the photo and its OCR text got 0.8552 of fields right
-          under the prompt before the field rules, and
-          32 receipts entirely right (run <code>eval-20261229-185722-031-075b</code>). The rules
+          Published result, labels unaudited: on all 100 CORD v2 test receipts, a local{" "}
+          <code>qwen3.5:9b</code> reading the photo and its OCR text got 0.8867 of the
+          receipt-level fields right on average over three repeats, and 42 to 43 receipts entirely
+          right (run <code>eval-20270101-080930-822-be3d</code>). An earlier prompt scored 0.8552 and
+          32 (run <code>eval-20261229-185722-031-075b</code>). The rules
           baseline scored 0.1831 on the same receipts (run{" "}
           <code>eval-20261229-172103-830-4cbd</code>). The dev screening that chose the model, its
           negative results and its caveats are in the{" "}

@@ -11,9 +11,10 @@ data, the job queue and the outbox, with tenant isolation by row-level security.
 accuracy on a public dataset and gates changes in CI. Prior art exists (Unstract, Paperless-ngx, Docling-based
 pipelines); the work here is in the reliability engineering and in measuring what it does.
 
-Status: early development; see [`docs/STATUS.md`](docs/STATUS.md). **First published (test-split) results, labels
-unaudited:** on all 100 CORD v2 test receipts, a local `qwen3.5:9b` in hybrid mode, under the prompt before the field rules, scored field accuracy 0.8552 with
-32 of 100 receipts fully correct (`eval-20261229-185722-031-075b`), against 0.1831 for the rules baseline
+Status: early development; see [`docs/STATUS.md`](docs/STATUS.md). **Published (test-split) results, labels
+unaudited:** on all 100 CORD v2 test receipts, a local `qwen3.5:9b` in hybrid mode scored field accuracy 0.8867 (mean of 3 repeats,
+spread 0.0112) with 42 to 43 of 100 receipts fully correct (`eval-20270101-080930-822-be3d`). The first run, under an earlier
+prompt, schema and parser, scored 0.8552 with 32 (`eval-20261229-185722-031-075b`), and the rules baseline 0.1831
 (`eval-20261229-172103-830-4cbd`); write-up in [`docs/evals/0.md`](docs/evals/0.md), every run in the results registry
 (`docs/PROJECT.md` §12; see [Evals](#evals-and-the-ci-gate)).
 

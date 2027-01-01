@@ -169,7 +169,10 @@ that the UI reads state from the database only, so a provider outage degrades pr
 ## 5. Measurements so far
 
 **Published (test split, all 100 CORD v2 test documents, 3 repeats, labels unaudited; `docs/evals/0.md`):** Ollama
-`qwen3.5:9b` hybrid on an RTX 5080 16 GB, under the prompt before the field rules (`prompt_sha256` 36e4a3a6…), field accuracy 0.8552 (spread 0), 32 of 100 documents fully correct, line
+`qwen3.5:9b` hybrid on an RTX 5080 16 GB, under the field-rules prompt and schema `receipt-v3`, field accuracy 0.8867
+(spread 0.0112; one of 300 calls failed), 42 to 43 of 100 documents fully correct, line items precision 0.8172 and recall
+0.8194 (`eval-20270101-080930-822-be3d`, 92c70b3). Most of the gain over the first run is fewer invented subtotals. That first
+run, under the earlier prompt (`prompt_sha256` 36e4a3a6…): field accuracy 0.8552 (spread 0), 32 of 100 documents fully correct, line
 items precision 0.7411 and recall 0.8327, median 6.342 s per document (`eval-20261229-185722-031-075b`, b477879); the
 rules baseline `receipt-rules-v8`, field accuracy 0.1831 (`eval-20261229-172103-830-4cbd`, 59284f4).
 
