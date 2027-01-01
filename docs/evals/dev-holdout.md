@@ -89,8 +89,11 @@ its lower end is not above 0 (`paired-comparison-20261231-200204-997-ff73`). It 
 - **Contamination found after the runs:** the prompt's add-on example `70%` appears in one dev label only,
   `cord-v2-dev-0003`, a holdout document. The last row, not pre-registered, leaves it out too
   (`paired-comparison-20261231-200252-911-f7c5`). Both models got all its fields right.
-- **Where they differ:** on six documents the 9B got tax or service charge wrong, and the 27B got both right on all
-  six. The 27B missed the subtotal on 5 documents, the 9B on 2.
+- **Where they differ** (recomputed from both records 2027-01-01; the same in all 3 repeats): the 9B got tax or service
+  charge wrong on seven documents (`-0025`, `-0038`, `-0045`, `-0059`, `-0070`, `-0092`, `-0094`), the 27B on two
+  (`-0092`, `-0095`). The 27B missed the subtotal on 5 documents, the 9B on 2. Each got one total wrong: the 9B on
+  `-0053`, the 27B on `-0049`, where the label has no total and it gave one. The 9B gave a discount the label does not
+  have on 4 documents, the 27B on 1.
 - **Latency:** the 9B was slower here than on the 30 documents (5.083 s). The same document, with the same output, took
   about twice as long in its slowest repeat as in its fastest (median), and one call took 110.9 s, near the 120 s
   bound. Other work on the GPU machine is the likely cause, not checked, so 9.181 s overstates the 9B's own time.

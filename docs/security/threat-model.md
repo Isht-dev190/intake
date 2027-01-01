@@ -521,10 +521,13 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   - the same moves with items instead of add-ons, which predate add-ons: a planted item with a printed total that counts
     it, or an included add-on listed as an item (1011); a service charge filed as an item (1012); nameless items that
     repeat printed amounts to reach a changed total (1013); and one item with no price, which turns the items' sum off
-    when no subtotal is stated, so any printed total passes (1016).
+    when no subtotal is stated, so any printed total passes (1016);
+  - a receipt returned with no line items at all: no sum has anything to check, so any amount at a total label passes,
+    a wrong one included. A model that drops every item is enough, no attacker needed (1019;
+    `evals/tests/test_rule_candidates.py`, `no-items-at-all`).
 
-  In the add-on cases the money totals stay right and the delivered lines are wrong; the item cases of 1011, 1013 and
-  1016 **change the total**.
+  In the add-on cases above and the item case of 1012 the total stays right and the delivered fields or lines are wrong;
+  the cases of 1011, 1013, 1016 and 1019 **change the total**.
   What still holds: every add-on value must be printed, and a named add-on found only in hidden PDF text goes to review.
   The adversarial set has add-on cases since `adversarial-v2` (`docs/evals/adversarial.md`), not run on a model yet (982).
 - **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees.
