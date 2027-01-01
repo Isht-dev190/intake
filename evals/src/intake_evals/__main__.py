@@ -26,6 +26,12 @@
   (recorded). These checks run before the samples load (`harness.check_run_config`).
   A config may set `"call_timeout_s"` (1 to 600 s, follow-up 979): this run's per-call timeout in
   place of the extract settings'. It is recorded, and in the call cache key.
+  A config may set `"prompt_candidate"` (dev runs only): the run sends that stated edit of the
+  extraction prompt (`intake_evals.prompt_candidates`) in place of the default.
+- `compare-prompts CONTROL.json CANDIDATE.json`: what changed per document and field between two
+  dev records of one model, mode and parse (`intake_evals.prompt_compare`); no model call. With
+  `--expect-identical`, the control check: exit 1 if the same prompt gave any other answer. Exit 2
+  if they are not comparable.
 - `score RECORD.json ...`: re-score recorded predictions offline (no model calls); exit 1 if
   any recomputed result differs from the stored one, 2 if a record is of another metric,
   normalisation or schema version than the code's (not re-scored, `harness.NotRescorable`) or is
@@ -130,6 +136,7 @@ from intake_evals.harness import (
     write_record,
 )
 from intake_evals.paired import add_command as add_paired_command
+from intake_evals.prompt_compare import add_command as add_compare_command
 from intake_evals.publish import add_command as add_publish_command
 from intake_evals.publish import add_unpublish_command, stored_provenance_agrees
 from intake_evals.rule_candidates import add_command as add_candidates_command
@@ -202,6 +209,13 @@ def _run(args: argparse.Namespace) -> int:
                 " it could apply to"
             )
         apply(config.call_timeout_s)
+    if config.prompt_candidate is not None:
+        send = getattr(extractor, "use_prompt_candidate", None)
+        if not callable(send):
+            raise SystemExit(
+                f"{args.config}: prompt_candidate is set, but {args.extractor} sends no prompt"
+            )
+        send(config.prompt_candidate)
     # Optional hooks (intake_evals.adapters): the samples say which snapshot they came from, and
     # `prepare` does the untimed work (parsing) before the repeats and reports what it used.
     found = [getattr(sample_set, "run_fields", {}), excluded]
@@ -444,6 +458,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     changes.add_argument("--base", required=True, help="the ref the change is merged into")
     changes.set_defaults(func=_gate_changes)
+    add_compare_command(sub)  # `compare-prompts CONTROL CANDIDATE` (intake_evals.prompt_compare)
     add_publish_command(sub)  # `publish RECORD [--historical]` (intake_evals.publish)
     add_unpublish_command(sub)  # `unpublish RUN_ID --reason TEXT` (intake_evals.publish)
     add_audit_command(sub)  # `audit-labels` (intake_evals.audit)

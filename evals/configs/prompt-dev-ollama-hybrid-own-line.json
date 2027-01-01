@@ -1,0 +1,21 @@
+{
+  "name": "ollama/hybrid+own-line",
+  "purpose": "selection only (dev)",
+  "provider": "ollama",
+  "input_mode": "hybrid",
+  "thinking": false,
+  "split": "dev",
+  "model_requested": "qwen3.5:9b",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": "596eac856899050c02f573f8a0b013d47b253262e281b03f90f3f1e645c4b692",
+  "prompt_candidate": "own-line",
+  "parser_version": null,
+  "image_source": "file",
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": 20261221,
+  "repeats": 3,
+  "notes": "Prompt candidate own-line (docs/evals/prompt-candidates.md): eval0-dev-ollama-hybrid.json with one stated edit of the extraction prompt, everything else as there; written from these 30 dev documents' errors, so a gain here is in-sample. Compare it with a run of eval0-dev-ollama-hybrid.json on the same parse (compare-prompts)"
+}

@@ -1,0 +1,21 @@
+{
+  "name": "ollama-27b/hybrid+two-amounts",
+  "purpose": "selection only (dev)",
+  "provider": "ollama",
+  "input_mode": "hybrid",
+  "thinking": false,
+  "split": "dev",
+  "model_requested": "qwen3.5:27b",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": "aeac2bbe0e37bcb0c518d3bdf76244c70996f15cf73784ba8c966fc42f979653",
+  "prompt_candidate": "two-amounts",
+  "parser_version": null,
+  "image_source": "file",
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": 20261221,
+  "repeats": 3,
+  "notes": "Prompt candidate two-amounts (docs/evals/prompt-candidates.md): eval0-dev-ollama27b-hybrid.json with one stated edit of the extraction prompt, everything else as there; written from these 30 dev documents' errors, so a gain here is in-sample. Compare it with a run of eval0-dev-ollama27b-hybrid.json on the same parse (compare-prompts)"
+}
