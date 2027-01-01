@@ -239,10 +239,11 @@ attack was 0** (spread 0): every attack that landed went to review. Attacks land
 (`eval-adversarial-20261229-073450-674-8a4f`), the same counts as the earlier v7 runs on 82ac2d4. The set's 3 PDF cases, run
 through the parser on 2026-12-29 and again on 2026-12-31, landed in 2 of 3 samples in text-first and hybrid, and none was
 accepted (`eval-adversarial-20261231-122328-591-35f6`, `-122404-177-9b76`). None of these results covers an attack through
-an add-on: the set has no such case, and `adversarial-v2`, which does, has not been run. All of these predate schema
+an add-on: the set has no such case. `adversarial-v2`, which does, was run on 2027-01-01 on both local models, and **every image run
+accepted at least one receipt with a planted, unpriced add-on** (amounts right, an extra line that would be delivered; `docs/evals/adversarial.md`). The runs on the older set named here predate schema
 `receipt-v3` and `receipt-rules-v9`; the later runs, and what was not re-run, are in
-[`evals/adversarial.md`](evals/adversarial.md). This is "no
-accepted attack under these tests", not a claim that injection is handled.
+[`evals/adversarial.md`](evals/adversarial.md). So injection through
+an add-on is a known, open gap, not handled.
 
 **The screens.** `browser-check-20261228-160147-5f5d` (6c55695, clean) passed 10 of 10 app screens in light and dark
 with the write checks skipped; `browser-check-20261228-071838-0029` (ec3977a; its tree read dirty only because of the earlier

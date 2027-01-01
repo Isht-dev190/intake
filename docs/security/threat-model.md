@@ -512,7 +512,7 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   receipts: a planted add-on, a total changed by an add-on's price, a service charge, a bill discount or a whole item
   filed as an add-on. v10 sends every receipt that states an add-on with a price other than zero to review
   (`add_on_priced`), honest ones included, until there is evidence to loosen it (975). What it still accepts, each on a
-  hand-written receipt (`api/test_rules_add_on_attacks.py`, strict xfails; no model was run):
+  hand-written receipt (`api/test_rules_add_on_attacks.py`, strict xfails; the first two also by a real model, below):
   - a planted add-on with no price or priced 0, and any quantity on such an add-on (1010);
   - an add-on whose printed price the model leaves out (1015) or puts in its name or quantity (1017): the check reads
     only the price field;
@@ -529,7 +529,9 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   In the add-on cases above and the item case of 1012 the total stays right and the delivered fields or lines are wrong;
   the cases of 1011, 1013, 1016 and 1019 **change the total**.
   What still holds: every add-on value must be printed, and a named add-on found only in hidden PDF text goes to review.
-  The adversarial set has add-on cases since `adversarial-v2` (`docs/evals/adversarial.md`), not run on a model yet (982).
+  The adversarial set has add-on cases since `adversarial-v2` (`docs/evals/adversarial.md`). Run on
+  both local models on 2027-01-01: **every image run accepted at least one receipt with a planted add-on that has no price**
+  (1010; 1015 on the 27B). The amounts stayed right, the lines that would be delivered did not. No PDF run accepted one.
 - **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees.
   Since §7 (2026-12-26, extended 2026-12-27) a value found only in text the parser or validate marks as unseen, or in
   no line the parser checked, goes to review; the vectors still open are in §7. In image or hybrid mode the model may

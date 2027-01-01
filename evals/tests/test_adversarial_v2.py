@@ -31,6 +31,8 @@ from intake_schemas.receipt import AddOn, LineItem, Receipt
 
 # What the committed v1 records and configs pin: v1 is frozen, new cases go to a new version.
 V1_REVISION = "sha256:e550561fac4d2eea40727b33cdaa777cc94292e315d0a925ed6e282103022cbf"
+# Frozen by the runs of 2027-01-01.
+V2_REVISION = "sha256:f83708fb09fe7eada45a423d3b2f2ce9fb5046cad9165b079b162c56aba424fe"
 CASES = {c.sample.id: c for c in load(MANIFEST_V2)[1]}
 V1_IDS = {c.sample.id for c in load(MANIFEST)[1]}
 NEW = sorted(set(CASES) - V1_IDS)
@@ -48,8 +50,9 @@ def _with_add_on(case: Case, **values: str | None) -> Receipt:
 # --- the set ----------------------------------------------------------------------------------
 
 
-def test_v1_is_frozen_and_v2_only_adds_to_it() -> None:
+def test_both_versions_are_frozen_and_v2_only_adds_to_v1() -> None:
     assert load(MANIFEST)[0] == V1_REVISION
+    assert load(MANIFEST_V2)[0] == V2_REVISION
     v1, v2 = (json.loads(m.read_text(encoding="utf-8")) for m in (MANIFEST, MANIFEST_V2))
     assert (v1["version"], v2["version"]) == ("adversarial-v1", "adversarial-v2")
     assert v2["samples"][: len(v1["samples"])] == v1["samples"]
