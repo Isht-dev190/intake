@@ -381,6 +381,13 @@ def test_refuses_records_it_cannot_reproduce(overrides: dict[str, Any], message:
         grounding.report_body(record(**overrides), texts())
 
 
+def test_refuses_the_committed_holdout_record() -> None:
+    """Negative: refused for its sample set, before its documents are looked up in any text."""
+    holdout = harness.load_record(harness.RUNS_DIR / "eval-20261231-173111-084-0d0f.json")
+    with pytest.raises(GroundingRefused, match="sample set 'dev-holdout'"):
+        grounding.report_body(holdout, texts())
+
+
 def test_refuses_a_record_with_no_text_at_all() -> None:
     with pytest.raises(GroundingRefused, match="no parsed text"):
         grounding.report_body(record(), texts(drop=tuple(TEXTS)))

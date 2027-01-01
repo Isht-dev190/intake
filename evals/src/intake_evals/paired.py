@@ -23,6 +23,11 @@ The records must be on the plan's sample set under the plan's configuration name
 `harness.check_same_sample` and `check_same_parse` ask, and share the prompt hash, input mode and
 GPU: the model is the only thing that differs. A call replayed from the cache is refused.
 Writes `docs/runs/paired-comparison-<id>.json`; `--verify RECORD` re-runs one.
+
+The record's `plan_source` says which plan file it used: its path, the sha256 of its bytes, and
+whether that is the plan committed before the runs (`PRE_REGISTERED_PLAN_SHA256`). `--verify`
+checks it against the plan the record holds. The two records of 2026-12-31 were made before it
+existed: `--verify` compares the plan they hold with the committed one instead, and says so.
 """
 
 from __future__ import annotations
@@ -48,6 +53,11 @@ FORMAT: Final = "paired-comparison-v1"
 PLAN_FORMAT: Final = "paired-comparison-plan-v1"
 RUN_PREFIX: Final = "paired-comparison-"
 DEFAULT_PLAN: Final = harness.REPO_ROOT / "evals" / "configs" / "dev-holdout-comparison.json"
+# sha256 of `DEFAULT_PLAN` as committed in 52b072e, before the runs. Never change it with the file:
+# an edited plan is another plan, and a comparison by it is not the pre-registered one.
+PRE_REGISTERED_PLAN_SHA256: Final = (
+    "141f39285bc21b1f02ea9abd02e488883b1e24486f6588c2147104c3005d8d27"
+)
 ROLES: Final = ("baseline", "candidate")
 # Reported beside the primary metric; none decides.
 REPORTED: Final = (
@@ -64,6 +74,45 @@ _VERIFIED: Final = ("plan", "sources", "comparisons", "verdict")
 
 class PairedRefused(ValueError):
     """The two records can't be compared by the plan (exit 2)."""
+
+
+@dataclass(frozen=True)
+class PlanFile:
+    """A plan and the file it was read from."""
+
+    plan: Plan
+    path: Path
+    sha256: str
+
+    @classmethod
+    def read(cls, path: Path) -> PlanFile:
+        data = path.read_bytes()
+        plan = Plan.from_json(json.loads(data.decode("utf-8")))
+        return cls(plan, path, hashlib.sha256(data).hexdigest())
+
+    def source(self) -> dict[str, Any]:
+        return {
+            "path": _repo_path(self.path),
+            "sha256": self.sha256,
+            "pre_registered": self.sha256 == PRE_REGISTERED_PLAN_SHA256,
+        }
+
+
+def _repo_path(path: Path) -> str:
+    """The path from the repo root, or only the name of a file outside it (a local path says
+    nothing to another reader)."""
+    try:
+        return path.resolve().relative_to(harness.REPO_ROOT.resolve()).as_posix()
+    except ValueError:
+        return path.name
+
+
+def is_pre_registered(plan: Mapping[str, Any]) -> bool:
+    """Whether `plan`, as a record holds it, is the plan committed before the runs."""
+    committed = PlanFile.read(DEFAULT_PLAN)
+    if committed.sha256 != PRE_REGISTERED_PLAN_SHA256:
+        raise PairedRefused(f"{_repo_path(DEFAULT_PLAN)} is not the plan committed before the runs")
+    return dict(plan) == dict(committed.plan.data)
 
 
 @dataclass(frozen=True)
@@ -326,9 +375,9 @@ def _load(path: Path) -> tuple[dict[str, Any], bytes]:
         raise PairedRefused(f"{path.name}: {exc}") from exc
 
 
-def build(plan: Plan, baseline: Path, candidate: Path) -> dict[str, Any]:
+def build(plan: PlanFile, baseline: Path, candidate: Path) -> dict[str, Any]:
     first, second = _load(baseline), _load(candidate)
-    found = compare(plan, first, second)
+    found = compare(plan.plan, first, second)
     started = datetime.now(UTC)
     sha, _, tree = harness.unpack_git(harness.git_snapshot())
     return {
@@ -341,8 +390,33 @@ def build(plan: Plan, baseline: Path, candidate: Path) -> dict[str, Any]:
         "metric_version": first[0]["metric_version"],
         "labels_audited": first[0]["configuration"].get("labels_audited") is True,
         "attribution": first[0]["attribution"],
+        "plan_source": plan.source(),
         **found,
     }
+
+
+def plan_line(record: Mapping[str, Any]) -> str:
+    source = record.get("plan_source")
+    if source is None:
+        kind = "is" if is_pre_registered(record["plan"]) else "is NOT"
+        return f"plan: file not recorded; the plan it holds {kind} the pre-registered one"
+    kind = "pre-registered" if source["pre_registered"] else "NOT the pre-registered plan"
+    return f"plan: {source['path']} (sha256 {source['sha256'][:12]}), {kind}"
+
+
+def plan_source_holds(record: Mapping[str, Any]) -> bool:
+    """Whether a record's `plan_source` agrees with the plan it holds: marked pre-registered
+    exactly when it is the committed plan, by its sha256 and by its content. A record without one
+    (made before it existed) claims nothing."""
+    source = record.get("plan_source")
+    if source is None:
+        return True
+    by_hash = source["sha256"] == PRE_REGISTERED_PLAN_SHA256
+    # The same content in a file with other bytes (reformatted) is not marked: only the claim to
+    # be the committed plan is checked against the content.
+    return source["pre_registered"] is by_hash and (
+        not by_hash or is_pre_registered(record["plan"])
+    )
 
 
 def write(record: Mapping[str, Any], out_dir: Path) -> Path:
@@ -383,6 +457,7 @@ def summary_lines(record: Mapping[str, Any]) -> list[str]:
             f" [{c['interval']['lower']['value']:+.4f}, {c['interval']['upper']['value']:+.4f}];"
             f" documents {c['documents_by_field_errors']}; recommended: {c['recommended']}"
         )
+    lines.append(plan_line(record))
     lines.append(f"verdict: {record['verdict']['recommended']} ({record['verdict']['rule']})")
     return lines
 
@@ -397,14 +472,17 @@ def _cli(args: argparse.Namespace) -> int:
             paths = [runs / f"{stored['sources'][r]['run_id']}.json" for r in ROLES]
             found = compare(Plan.from_json(stored["plan"]), _load(paths[0]), _load(paths[1]))
             differ = [k for k in _VERIFIED if json.loads(json.dumps(found[k])) != stored[k]]
+            if not plan_source_holds(stored):
+                differ.append("plan_source")
             print(
                 f"{stored['run_id']}: "
                 + (f"DIFFERS in {', '.join(differ)}" if differ else "re-run gives the same")
             )
+            print(plan_line(stored))
             return 1 if differ else 0
         if not args.baseline or not args.candidate:
             raise PairedRefused("--baseline and --candidate are needed")
-        plan = Plan.from_json(json.loads(Path(args.plan).read_text(encoding="utf-8")))
+        plan = PlanFile.read(Path(args.plan))
         record = build(plan, Path(args.baseline), Path(args.candidate))
         path = write(record, Path(args.out_dir))
     except (OSError, ValueError, KeyError) as exc:

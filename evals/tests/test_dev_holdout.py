@@ -2,6 +2,7 @@
 here is built from scripted predictions on hand-written truth, in a temporary folder. None is a
 result."""
 
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import asdict, replace
@@ -334,3 +335,75 @@ def test_cli_writes_a_record_that_verifies(
     written.write_text(json.dumps(data), encoding="utf-8")
     assert main(["paired", "--verify", str(written)]) == 1
     assert main(["paired", "--baseline", files[0]]) == 2
+
+
+# -- which plan a comparison used (pre-push review of 2027-01-01, L3) ---------------------------
+
+COMPARISONS = {  # the two records made before `plan_source` existed
+    "paired-comparison-20261231-200204-997-ff73": "is the pre-registered one",
+    "paired-comparison-20261231-200252-911-f7c5": "is NOT the pre-registered one",
+}
+
+
+def _paired_records(tmp_path: Path) -> tuple[Path, Path]:
+    found = []
+    for run_id, name in (("eval-a", "a/dev-holdout"), ("eval-b", "b/dev-holdout")):
+        path = tmp_path / f"{run_id}.json"
+        path.write_text(json.dumps(_holdout(run_id, name)), encoding="utf-8")
+        found.append(path)
+    return found[0], found[1]
+
+
+def _plan_file(path: Path) -> Path:
+    path.write_text(json.dumps(dict(_plan().data)), encoding="utf-8")
+    return path
+
+
+def test_the_committed_plan_is_the_pre_registered_one() -> None:
+    """An edit of the committed plan fails here: it would be another plan."""
+    found = paired.PlanFile.read(paired.DEFAULT_PLAN)
+    assert found.source() == {
+        "path": "evals/configs/dev-holdout-comparison.json",
+        "sha256": paired.PRE_REGISTERED_PLAN_SHA256,
+        "pre_registered": True,
+    }
+
+
+def test_a_comparison_by_another_plan_says_so(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Negative: the record names the file and its hash, never marks it, prints no local path, and
+    verifies; the same record claiming to be pre-registered does not."""
+    base, cand = _paired_records(tmp_path)
+    plan = _plan_file(tmp_path / "post-hoc.json")
+    args = ["paired", "--plan", str(plan), "--baseline", str(base), "--candidate", str(cand)]
+    assert main([*args, "--out-dir", str(tmp_path)]) == 0
+    assert "plan: post-hoc.json (sha256 " in capsys.readouterr().out
+    (path,) = tmp_path.glob("paired-comparison-*.json")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["plan_source"] == {
+        "path": "post-hoc.json",
+        "sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+        "pre_registered": False,
+    }
+    assert main(["paired", "--verify", str(path)]) == 0
+    assert "NOT the pre-registered plan" in capsys.readouterr().out
+
+    for claim in (
+        {"pre_registered": True},
+        {"pre_registered": True, "sha256": paired.PRE_REGISTERED_PLAN_SHA256},
+    ):
+        false = {**record, "plan_source": {**record["plan_source"], **claim}}
+        path.write_text(json.dumps(false), encoding="utf-8")
+        assert main(["paired", "--verify", str(path)]) == 1
+        assert "DIFFERS in plan_source" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("run_id", COMPARISONS)
+def test_the_committed_comparisons_still_verify(
+    run_id: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["paired", "--verify", str(RUNS_DIR / f"{run_id}.json")]) == 0
+    out = capsys.readouterr().out
+    assert "re-run gives the same" in out
+    assert f"plan: file not recorded; the plan it holds {COMPARISONS[run_id]}" in out

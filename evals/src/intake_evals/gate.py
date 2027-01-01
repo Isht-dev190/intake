@@ -656,18 +656,33 @@ def git_diff(base: str) -> list[tuple[str, str]]:
     return changes
 
 
-def unrecorded_extraction_changes(changes: Iterable[tuple[str, str]]) -> list[str]:
+def gateable_sample(path: str) -> bool:
+    """Whether the checked-out record at `path` (from the repo root) is a run on a split or on its
+    selection sample, which the gate can pair with a baseline: not on another sample set (the dev
+    holdout, docs/evals/dev-holdout.md). False for a file that doesn't read as a record."""
+    try:
+        record = json.loads((REPO_ROOT / path).read_text(encoding="utf-8"))
+        return record["configuration"].get("sample_set") is None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def unrecorded_extraction_changes(
+    changes: Iterable[tuple[str, str]], gateable: Callable[[str], bool] = gateable_sample
+) -> list[str]:
     """The extraction files changed when no eval record was added; empty otherwise.
 
     Any added `docs/runs/eval-*.json` counts as the new run, except a run on the adversarial set
-    (`eval-adversarial-*.json`): which configuration it ran is the PR review's call
-    (docs/evals/gate.md), this only catches the PR that recorded none.
+    (`eval-adversarial-*.json`) or on the dev holdout (its name doesn't say so, so the record is
+    read: `gateable_sample`), which the gate pairs with no baseline: which configuration it ran is
+    the PR review's call (docs/evals/gate.md), this only catches the PR that recorded none.
     """
     changes = list(changes)
     if any(
         status == "A"
         and PurePosixPath(path).match(NEW_RUN_GLOB)
         and not PurePosixPath(path).match(ADVERSARIAL_RUN_GLOB)
+        and gateable(path)
         for status, path in changes
     ):
         return []

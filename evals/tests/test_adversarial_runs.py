@@ -325,7 +325,7 @@ def test_gate_ci_skips_an_adversarial_record_of_earlier_rules_and_fails_an_edite
 def test_an_adversarial_record_is_not_the_new_run_for_an_extraction_change() -> None:
     extract = ("M", "apps/api/src/intake_api/extract.py")
     adversarial_run = ("A", "docs/runs/eval-adversarial-20261228-090000-000-abcd.json")
-    cord_run = ("A", "docs/runs/eval-20261228-090000-000-abcd.json")
+    cord_run = ("A", "docs/runs/eval-20261231-135027-894-b5b3.json")
     assert unrecorded_extraction_changes([extract, adversarial_run]) == [extract[1]]
     assert unrecorded_extraction_changes([extract, adversarial_run, cord_run]) == []
 

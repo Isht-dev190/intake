@@ -125,7 +125,7 @@ uv run --no-sync python -m intake_evals gate --baseline ../../docs/runs/<baselin
   merge base changes a file in `gate.EXTRACTION_PATHS` (prompt and providers, rules baseline, receipt schema, parsed
   text export, the API's and parser's `uv.lock`: a Docling or provider SDK bump, and the parser image's
   `apps/parser/Dockerfile` and `models.sha256`: a base-image or tesseract-ocr bump, or a model change, moves OCR text)
-  and adds no `docs/runs/eval-*.json`; it exits 2 when git cannot give the diff (a shallow clone needs
+  and adds no `docs/runs/eval-*.json` (a run on the adversarial set or the dev holdout doesn't count); it exits 2 when git cannot give the diff (a shallow clone needs
   the base fetched). It warns, never fails: whether a change can move a score is the PR review's call. The `eval-gate` job runs on
   backend and parser changes alike.
   ```sh

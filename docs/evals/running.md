@@ -461,7 +461,7 @@ tolerance's first values (480) on predictions already recorded. It writes `docs/
   with `samples_left_out`.
 - **What it cannot know** is written in the report's `limits`: the eval sent the CORD PNG as stored, the pipeline sends
   the parse stage's page images (follow-up 220); correct means metric-v1's match with unaudited labels.
-- **Refused** (exit 2): a failure record, another dataset or input mode, a record of another metric, normalisation or
+- **Refused** (exit 2): a failure record, another dataset or input mode, a dev holdout run, a record of another metric, normalisation or
   schema version or stating another rules version, a malformed record or prediction, an unreadable cache entry (named,
   never quoted). `--verify REPORT [RECORD]` re-runs a report (exit 1 if it differs) and refuses one made under another
   rules version, rules source sha256 (`RULES_SOURCES`: the rules, validate, the receipt schema and the report module) or

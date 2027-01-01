@@ -15,6 +15,9 @@ from intake_evals.gate import (
 
 PROMPT = "apps/api/src/intake_api/extract.py"
 SCHEMA = "packages/schemas/src/intake_schemas/receipt.py"
+# Committed records: a run on the dev selection sample, and one on the dev holdout.
+DEV_RECORD = "docs/runs/eval-20261231-135027-894-b5b3.json"
+HOLDOUT_RECORD = "docs/runs/eval-20261231-173111-084-0d0f.json"
 
 
 def test_every_watched_path_exists() -> None:
@@ -37,7 +40,7 @@ def test_an_extraction_change_without_a_new_record_warns(
 
 
 def test_an_added_eval_record_satisfies_the_check(capsys: pytest.CaptureFixture[str]) -> None:
-    changes = [("M", PROMPT), ("A", "docs/runs/eval-20261225-090000-000-abcd.json")]
+    changes = [("M", PROMPT), ("A", DEV_RECORD)]
     assert unrecorded_extraction_changes(changes) == []
     assert check_changes("main", lambda base: changes) == 0
     assert "no extraction change without a recorded run" in capsys.readouterr().out
@@ -46,8 +49,10 @@ def test_an_added_eval_record_satisfies_the_check(capsys: pytest.CaptureFixture[
 @pytest.mark.parametrize(
     "record",
     [
-        ("M", "docs/runs/eval-20261225-090000-000-abcd.json"),  # an edited record is not a run
-        ("D", "docs/runs/eval-20261225-090000-000-abcd.json"),
+        ("M", DEV_RECORD),  # an edited record is not a run
+        ("D", DEV_RECORD),
+        ("A", HOLDOUT_RECORD),  # the gate pairs it with no baseline
+        ("A", "docs/runs/eval-20261225-090000-000-abcd.json"),  # no such file: nothing was read
         ("A", "docs/runs/parse-soak-20261225-090000.json"),  # not an eval record
         ("A", "evals/tests/fixtures/gate/eval-x.json"),  # not in docs/runs
         ("A", "docs/runs/stopped-eval-20261226-124737-331-c63f.json"),  # a failure record
@@ -56,6 +61,11 @@ def test_an_added_eval_record_satisfies_the_check(capsys: pytest.CaptureFixture[
 def test_only_an_added_eval_record_counts_as_a_new_run(record: tuple[str, str]) -> None:
     """Negative: editing, deleting or adding another kind of record still warns."""
     assert unrecorded_extraction_changes([("M", PROMPT), record]) == [PROMPT]
+
+
+def test_a_holdout_record_beside_a_dev_record_does_not_hide_it() -> None:
+    changes = [("M", PROMPT), ("A", HOLDOUT_RECORD), ("A", DEV_RECORD)]
+    assert unrecorded_extraction_changes(changes) == []
 
 
 def test_parser_and_dependency_lock_changes_warn() -> None:

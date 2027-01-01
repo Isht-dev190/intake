@@ -53,7 +53,8 @@ whether the running parser image is this tree's is not checked (no stack is read
 Refused (exit 2, `GroundingRefused`): a failure record or another record format, a malformed
 record or prediction, an unreadable parse-cache entry (named, never quoted), a test fixture
 written into docs/runs, another dataset than CORD v2 (the adversarial set included), an input mode
-other than image-first or hybrid (tolerance never applies to text mode), a record of another
+other than image-first or hybrid (tolerance never applies to text mode), a run on the dev holdout
+(`sample_set`, docs/evals/dev-holdout.md; `rule-candidates` refuses one too), a record of another
 metric, normalisation or schema version than the code's (`harness.version_differences`), a record
 that states a rules version other than the code's, and, for `--verify`, a report of another rules
 version, rules source (`RULES_SOURCES`, this module included) or classification version, or
@@ -241,6 +242,11 @@ def check_record(record: Mapping[str, Any]) -> str:
         raise GroundingRefused(
             f"{run_id}: input mode {config.get('input_mode')!r}: OCR tolerance applies to image"
             " and hybrid modes only (validate.ocr_tolerant)"
+        )
+    if config.get("sample_set") is not None:
+        raise GroundingRefused(
+            f"{run_id}: a run on sample set {config['sample_set']!r}, which a report would not"
+            " say: none is made on it"
         )
     try:
         differences = version_differences(record)
