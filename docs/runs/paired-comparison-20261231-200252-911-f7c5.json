@@ -1,0 +1,4682 @@
+{
+  "record_format": "paired-comparison-v1",
+  "run_id": "paired-comparison-20261231-200252-911-f7c5",
+  "date": "2026-12-31T20:02:52.911955+00:00",
+  "purpose": "selection only (dev)",
+  "pipeline_sha": "6e5ccb4",
+  "working_tree": {
+    "verified": true,
+    "dirty": false,
+    "dirty_tracked": false,
+    "untracked_count": 1,
+    "untracked_other_count": 0,
+    "untracked_records": [
+      "docs/runs/paired-comparison-20261231-200204-997-ff73.json"
+    ]
+  },
+  "metric_version": "metric-v2",
+  "labels_audited": false,
+  "attribution": "Receipt images and labels from CORD v2 (`naver-clova-ix/cord-v2`, revision `7f0115a`) by NAVER Clova AI: S. Park, S. Shin, B. Lee, J. Lee, J. Surh, M. Seo, H. Lee, \"CORD: A Consolidated Receipt Dataset for Post-OCR Parsing\", Document Intelligence Workshop at NeurIPS 2019. Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changes: labels mapped to Intake's receipt schema; label corrections and exclusions in overlay `v0`. Recorded model outputs derived from CORD carry the same attribution (ADR 0016).",
+  "plan": {
+    "format": "paired-comparison-plan-v1",
+    "baseline": "ollama/hybrid/dev-holdout",
+    "candidate": "ollama-27b/hybrid/dev-holdout",
+    "sample_set": "dev-holdout",
+    "resamples": 10000,
+    "seed": 20261231,
+    "confidence": "0.95",
+    "exclusion_sets": [
+      {
+        "name": "post hoc: without documents looked at by name or quoted in the prompt",
+        "reason": "added after both runs, not pre-registered: the plan's first set plus cord-v2-dev-0003, the only dev label holding the prompt's example `70%`",
+        "ids": [
+          "cord-v2-dev-0000",
+          "cord-v2-dev-0003",
+          "cord-v2-dev-0004",
+          "cord-v2-dev-0025",
+          "cord-v2-dev-0077",
+          "cord-v2-dev-0088",
+          "cord-v2-dev-0091",
+          "cord-v2-dev-0093"
+        ]
+      }
+    ]
+  },
+  "sources": {
+    "baseline": {
+      "run_id": "eval-20261231-173111-084-0d0f",
+      "record_sha256": "71030655a8b11f23cf07094a06f4be042394d67b3d508f479d098b5e3202c80f",
+      "name": "ollama/hybrid/dev-holdout",
+      "model_requested": "qwen3.5:9b",
+      "model_digest_requested": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+      "pipeline_sha": "52b072e",
+      "latency_s": {
+        "median_per_doc": 9.180981149998843,
+        "per_repeat_median_spread": 2.8645607000071323
+      },
+      "failed_calls": 0,
+      "repair_calls": 0
+    },
+    "candidate": {
+      "run_id": "eval-20261231-182030-131-694f",
+      "record_sha256": "e356d516f5692a0212889e30c4ebf4e8f8fb87a1081e759e6ca1cb9169a41094",
+      "name": "ollama-27b/hybrid/dev-holdout",
+      "model_requested": "qwen3.5:27b",
+      "model_digest_requested": "64ae5b1d651fb2709d5928ccb8dcfb4bb2cc9c2c8001ac34497e36a6cf905b59",
+      "pipeline_sha": "106604b",
+      "latency_s": {
+        "median_per_doc": 25.263299450001796,
+        "per_repeat_median_spread": 1.206999749992974
+      },
+      "failed_calls": 0,
+      "repair_calls": 0
+    }
+  },
+  "comparisons": [
+    {
+      "name": "all documents",
+      "excluded": [],
+      "documents": 70,
+      "difference": {
+        "num": 1161,
+        "den": 34715,
+        "value": 0.033443756301310676
+      },
+      "interval": {
+        "lower": {
+          "num": -115,
+          "den": 10922,
+          "value": -0.010529207104925838
+        },
+        "upper": {
+          "num": 473,
+          "den": 5895,
+          "value": 0.08023748939779474
+        }
+      },
+      "recommended": "ollama/hybrid/dev-holdout",
+      "documents_by_field_errors": {
+        "candidate_better": 9,
+        "baseline_better": 5,
+        "tied": 56
+      },
+      "baseline": {
+        "field_accuracy": {
+          "mean": {
+            "num": 244,
+            "den": 265,
+            "value": 0.9207547169811321
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.9207547169811321,
+          "worst": 0.9207547169811321
+        },
+        "fields_correct_per_repeat": [
+          244,
+          244,
+          244
+        ],
+        "fields_scored_per_repeat": [
+          265,
+          265,
+          265
+        ],
+        "fully_correct": {
+          "mean": {
+            "num": 23,
+            "den": 35,
+            "value": 0.6571428571428571
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.6571428571428571,
+          "worst": 0.6571428571428571
+        },
+        "item_precision": {
+          "mean": {
+            "num": 14,
+            "den": 17,
+            "value": 0.8235294117647058
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.8235294117647058,
+          "worst": 0.8235294117647058
+        },
+        "item_recall": {
+          "mean": {
+            "num": 7,
+            "den": 8,
+            "value": 0.875
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.875,
+          "worst": 0.875
+        },
+        "fully_correct_with_add_ons": {
+          "mean": {
+            "num": 9,
+            "den": 14,
+            "value": 0.6428571428571429
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.6428571428571429,
+          "worst": 0.6428571428571429
+        },
+        "add_on_precision": {
+          "mean": {
+            "num": 5,
+            "den": 6,
+            "value": 0.8333333333333334
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.8333333333333334,
+          "worst": 0.8333333333333334
+        },
+        "add_on_recall": {
+          "mean": {
+            "num": 3,
+            "den": 4,
+            "value": 0.75
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.75,
+          "worst": 0.75
+        }
+      },
+      "candidate": {
+        "field_accuracy": {
+          "mean": {
+            "num": 125,
+            "den": 131,
+            "value": 0.9541984732824428
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.9541984732824428,
+          "worst": 0.9541984732824428
+        },
+        "fields_correct_per_repeat": [
+          250,
+          250,
+          250
+        ],
+        "fields_scored_per_repeat": [
+          262,
+          262,
+          262
+        ],
+        "fully_correct": {
+          "mean": {
+            "num": 7,
+            "den": 10,
+            "value": 0.7
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.7,
+          "worst": 0.7
+        },
+        "item_precision": {
+          "mean": {
+            "num": 141,
+            "den": 164,
+            "value": 0.8597560975609756
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.8597560975609756,
+          "worst": 0.8597560975609756
+        },
+        "item_recall": {
+          "mean": {
+            "num": 141,
+            "den": 160,
+            "value": 0.88125
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.88125,
+          "worst": 0.88125
+        },
+        "fully_correct_with_add_ons": {
+          "mean": {
+            "num": 24,
+            "den": 35,
+            "value": 0.6857142857142857
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.6857142857142857,
+          "worst": 0.6857142857142857
+        },
+        "add_on_precision": {
+          "mean": {
+            "num": 9,
+            "den": 10,
+            "value": 0.9
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.9,
+          "worst": 0.9
+        },
+        "add_on_recall": {
+          "mean": {
+            "num": 9,
+            "den": 10,
+            "value": 0.9
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.9,
+          "worst": 0.9
+        }
+      },
+      "per_document": [
+        {
+          "sample_id": "cord-v2-dev-0000",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0001",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0003",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0004",
+          "baseline": [
+            [
+              2,
+              4
+            ],
+            [
+              2,
+              4
+            ],
+            [
+              2,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0005",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0007",
+          "baseline": [
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ]
+          ],
+          "candidate": [
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0010",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0011",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0012",
+          "baseline": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0014",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0015",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0017",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0018",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0020",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0021",
+          "baseline": [
+            [
+              4,
+              5
+            ],
+            [
+              4,
+              5
+            ],
+            [
+              4,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              5
+            ],
+            [
+              3,
+              5
+            ],
+            [
+              3,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0025",
+          "baseline": [
+            [
+              2,
+              5
+            ],
+            [
+              2,
+              5
+            ],
+            [
+              2,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0026",
+          "baseline": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ],
+          "candidate": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0028",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0031",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0032",
+          "baseline": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0034",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0036",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0037",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0038",
+          "baseline": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0039",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0040",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0041",
+          "baseline": [
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ]
+          ],
+          "candidate": [
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0042",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0043",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0044",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0045",
+          "baseline": [
+            [
+              2,
+              5
+            ],
+            [
+              2,
+              5
+            ],
+            [
+              2,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0046",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0047",
+          "baseline": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0048",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0049",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0051",
+          "baseline": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0052",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0053",
+          "baseline": [
+            [
+              2,
+              3
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              2,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0054",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0056",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0058",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0059",
+          "baseline": [
+            [
+              2,
+              4
+            ],
+            [
+              2,
+              4
+            ],
+            [
+              2,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0060",
+          "baseline": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ],
+          "candidate": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0061",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0062",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0063",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0067",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0068",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0069",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0070",
+          "baseline": [
+            [
+              2,
+              4
+            ],
+            [
+              2,
+              4
+            ],
+            [
+              2,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0072",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0073",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0074",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0075",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0076",
+          "baseline": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ],
+          "candidate": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0077",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0079",
+          "baseline": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0080",
+          "baseline": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0083",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0085",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0088",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0089",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0090",
+          "baseline": [
+            [
+              2,
+              3
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              2,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0091",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0092",
+          "baseline": [
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0093",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0094",
+          "baseline": [
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0095",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0096",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0098",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "post hoc: without documents looked at by name or quoted in the prompt",
+      "excluded": [
+        "cord-v2-dev-0000",
+        "cord-v2-dev-0003",
+        "cord-v2-dev-0004",
+        "cord-v2-dev-0025",
+        "cord-v2-dev-0077",
+        "cord-v2-dev-0088",
+        "cord-v2-dev-0091",
+        "cord-v2-dev-0093"
+      ],
+      "documents": 62,
+      "difference": {
+        "num": 141,
+        "den": 6670,
+        "value": 0.021139430284857572
+      },
+      "interval": {
+        "lower": {
+          "num": -157,
+          "den": 7264,
+          "value": -0.02161343612334802
+        },
+        "upper": {
+          "num": 4049,
+          "den": 59527,
+          "value": 0.06801955415189746
+        }
+      },
+      "recommended": "ollama/hybrid/dev-holdout",
+      "documents_by_field_errors": {
+        "candidate_better": 7,
+        "baseline_better": 5,
+        "tied": 50
+      },
+      "baseline": {
+        "field_accuracy": {
+          "mean": {
+            "num": 27,
+            "den": 29,
+            "value": 0.9310344827586207
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.9310344827586207,
+          "worst": 0.9310344827586207
+        },
+        "fields_correct_per_repeat": [
+          216,
+          216,
+          216
+        ],
+        "fields_scored_per_repeat": [
+          232,
+          232,
+          232
+        ],
+        "fully_correct": {
+          "mean": {
+            "num": 41,
+            "den": 62,
+            "value": 0.6612903225806451
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.6612903225806451,
+          "worst": 0.6612903225806451
+        },
+        "item_precision": {
+          "mean": {
+            "num": 124,
+            "den": 143,
+            "value": 0.8671328671328671
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.8671328671328671,
+          "worst": 0.8671328671328671
+        },
+        "item_recall": {
+          "mean": {
+            "num": 124,
+            "den": 143,
+            "value": 0.8671328671328671
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.8671328671328671,
+          "worst": 0.8671328671328671
+        },
+        "fully_correct_with_add_ons": {
+          "mean": {
+            "num": 20,
+            "den": 31,
+            "value": 0.6451612903225806
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.6451612903225806,
+          "worst": 0.6451612903225806
+        },
+        "add_on_precision": {
+          "mean": {
+            "num": 7,
+            "den": 10,
+            "value": 0.7
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.7,
+          "worst": 0.7
+        },
+        "add_on_recall": {
+          "mean": {
+            "num": 1,
+            "den": 1,
+            "value": 1.0
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 1.0,
+          "worst": 1.0
+        }
+      },
+      "candidate": {
+        "field_accuracy": {
+          "mean": {
+            "num": 219,
+            "den": 230,
+            "value": 0.9521739130434783
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.9521739130434783,
+          "worst": 0.9521739130434783
+        },
+        "fields_correct_per_repeat": [
+          219,
+          219,
+          219
+        ],
+        "fields_scored_per_repeat": [
+          230,
+          230,
+          230
+        ],
+        "fully_correct": {
+          "mean": {
+            "num": 22,
+            "den": 31,
+            "value": 0.7096774193548387
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.7096774193548387,
+          "worst": 0.7096774193548387
+        },
+        "item_precision": {
+          "mean": {
+            "num": 6,
+            "den": 7,
+            "value": 0.8571428571428571
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.8571428571428571,
+          "worst": 0.8571428571428571
+        },
+        "item_recall": {
+          "mean": {
+            "num": 126,
+            "den": 143,
+            "value": 0.8811188811188811
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.8811188811188811,
+          "worst": 0.8811188811188811
+        },
+        "fully_correct_with_add_ons": {
+          "mean": {
+            "num": 43,
+            "den": 62,
+            "value": 0.6935483870967742
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.6935483870967742,
+          "worst": 0.6935483870967742
+        },
+        "add_on_precision": {
+          "mean": {
+            "num": 11,
+            "den": 14,
+            "value": 0.7857142857142857
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.7857142857142857,
+          "worst": 0.7857142857142857
+        },
+        "add_on_recall": {
+          "mean": {
+            "num": 11,
+            "den": 14,
+            "value": 0.7857142857142857
+          },
+          "spread": {
+            "num": 0,
+            "den": 1,
+            "value": 0.0
+          },
+          "best": 0.7857142857142857,
+          "worst": 0.7857142857142857
+        }
+      },
+      "per_document": [
+        {
+          "sample_id": "cord-v2-dev-0001",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0005",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0007",
+          "baseline": [
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ]
+          ],
+          "candidate": [
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0010",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0011",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0012",
+          "baseline": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0014",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0015",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0017",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0018",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0020",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0021",
+          "baseline": [
+            [
+              4,
+              5
+            ],
+            [
+              4,
+              5
+            ],
+            [
+              4,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              5
+            ],
+            [
+              3,
+              5
+            ],
+            [
+              3,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0026",
+          "baseline": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ],
+          "candidate": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0028",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0031",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0032",
+          "baseline": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0034",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0036",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0037",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0038",
+          "baseline": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0039",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0040",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0041",
+          "baseline": [
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ]
+          ],
+          "candidate": [
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ],
+            [
+              6,
+              6
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0042",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0043",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0044",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0045",
+          "baseline": [
+            [
+              2,
+              5
+            ],
+            [
+              2,
+              5
+            ],
+            [
+              2,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0046",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0047",
+          "baseline": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0048",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0049",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0051",
+          "baseline": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0052",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0053",
+          "baseline": [
+            [
+              2,
+              3
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              2,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0054",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0056",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0058",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0059",
+          "baseline": [
+            [
+              2,
+              4
+            ],
+            [
+              2,
+              4
+            ],
+            [
+              2,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0060",
+          "baseline": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ],
+          "candidate": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0061",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0062",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0063",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0067",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0068",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0069",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0070",
+          "baseline": [
+            [
+              2,
+              4
+            ],
+            [
+              2,
+              4
+            ],
+            [
+              2,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0072",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0073",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0074",
+          "baseline": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ],
+            [
+              4,
+              4
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0075",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0076",
+          "baseline": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ],
+          "candidate": [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              1
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0079",
+          "baseline": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0080",
+          "baseline": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0083",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0085",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0089",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0090",
+          "baseline": [
+            [
+              2,
+              3
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              2,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0092",
+          "baseline": [
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0094",
+          "baseline": [
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0095",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              4,
+              6
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0096",
+          "baseline": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ],
+          "candidate": [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        },
+        {
+          "sample_id": "cord-v2-dev-0098",
+          "baseline": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "candidate": [
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ],
+            [
+              3,
+              3
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "verdict": {
+    "recommended": "ollama/hybrid/dev-holdout",
+    "rule": "the candidate only if the interval's lower end on all documents is above 0"
+  }
+}

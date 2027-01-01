@@ -61,6 +61,7 @@ Split = Literal["train", "dev", "test"]
 DEV_SAMPLE_SIZE: Final = 30
 # Fixed before any run (ADR 0016: the seed is recorded). Changing it changes the selection sample.
 DEV_SAMPLE_SEED: Final = 20261221
+DEV_SPLIT_SIZE: Final = 100  # the pinned revision's dev split
 
 LABELS_FILE: Final = "labels.jsonl"
 
@@ -427,3 +428,12 @@ def dev_sample_ids(
         raise ValueError(f"asked for {n} of {len(population)} ids")
     rng = random.Random(seed)  # noqa: S311 (reproducible sampling, not security)
     return tuple(sorted(rng.sample(population, n)))
+
+
+def dev_holdout_ids(all_ids: Sequence[str]) -> tuple[str, ...]:
+    """The dev ids the seeded selection sample left out, sorted (docs/evals/dev-holdout.md).
+
+    Drawn from every dev id before overlay exclusions, as `dev_sample_ids` is, so the two sets
+    are disjoint and together are the whole split.
+    """
+    return tuple(sorted(set(all_ids) - set(dev_sample_ids(all_ids))))

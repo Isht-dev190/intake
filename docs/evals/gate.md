@@ -81,7 +81,8 @@ records may come from different models or modes. The gate also needs at least 3 
      workflow notice. CI printed this until 2026-12-28, when the first baselines were pinned (the rules baseline under
      `receipt-rules-v7` and Ollama hybrid and image-first on dev; re-pinned 2026-12-31 to the `receipt-v3`,
      `metric-v2` dev runs; `evals/configs/gate.json`);
-   - otherwise, for each pinned baseline, gates the newest later record with the same configuration name and split
+   - otherwise, for each pinned baseline, gates the newest later record with the same configuration name, split and
+     sample set (a dev holdout record, `docs/evals/dev-holdout.md`, is never a selection-sample baseline's candidate)
      **and the checked-out code's prompt hash** (`gate.current_prompt_sha256`: `extract.prompt_hash` of the input
      mode, or the rules baseline's config hash): a later run under another prompt, such as a control run of an older
      prompt, is never the candidate. A baseline with no later run is re-scored only, and says so; one whose later runs
@@ -109,7 +110,7 @@ uv run --no-sync python -m intake_evals gate --baseline ../../docs/runs/<baselin
 
 ## Pinning and moving a baseline
 - Pin: add the run id of a recorded `eval-*` run (in the PROJECT.md registry) to `baselines` in
-  `evals/configs/gate.json`. One baseline per configuration name and split.
+  `evals/configs/gate.json`. One baseline per configuration name, split and sample set.
 - A PR that changes extraction records a new run of the configuration it affects; the gate compares it with the
   baseline.
 - Accepting a regression: keep the worse run recorded (negative results stay, CLAUDE.md §4), and move the baseline to

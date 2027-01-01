@@ -164,6 +164,12 @@ PURPOSE_FOR_SPLIT: Final[Mapping[str, str]] = {
     "test": "published (test)",
 }
 
+# The dev holdout (docs/evals/dev-holdout.md): the 70 dev documents outside the seeded selection
+# sample. Its runs carry this `sample_set` and a configuration name ending in `HOLDOUT_SUFFIX`, so
+# nothing that groups by (name, split) can take one for a run on the selection sample.
+DEV_HOLDOUT: Final = "dev-holdout"
+HOLDOUT_SUFFIX: Final = f"/{DEV_HOLDOUT}"
+
 Extractor = Callable[[Sample], Prediction]
 
 
@@ -254,6 +260,10 @@ class RunConfig:
     label_exclusions: str | None = None
     label_exclusions_sha256: str | None = None
     sample_seed: int | None = None
+    # Which documents of the split, when not the split's own sample: `DEV_HOLDOUT` (the dev
+    # documents the seeded selection sample leaves out). None on every other run, and in every
+    # record written before the field. `check_run_config` ties it to the configuration's name.
+    sample_set: str | None = None
     repeats: int = 3
     # Follow-up 660: the GPU the Ollama server ran on, as the operator states it (`run --gpu` or
     # `ENV_GPU`; Ollama reports no GPU name). Required for a new Ollama run, refused for any
@@ -373,6 +383,33 @@ def _check_reference(name: str, value: object) -> None:
         )
 
 
+def _check_sample_set(config: RunConfig) -> None:
+    named = config.name.endswith(HOLDOUT_SUFFIX)
+    if config.sample_set is None and not named:
+        return
+    if config.sample_set != DEV_HOLDOUT or not named or config.split != "dev":
+        raise ValueError(
+            f"a dev holdout run states sample_set {DEV_HOLDOUT!r}, split 'dev' and a name ending"
+            f" in {HOLDOUT_SUFFIX!r}, all three or none; got sample_set {config.sample_set!r},"
+            f" split {config.split!r}, name {config.name!r}"
+        )
+
+
+def _check_holdout_samples(config: RunConfig, ids: Sequence[str]) -> None:
+    """A holdout run holds no document of the seeded selection sample."""
+    if config.sample_set != DEV_HOLDOUT:
+        return
+    from intake_evals.cord import DEV_SPLIT_SIZE, dev_sample_ids, sample_id
+
+    seeded = set(dev_sample_ids([sample_id("dev", i) for i in range(DEV_SPLIT_SIZE)]))
+    overlap = sorted(seeded & set(ids))
+    if overlap:
+        raise ValueError(
+            f"a dev holdout run was given {len(overlap)} document(s) of the seeded selection"
+            f" sample ({', '.join(overlap[:5])}{', ...' if len(overlap) > 5 else ''})"
+        )
+
+
 def check_run_config(
     config: RunConfig,
     *,
@@ -397,6 +434,7 @@ def check_run_config(
       `rerun_reason` says why not: a test-split record of the same configuration already in
       `runs_dir` or `out_dir` is a second attempt, and a reason with none is refused.
     - `winner_decision` and `rerun_reason` are bounded text, for the test split only.
+    - `sample_set`, the holdout's name suffix and the dev split go together (`_check_sample_set`).
     """
     from intake_evals import winners
 
@@ -414,6 +452,7 @@ def check_run_config(
             f"image_source {config.image_source!r}: one of {sorted(IMAGE_SOURCES)}, for the image"
             f" modes ({', '.join(sorted(_IMAGE_MODES))}) only"
         )
+    _check_sample_set(config)
     _check_reference("winner_decision", config.winner_decision)
     _check_reference("rerun_reason", config.rerun_reason)
     if config.split == TEST_SPLIT and config.dataset != SYNTHETIC_DATASET:
@@ -766,6 +805,7 @@ def run_eval(
     wrong_split = sorted({s.split for s in samples} - {config.split})
     if wrong_split:
         raise ValueError(f"samples from split(s) {wrong_split}, config says {config.split!r}")
+    _check_holdout_samples(config, ids)
     started = now or datetime.now(UTC)
     sha, dirty, tree = unpack_git(git())
     if sha == _UNKNOWN_SHA and not fixture:
@@ -1287,6 +1327,7 @@ def _comparison(record: Mapping[str, Any]) -> dict[str, Any]:
     samples = sorted(record["samples"], key=lambda s: s["id"])
     return {
         **{key: config.get(key) for key in _SHARED_CONFIG},
+        "sample_set": config.get("sample_set"),
         "metric_version": record["metric_version"],
         "normalisation_version": record["normalisation_version"],
         "schema sha256": record["schema"]["sha256"],
@@ -1350,6 +1391,11 @@ def check_comparable(records: Sequence[Mapping[str, Any]]) -> None:
             raise ValueError(
                 f"{r['run_id']}: split {config.get('split')!r}; the winner rule applies to the "
                 "dev screening (ADR 0014)"
+            )
+        if config.get("sample_set") is not None:
+            raise ValueError(
+                f"{r['run_id']}: sample set {config['sample_set']!r}; the winner rule applies to "
+                "the seeded selection sample (ADR 0014)"
             )
         if len(r["repeats"]) < MIN_REPEATS:
             raise ValueError(
@@ -1415,9 +1461,9 @@ def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
 
     Every record states its split, dataset revision and overlay version and sha256, and a dev
     record its sample seed (a test-split run takes every document and records no seed); all
-    agree on those, on the seed, on the metric, normalisation and schema versions, and on the
-    sample ids and their truth; the image-mode records also on what they sent as images
-    (`image_source_of`; follow-up 220), and the model records on their configured per-call timeout
+    agree on those, on the seed, on the sample set (the dev holdout or not), on the metric,
+    normalisation and schema versions, and on the sample ids and their truth; the image-mode
+    records also on what they sent as images (`image_source_of`; follow-up 220), and the model records on their configured per-call timeout
     (`call_timeout_s`; follow-up 979; two runs that left it out but ran under different
     `INTAKE_OLLAMA_TIMEOUT_S` are not told apart, their notes state the value). The
     winner rule (`check_comparable`) and the CI gate (`intake_evals.gate`) both use it.
