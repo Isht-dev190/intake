@@ -1,6 +1,7 @@
 # Prompt candidates: error analysis, predictions and how to run them
 
-Written 2026-12-31, **before any run of a candidate** (revised once after review, also before any run). No candidate is measured, and the default prompt is unchanged.
+Written 2026-12-31, **before any run of a candidate** (revised once after review, also before any run). Sections 1 to 5 are as
+written then; section 6 has the runs of 2027-01-01. None was adopted and the default prompt is unchanged.
 Everything here is from the 30-document CORD v2 dev sample: selection only (dev), labels unaudited. The other 70 dev
 documents and the test split were not opened.
 
