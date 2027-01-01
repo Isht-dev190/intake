@@ -1462,11 +1462,11 @@ def check_same_sample(records: Sequence[Mapping[str, Any]]) -> None:
     Every record states its split, dataset revision and overlay version and sha256, and a dev
     record its sample seed (a test-split run takes every document and records no seed); all
     agree on those, on the seed, on the sample set (the dev holdout or not), on the metric,
-    normalisation and schema versions, and on the sample ids and their truth; the image-mode
-    records also on what they sent as images (`image_source_of`; follow-up 220), and the model records on their configured per-call timeout
-    (`call_timeout_s`; follow-up 979; two runs that left it out but ran under different
-    `INTAKE_OLLAMA_TIMEOUT_S` are not told apart, their notes state the value). The
-    winner rule (`check_comparable`) and the CI gate (`intake_evals.gate`) both use it.
+    normalisation and schema versions, and on the sample ids and their truth; the image-mode records
+    also on what they sent as images (`image_source_of`; follow-up 220), and the model records on
+    their configured per-call timeout (`call_timeout_s`; follow-up 979; two runs that left it out
+    but ran under different `INTAKE_OLLAMA_TIMEOUT_S` are not told apart, their notes state the
+    value). The winner rule (`check_comparable`) and the CI gate (`intake_evals.gate`) both use it.
     """
     if not records:
         raise ValueError("no records")
