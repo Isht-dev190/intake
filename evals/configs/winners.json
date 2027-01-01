@@ -8,11 +8,13 @@
       "winner": "ollama/hybrid",
       "reference": "ADR 0014 note: Eval 0 winner for Ollama (2026-12-29, the maintainer)",
       "decided_on": "2026-12-29",
-      "winner_runs": ["eval-20261227-161641-598-2228"],
+      "winner_runs": ["eval-20261227-161641-598-2228", "eval-20261231-135027-894-b5b3"],
       "other_runs": [
         "eval-20261227-121951-199-9ee0",
         "eval-20261227-161223-738-1dd0",
-        "eval-20261227-162646-554-c2af"
+        "eval-20261227-162646-554-c2af",
+        "eval-20261231-135908-958-0ef3",
+        "eval-20261231-140818-219-4446"
       ]
     },
     {
@@ -21,7 +23,7 @@
       "winner": "rules",
       "reference": "ADR 0014 note: Eval 0 winner for Ollama (2026-12-29, the maintainer)",
       "decided_on": "2026-12-29",
-      "winner_runs": ["eval-20261229-072454-623-6508"],
+      "winner_runs": ["eval-20261229-072454-623-6508", "eval-20261231-184123-127-5940"],
       "other_runs": []
     }
   ]

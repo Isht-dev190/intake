@@ -381,7 +381,9 @@ reference and the dev records it rests on. For Ollama `qwen3.5:9b` the maintaine
 of 2026-12-29), citing `eval-20261227-161641-598-2228` (hybrid) with the runner-up `eval-20261227-121951-199-9ee0`
 (image-first) and the modes it ruled out, `eval-20261227-161223-738-1dd0` (text-first) and
 `eval-20261227-162646-554-c2af` (text-first with thinking on); the rules baseline has its own entry citing
-`eval-20261229-072454-623-6508`. The configs are `evals/configs/eval0-test-ollama-hybrid.json` and
+`eval-20261229-072454-623-6508`. Under `receipt-v3` the same winner is re-screened by `eval-20261231-135027-894-b5b3`
+(image-first `eval-20261231-135908-958-0ef3`, text-first `eval-20261231-140818-219-4446`; thinking on was not re-run),
+and the rules baseline by `eval-20261231-184123-127-5940`. The configs are `evals/configs/eval0-test-ollama-hybrid.json` and
 `eval0-test-rules.json` (same names, modes and prompts as their dev configs; purpose "published (test)"). Gemini has
 no winner and no test config: they wait for its dev screening, which stops at the free-tier daily quota.
 

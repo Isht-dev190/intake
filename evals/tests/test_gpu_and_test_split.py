@@ -475,7 +475,11 @@ def test_the_committed_winners_file_names_hybrid_and_the_rules_with_records_in_d
         ("ollama", QWEN): "ollama/hybrid",
         ("rules", "rules-baseline-v1"): "rules",
     }
-    assert found[("ollama", QWEN)].winner_runs == ("eval-20261227-161641-598-2228",)
+    # The run the decision was made on, then the same winner re-screened under receipt-v3.
+    assert found[("ollama", QWEN)].winner_runs == (
+        "eval-20261227-161641-598-2228",
+        "eval-20261231-135027-894-b5b3",
+    )
     assert "eval-20261227-121951-199-9ee0" in found[("ollama", QWEN)].other_runs
     for file_name in TEST_CONFIGS:
         assert winners.winner_problem(asdict(_config(file_name))) is None, file_name
