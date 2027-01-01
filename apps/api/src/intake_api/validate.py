@@ -90,8 +90,8 @@ NO_PAGE_IMAGE: Final = (
 )
 MAYBE_NO_PAGE_IMAGE: Final = (
     "The parse stored no page image and the record does not say whether the model was to read"
-    " them (it predates that record), so the values may come from the parsed text alone. Compare"
-    " every value with the original document."
+    " them, so the values may come from the parsed text alone: compare every value with the"
+    " original document."
 )
 
 _PAGES: Final = TypeAdapter(list[Page])

@@ -93,7 +93,8 @@ its lower end is not above 0 (`paired-comparison-20261231-200204-997-ff73`). It 
   charge wrong on seven documents (`-0025`, `-0038`, `-0045`, `-0059`, `-0070`, `-0092`, `-0094`), the 27B on two
   (`-0092`, `-0095`). The 27B missed the subtotal on 5 documents, the 9B on 2. Each got one total wrong: the 9B on
   `-0053`, the 27B on `-0049`, where the label has no total and it gave one. The 9B gave a discount the label does not
-  have on 4 documents, the 27B on 1.
+  have on 4 documents, the 27B on 1. The 27B cut one cash amount short (`-0056`: `20.` for
+  `20.000`). The 9B's one change error is `9,000` where the label reads `:9,000` (`-0004`).
 - **Latency:** the 9B was slower here than on the 30 documents (5.083 s). The same document, with the same output, took
   about twice as long in its slowest repeat as in its fastest (median), and one call took 110.9 s, near the 120 s
   bound. Other work on the GPU machine is the likely cause, not checked, so 9.181 s overstates the 9B's own time.

@@ -27,7 +27,7 @@ Each pipeline stage has its own queue and its own worker process, connected as t
 | unset (default) | the default of the provider that serves the document (`extract.DEFAULT_INPUT_MODES`, ADR 0014): Ollama `hybrid`, its Eval 0 winner; Gemini `text`, until it has a winner |
 | `text` | the parsed text |
 | `image` | the page images, no text; a document whose parse stored no page image goes `dead` |
-| `hybrid` | the page images and the parsed text; a document whose parse stored no page image is sent as text and always goes to review |
+| `hybrid` | the page images and the parsed text; a document whose parse stored no page image is sent as text and always goes to review; one with only some page images (or more than 4) is sent with those, and the rules decide (follow-up 976) |
 | `rules` | nothing: the rules baseline reads the parsed text, and no provider or key is loaded |
 
 At start the worker logs the modes in use: `extract input modes: ollama hybrid, gemini text (each provider's default)`.

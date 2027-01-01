@@ -465,7 +465,11 @@ tolerance's first values (480) on predictions already recorded. It writes `docs/
   schema version or stating another rules version, a malformed record or prediction, an unreadable cache entry (named,
   never quoted). `--verify REPORT [RECORD]` re-runs a report (exit 1 if it differs) and refuses one made under another
   rules version, rules source sha256 (`RULES_SOURCES`: the rules, validate, the receipt schema and the report module) or
-  classes version, a changed source record or texts, and `--parser-version` (the report names its own).
+  classes version, a changed source record or texts, and `--parser-version` (the report names its own). To verify an
+  older report, check out its commit, or a later one before its sources changed: the `receipt-rules-v10` report
+  `grounding-report-20261231-184118-394-5e92` and `rule-candidates-20261231-190733-456-9068` last verify at 90aa9b4
+  (the next commit changed `validate.py` and `grounding.py`, not the rules). Recomputed by hand on that change, 2027-01-01,
+  both gave the same numbers; no new record was made.
 - Run it on a clean commit for a committed record; the numbers go in the PROJECT.md registry only from that record.
 
 ## Rule candidates: what stricter rules would newly review (follow-ups 1011, 1012, 1013, 1016)

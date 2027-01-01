@@ -111,9 +111,12 @@ Option 2 is the default, and the input mode is a configuration setting:
   Text-first is also far less accurate on receipt photos: 0.2943 (`eval-20261231-140818-219-4446`) against hybrid's
   0.9320 (`eval-20261231-135027-894-b5b3`), both receipt-v3, selection only (dev), labels unaudited. How often a parse
   stores no page image is not measured.
+  **Not covered:** a parse that stored only some of its page images, or more than the 4 that are sent, still runs as
+  hybrid with those, and the rules can accept it. The values of a page that was not sent come from its OCR text alone,
+  so the same risk holds for them (follow-up 976).
   **For the maintainer, one of:** (a) extract from the text and let validate decide; (b) extract from the text and
   always send the document to review, as built, the strict default; (c) refuse in hybrid too, which ends the document
-  `dead` (follow-up 976).
+  `dead` (follow-up 976). And whether (b) or (c) should also hold when only some pages were sent.
 - **Evidence (2026-12-30, the assistant): the image-use check.** The check "Model provenance" above asks for has run
   once: `image-check-20261227-121924-927-5165` (clean c9f004f, `qwen3.5:9b` at digest `56671c2ab938…`,
   `result: pass`; `python -m intake_evals.image_check`): three synthetic one-colour PNGs (green, red, white), one call

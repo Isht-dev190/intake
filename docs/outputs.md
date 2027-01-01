@@ -56,6 +56,9 @@ The receipt inside it has its own schema,
 
 - `provenance.source` is `review` when a person approved the values (`review.corrected` says whether they changed
   any); `validation.decision` is then the rules' own decision before the review, usually `needs_review`.
+- `validation.rules` may hold a failed `page_images_read`, which is not one of the receipt rules `rules_version` names:
+  the model was to read the page images, the document had none stored, and it read only the parsed text. Such a
+  document is sent only after a review approval (by a person or an API key).
 - The event never holds the document's bytes, its filename or its parsed text.
 - `receipt.line_items[].add_ons` (since `receipt-v3`) lists the add-on or option lines printed under an item (a
   topping, "Less Ice", a set's parts) in printed order, each `{name, quantity, price}` as printed or null; it is empty

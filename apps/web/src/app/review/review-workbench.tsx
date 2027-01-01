@@ -10,7 +10,7 @@ import { RuleDetail } from "@/components/rule-detail";
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
 import { matchedWithOcrTolerance } from "@/lib/field-boxes";
-import { toReceipt, type Receipt } from "@/lib/receipt";
+import { pageImagesUnread, toReceipt, type Receipt } from "@/lib/receipt";
 import type { FieldProblem, ReviewFailure, TaskDetail } from "@/lib/review";
 import {
   REVIEWER_MAX_LENGTH,
@@ -948,6 +948,13 @@ function TaskView({
                 onSave();
               }}
             >
+              {pageImagesUnread(rules) !== null ? (
+                <p className="text-warn">
+                  <span aria-hidden="true">! </span>
+                  The model may have read only the parsed text, so “Trusted” below says only that a
+                  value is in that text. Compare every value with the original document.
+                </p>
+              ) : null}
               <ReceiptPanel
                 receipt={receipt}
                 validation={validation}

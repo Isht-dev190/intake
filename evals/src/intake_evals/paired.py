@@ -26,8 +26,9 @@ Writes `docs/runs/paired-comparison-<id>.json`; `--verify RECORD` re-runs one.
 
 The record's `plan_source` says which plan file it used: its path, the sha256 of its bytes, and
 whether that is the plan committed before the runs (`PRE_REGISTERED_PLAN_SHA256`). `--verify`
-checks it against the plan the record holds. The two records of 2026-12-31 were made before it
-existed: `--verify` compares the plan they hold with the committed one instead, and says so.
+checks that last claim against the plan the record holds, not the path or another plan's sha256.
+The two records of 2026-12-31 were made before it existed: `--verify` compares the plan they hold
+with the committed one instead, and says so.
 """
 
 from __future__ import annotations
