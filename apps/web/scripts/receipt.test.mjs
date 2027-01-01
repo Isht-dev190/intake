@@ -12,7 +12,9 @@ import { describe, test } from "node:test";
 
 import {
   addOnVerdictPath,
+  inputModeText,
   isLineItemList,
+  pageImagesUnread,
   pricedAddOn,
   toLineItem,
   toReceipt,
@@ -84,6 +86,31 @@ describe("pricedAddOn", () => {
     assert.equal(pricedAddOn({ ...rule, fields: ["line_items[9].add_ons[0].price"] }, output), null);
     assert.equal(pricedAddOn(rule, undefined), null);
     assert.equal(pricedAddOn(rule, { line_items: "junk" }), null);
+  });
+});
+
+describe("an extraction that read no page image", () => {
+  const failed = { rule: "page_images_read", status: "fail", detail: "The parse stored none." };
+
+  test("the verdict says why, in the check's own words", () => {
+    const grounded = { rule: "grounded", status: "pass", detail: "" };
+    assert.equal(pageImagesUnread([grounded, failed]), failed.detail);
+  });
+
+  test("negative: no such result, or one that did not fail, says nothing", () => {
+    assert.equal(pageImagesUnread([]), null);
+    assert.equal(pageImagesUnread([{ ...failed, rule: "grounded" }]), null);
+    assert.equal(pageImagesUnread([{ ...failed, status: "pass" }]), null);
+  });
+
+  test("the input mode names the mode asked for only when it was another", () => {
+    assert.equal(
+      inputModeText({ input_mode: "text", input_mode_requested: "hybrid" }),
+      "text (hybrid was asked for; the parse stored no page image)",
+    );
+    assert.equal(inputModeText({ input_mode: "text", input_mode_requested: "text" }), "text");
+    assert.equal(inputModeText({ input_mode: "text", input_mode_requested: null }), "text");
+    assert.equal(inputModeText({ input_mode: "hybrid" }), "hybrid");
   });
 });
 

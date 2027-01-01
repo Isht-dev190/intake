@@ -152,6 +152,29 @@ export function pricedAddOn(
   return toReceipt(output).line_items[Number(match[1])]?.add_ons[Number(match[2])] ?? null;
 }
 
+/**
+ * Why the document needs a person whatever the receipt rules say: validate's own check
+ * `page_images_read` failed (`intake_api.validate.NO_PAGE_IMAGE_RULE`), because the model read the
+ * parsed text with no page image. The check's own words; null when it did not fail.
+ */
+export function pageImagesUnread(
+  rules: readonly { rule: string; status: string; detail: string }[],
+): string | null {
+  const found = rules.find((r) => r.rule === "page_images_read" && r.status === "fail");
+  return found ? found.detail : null;
+}
+
+/** The input mode as the result page states it: the mode asked for too, when it was another. */
+export function inputModeText(extraction: {
+  input_mode: string;
+  input_mode_requested?: string | null;
+}): string {
+  const requested = extraction.input_mode_requested ?? null;
+  return requested === null || requested === extraction.input_mode
+    ? extraction.input_mode
+    : `${extraction.input_mode} (${requested} was asked for; the parse stored no page image)`;
+}
+
 /** The review API's path for a field (`total`, `line_items/0/price`). */
 export function editPath(field: HeaderField | ItemField, line?: number): string {
   return line === undefined ? field : `line_items/${line}/${field}`;

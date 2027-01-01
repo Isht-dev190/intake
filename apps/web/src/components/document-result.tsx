@@ -11,7 +11,14 @@ import { RuleDetail } from "@/components/rule-detail";
 import { StatusMark } from "@/components/status-mark";
 import { Timestamp } from "@/components/timestamp";
 import type { DocumentResult, Extraction, Validation } from "@/lib/api";
-import { HEADER_FIELDS, ITEM_FIELDS, addOnVerdictPath, toAddOns } from "@/lib/receipt";
+import {
+  HEADER_FIELDS,
+  ITEM_FIELDS,
+  addOnVerdictPath,
+  inputModeText,
+  pageImagesUnread,
+  toAddOns,
+} from "@/lib/receipt";
 import {
   DECISION_MARK,
   FIELD_MARK,
@@ -158,6 +165,7 @@ function DecisionSection({
   }
   const rules = validation.verdict.rules;
   const failed = rules.filter((r) => r.status === "fail").length;
+  const imagesUnread = pageImagesUnread(rules);
   return (
     <section aria-labelledby="decision-heading" className="flex flex-col gap-2">
       <h2 id="decision-heading" className="text-heading font-semibold">
@@ -169,6 +177,12 @@ function DecisionSection({
         text and no rule that covers it fails; “Check” marks a value to compare against the
         document.
       </p>
+      {imagesUnread !== null ? (
+        <p className="text-warn">
+          <span aria-hidden="true">! </span>
+          Sent to review: {imagesUnread}
+        </p>
+      ) : null}
       <details className="rounded-panel border border-border bg-surface">
         <summary className="cursor-pointer px-3 py-2">
           Rule results: {rules.length} run, {failed} failed
@@ -335,7 +349,7 @@ function ProvenanceSection({ extraction }: { extraction: Extraction }) {
           {extraction.model_served ?? <span className="text-muted">not reported</span>}
         </dd>
         <dt className="text-muted">Input mode</dt>
-        <dd className="font-mono">{extraction.input_mode}</dd>
+        <dd className="font-mono">{inputModeText(extraction)}</dd>
         <dt className="text-muted">Repair</dt>
         <dd>
           {repairs === 0

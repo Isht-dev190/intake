@@ -36,6 +36,9 @@ class ExtractionOut(BaseModel):
     provider: str
     model_served: str | None
     input_mode: str
+    # The mode asked for: `hybrid` beside `input_mode` `text` means the parse stored no page image
+    # and the model read the text alone. Null: not recorded (before migration 0041).
+    input_mode_requested: str | None = None
     repair_attempts: int
     created_at: datetime
     output: dict[str, Any]
@@ -141,6 +144,7 @@ async def load_result(session: AsyncSession, document_id: UUID) -> ResultOut | N
                 extraction_runs.c.provider,
                 extraction_runs.c.model_served,
                 extraction_runs.c.input_mode,
+                extraction_runs.c.input_mode_requested,
                 extraction_runs.c.repair_attempts,
                 extraction_runs.c.created_at,
                 extraction_runs.c.output,

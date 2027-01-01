@@ -679,3 +679,33 @@ def test_the_0040_downgrade_brings_back_the_0038_function(scratch: tuple[Config,
         assert ended == ("failed",)
         command.upgrade(cfg, "head")
         assert conn.execute(state).fetchone() == (True, True, True, False)
+
+
+# -- 0041 (follow-ups 976, 1000) ---------------------------------------------------------------
+
+
+def test_0041_leaves_older_extractions_unrecorded(scratch: tuple[Config, str]) -> None:
+    """A model's text run from 0040 stays and its requested mode reads NULL (not recorded), never
+    a guess; a downgrade drops the fact, and it is NULL again after a new upgrade."""
+    cfg, admin = scratch
+    command.upgrade(cfg, "0040")
+    requested = "SELECT input_mode, input_mode_requested FROM extraction_runs"
+    with psycopg.connect(libpq_dsn(admin), autocommit=True) as conn:  # a superuser: no RLS
+        doc_id, _ = _seed_superseded_task(conn)
+        conn.execute("DELETE FROM review_tasks")
+        conn.execute("DELETE FROM validation_results")
+        conn.execute("DELETE FROM extraction_runs")
+        conn.execute(
+            "INSERT INTO extraction_runs (tenant_id, document_id, generation, provider,"
+            " model_requested, input_mode, thinking, prompt_hash, schema_version,"
+            " pipeline_version, outcome)"
+            " SELECT tenant_id, id, 1, 'ollama', 'm', 'text', false, repeat('a', 64), 'v', 'p',"
+            " 'error' FROM documents WHERE id = %s",
+            (doc_id,),
+        )
+        command.upgrade(cfg, "0041")
+        assert conn.execute(requested).fetchall() == [("text", None)]
+        conn.execute("UPDATE extraction_runs SET input_mode_requested = 'hybrid'")
+        command.downgrade(cfg, "0040")
+        command.upgrade(cfg, "0041")
+        assert conn.execute(requested).fetchall() == [("text", None)]

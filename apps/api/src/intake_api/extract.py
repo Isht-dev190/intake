@@ -50,7 +50,8 @@ image-first and hybrid modes) to a validated receipt, through the provider route
   of the stage, after the provider is chosen, and carried with the inputs (`_Inputs.mode`), so
   the prompt, the page images read and the `extraction_runs` row are always of one mode: that of
   the provider that serves the call. Hybrid for a parse that stored no page image reads the text
-  alone, recorded as `text` (follow-up 976; a proposed note in ADR 0014).
+  alone, recorded as `text` with `input_mode_requested` `hybrid` (migration 0041); validate then
+  always sends the document to review (follow-up 976; a proposed note in ADR 0014).
 - Free probes (follow-up 118; proposed, ADR 0015 amendment of 2026-12-29, off by default): with
   `free_probes` > 0 (`INTAKE_EXTRACT_FREE_PROBES`), a probe whose call fails transiently (not a
   429) defers its document to the new pause's end (`ProviderProbeFailed`) instead of using an
@@ -324,6 +325,8 @@ class _Inputs:
     images: tuple[bytes, ...]
     # The mode these inputs are really in: what the prompt is built for and what is recorded.
     mode: InputMode
+    # The mode asked for, recorded beside it: `hybrid` when `mode` is its text fallback.
+    requested: InputMode
     truncated: bool = False
 
 
@@ -423,6 +426,7 @@ class ExtractStage:
         record: dict[str, Any] = {
             # The rules read the parsed text; their configuration is hashed by the baseline.
             "input_mode": inputs.mode,
+            "input_mode_requested": inputs.requested,
             "thinking": False,
             "prompt_hash": baseline.config_hash(),
             "provider": baseline.PROVIDER_NAME,
@@ -505,6 +509,7 @@ class ExtractStage:
         cfg = provider.config
         record: dict[str, Any] = {
             "input_mode": inputs.mode,
+            "input_mode_requested": inputs.requested,
             "thinking": request.thinking,
             "prompt_hash": prompt_hash(inputs.mode),
             "provider": cfg.name,
@@ -681,7 +686,7 @@ class ExtractStage:
         """The document's inputs for `mode`: its parsed text, and in the image modes its page
         images. Hybrid with no page image stored becomes text (follow-up 976): the text is half of
         what hybrid sends anyway. Image mode does not: it was configured to send no OCR text."""
-        doc = job.document
+        doc, requested = job.document, mode
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
             # The newest parse, whatever its generation: a re-extract at g+1 reads the parse
             # written at g (ADR 0012, follow-up 5; review 1.5, H1). Page images come from the
@@ -711,7 +716,7 @@ class ExtractStage:
             )
             mode = "text"
         truncated = len(text) > MAX_TEXT_CHARS or len(image_rows) > MAX_PAGE_IMAGES
-        return _Inputs(text, text_row["id"], images, mode, truncated)
+        return _Inputs(text, text_row["id"], images, mode, requested, truncated)
 
     async def _read(self, row: dict[str, Any]) -> bytes:
         # A row naming another tenant's object is never read, even if its bytes would match the

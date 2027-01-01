@@ -68,6 +68,9 @@ export type Extraction = {
   provider: string;
   model_served: string | null;
   input_mode: string;
+  // The mode asked for; "hybrid" beside an input_mode of "text" means the parse stored no page
+  // image. Null or absent when not recorded (older rows, showcase snapshots).
+  input_mode_requested?: string | null;
   repair_attempts: number;
   created_at: string;
   // Receipt JSON (packages/schemas/src/intake_schemas/receipt.py), read defensively.

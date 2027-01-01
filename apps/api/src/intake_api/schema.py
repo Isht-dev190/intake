@@ -103,6 +103,9 @@ extraction_runs = Table(
     Column("model_served", Text),
     Column("model_digest", Text),
     Column("input_mode", Text, nullable=False),
+    # The mode asked for; `hybrid` beside an `input_mode` of `text` is a fallback. NULL: not
+    # recorded (migration 0041).
+    Column("input_mode_requested", Text),
     Column("thinking", Boolean, nullable=False),
     Column("prompt_hash", Text, nullable=False),
     Column("schema_version", Text, nullable=False),

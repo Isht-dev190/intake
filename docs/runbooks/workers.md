@@ -27,7 +27,7 @@ Each pipeline stage has its own queue and its own worker process, connected as t
 | unset (default) | the default of the provider that serves the document (`extract.DEFAULT_INPUT_MODES`, ADR 0014): Ollama `hybrid`, its Eval 0 winner; Gemini `text`, until it has a winner |
 | `text` | the parsed text |
 | `image` | the page images, no text; a document whose parse stored no page image goes `dead` |
-| `hybrid` | the page images and the parsed text |
+| `hybrid` | the page images and the parsed text; a document whose parse stored no page image is sent as text and always goes to review |
 | `rules` | nothing: the rules baseline reads the parsed text, and no provider or key is loaded |
 
 At start the worker logs the modes in use: `extract input modes: ollama hybrid, gemini text (each provider's default)`.
@@ -38,9 +38,23 @@ moves a failed call to another one.
 
 Hybrid with no page image (follow-up 976; a proposed note in ADR 0014, waiting for the maintainer): the document is
 extracted in text mode, and the worker logs `the parse stored no page image (<reason>): extracting in text mode instead
-of hybrid` with the `document_id`, once per attempt (a deferred or retried document logs it again). The reason is the parser's (`not_rendered`, `over_budget`, `unreadable`). To list
-such runs of a worker whose mode is hybrid, look for `input_mode = 'text'` with `provider = 'ollama'` in
-`extraction_runs`; the row does not say that hybrid was configured, only the log line does.
+of hybrid` with the `document_id`, once per attempt (a deferred or retried document logs it again). The reason is the
+parser's (`not_rendered`, `over_budget`, `unreadable`). Validate then always sends it to review: the verdict's first
+result is a failed `page_images_read`, which the result page and the review page show with its reason. To list such
+runs: `SELECT document_id FROM extraction_runs WHERE input_mode_requested = 'hybrid' AND input_mode = 'text'`.
+
+Upgrading a database to migration 0041: apply it first, then restart the API, then the validate workers, then the
+extract workers. In between:
+- an older extract worker leaves `input_mode_requested` NULL, as on every row from before 0041. Validate then sends a
+  model's text run to review if its parse stored no page image, because it may have been a fallback. A run configured
+  for text is reviewed too in that case, once, for a document still waiting at `extracted`;
+- an older validate worker ignores the new column and can accept a fallback, which is why validate restarts before
+  extract;
+- on a database still at 0040, a newer extract worker makes the call and can't record it, and a newer validate worker
+  can't read the extraction: both end their documents `dead` (`ProgrammingError`), to be retried after the migration,
+  and the document's result answers 500. Nothing is accepted.
+
+Verdicts already stored are not changed: a fallback accepted before the upgrade stays accepted.
 
 ### The orphan sweep and the shared object store
 

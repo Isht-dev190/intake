@@ -72,7 +72,7 @@ async def test_a_cancel_before_the_provider_is_called_holds_and_charges_nothing(
             cast(Any, None),  # the job is used only to record a run, which never happens here
             provider,
             ModelRequest("TOTAL 1.000 " * 100, {}),
-            _Inputs("TOTAL 1.000", None, (), "text"),
+            _Inputs("TOTAL 1.000", None, (), "text", "text"),
             repair=0,
             ticket=Ticket(config.name, probe=uuid4()),
         )

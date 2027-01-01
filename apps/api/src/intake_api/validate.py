@@ -31,8 +31,19 @@ the deterministic rules in `intake_api.rules`, to `accepted` or `needs_review`.
   Tesseract's reading of it, and the two differ by OCR noise on honest values. Text mode (the
   model read the same OCR text) and PDFs (a text layer, or OCR checked against the layout) are
   grounded exactly whatever the setting.
+- An extraction that was to read the page images and had none (`extraction_runs`:
+  `input_mode_requested` `hybrid`, `input_mode` `text`) always goes to review (follow-up 976): its
+  values are grounded in the very text they were read from, so an amount the OCR misread grounds
+  too. This is a check of this stage, not a receipt rule: it is about how the extraction was made,
+  which the pure `rules.check` is not given, so `rules.py` and its version stay as they are.
+  `with_input_check` puts it first in the verdict's rule list as a failed `NO_PAGE_IMAGE_RULE`,
+  naming no field: each field keeps the state the rules gave it. A run configured for text asked
+  for no image and has no such result. Where the mode asked for was not recorded (a row from
+  before migration 0041, or from an extract worker not restarted since), a model's text run whose
+  parse stored no page image may have been such a fallback, so it goes to review too.
 - One `validation_results` row per run records the verdict: every rule result and each field's
-  state. The decision is the rules' alone; the model's confidence is never consulted.
+  state. The decision is the rules' and that one check's; the model's confidence is never
+  consulted.
 - A `needs_review` verdict also creates the document generation's review task.
 - Logs carry the decision, counts and rule names only, never document text or values.
 """
@@ -40,7 +51,7 @@ the deterministic rules in `intake_api.rules`, to `accepted` or `needs_review`.
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 from uuid import UUID
 
@@ -70,6 +81,19 @@ log = logging.getLogger(__name__)
 MIN_VISIBLE_HEIGHT_PT: Final = 3.0
 PDF: Final = "application/pdf"
 
+# The stage's own check (module docstring). The web reads this name (`lib/receipt.ts`).
+NO_PAGE_IMAGE_RULE: Final = "page_images_read"
+NO_PAGE_IMAGE: Final = (
+    "The model was to read the page images, but the parse stored none, so it read only the parsed"
+    " text. An amount misread in that text looks right to the other rules: compare every value"
+    " with the original document."
+)
+MAYBE_NO_PAGE_IMAGE: Final = (
+    "The parse stored no page image and the record does not say whether the model was to read"
+    " them (it predates that record), so the values may come from the parsed text alone. Compare"
+    " every value with the original document."
+)
+
 _PAGES: Final = TypeAdapter(list[Page])
 
 
@@ -80,6 +104,8 @@ class _Inputs:
     artefact: dict[str, Any]
     input_mode: str
     layout: dict[str, Any] | None
+    # Why the document goes to review whatever the rules say, or None (`unread_images`).
+    unread_images: str | None = None
 
 
 def _hidden(bbox: tuple[float, float, float, float], width: float, height: float) -> bool:
@@ -148,6 +174,27 @@ def ocr_tolerant(content_type: str, input_mode: str) -> bool:
     return image and input_mode in ("image", "hybrid")
 
 
+def unread_images(
+    provider: str, input_mode: str, requested: str | None, *, page_images: bool
+) -> str | None:
+    """Why an extraction may not have read the page images it was to read, or None (module
+    docstring). `page_images`: whether its parse stored any, read only when `requested` is None:
+    a fallback happens only when there is none, and the rules baseline never reads one."""
+    if requested is not None:
+        return NO_PAGE_IMAGE if requested != "text" and input_mode == "text" else None
+    fell_back = input_mode == "text" and provider != baseline.PROVIDER_NAME and not page_images
+    return MAYBE_NO_PAGE_IMAGE if fell_back else None
+
+
+def with_input_check(verdict: rules.Verdict, unread: str | None) -> rules.Verdict:
+    """The verdict with this stage's own check first, sent to review when `unread` says why; the
+    rules' verdict unchanged when it is None."""
+    if unread is None:
+        return verdict
+    failed = rules.RuleResult(NO_PAGE_IMAGE_RULE, "fail", (), unread)
+    return replace(verdict, decision="needs_review", rules=[failed, *verdict.rules])
+
+
 def grounding_text(text: str, input_mode: str) -> str:
     """The part of the parsed text an extraction in `input_mode` read: for `text`, the whole
     lines within the extraction's bound (`baseline.bounded_text`, the cut the prompt used too; a
@@ -185,6 +232,7 @@ class ValidateStage:
         layout = None if inputs.layout is None else await self._read(inputs.layout, "layout")
         ocr_image = self.ocr_tolerance and ocr_tolerant(doc.content_type, inputs.input_mode)
         verdict = await asyncio.to_thread(verdict_of, receipt, text, layout, ocr_image=ocr_image)
+        verdict = with_input_check(verdict, inputs.unread_images)
         async with tenant_session(self.sessions, doc.tenant_id) as session, session.begin():
             result_id = await session.scalar(
                 insert(validation_results)
@@ -240,6 +288,8 @@ class ValidateStage:
                         extraction_runs.c.output,
                         extraction_runs.c.parse_artefact_id,
                         extraction_runs.c.input_mode,
+                        extraction_runs.c.input_mode_requested,
+                        extraction_runs.c.provider,
                     )
                     .join(stage_runs, stage_runs.c.id == extraction_runs.c.stage_run_id)
                     .where(
@@ -259,10 +309,23 @@ class ValidateStage:
             if artefact is None:
                 raise PermanentError("no parsed text to validate against")
             layout = await self._layout(session, artefact) if _is_pdf(doc.content_type) else None
+            unread = unread_images(
+                run.provider,
+                run.input_mode,
+                run.input_mode_requested,
+                page_images=run.input_mode_requested is not None
+                or await self._has_page_images(session, artefact),
+            )
         if _is_pdf(doc.content_type) and layout is None:
             # Every parse stores one; without it hidden text can't be told apart.
             raise PermanentError("no layout from the parse that produced the parsed text")
-        return _Inputs(run.id, run.output, artefact, run.input_mode, layout)
+        return _Inputs(run.id, run.output, artefact, run.input_mode, layout, unread)
+
+    @staticmethod
+    async def _has_page_images(session: AsyncSession, parsed: dict[str, Any]) -> bool:
+        """Whether the same parse stored any page image with `parsed`."""
+        row = (await session.execute(same_parse(parsed, "page_image").limit(1))).first()
+        return row is not None
 
     @staticmethod
     async def _layout(session: AsyncSession, parsed: dict[str, Any]) -> dict[str, Any] | None:
