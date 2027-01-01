@@ -63,6 +63,14 @@ def test_only_an_added_eval_record_counts_as_a_new_run(record: tuple[str, str]) 
     assert unrecorded_extraction_changes([("M", PROMPT), record]) == [PROMPT]
 
 
+def test_a_prompt_candidate_record_is_not_the_new_run() -> None:
+    """Negative (review of 2027-01-01): it did not send the prompt the extract stage runs."""
+    candidate = ("A", "docs/runs/eval-20270101-070020-287-db8e.json")
+    control = ("A", "docs/runs/eval-20270101-064116-264-235e.json")
+    assert unrecorded_extraction_changes([("M", PROMPT), candidate]) == [PROMPT]
+    assert unrecorded_extraction_changes([("M", PROMPT), candidate, control]) == []
+
+
 def test_a_holdout_record_beside_a_dev_record_does_not_hide_it() -> None:
     changes = [("M", PROMPT), ("A", HOLDOUT_RECORD), ("A", DEV_RECORD)]
     assert unrecorded_extraction_changes(changes) == []

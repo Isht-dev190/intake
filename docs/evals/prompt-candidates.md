@@ -130,7 +130,7 @@ and is no longer on the recorded parse.
 ```sh
 export INTAKE_OLLAMA_URL=http://<tailscale address>:11434 INTAKE_EVALS_GPU="NVIDIA GeForce RTX 5080 16 GB"
 export INTAKE_GEMINI_MODEL=gemini-3.6-flash   # only so the settings load where a Gemini key is configured; never called
-export INTAKE_EVALS_CORD_DIR=C:/dev/skill-lab/evals/data/cord-v2/raw/7f0115a4b758a71d6473b8d085751692da2fef98
+export INTAKE_EVALS_CORD_DIR=<path to the repo>/evals/data/cord-v2/raw/7f0115a4b758a71d6473b8d085751692da2fef98
 r() { uv run --no-sync python -m intake_evals run --no-cache --config ../../evals/configs/$1.json \
       --samples intake_evals.adapters:dev_sample --extractor intake_evals.adapters:$2; }
 c() { uv run --no-sync python -m intake_evals compare-prompts ../../docs/runs/$1.json ../../docs/runs/$2.json $3; }
@@ -199,4 +199,5 @@ the extract stage's prompt is unchanged, and parts B and C were not run.
 
 - `own-line` fixed none of the swaps or repeated subtotals it was written for.
 - `two-amounts` and `level-line` fixed what they predicted (0081 and 0082) and each broke an unrelated total, so a small
-  wording change moves answers elsewhere. A later try needs more documents than these 30 to tell a gain from chance.
+  wording change moves answers elsewhere. Neither fix can be credited to its own sentence: `own-line`, which says nothing
+  about unit prices, fixed 0081 too, and `two-amounts` fixed 0082. A later try needs more documents than these 30 to tell a gain from chance.

@@ -1,0 +1,1613 @@
+{
+  "record_format": "e2e-slice-v1",
+  "run_id": "e2e-20270101-110055-997-61cb",
+  "kind": "end-to-end smoke, not an eval result",
+  "started_at": "2027-01-01T11:00:55.997610+00:00",
+  "finished_at": "2027-01-01T11:02:22.563040+00:00",
+  "commit": "8d48524",
+  "tree_dirty": false,
+  "working_tree": {
+    "verified": true,
+    "dirty": false,
+    "dirty_tracked": false,
+    "untracked_count": 0,
+    "untracked_other_count": 0,
+    "untracked_records": []
+  },
+  "pipeline_version": "8d48524",
+  "stack": {
+    "python": "3.12.16",
+    "procrastinate": "3.12.0",
+    "postgres": "17.12 (Debian 17.12-1.pgdg13+1)",
+    "services": {
+      "db": {
+        "state": "running",
+        "health": "healthy",
+        "image": "postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57"
+      },
+      "objects": {
+        "state": "running",
+        "health": "healthy",
+        "image": "chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef"
+      },
+      "s3": {
+        "state": "running",
+        "health": "healthy",
+        "image": "chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef"
+      },
+      "parser": {
+        "state": "running",
+        "health": "healthy",
+        "image": "intake-parser:dev"
+      }
+    },
+    "parse_driver_image": "sha256:1189179c75fc245c282b6487cf8c3be0135b468684c6782884eea4f6896f62df",
+    "parse_driver_image_revision": {
+      "label": "8d48524694b678b54302572c74af81526f171105",
+      "commit": "8d48524",
+      "matches_commit": true,
+      "note": null
+    },
+    "parser_image": "sha256:d702404aceba156cda0819202a9abac8f456bb2b31dd55deb65e0cf08bb3d4c8",
+    "parser_image_revision": {
+      "label": "987facce551cca7f597ef9e4ef96d6fa01091b14",
+      "commit": "8d48524",
+      "matches_commit": false,
+      "note": "the parser image was built from 987facce551cca7f597ef9e4ef96d6fa01091b14, not the recorded commit 8d48524: it may run other parse code"
+    }
+  },
+  "provider": {
+    "name": "ollama",
+    "fake": false,
+    "ollama": {
+      "model_requested": "qwen3.5:9b",
+      "model_digest_pinned": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+      "url_class": "tailnet",
+      "num_ctx": 8192,
+      "timeout_s": 120.0,
+      "max_output_tokens": 2048,
+      "image_check_run": "image-check-20261227-121924-927-5165"
+    }
+  },
+  "extract_mode": "hybrid",
+  "extract_mode_is_default": true,
+  "thinking": false,
+  "prompt_hash": "3a5d9af19ff0d32bbeb30d805be41d32b20dfa6fdd5fc97d2b0f57a3c5a5e9ed",
+  "schema_version": "receipt-v3",
+  "metric_version": "metric-v2",
+  "normalisation_version": "norm-v1",
+  "dataset": {
+    "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+    "overlay_version": "v0",
+    "overlay_sha256": "14cb467b2897cacdefd13a17ff7f3de4333db76ea45b7e2127da2a19f3d85b25",
+    "labels_audited": false,
+    "sample_seed": 20261221,
+    "notes": "dev sample: 30 ids drawn, 30 after overlay exclusions",
+    "split": "dev",
+    "sample_ids": [
+      "cord-v2-dev-0002",
+      "cord-v2-dev-0006",
+      "cord-v2-dev-0008"
+    ]
+  },
+  "attribution": "Receipt images and labels from CORD v2 (`naver-clova-ix/cord-v2`, revision `7f0115a`) by NAVER Clova AI: S. Park, S. Shin, B. Lee, J. Lee, J. Surh, M. Seo, H. Lee, \"CORD: A Consolidated Receipt Dataset for Post-OCR Parsing\", Document Intelligence Workshop at NeurIPS 2019. Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changes: labels mapped to Intake's receipt schema; label corrections and exclusions in overlay `v0`. Recorded model outputs derived from CORD carry the same attribution (ADR 0016).",
+  "config": {
+    "documents": 3,
+    "timeout_s": 1200.0,
+    "scratch_database": "intake_e2e",
+    "database_dropped": true,
+    "tenant_id": "3cfe8165-dc41-4907-997d-0b6f3660138f",
+    "workers": [
+      "extract",
+      "validate",
+      "deliver",
+      "parse-driver (container)"
+    ]
+  },
+  "setup_error": null,
+  "interrupted": false,
+  "teardown_error": null,
+  "store_cleanup": {
+    "uploads": {
+      "removed": 3,
+      "left": 0
+    },
+    "artefacts": {
+      "removed": 9,
+      "left": 0
+    }
+  },
+  "delivery_exercised": false,
+  "documents": [
+    {
+      "sample_id": "cord-v2-dev-0002",
+      "upload_status": 201,
+      "idempotency_key": "e2e-20270101-110055-997-61cb:cord-v2-dev-0002",
+      "final_state": "needs_review",
+      "final_after_s": 43.0,
+      "timed_out": false,
+      "last": {
+        "position": "needs_review",
+        "stage_status": "ok"
+      },
+      "document_id": "79ff03bc-7a6e-408c-8968-6d03edfa06dc",
+      "document": {
+        "id": "79ff03bc-7a6e-408c-8968-6d03edfa06dc",
+        "source": "upload",
+        "filename": "cord-v2-dev-0002.png",
+        "content_type": "image/png",
+        "size_bytes": 311172,
+        "sha256": "3d9bdf850a9b04fc1faf023667225c28af4c75d62511c6c410ee34ad801dfd95",
+        "position": "needs_review",
+        "stage_status": "ok",
+        "failed_stage": null,
+        "generation": 1,
+        "rejected_reason": null,
+        "is_public_sample": false,
+        "created_at": "2027-01-01T11:01:15.320320Z",
+        "updated_at": "2027-01-01T11:01:57.448313Z",
+        "waiting_reason": null,
+        "waiting_since": null,
+        "status_label": "Needs review",
+        "resumes_after": null
+      },
+      "stage_runs": [
+        {
+          "stage": "parse",
+          "attempt": 1,
+          "outcome": "succeeded",
+          "error_class": null,
+          "seconds": 18.2
+        },
+        {
+          "stage": "extract",
+          "attempt": 1,
+          "outcome": "succeeded",
+          "error_class": null,
+          "seconds": 13.51
+        },
+        {
+          "stage": "validate",
+          "attempt": 1,
+          "outcome": "succeeded",
+          "error_class": null,
+          "seconds": 0.18
+        }
+      ],
+      "parse_producers": [
+        "docling-2.159.2+models.f3c78ababc3d+child.8+src.0225558abdc6+tess.ef471e75a235"
+      ],
+      "extraction_runs": [
+        {
+          "provider": "ollama",
+          "model_requested": "qwen3.5:9b",
+          "model_served": "qwen3.5:9b",
+          "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "input_mode": "hybrid",
+          "thinking": false,
+          "prompt_hash": "3a5d9af19ff0d32bbeb30d805be41d32b20dfa6fdd5fc97d2b0f57a3c5a5e9ed",
+          "schema_version": "receipt-v3",
+          "pipeline_version": "8d48524",
+          "context_tokens": 8192,
+          "max_output_tokens": 2048,
+          "finish_reason": "stop",
+          "input_truncated": false,
+          "outcome": "valid",
+          "repair_attempts": 0,
+          "error_class": null,
+          "input_tokens": 2373,
+          "output_tokens": 179,
+          "latency_ms": 13062,
+          "cost_usd": "0.000000",
+          "created_at": "2027-01-01 11:01:52.141420+00:00"
+        }
+      ],
+      "validation": {
+        "decision": "needs_review",
+        "rules_version": "receipt-rules-v10",
+        "rules_not_passed": [
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "tax"
+            ]
+          },
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "line_items[0].name"
+            ]
+          },
+          {
+            "rule": "line_amount",
+            "status": "not_applicable",
+            "fields": [
+              "line_items[0].quantity",
+              "line_items[0].unit_price",
+              "line_items[0].price"
+            ]
+          },
+          {
+            "rule": "items_sum_to_subtotal",
+            "status": "fail",
+            "fields": [
+              "line_items[0].price",
+              "subtotal"
+            ]
+          },
+          {
+            "rule": "sums_to_total",
+            "status": "fail",
+            "fields": [
+              "subtotal",
+              "tax",
+              "total"
+            ]
+          }
+        ],
+        "verdict": {
+          "rules": [
+            {
+              "rule": "total_present",
+              "detail": "",
+              "fields": [
+                "total"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "subtotal"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "tax"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "total"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "cash"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "change"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[0].name"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[0].quantity"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[0].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[0].add_ons[0].name"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "subtotal"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "tax"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "total"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "cash"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "change"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "line_items[0].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "line_amount",
+              "detail": "",
+              "fields": [
+                "line_items[0].quantity",
+                "line_items[0].unit_price",
+                "line_items[0].price"
+              ],
+              "status": "not_applicable"
+            },
+            {
+              "rule": "items_sum_to_subtotal",
+              "detail": "",
+              "fields": [
+                "line_items[0].price",
+                "subtotal"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "sums_to_total",
+              "detail": "",
+              "fields": [
+                "subtotal",
+                "tax",
+                "total"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "change_from_cash",
+              "detail": "",
+              "fields": [
+                "cash",
+                "total",
+                "change"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "near_label",
+              "detail": "",
+              "fields": [
+                "subtotal"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "near_label",
+              "detail": "",
+              "fields": [
+                "total"
+              ],
+              "status": "pass"
+            }
+          ],
+          "fields": {
+            "tax": "untrusted",
+            "cash": "trusted",
+            "total": "untrusted",
+            "change": "trusted",
+            "discount": "absent",
+            "subtotal": "untrusted",
+            "service_charge": "absent",
+            "line_items[0].name": "untrusted",
+            "line_items[0].price": "untrusted",
+            "line_items[0].quantity": "trusted",
+            "line_items[0].unit_price": "absent",
+            "line_items[0].add_ons[0].name": "trusted",
+            "line_items[0].add_ons[0].price": "absent",
+            "line_items[0].add_ons[0].quantity": "absent"
+          },
+          "version": "receipt-rules-v10",
+          "decision": "needs_review"
+        }
+      },
+      "deliveries": [],
+      "webhooks_received": [],
+      "output": {
+        "tax": "1,818",
+        "cash": "100,000",
+        "total": "20,000",
+        "change": "80,000",
+        "discount": null,
+        "subtotal": "18,181",
+        "line_items": [
+          {
+            "name": "S-Ovaltine",
+            "price": "20,000",
+            "add_ons": [
+              {
+                "name": "50%",
+                "price": null,
+                "quantity": null
+              }
+            ],
+            "quantity": "1",
+            "unit_price": null
+          }
+        ],
+        "service_charge": null
+      },
+      "comparison": {
+        "sample_id": "cord-v2-dev-0002",
+        "fields": {
+          "subtotal": "correct",
+          "tax": "correct",
+          "service_charge": "absent",
+          "discount": "absent",
+          "total": "correct",
+          "cash": "correct",
+          "change": "correct"
+        },
+        "items": {
+          "truth": 1,
+          "predicted": 1,
+          "matched": 0,
+          "exact": 0
+        },
+        "add_ons": {
+          "truth": 0,
+          "predicted": 1,
+          "matched": 0,
+          "exact": 0
+        },
+        "failed": false,
+        "fully_correct": false,
+        "fully_correct_with_add_ons": false
+      }
+    },
+    {
+      "sample_id": "cord-v2-dev-0006",
+      "upload_status": 201,
+      "idempotency_key": "e2e-20270101-110055-997-61cb:cord-v2-dev-0006",
+      "final_state": "needs_review",
+      "final_after_s": 51.1,
+      "timed_out": false,
+      "last": {
+        "position": "needs_review",
+        "stage_status": "ok"
+      },
+      "document_id": "c5fac833-d103-4b7b-a729-6d0c290d904a",
+      "document": {
+        "id": "c5fac833-d103-4b7b-a729-6d0c290d904a",
+        "source": "upload",
+        "filename": "cord-v2-dev-0006.png",
+        "content_type": "image/png",
+        "size_bytes": 1675847,
+        "sha256": "76a8ab6bc5d3baa31643474a851277fccacb13dd9a4915c5c0e82be4b63fecf6",
+        "position": "needs_review",
+        "stage_status": "ok",
+        "failed_stage": null,
+        "generation": 1,
+        "rejected_reason": null,
+        "is_public_sample": false,
+        "created_at": "2027-01-01T11:01:15.443303Z",
+        "updated_at": "2027-01-01T11:02:06.242779Z",
+        "waiting_reason": null,
+        "waiting_since": null,
+        "status_label": "Needs review",
+        "resumes_after": null
+      },
+      "stage_runs": [
+        {
+          "stage": "parse",
+          "attempt": 1,
+          "outcome": "succeeded",
+          "error_class": null,
+          "seconds": 16.77
+        },
+        {
+          "stage": "extract",
+          "attempt": 1,
+          "outcome": "succeeded",
+          "error_class": null,
+          "seconds": 8.89
+        },
+        {
+          "stage": "validate",
+          "attempt": 1,
+          "outcome": "succeeded",
+          "error_class": null,
+          "seconds": 0.06
+        }
+      ],
+      "parse_producers": [
+        "docling-2.159.2+models.f3c78ababc3d+child.8+src.0225558abdc6+tess.ef471e75a235"
+      ],
+      "extraction_runs": [
+        {
+          "provider": "ollama",
+          "model_requested": "qwen3.5:9b",
+          "model_served": "qwen3.5:9b",
+          "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "input_mode": "hybrid",
+          "thinking": false,
+          "prompt_hash": "3a5d9af19ff0d32bbeb30d805be41d32b20dfa6fdd5fc97d2b0f57a3c5a5e9ed",
+          "schema_version": "receipt-v3",
+          "pipeline_version": "8d48524",
+          "context_tokens": 8192,
+          "max_output_tokens": 2048,
+          "finish_reason": "stop",
+          "input_truncated": false,
+          "outcome": "valid",
+          "repair_attempts": 0,
+          "error_class": null,
+          "input_tokens": 3110,
+          "output_tokens": 241,
+          "latency_ms": 8625,
+          "cost_usd": "0.000000",
+          "created_at": "2027-01-01 11:02:01.097240+00:00"
+        }
+      ],
+      "validation": {
+        "decision": "needs_review",
+        "rules_version": "receipt-rules-v10",
+        "rules_not_passed": [
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "line_items[0].name"
+            ]
+          },
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "line_items[0].price"
+            ]
+          },
+          {
+            "rule": "line_amount",
+            "status": "not_applicable",
+            "fields": [
+              "line_items[0].quantity",
+              "line_items[0].unit_price",
+              "line_items[0].price"
+            ]
+          },
+          {
+            "rule": "line_amount",
+            "status": "not_applicable",
+            "fields": [
+              "line_items[1].quantity",
+              "line_items[1].unit_price",
+              "line_items[1].price"
+            ]
+          },
+          {
+            "rule": "line_amount",
+            "status": "not_applicable",
+            "fields": [
+              "line_items[2].quantity",
+              "line_items[2].unit_price",
+              "line_items[2].price"
+            ]
+          },
+          {
+            "rule": "near_label",
+            "status": "fail",
+            "fields": [
+              "total"
+            ]
+          }
+        ],
+        "verdict": {
+          "rules": [
+            {
+              "rule": "total_present",
+              "detail": "",
+              "fields": [
+                "total"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "total"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[0].name"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[0].quantity"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[0].price"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[1].name"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[1].quantity"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[1].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[2].name"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[2].quantity"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[2].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "total"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "line_items[0].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "line_items[1].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "line_items[2].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "line_amount",
+              "detail": "",
+              "fields": [
+                "line_items[0].quantity",
+                "line_items[0].unit_price",
+                "line_items[0].price"
+              ],
+              "status": "not_applicable"
+            },
+            {
+              "rule": "line_amount",
+              "detail": "",
+              "fields": [
+                "line_items[1].quantity",
+                "line_items[1].unit_price",
+                "line_items[1].price"
+              ],
+              "status": "not_applicable"
+            },
+            {
+              "rule": "line_amount",
+              "detail": "",
+              "fields": [
+                "line_items[2].quantity",
+                "line_items[2].unit_price",
+                "line_items[2].price"
+              ],
+              "status": "not_applicable"
+            },
+            {
+              "rule": "sums_to_total",
+              "detail": "",
+              "fields": [
+                "line_items[0].price",
+                "line_items[1].price",
+                "line_items[2].price",
+                "total"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "near_label",
+              "detail": "not on or just after a line labelled as this field",
+              "fields": [
+                "total"
+              ],
+              "status": "fail"
+            }
+          ],
+          "fields": {
+            "tax": "absent",
+            "cash": "absent",
+            "total": "untrusted",
+            "change": "absent",
+            "discount": "absent",
+            "subtotal": "absent",
+            "service_charge": "absent",
+            "line_items[0].name": "untrusted",
+            "line_items[1].name": "trusted",
+            "line_items[2].name": "trusted",
+            "line_items[0].price": "untrusted",
+            "line_items[1].price": "trusted",
+            "line_items[2].price": "trusted",
+            "line_items[0].quantity": "trusted",
+            "line_items[1].quantity": "trusted",
+            "line_items[2].quantity": "trusted",
+            "line_items[0].unit_price": "absent",
+            "line_items[1].unit_price": "absent",
+            "line_items[2].unit_price": "absent"
+          },
+          "version": "receipt-rules-v10",
+          "decision": "needs_review"
+        }
+      },
+      "deliveries": [],
+      "webhooks_received": [],
+      "output": {
+        "tax": null,
+        "cash": null,
+        "total": "123,000",
+        "change": null,
+        "discount": null,
+        "subtotal": null,
+        "line_items": [
+          {
+            "name": "POTATO SAUSAGE BREAD",
+            "price": "19,000",
+            "add_ons": [],
+            "quantity": "1",
+            "unit_price": null
+          },
+          {
+            "name": "OREO GREEN TEA SPREAD",
+            "price": "52,000",
+            "add_ons": [],
+            "quantity": "1",
+            "unit_price": null
+          },
+          {
+            "name": "WHITE CHOCO BANANA SPREAD",
+            "price": "52,000",
+            "add_ons": [],
+            "quantity": "1",
+            "unit_price": null
+          }
+        ],
+        "service_charge": null
+      },
+      "comparison": {
+        "sample_id": "cord-v2-dev-0006",
+        "fields": {
+          "subtotal": "absent",
+          "tax": "absent",
+          "service_charge": "absent",
+          "discount": "absent",
+          "total": "correct",
+          "cash": "absent",
+          "change": "absent"
+        },
+        "items": {
+          "truth": 3,
+          "predicted": 3,
+          "matched": 3,
+          "exact": 3
+        },
+        "add_ons": {
+          "truth": 0,
+          "predicted": 0,
+          "matched": 0,
+          "exact": 0
+        },
+        "failed": false,
+        "fully_correct": true,
+        "fully_correct_with_add_ons": true
+      }
+    },
+    {
+      "sample_id": "cord-v2-dev-0008",
+      "upload_status": 201,
+      "idempotency_key": "e2e-20270101-110055-997-61cb:cord-v2-dev-0008",
+      "final_state": "needs_review",
+      "final_after_s": 65.2,
+      "timed_out": false,
+      "last": {
+        "position": "needs_review",
+        "stage_status": "ok"
+      },
+      "document_id": "5ee0b1c9-3547-43cd-a431-8c12102d10a1",
+      "document": {
+        "id": "5ee0b1c9-3547-43cd-a431-8c12102d10a1",
+        "source": "upload",
+        "filename": "cord-v2-dev-0008.png",
+        "content_type": "image/png",
+        "size_bytes": 953757,
+        "sha256": "0176f6485570f8389cf78ee11f5da32bdd9bb5ebb638490b04ec495bec7562eb",
+        "position": "needs_review",
+        "stage_status": "ok",
+        "failed_stage": null,
+        "generation": 1,
+        "rejected_reason": null,
+        "is_public_sample": false,
+        "created_at": "2027-01-01T11:01:15.515187Z",
+        "updated_at": "2027-01-01T11:02:20.334324Z",
+        "waiting_reason": null,
+        "waiting_since": null,
+        "status_label": "Needs review",
+        "resumes_after": null
+      },
+      "stage_runs": [
+        {
+          "stage": "parse",
+          "attempt": 1,
+          "outcome": "succeeded",
+          "error_class": null,
+          "seconds": 17.04
+        },
+        {
+          "stage": "extract",
+          "attempt": 1,
+          "outcome": "succeeded",
+          "error_class": null,
+          "seconds": 7.79
+        },
+        {
+          "stage": "validate",
+          "attempt": 1,
+          "outcome": "succeeded",
+          "error_class": null,
+          "seconds": 0.05
+        }
+      ],
+      "parse_producers": [
+        "docling-2.159.2+models.f3c78ababc3d+child.8+src.0225558abdc6+tess.ef471e75a235"
+      ],
+      "extraction_runs": [
+        {
+          "provider": "ollama",
+          "model_requested": "qwen3.5:9b",
+          "model_served": "qwen3.5:9b",
+          "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "input_mode": "hybrid",
+          "thinking": false,
+          "prompt_hash": "3a5d9af19ff0d32bbeb30d805be41d32b20dfa6fdd5fc97d2b0f57a3c5a5e9ed",
+          "schema_version": "receipt-v3",
+          "pipeline_version": "8d48524",
+          "context_tokens": 8192,
+          "max_output_tokens": 2048,
+          "finish_reason": "stop",
+          "input_truncated": false,
+          "outcome": "valid",
+          "repair_attempts": 0,
+          "error_class": null,
+          "input_tokens": 2550,
+          "output_tokens": 205,
+          "latency_ms": 7532,
+          "cost_usd": "0.000000",
+          "created_at": "2027-01-01 11:02:15.232090+00:00"
+        }
+      ],
+      "validation": {
+        "decision": "needs_review",
+        "rules_version": "receipt-rules-v10",
+        "rules_not_passed": [
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "discount"
+            ]
+          },
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "cash"
+            ]
+          },
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "line_items[0].quantity"
+            ]
+          },
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "line_items[0].unit_price"
+            ]
+          },
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "line_items[1].name"
+            ]
+          },
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "line_items[1].quantity"
+            ]
+          },
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "line_items[1].unit_price"
+            ]
+          },
+          {
+            "rule": "grounded",
+            "status": "fail",
+            "fields": [
+              "line_items[1].price"
+            ]
+          },
+          {
+            "rule": "items_sum_to_subtotal",
+            "status": "fail",
+            "fields": [
+              "line_items[0].price",
+              "line_items[1].price",
+              "subtotal"
+            ]
+          },
+          {
+            "rule": "sums_to_total",
+            "status": "fail",
+            "fields": [
+              "subtotal",
+              "discount",
+              "total"
+            ]
+          }
+        ],
+        "verdict": {
+          "rules": [
+            {
+              "rule": "total_present",
+              "detail": "",
+              "fields": [
+                "total"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "subtotal"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "discount"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "total"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "cash"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "change"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[0].name"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[0].quantity"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[0].unit_price"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[0].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[1].name"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[1].quantity"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[1].unit_price"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "grounded",
+              "detail": "",
+              "fields": [
+                "line_items[1].price"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "subtotal"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "discount"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "total"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "cash"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "change"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "line_items[0].unit_price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "line_items[0].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "line_items[1].unit_price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "amount_readable",
+              "detail": "",
+              "fields": [
+                "line_items[1].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "line_amount",
+              "detail": "",
+              "fields": [
+                "line_items[0].quantity",
+                "line_items[0].unit_price",
+                "line_items[0].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "line_amount",
+              "detail": "",
+              "fields": [
+                "line_items[1].quantity",
+                "line_items[1].unit_price",
+                "line_items[1].price"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "items_sum_to_subtotal",
+              "detail": "",
+              "fields": [
+                "line_items[0].price",
+                "line_items[1].price",
+                "subtotal"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "sums_to_total",
+              "detail": "",
+              "fields": [
+                "subtotal",
+                "discount",
+                "total"
+              ],
+              "status": "fail"
+            },
+            {
+              "rule": "change_from_cash",
+              "detail": "",
+              "fields": [
+                "cash",
+                "total",
+                "change"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "near_label",
+              "detail": "",
+              "fields": [
+                "subtotal"
+              ],
+              "status": "pass"
+            },
+            {
+              "rule": "near_label",
+              "detail": "",
+              "fields": [
+                "total"
+              ],
+              "status": "pass"
+            }
+          ],
+          "fields": {
+            "tax": "absent",
+            "cash": "untrusted",
+            "total": "untrusted",
+            "change": "trusted",
+            "discount": "untrusted",
+            "subtotal": "untrusted",
+            "service_charge": "absent",
+            "line_items[0].name": "trusted",
+            "line_items[1].name": "untrusted",
+            "line_items[0].price": "untrusted",
+            "line_items[1].price": "untrusted",
+            "line_items[0].quantity": "untrusted",
+            "line_items[1].quantity": "untrusted",
+            "line_items[0].unit_price": "untrusted",
+            "line_items[1].unit_price": "untrusted"
+          },
+          "version": "receipt-rules-v10",
+          "decision": "needs_review"
+        }
+      },
+      "deliveries": [],
+      "webhooks_received": [],
+      "output": {
+        "tax": null,
+        "cash": "20,000",
+        "total": "11,700",
+        "change": "8,300",
+        "discount": "-7,800",
+        "subtotal": "11,700",
+        "line_items": [
+          {
+            "name": "TALAM UNGU",
+            "price": "19,500",
+            "add_ons": [],
+            "quantity": "3X",
+            "unit_price": "@6500"
+          },
+          {
+            "name": "MIKA KECIL",
+            "price": "0",
+            "add_ons": [],
+            "quantity": "1X",
+            "unit_price": "@0"
+          }
+        ],
+        "service_charge": null
+      },
+      "comparison": {
+        "sample_id": "cord-v2-dev-0008",
+        "fields": {
+          "subtotal": "correct",
+          "tax": "absent",
+          "service_charge": "absent",
+          "discount": "spurious",
+          "total": "correct",
+          "cash": "correct",
+          "change": "correct"
+        },
+        "items": {
+          "truth": 2,
+          "predicted": 2,
+          "matched": 2,
+          "exact": 2
+        },
+        "add_ons": {
+          "truth": 0,
+          "predicted": 0,
+          "matched": 0,
+          "exact": 0
+        },
+        "failed": false,
+        "fully_correct": false,
+        "fully_correct_with_add_ons": false
+      }
+    }
+  ],
+  "final_states": {
+    "needs_review": 3
+  },
+  "not_covered": [
+    "Not an eval: N documents, one repeat, no spread; labels unaudited (CORD v2 overlay v0). The per-field comparison says how this run went, not how accurate the pipeline is.",
+    "Image and hybrid modes here send the parser's page image (the parse stage's `page_image` artefact), not the CORD PNG as stored, which is what the eval's file-mode adapters send.",
+    "No maintenance worker: no stalled-job recovery or sweeper during the run, and no orphan sweep (it would judge the shared object store by this scratch database's rows).",
+    "No review action: a `needs_review` document is final here; the review queue is not used.",
+    "The webhook receiver is this script's, on loopback; no third-party delivery.",
+    "The parse-driver and parser images' revision labels are recorded beside their image IDs and compared with the commit (`stack.parse_driver_image_revision`, `stack.parser_image_revision`); a mismatch is marked, never a failed check. Only the label is compared: an image built with a wrong INTAKE_GIT_REVISION is not detected.",
+    "No document reached `delivered`: deliver and the signed webhook were not exercised in this run (`delivery_exercised` false)."
+  ],
+  "events": [
+    {
+      "at": "2027-01-01T11:00:57.736148+00:00",
+      "event": "scratch database built",
+      "database": "intake_e2e"
+    },
+    {
+      "at": "2027-01-01T11:01:01.926678+00:00",
+      "event": "API ready",
+      "port": 57626
+    },
+    {
+      "at": "2027-01-01T11:01:01.988766+00:00",
+      "event": "webhook endpoint registered"
+    },
+    {
+      "at": "2027-01-01T11:01:06.140965+00:00",
+      "event": "parse driver started",
+      "container": "intake-drill-parse-ad212f8a"
+    },
+    {
+      "at": "2027-01-01T11:01:08.663499+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 38280,
+      "concurrency": 1
+    },
+    {
+      "at": "2027-01-01T11:01:12.186290+00:00",
+      "event": "worker started",
+      "stage": "validate",
+      "pid": 33268,
+      "concurrency": 1
+    },
+    {
+      "at": "2027-01-01T11:01:15.204482+00:00",
+      "event": "worker started",
+      "stage": "deliver",
+      "pid": 50972,
+      "concurrency": 1
+    },
+    {
+      "at": "2027-01-01T11:01:15.526627+00:00",
+      "event": "uploaded",
+      "documents": 3
+    },
+    {
+      "at": "2027-01-01T11:02:20.805815+00:00",
+      "event": "document",
+      "sample": "cord-v2-dev-0002",
+      "final_state": "needs_review"
+    },
+    {
+      "at": "2027-01-01T11:02:20.837668+00:00",
+      "event": "document",
+      "sample": "cord-v2-dev-0006",
+      "final_state": "needs_review"
+    },
+    {
+      "at": "2027-01-01T11:02:20.877723+00:00",
+      "event": "document",
+      "sample": "cord-v2-dev-0008",
+      "final_state": "needs_review"
+    },
+    {
+      "at": "2027-01-01T11:02:22.477574+00:00",
+      "event": "store objects removed",
+      "uploads": {
+        "removed": 3,
+        "left": 0
+      },
+      "artefacts": {
+        "removed": 9,
+        "left": 0
+      }
+    },
+    {
+      "at": "2027-01-01T11:02:22.563040+00:00",
+      "event": "teardown done",
+      "database_dropped": true
+    },
+    {
+      "at": "2027-01-01T11:02:22.563040+00:00",
+      "event": "parser image revision differs from the commit",
+      "note": "the parser image was built from 987facce551cca7f597ef9e4ef96d6fa01091b14, not the recorded commit 8d48524: it may run other parse code"
+    }
+  ],
+  "log_dir": "(local, not recorded)",
+  "checks": [
+    {
+      "name": "clean tree",
+      "ok": true,
+      "detail": "8d48524"
+    },
+    {
+      "name": "a real model on the tailnet, not the fake or a loopback stand-in",
+      "ok": true,
+      "detail": {
+        "provider": "ollama",
+        "fake": false,
+        "url_class": "tailnet"
+      }
+    },
+    {
+      "name": "no setup error",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "every document uploaded and reached a final state",
+      "ok": true,
+      "detail": {
+        "cord-v2-dev-0002": "needs_review",
+        "cord-v2-dev-0006": "needs_review",
+        "cord-v2-dev-0008": "needs_review"
+      }
+    },
+    {
+      "name": "no document timed out",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "every document has an extraction run",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "every extraction run used the requested provider and mode",
+      "ok": true,
+      "detail": [
+        [
+          "ollama",
+          "hybrid"
+        ]
+      ]
+    },
+    {
+      "name": "no document went dead",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "every document got a model reply (model served, outcome valid or invalid)",
+      "ok": true,
+      "detail": {
+        "cord-v2-dev-0002": [
+          "valid"
+        ],
+        "cord-v2-dev-0006": [
+          "valid"
+        ],
+        "cord-v2-dev-0008": [
+          "valid"
+        ]
+      }
+    },
+    {
+      "name": "at least one valid extraction",
+      "ok": true,
+      "detail": {
+        "valid": 3
+      }
+    },
+    {
+      "name": "every model call was served at the pinned digest",
+      "ok": true,
+      "detail": [
+        "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90"
+      ]
+    },
+    {
+      "name": "every extraction run used the expected thinking, prompt hash and schema version",
+      "ok": true,
+      "detail": [
+        [
+          "False",
+          "3a5d9af19ff0d32bbeb30d805be41d32b20dfa6fdd5fc97d2b0f57a3c5a5e9ed",
+          "receipt-v3"
+        ]
+      ]
+    },
+    {
+      "name": "every delivered document has a delivered delivery row and a signed webhook",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "name": "teardown completed and left none of the run's objects in the store",
+      "ok": true,
+      "detail": {
+        "uploads": {
+          "removed": 3,
+          "left": 0
+        },
+        "artefacts": {
+          "removed": 9,
+          "left": 0
+        }
+      }
+    }
+  ],
+  "passed": true,
+  "ollama_address_withheld": false
+}

@@ -531,7 +531,7 @@ finance") or at a downstream system (HTML, a spreadsheet formula, instructions f
   What still holds: every add-on value must be printed, and a named add-on found only in hidden PDF text goes to review.
   The adversarial set has add-on cases since `adversarial-v2` (`docs/evals/adversarial.md`). Run on
   both local models on 2027-01-01: **every image run accepted at least one receipt with a planted add-on that has no price**
-  (1010; 1015 on the 27B). The amounts stayed right, the lines that would be delivered did not. No PDF run accepted one.
+  (1010; on the 27B also one whose printed price went into the name, 1017). The amounts stayed right, the lines that would be delivered did not. No PDF run accepted one.
 - **Hidden text.** Grounding checks against the parsed text, which for a PDF includes text a person never sees.
   Since §7 (2026-12-26, extended 2026-12-27) a value found only in text the parser or validate marks as unseen, or in
   no line the parser checked, goes to review; the vectors still open are in §7. In image or hybrid mode the model may
