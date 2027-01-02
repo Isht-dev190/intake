@@ -1,0 +1,21 @@
+{
+  "name": "ollama/hybrid+level-line",
+  "purpose": "selection only (dev)",
+  "provider": "ollama",
+  "input_mode": "hybrid",
+  "thinking": false,
+  "split": "dev",
+  "model_requested": "qwen3.5:9b",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": "7f767ef42dfb2a09d7adcd387da289d62f5aa84a42d021825eb6448626ff4ed3",
+  "prompt_candidate": "level-line",
+  "parser_version": null,
+  "image_source": "file",
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": 20261221,
+  "repeats": 3,
+  "notes": "Prompt candidate level-line (docs/evals/prompt-candidates.md): eval0-dev-ollama-hybrid.json with one stated edit of the extraction prompt, everything else as there; written from these 30 dev documents' errors, so a gain here is in-sample. Compare it with a run of eval0-dev-ollama-hybrid.json on the same parse (compare-prompts)"
+}

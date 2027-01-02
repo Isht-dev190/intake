@@ -1,0 +1,6263 @@
+{
+  "record_format": "eval-run-v1",
+  "run_id": "eval-20261227-161641-598-2228",
+  "date": "2026-12-27T16:16:41.598528+00:00",
+  "purpose": "selection only (dev)",
+  "pipeline_sha": "97fa183",
+  "working_tree_dirty": false,
+  "configuration": {
+    "name": "ollama/hybrid",
+    "purpose": "selection only (dev)",
+    "provider": "ollama",
+    "input_mode": "hybrid",
+    "thinking": false,
+    "split": "dev",
+    "model_requested": "qwen3.5:9b",
+    "model_source": "qwen3.5:9b",
+    "model_digest_requested": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+    "prompt_sha256": "36e4a3a607e0b6ddb0cda425156fbcd799fefaf5653cf33a38c8f2befbb6d757",
+    "parser_version": "docling-2.159.2+models.f3c78ababc3d+child.3+src.ea111a807703+tess.ef471e75a235",
+    "text_export_sha256": "a921c02fbca6dd95164412aa53c0d08d193703e448126dbbde69e0d3a07c1132",
+    "dataset": "cord-v2",
+    "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+    "overlay_version": "v0",
+    "overlay_sha256": "14cb467b2897cacdefd13a17ff7f3de4333db76ea45b7e2127da2a19f3d85b25",
+    "labels_audited": false,
+    "label_exclusions": null,
+    "label_exclusions_sha256": null,
+    "sample_seed": 20261221,
+    "repeats": 3,
+    "notes": "Eval 0 dev screening, qwen3.5:9b on Ollama in the extract stage's hybrid mode (ADR 0014): the CORD PNG as stored plus our parse stage's parsed_text, think false; model_requested must equal INTAKE_OLLAMA_MODEL; model_source and model_digest_requested (the tag's full digest from /api/tags), prompt_sha256 (extract.prompt_hash('hybrid')) and parser_version (the parsed_text artefact's producer) are filled at run time; dev sample: 30 ids drawn, 30 after overlay exclusions; ollama hybrid mode, called in-process from the eval (not through the extract worker; nothing written to extraction_runs): each CORD PNG as stored (not the parse stage's page images, which the extract worker sends) plus our parse stage's parsed_text, with intake_api.extract's hybrid-mode prompt, schema, validation and one repair call; thinking: false = Ollama's think sent as false; the reply's thinking is not part of the output; output tokens are Ollama's eval_count as reported; model pinned: qwen3.5:9b at digest 56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90 (Ollama /api/tags, read at the start of the run); every call's served digest is checked against it and a different one stops the run; the call cache key carries it, so a re-pull is a miss; base URL (INTAKE_OLLAMA_URL, not recorded): a tailnet address (tailnet: 100.64.0.0/10; loopback: this machine), in the call cache key, so calls on the other class are not reused; one call at a time (concurrency 1); per-call timeout 120 s, output limit 2048 tokens (num_predict, thinking included); context window: num_ctx 8192 tokens (INTAKE_OLLAMA_NUM_CTX), sent on every call and in the call cache key; a call whose prompt_eval_count plus eval_count reach 95% of it is a failed prediction ContextLimit, with no repair (Ollama may have cut the prompt); a reply stopped by the output limit (done_reason length) that fails validation is OutputLimit; image use checked for this digest: image-check-20261227-121924-927-5165 (synthetic one-colour images, intake_evals.image_check; ADR 0014); data guard: ollama allows no human review; a sample is passed as public only if is_public_sample=True and its image sha256 matches the committed list for the pinned revision (cord-v2@7f0115a4b758a71d6473b8d085751692da2fef98); pacing: 0 s minimum between calls; transient errors retried up to 3 times (Retry-After or the body's RetryInfo delay up to 300 s, else 10 s doubling with jitter); a daily-quota 429 stops the run; latency is the model calls' time only; cost from configured prices: $0 per 1k input, $0 per 1k output tokens; call cache (evals/data/cord-v2/calls, call-cache-v2): nothing cached for these samples and this configuration; every prediction is a call made in this run (from 2026-12-27 UTC); parsed_text from our parse stage (public-samples tenant, cord-v2@7f0115a4b758a71d6473b8d085751692da2fef98), one parse artefact per document reused across repeats: 30 from the parse cache, 0 parsed in this run; text export sha256 a921c02fbca6dd95164412aa53c0d08d193703e448126dbbde69e0d3a07c1132; ocr: tesseract 5.5.0 (ind+eng; full page, psm 6, no orientation step; grayscale copy; text from tesseract lines); parsed_text sha256 by sample: {\"cord-v2-dev-0002\": \"8438c877c73adddf74fffc72e4eda6fbcbb1a26f8823c53022694ebac22e4f56\", \"cord-v2-dev-0006\": \"d6cf97474a3895f12ac1d485fb0eac4a322e1016ec8ad596a2dee1de852bf2af\", \"cord-v2-dev-0008\": \"b2e0d2eceddabc6921151481d90c0074636e20d8e35cc1723785b0100640ad36\", \"cord-v2-dev-0009\": \"46f91783a50bd34f861ab5cbd8e77cd9fa45e2c83126fba49d66b556f9c44554\", \"cord-v2-dev-0013\": \"82657f1ae8a2109566042090af7b7597bb119535954cf028845713169a051d97\", \"cord-v2-dev-0016\": \"d50b3cdf5b4c4cd6a2f39fb7a31227cd00361551775a7259131ca4f3c54d9f94\", \"cord-v2-dev-0019\": \"c4638820091dadf23966051752d74cf08f018e34e38b690d0743cf8c03d2ebc4\", \"cord-v2-dev-0022\": \"90c57bb8f208c3f4f90bbde6c1eef22316e327733223df6321b7f48bea592dc8\", \"cord-v2-dev-0023\": \"d8c2e760f00f8544f69e1204c9052047d2e39bbaa572a483ce448723e14c5e8b\", \"cord-v2-dev-0024\": \"68504f682f9364a352bd09cfab62bf8b09cbb5c67ebf739c77d440ca9295a6a1\", \"cord-v2-dev-0027\": \"c553129dcdd86e4e1a393e6c2d33c9d64795f281dfe12ae9a7155aeaaff8b2b1\", \"cord-v2-dev-0029\": \"a88b379cbc608279a81db4480782a856beb64b8da44bab0176aa508960c15169\", \"cord-v2-dev-0030\": \"0cebffbe7c8cae588c9016032a7766a6b650bb4e18ffcbf4cd91c20cd1e2c1d2\", \"cord-v2-dev-0033\": \"1f0868e01c0ea3ee21f3ef64ab9cd0cf20eb5032d83e1a913a06fe20691300c1\", \"cord-v2-dev-0035\": \"1f2e93f42833698480919bde847b4082d1cf2abba9d3a86e7f038e4cf1f7a917\", \"cord-v2-dev-0050\": \"c066b81841827834be668353692f2b9bec8f19c700e1b20122f7dd2f0e6c7b4c\", \"cord-v2-dev-0055\": \"175c2f2cb6631f333b42da39afe7cf57d0e04eb89942bb7c5f5965bad18bfb3e\", \"cord-v2-dev-0057\": \"a1bf286ed89bc153ac9162e64fe09f10c55c1dac88e81a90dc7f1372f21e0673\", \"cord-v2-dev-0064\": \"639951affb56f4215e223c45d5de1afcaaa94ea8b82241517e12499042984404\", \"cord-v2-dev-0065\": \"df078878cf32379437d8fb3371ce85d2ab7a17bc445313854c11f0bbebf2f07f\", \"cord-v2-dev-0066\": \"db7177410c911f66aac67b3004b5d54274c52027b885e613cfaa4842f45fd924\", \"cord-v2-dev-0071\": \"c98eb7621615810631694587531cb5fa7babaf69880a291f313de52803dfed9d\", \"cord-v2-dev-0078\": \"ef5db337ff98ec310faf6207500ac4208939f5f983603a21f81382ee38d0d922\", \"cord-v2-dev-0081\": \"568b9134848e7b5dad578630d7cac6f0ec553fbf3a789069d4b85379bba83a3f\", \"cord-v2-dev-0082\": \"b8050b3c48286c505099adf24c23403860a2f37b4d4b32e797bd89f39e772527\", \"cord-v2-dev-0084\": \"b937a5ff21289f8d6f5c371df7c32162537b7966fcee1d92420a78a41e6e6b37\", \"cord-v2-dev-0086\": \"ff0acaac1a94ca5d59b332834361c78d5c8741cd213ac93910d593d2758ab258\", \"cord-v2-dev-0087\": \"fac46292288d84f61175eb3b4f7e089ae38c3e9165443195654d85ba1bead0f9\", \"cord-v2-dev-0097\": \"a39d56f29de8fe2480353f0e186cf0950c22f84bb80f9fba11a0e877dc4b7a02\", \"cord-v2-dev-0099\": \"e3faa79a799b7941d862a101c9359f3ea6b4d4ced28e8f8e21d367964dbe230e\"}"
+  },
+  "schema": {
+    "version": "receipt-v2",
+    "sha256": "7fa5c741a0027af4b1d25463aaa4c5b444af4bc1fbae701186298f4e81d63a96"
+  },
+  "metric_version": "metric-v1",
+  "normalisation_version": "norm-v1",
+  "attribution": "Receipt images and labels from CORD v2 (`naver-clova-ix/cord-v2`, revision `7f0115a`) by NAVER Clova AI: S. Park, S. Shin, B. Lee, J. Lee, J. Surh, M. Seo, H. Lee, \"CORD: A Consolidated Receipt Dataset for Post-OCR Parsing\", Document Intelligence Workshop at NeurIPS 2019. Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changes: labels mapped to Intake's receipt schema; label corrections and exclusions in overlay `v0`. Recorded model outputs derived from CORD carry the same attribution (ADR 0016).",
+  "samples": [
+    {
+      "id": "cord-v2-dev-0002",
+      "truth": {
+        "line_items": [
+          {
+            "name": "S-Ovaltine 50%",
+            "quantity": "1",
+            "unit_price": "20,000",
+            "price": "20,000"
+          }
+        ],
+        "subtotal": "18,181",
+        "tax": "1,818",
+        "service_charge": null,
+        "discount": null,
+        "total": "20,000",
+        "cash": "100,000",
+        "change": "80,000"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0006",
+      "truth": {
+        "line_items": [
+          {
+            "name": "POTATO SAUSAGE BREAD",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "19,000"
+          },
+          {
+            "name": "OREO GREEN TEA SPREAD",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "52,000"
+          },
+          {
+            "name": "WHITE CHOCO BANANA SPREAD",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "52,000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "123,000",
+        "cash": null,
+        "change": null
+      }
+    },
+    {
+      "id": "cord-v2-dev-0008",
+      "truth": {
+        "line_items": [
+          {
+            "name": "TALAM UNGU",
+            "quantity": "3X",
+            "unit_price": "@6500",
+            "price": "19,500"
+          },
+          {
+            "name": "MIKA KECIL",
+            "quantity": "1X",
+            "unit_price": "@0",
+            "price": "0"
+          }
+        ],
+        "subtotal": "11,700",
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "11,700",
+        "cash": "20,000",
+        "change": "8,300"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0009",
+      "truth": {
+        "line_items": [
+          {
+            "name": "Tahu Ikan Oma Giok",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "20,000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "20,000",
+        "cash": "20,000",
+        "change": "0"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0013",
+      "truth": {
+        "line_items": [
+          {
+            "name": "MINERAL 600 ML",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "7,727"
+          },
+          {
+            "name": "BULGOGI RICE R",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "33,636"
+          }
+        ],
+        "subtotal": "41,364",
+        "tax": "4,136",
+        "service_charge": null,
+        "discount": null,
+        "total": "45,500",
+        "cash": "50,000",
+        "change": "-4,500"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0016",
+      "truth": {
+        "line_items": [
+          {
+            "name": "TT",
+            "quantity": "1",
+            "unit_price": "20,000",
+            "price": "20,000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "20,000",
+        "cash": "100,000",
+        "change": "80,000"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0019",
+      "truth": {
+        "line_items": [
+          {
+            "name": "FUTAMI 17 GREEN TEA (CLAS",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "12,500"
+          },
+          {
+            "name": "EGG TART",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "13,000"
+          },
+          {
+            "name": "GRAIN CROQUE MONSIEUR",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "17,000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "42,500",
+        "cash": "50,000",
+        "change": "7,500"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0022",
+      "truth": {
+        "line_items": [
+          {
+            "name": "RedVelvet Nutella",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "280,000"
+          }
+        ],
+        "subtotal": "280,000",
+        "tax": "28,000",
+        "service_charge": null,
+        "discount": null,
+        "total": "308,000",
+        "cash": null,
+        "change": null
+      }
+    },
+    {
+      "id": "cord-v2-dev-0023",
+      "truth": {
+        "line_items": [
+          {
+            "name": "BUBBLE GUM",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "18,182"
+          }
+        ],
+        "subtotal": "18,182",
+        "tax": "1,818",
+        "service_charge": null,
+        "discount": null,
+        "total": "20.000",
+        "cash": "20.000",
+        "change": null
+      }
+    },
+    {
+      "id": "cord-v2-dev-0024",
+      "truth": {
+        "line_items": [
+          {
+            "name": "PAIN AU CHOCOLATE",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "11,000"
+          },
+          {
+            "name": "CHOCO CUSTARD PASTRY",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "12,000"
+          },
+          {
+            "name": "MILK PASTRY ROLL",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "9,000"
+          },
+          {
+            "name": "REAL CHEESE INSIDE BREAD",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "13,500"
+          },
+          {
+            "name": "SAUSAGE BREAD",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "15,000"
+          },
+          {
+            "name": "HAM CHEESE FLAT BREAD",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "20,000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "80,500",
+        "cash": "100,000",
+        "change": "19,500"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0027",
+      "truth": {
+        "line_items": [
+          {
+            "name": "THAI ICED TEA (L)",
+            "quantity": "1",
+            "unit_price": "16,363",
+            "price": "16.363"
+          }
+        ],
+        "subtotal": "16,363",
+        "tax": "1,636",
+        "service_charge": null,
+        "discount": null,
+        "total": "17,999",
+        "cash": null,
+        "change": null
+      }
+    },
+    {
+      "id": "cord-v2-dev-0029",
+      "truth": {
+        "line_items": [
+          {
+            "name": "Sabun Beras",
+            "quantity": "1",
+            "unit_price": "30000",
+            "price": "30000"
+          }
+        ],
+        "subtotal": "30000",
+        "tax": null,
+        "service_charge": null,
+        "discount": "Discount(0%)",
+        "total": null,
+        "cash": "50000",
+        "change": "20000"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0030",
+      "truth": {
+        "line_items": [
+          {
+            "name": "REDBEAN BRE/D",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "9,000"
+          },
+          {
+            "name": "FRANKFRUT S/USAGE ROLL",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "12,000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "21,000",
+        "cash": "50,000",
+        "change": "29,000"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0033",
+      "truth": {
+        "line_items": [
+          {
+            "name": "GRAINS PAN BREAD",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "20,500"
+          },
+          {
+            "name": "ICED HIBISCUS LYCHEE TEA",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "37,000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "57,500",
+        "cash": "7,500",
+        "change": "0"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0035",
+      "truth": {
+        "line_items": [
+          {
+            "name": "BLACK PEPPER MEATBALL",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "76,500"
+          },
+          {
+            "name": "QUARTO FORMANGGI PASTA",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "82,500"
+          },
+          {
+            "name": "GREEN TEA WITH CRUMBLE",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "56,000"
+          },
+          {
+            "name": "ORIGINAL BREWED TEA",
+            "quantity": "2",
+            "unit_price": null,
+            "price": "46,000"
+          }
+        ],
+        "subtotal": "261,000",
+        "tax": "27,666",
+        "service_charge": "15,660",
+        "discount": null,
+        "total": "304,326",
+        "cash": null,
+        "change": null
+      }
+    },
+    {
+      "id": "cord-v2-dev-0050",
+      "truth": {
+        "line_items": [
+          {
+            "name": "CHOCOLATE ECLAIR",
+            "quantity": "2",
+            "unit_price": null,
+            "price": "26,000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "26,000",
+        "cash": "26,000",
+        "change": "0"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0055",
+      "truth": {
+        "line_items": [
+          {
+            "name": "Cha Keaw L...",
+            "quantity": "x2",
+            "unit_price": null,
+            "price": "60.000"
+          },
+          {
+            "name": "Cha Keaw L...",
+            "quantity": "x2",
+            "unit_price": null,
+            "price": "60.000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "60.000",
+        "cash": null,
+        "change": null
+      }
+    },
+    {
+      "id": "cord-v2-dev-0057",
+      "truth": {
+        "line_items": [
+          {
+            "name": "SEAFOOD MARINARA",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "85,000"
+          },
+          {
+            "name": "CREAMY MARINARA SALMON",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "85.500"
+          },
+          {
+            "name": "LYCHEE ICE TEA",
+            "quantity": "2",
+            "unit_price": null,
+            "price": "77,000"
+          }
+        ],
+        "subtotal": "247,500",
+        "tax": "26,235",
+        "service_charge": "14,850",
+        "discount": null,
+        "total": "288,585",
+        "cash": null,
+        "change": null
+      }
+    },
+    {
+      "id": "cord-v2-dev-0064",
+      "truth": {
+        "line_items": [
+          {
+            "name": "WHOLE WHEAT PAN BREAD",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "20,000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "20,000",
+        "cash": "100,000",
+        "change": "80,000"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0065",
+      "truth": {
+        "line_items": [
+          {
+            "name": "BASO TAHU",
+            "quantity": "1",
+            "unit_price": "43.636",
+            "price": "43.636"
+          },
+          {
+            "name": "NASI PUTIH",
+            "quantity": "1",
+            "unit_price": "6.000",
+            "price": "6.000"
+          }
+        ],
+        "subtotal": "49.636",
+        "tax": "4.964",
+        "service_charge": null,
+        "discount": null,
+        "total": "54.600",
+        "cash": "60.100",
+        "change": "5.500"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0066",
+      "truth": {
+        "line_items": [
+          {
+            "name": "AIR MINERAL",
+            "quantity": null,
+            "unit_price": null,
+            "price": "7,000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "7,000",
+        "cash": "7,000",
+        "change": null
+      }
+    },
+    {
+      "id": "cord-v2-dev-0071",
+      "truth": {
+        "line_items": [
+          {
+            "name": "Dum Dum Thai Coffee",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "19.000"
+          }
+        ],
+        "subtotal": "20.000",
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "20.000",
+        "cash": "50.000",
+        "change": "30.000"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0078",
+      "truth": {
+        "line_items": [
+          {
+            "name": "Mineral Water",
+            "quantity": "2",
+            "unit_price": null,
+            "price": "18 000"
+          },
+          {
+            "name": "Teh Tawar Dingin",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "11.000"
+          },
+          {
+            "name": "Soto Betawi",
+            "quantity": "2",
+            "unit_price": null,
+            "price": "116.000"
+          },
+          {
+            "name": "NASI PUTIH",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "9.000"
+          }
+        ],
+        "subtotal": "154 000",
+        "tax": "16 170",
+        "service_charge": "7 700",
+        "discount": null,
+        "total": "177.870",
+        "cash": null,
+        "change": null
+      }
+    },
+    {
+      "id": "cord-v2-dev-0081",
+      "truth": {
+        "line_items": [
+          {
+            "name": "SURIMI",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "29,091"
+          },
+          {
+            "name": "CREAMY CHK CLS FTC",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "42,727"
+          },
+          {
+            "name": "MIX 4FUN CHOCOLATE",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "19,091"
+          },
+          {
+            "name": "GREEN ITSODA PITCHER",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "60,909"
+          },
+          {
+            "name": "SC/R GRILLED STEAK",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "99,091"
+          }
+        ],
+        "subtotal": "250,909",
+        "tax": "25,091",
+        "service_charge": null,
+        "discount": null,
+        "total": "276,000",
+        "cash": null,
+        "change": null
+      }
+    },
+    {
+      "id": "cord-v2-dev-0082",
+      "truth": {
+        "line_items": [
+          {
+            "name": "PEARL CHOCO TEA",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "17.000"
+          },
+          {
+            "name": "GREEN TEA LYCHEE",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "18.000"
+          },
+          {
+            "name": "TUTUP SEAL",
+            "quantity": "2",
+            "unit_price": null,
+            "price": "0"
+          },
+          {
+            "name": "CUP 14 OZ",
+            "quantity": "2",
+            "unit_price": null,
+            "price": "0"
+          }
+        ],
+        "subtotal": "35.000",
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "35.000",
+        "cash": "100.000",
+        "change": "65.000"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0084",
+      "truth": {
+        "line_items": [
+          {
+            "name": "HAZELNUT CHOCO MT (R)",
+            "quantity": "1 x",
+            "unit_price": null,
+            "price": "24,000"
+          },
+          {
+            "name": "HAZELNUT CHOCO MT (R)",
+            "quantity": "1 x",
+            "unit_price": null,
+            "price": "24,000"
+          }
+        ],
+        "subtotal": "52,000",
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "52,000",
+        "cash": null,
+        "change": null
+      }
+    },
+    {
+      "id": "cord-v2-dev-0086",
+      "truth": {
+        "line_items": [
+          {
+            "name": "LEMONADE22OZ",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "26,000"
+          }
+        ],
+        "subtotal": "26,000",
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "26,000",
+        "cash": null,
+        "change": "0"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0087",
+      "truth": {
+        "line_items": [
+          {
+            "name": "M-Passion Fruit Mac",
+            "quantity": "1X",
+            "unit_price": "@29,000",
+            "price": "29,000"
+          }
+        ],
+        "subtotal": "29,000",
+        "tax": "0",
+        "service_charge": null,
+        "discount": null,
+        "total": "29,000",
+        "cash": "30,000",
+        "change": "1,000"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0097",
+      "truth": {
+        "line_items": [
+          {
+            "name": "Lemon Tea (L)",
+            "quantity": "1",
+            "unit_price": null,
+            "price": "25.000"
+          }
+        ],
+        "subtotal": null,
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "25.000",
+        "cash": "30.000",
+        "change": "5.000"
+      }
+    },
+    {
+      "id": "cord-v2-dev-0099",
+      "truth": {
+        "line_items": [
+          {
+            "name": "Giant Squid",
+            "quantity": "x1",
+            "unit_price": null,
+            "price": "Rp. 39.000"
+          }
+        ],
+        "subtotal": "Rp. 39.000",
+        "tax": null,
+        "service_charge": null,
+        "discount": null,
+        "total": "Rp. 39.000",
+        "cash": "Rp. 50.000",
+        "change": "Rp. 11.000"
+      }
+    }
+  ],
+  "repeats": [
+    {
+      "repeat": 1,
+      "predictions": [
+        {
+          "sample_id": "cord-v2-dev-0002",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "S-Ovaltine",
+                "quantity": "50%",
+                "unit_price": "20,000",
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "18,181",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "100,000",
+            "change": "80,000"
+          },
+          "latency_s": 3.3946294999914244,
+          "harness_wall_s": 3.405065900005866,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1494,
+          "output_tokens": 143,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0006",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "POTATO SAUSAGE BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "19,000"
+              },
+              {
+                "name": "OREO GREEN TEA SPREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "52,000"
+              },
+              {
+                "name": "WHITE CHOCO BANANA SPREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "52,000"
+              }
+            ],
+            "subtotal": "123,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "123,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 5.375419199990574,
+          "harness_wall_s": 5.38649450003868,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2231,
+          "output_tokens": 224,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0008",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "TALAM UNGU",
+                "quantity": "3X",
+                "unit_price": "@6500",
+                "price": "19,500"
+              },
+              {
+                "name": "DISC ITEM",
+                "quantity": null,
+                "unit_price": "-40.000%",
+                "price": "-7,800"
+              },
+              {
+                "name": "MIKA KECIL",
+                "quantity": "1X",
+                "unit_price": "@0",
+                "price": "0"
+              }
+            ],
+            "subtotal": "11,700",
+            "tax": null,
+            "service_charge": null,
+            "discount": "-7,800",
+            "total": "11,700",
+            "cash": "20,000",
+            "change": "8,300"
+          },
+          "latency_s": 5.133668199996464,
+          "harness_wall_s": 5.142086800013203,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1671,
+          "output_tokens": 238,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0009",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Tahu Ikan Oma Giok",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20. 000"
+              }
+            ],
+            "subtotal": "20.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20.000",
+            "cash": "20. 000",
+            "change": "0"
+          },
+          "latency_s": 4.949186900048517,
+          "harness_wall_s": 4.9688191000022925,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3071,
+          "output_tokens": 133,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0013",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "MINERAL 600 ML",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "7,727"
+              },
+              {
+                "name": "BULGOGI RICE R",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "33,636"
+              }
+            ],
+            "subtotal": "41,364",
+            "tax": "4,136",
+            "service_charge": null,
+            "discount": null,
+            "total": "45,500",
+            "cash": "50,000",
+            "change": "-4,500"
+          },
+          "latency_s": 5.612936000048649,
+          "harness_wall_s": 5.630858100019395,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2755,
+          "output_tokens": 190,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0016",
+          "receipt": {
+            "line_items": [
+              {
+                "name": null,
+                "quantity": "1",
+                "unit_price": "20,000",
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "20,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "100,000",
+            "change": "80,000"
+          },
+          "latency_s": 20.80628150003031,
+          "harness_wall_s": 20.82940200000303,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3222,
+          "output_tokens": 137,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0019",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "FUTAMI 17 GREEN TEA (CLAS",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "12,500"
+              },
+              {
+                "name": "EGG TART",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "13,000"
+              },
+              {
+                "name": "GRAIN CROQUE MONSIEUR",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "17,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "42,500",
+            "cash": "50,000",
+            "change": "7,500"
+          },
+          "latency_s": 5.408878799993545,
+          "harness_wall_s": 5.423663800000213,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2215,
+          "output_tokens": 232,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0022",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "RedVelvet Nutella",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "280,000"
+              },
+              {
+                "name": "Free Mini Candle",
+                "quantity": ".5",
+                "unit_price": null,
+                "price": null
+              },
+              {
+                "name": "Large Box",
+                "quantity": "1",
+                "unit_price": null,
+                "price": null
+              }
+            ],
+            "subtotal": "280,000",
+            "tax": "28,000",
+            "service_charge": null,
+            "discount": null,
+            "total": "308,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 4.611537800054066,
+          "harness_wall_s": 4.628317199996673,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1773,
+          "output_tokens": 206,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0023",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "BUBBLE GUM",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "18,182"
+              }
+            ],
+            "subtotal": "18,182",
+            "tax": "1,818",
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "20,000",
+            "change": null
+          },
+          "latency_s": 3.3111446000402793,
+          "harness_wall_s": 3.3274453000049107,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1656,
+          "output_tokens": 133,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0024",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "PAIN AU CHOCOLATE",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "11,000"
+              },
+              {
+                "name": "CHOCO CUSTARD PASTRY",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "12,000"
+              },
+              {
+                "name": "MILK PASTRY ROLL",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "9,000"
+              },
+              {
+                "name": "REAL CHEESE INSIDE BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "13,500"
+              },
+              {
+                "name": "SAUSAGE BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "15,000"
+              },
+              {
+                "name": "HAM CHEESE FLAT BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "80,500",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "80,500",
+            "cash": "100,000",
+            "change": "19,500"
+          },
+          "latency_s": 9.999421400018036,
+          "harness_wall_s": 10.010704900021665,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3193,
+          "output_tokens": 381,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0027",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "THAI ICED TEA (L)",
+                "quantity": "1",
+                "unit_price": "16,363",
+                "price": "16,363"
+              }
+            ],
+            "subtotal": "16,363",
+            "tax": "1,636",
+            "service_charge": null,
+            "discount": null,
+            "total": "17,999",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 15.780102999997325,
+          "harness_wall_s": 15.821117599960417,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 4259,
+          "output_tokens": 136,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0029",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Sabun Beras 1",
+                "quantity": "30000",
+                "unit_price": null,
+                "price": "30000"
+              }
+            ],
+            "subtotal": "30000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": null,
+            "cash": "50000",
+            "change": "20000"
+          },
+          "latency_s": 3.4900524000404403,
+          "harness_wall_s": 3.5072688999935053,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1701,
+          "output_tokens": 130,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0030",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "REDBEAN BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "9,000"
+              },
+              {
+                "name": "FRANKFRUT S/USAGE ROLL",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "12,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "21,000",
+            "cash": "50,000",
+            "change": "29,000"
+          },
+          "latency_s": 7.413807299977634,
+          "harness_wall_s": 7.450708899996243,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3538,
+          "output_tokens": 179,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0033",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "GRAINS PAN BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20,500"
+              },
+              {
+                "name": "ICED HIBISCUS LYCHEE TEA",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "37,000"
+              }
+            ],
+            "subtotal": "57,500",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": null,
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 4.083832899981644,
+          "harness_wall_s": 4.097031900018919,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1629,
+          "output_tokens": 169,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0035",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "BLACK PEPPER MEATBALL",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "76,500"
+              },
+              {
+                "name": "QUARTO FORMANGGI PASTA",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "82,500"
+              },
+              {
+                "name": "GREEN TEA WITH CRUMBLE",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "56,000"
+              },
+              {
+                "name": "ORIGINAL BREWED TEA",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "46,000"
+              }
+            ],
+            "subtotal": "261,000",
+            "tax": "27,666",
+            "service_charge": "15,660",
+            "discount": null,
+            "total": "304,326",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 8.961492000031285,
+          "harness_wall_s": 8.987879000022076,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3285,
+          "output_tokens": 285,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0050",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "CHOCOLATE ECLAIR",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "26,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "26,000",
+            "cash": "26,000",
+            "change": "0"
+          },
+          "latency_s": 3.5288338999962434,
+          "harness_wall_s": 3.542059400002472,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1732,
+          "output_tokens": 126,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0055",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Cha Keaw L...",
+                "quantity": "x2",
+                "unit_price": null,
+                "price": "60.000"
+              },
+              {
+                "name": "Cha Keaw L...",
+                "quantity": "x2",
+                "unit_price": null,
+                "price": "60.000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "60.000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 4.585565899964422,
+          "harness_wall_s": 4.6247884999611415,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2234,
+          "output_tokens": 163,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0057",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "SEAFOOD MARINARA",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "85,000"
+              },
+              {
+                "name": "CREAMY MARINARA SALMON",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "85,500"
+              },
+              {
+                "name": "LYCHEE ICE TEA",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "77,000"
+              }
+            ],
+            "subtotal": "247,500",
+            "tax": "14,850",
+            "service_charge": "26,235",
+            "discount": null,
+            "total": "288,585",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 5.939804699970409,
+          "harness_wall_s": 5.958412299980409,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2468,
+          "output_tokens": 234,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0064",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "1 WHOLE WHEAT PAN BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "20,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "100,000",
+            "change": "80,000"
+          },
+          "latency_s": 3.61124200001359,
+          "harness_wall_s": 3.6215455000055954,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1376,
+          "output_tokens": 140,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0065",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "BASO TAHU",
+                "quantity": "1",
+                "unit_price": "43.636",
+                "price": "43.636"
+              },
+              {
+                "name": "NASI PUTIH",
+                "quantity": "1",
+                "unit_price": "6.000",
+                "price": "6.000"
+              }
+            ],
+            "subtotal": "49.636",
+            "tax": "4.964",
+            "service_charge": null,
+            "discount": null,
+            "total": "54.600",
+            "cash": "60.100",
+            "change": "5.500"
+          },
+          "latency_s": 7.103517199982889,
+          "harness_wall_s": 7.119559400016442,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3413,
+          "output_tokens": 195,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0066",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "AIR MINERAL",
+                "quantity": null,
+                "unit_price": null,
+                "price": "7,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "7,000",
+            "cash": "7,000",
+            "change": null
+          },
+          "latency_s": 3.3512868999969214,
+          "harness_wall_s": 3.376609599974472,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1664,
+          "output_tokens": 116,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0071",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Dum Dum Thai Coffee",
+                "quantity": "1",
+                "unit_price": "19.000",
+                "price": "19.000"
+              },
+              {
+                "name": "Ice",
+                "quantity": "1",
+                "unit_price": "1.000",
+                "price": "1.000"
+              }
+            ],
+            "subtotal": "20.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20.000",
+            "cash": "50.000",
+            "change": "30.000"
+          },
+          "latency_s": 5.1877737999893725,
+          "harness_wall_s": 5.203530500002671,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2321,
+          "output_tokens": 188,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0078",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Mineral Water",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "18 000"
+              },
+              {
+                "name": "Teh Tawar Dingin",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "11.000"
+              },
+              {
+                "name": "Soto Betawi",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "116.000"
+              },
+              {
+                "name": "NASI PUTIH",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "9 000"
+              }
+            ],
+            "subtotal": "154 000",
+            "tax": "16 170",
+            "service_charge": "7 700",
+            "discount": null,
+            "total": "177.870",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 7.227417599991895,
+          "harness_wall_s": 7.2436249000020325,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2252,
+          "output_tokens": 274,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0081",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "SURIMI",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "29,091"
+              },
+              {
+                "name": "CREAMY CHK CLS FTC",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "42,727"
+              },
+              {
+                "name": "MIX 4FUN CHOCOLATE",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "19,091"
+              },
+              {
+                "name": "GREEN ITSODA PITCHER",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "60,909"
+              },
+              {
+                "name": "SC/R GRILLED STEAK",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "99,091"
+              }
+            ],
+            "subtotal": "250,909",
+            "tax": "25,091",
+            "service_charge": null,
+            "discount": null,
+            "total": "276,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 7.210745999997016,
+          "harness_wall_s": 7.221441300003789,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2165,
+          "output_tokens": 322,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0082",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "PEARL CHOCO TEA",
+                "quantity": "1",
+                "unit_price": "17.000",
+                "price": "17.000"
+              },
+              {
+                "name": "GREEN TEA LYCHEE",
+                "quantity": "1",
+                "unit_price": "18.000",
+                "price": "18.000"
+              },
+              {
+                "name": "TUTUP SEAL",
+                "quantity": "2",
+                "unit_price": "0",
+                "price": "0"
+              },
+              {
+                "name": "CUP 14 OZ",
+                "quantity": "2",
+                "unit_price": "0",
+                "price": "0"
+              }
+            ],
+            "subtotal": "35.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "35.000",
+            "cash": "100.000",
+            "change": "65.000"
+          },
+          "latency_s": 5.937122299976181,
+          "harness_wall_s": 5.944127399998251,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1730,
+          "output_tokens": 284,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0084",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "HAZELNUT CHOCO NT ( R )",
+                "quantity": "1 x",
+                "unit_price": null,
+                "price": "24,000"
+              },
+              {
+                "name": "PEARL ( R )",
+                "quantity": null,
+                "unit_price": null,
+                "price": "4,000"
+              },
+              {
+                "name": "HAZELNUT CHOCO MT « R)",
+                "quantity": "1 x",
+                "unit_price": null,
+                "price": "24,000"
+              }
+            ],
+            "subtotal": "52,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "52,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 6.8498508999473415,
+          "harness_wall_s": 6.863157899992075,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3145,
+          "output_tokens": 227,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0086",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "LEMONADE 22OZ",
+                "quantity": "1",
+                "unit_price": "26,000",
+                "price": "26,000"
+              }
+            ],
+            "subtotal": "26,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "26,000",
+            "cash": "26,000",
+            "change": "0"
+          },
+          "latency_s": 4.368056799983606,
+          "harness_wall_s": 4.380277399963234,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2248,
+          "output_tokens": 139,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0087",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "M-Passion Fruit Mac",
+                "quantity": "1X",
+                "unit_price": "@29,000",
+                "price": "29,000"
+              }
+            ],
+            "subtotal": "29,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "29,000",
+            "cash": "30,000",
+            "change": "1,000"
+          },
+          "latency_s": 4.387393400014844,
+          "harness_wall_s": 4.39983809995465,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2278,
+          "output_tokens": 141,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0097",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Lemon Tea (L)",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "25.000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "25.000",
+            "cash": "30.000",
+            "change": "5.000"
+          },
+          "latency_s": 4.049847799993586,
+          "harness_wall_s": 4.062816399964504,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2204,
+          "output_tokens": 128,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0099",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Giant Squid",
+                "quantity": "x1",
+                "unit_price": null,
+                "price": "Rp. 39.000"
+              }
+            ],
+            "subtotal": "Rp. 39.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "Rp. 39.000",
+            "cash": "Rp. 50.000",
+            "change": "Rp. 11.000"
+          },
+          "latency_s": 4.4636258000391535,
+          "harness_wall_s": 4.4721915000118315,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2281,
+          "output_tokens": 150,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        }
+      ]
+    },
+    {
+      "repeat": 2,
+      "predictions": [
+        {
+          "sample_id": "cord-v2-dev-0002",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "S-Ovaltine",
+                "quantity": "50%",
+                "unit_price": "20,000",
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "18,181",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "100,000",
+            "change": "80,000"
+          },
+          "latency_s": 2.690885399992112,
+          "harness_wall_s": 2.700047899968922,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1494,
+          "output_tokens": 143,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0006",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "POTATO SAUSAGE BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "19,000"
+              },
+              {
+                "name": "OREO GREEN TEA SPREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "52,000"
+              },
+              {
+                "name": "WHITE CHOCO BANANA SPREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "52,000"
+              }
+            ],
+            "subtotal": "123,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "123,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 4.376786799984984,
+          "harness_wall_s": 4.386672200052999,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2231,
+          "output_tokens": 224,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0008",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "TALAM UNGU",
+                "quantity": "3X",
+                "unit_price": "@6500",
+                "price": "19,500"
+              },
+              {
+                "name": "DISC ITEM",
+                "quantity": null,
+                "unit_price": "-40.000%",
+                "price": "-7,800"
+              },
+              {
+                "name": "MIKA KECIL",
+                "quantity": "1X",
+                "unit_price": "@0",
+                "price": "0"
+              }
+            ],
+            "subtotal": "11,700",
+            "tax": null,
+            "service_charge": null,
+            "discount": "-7,800",
+            "total": "11,700",
+            "cash": "20,000",
+            "change": "8,300"
+          },
+          "latency_s": 4.337514399958309,
+          "harness_wall_s": 4.344512899988331,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1671,
+          "output_tokens": 238,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0009",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Tahu Ikan Oma Giok",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20. 000"
+              }
+            ],
+            "subtotal": "20.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20.000",
+            "cash": "20. 000",
+            "change": "0"
+          },
+          "latency_s": 3.1810259000048973,
+          "harness_wall_s": 3.190646299975924,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3071,
+          "output_tokens": 133,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0013",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "MINERAL 600 ML",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "7,727"
+              },
+              {
+                "name": "BULGOGI RICE R",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "33,636"
+              }
+            ],
+            "subtotal": "41,364",
+            "tax": "4,136",
+            "service_charge": null,
+            "discount": null,
+            "total": "45,500",
+            "cash": "50,000",
+            "change": "-4,500"
+          },
+          "latency_s": 3.848723399976734,
+          "harness_wall_s": 3.8593417000374757,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2755,
+          "output_tokens": 190,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0016",
+          "receipt": {
+            "line_items": [
+              {
+                "name": null,
+                "quantity": "1",
+                "unit_price": "20,000",
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "20,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "100,000",
+            "change": "80,000"
+          },
+          "latency_s": 4.837549499992747,
+          "harness_wall_s": 4.852847300004214,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3222,
+          "output_tokens": 137,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0019",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "FUTAMI 17 GREEN TEA (CLAS",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "12,500"
+              },
+              {
+                "name": "EGG TART",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "13,000"
+              },
+              {
+                "name": "GRAIN CROQUE MONSIEUR",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "17,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "42,500",
+            "cash": "50,000",
+            "change": "7,500"
+          },
+          "latency_s": 4.74586540000746,
+          "harness_wall_s": 4.753314099973068,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2215,
+          "output_tokens": 232,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0022",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "RedVelvet Nutella",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "280,000"
+              },
+              {
+                "name": "Free Mini Candle",
+                "quantity": ".5",
+                "unit_price": null,
+                "price": null
+              },
+              {
+                "name": "Large Box",
+                "quantity": "1",
+                "unit_price": null,
+                "price": null
+              }
+            ],
+            "subtotal": "280,000",
+            "tax": "28,000",
+            "service_charge": null,
+            "discount": null,
+            "total": "308,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 3.8083775999839418,
+          "harness_wall_s": 3.8155469999765046,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1773,
+          "output_tokens": 206,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0023",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "BUBBLE GUM",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "18,182"
+              }
+            ],
+            "subtotal": "18,182",
+            "tax": "1,818",
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "20,000",
+            "change": null
+          },
+          "latency_s": 2.5610695999930613,
+          "harness_wall_s": 2.5683176000020467,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1656,
+          "output_tokens": 133,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0024",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "PAIN AU CHOCOLATE",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "11,000"
+              },
+              {
+                "name": "CHOCO CUSTARD PASTRY",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "12,000"
+              },
+              {
+                "name": "MILK PASTRY ROLL",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "9,000"
+              },
+              {
+                "name": "REAL CHEESE INSIDE BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "13,500"
+              },
+              {
+                "name": "SAUSAGE BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "15,000"
+              },
+              {
+                "name": "HAM CHEESE FLAT BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "80,500",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "80,500",
+            "cash": "100,000",
+            "change": "19,500"
+          },
+          "latency_s": 8.168395400047302,
+          "harness_wall_s": 8.177874099987093,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3193,
+          "output_tokens": 381,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0027",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "THAI ICED TEA (L)",
+                "quantity": "1",
+                "unit_price": "16,363",
+                "price": "16,363"
+              }
+            ],
+            "subtotal": "16,363",
+            "tax": "1,636",
+            "service_charge": null,
+            "discount": null,
+            "total": "17,999",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 5.1733330999850295,
+          "harness_wall_s": 5.195226899988484,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 4259,
+          "output_tokens": 136,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0029",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Sabun Beras 1",
+                "quantity": "30000",
+                "unit_price": null,
+                "price": "30000"
+              }
+            ],
+            "subtotal": "30000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": null,
+            "cash": "50000",
+            "change": "20000"
+          },
+          "latency_s": 2.539259699988179,
+          "harness_wall_s": 2.546096000005491,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1701,
+          "output_tokens": 130,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0030",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "REDBEAN BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "9,000"
+              },
+              {
+                "name": "FRANKFRUT S/USAGE ROLL",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "12,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "21,000",
+            "cash": "50,000",
+            "change": "29,000"
+          },
+          "latency_s": 5.222518700000364,
+          "harness_wall_s": 5.240981900016777,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3538,
+          "output_tokens": 179,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0033",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "GRAINS PAN BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20,500"
+              },
+              {
+                "name": "ICED HIBISCUS LYCHEE TEA",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "37,000"
+              }
+            ],
+            "subtotal": "57,500",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": null,
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 3.187324400001671,
+          "harness_wall_s": 3.1939853000221774,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1629,
+          "output_tokens": 169,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0035",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "BLACK PEPPER MEATBALL",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "76,500"
+              },
+              {
+                "name": "QUARTO FORMANGGI PASTA",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "82,500"
+              },
+              {
+                "name": "GREEN TEA WITH CRUMBLE",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "56,000"
+              },
+              {
+                "name": "ORIGINAL BREWED TEA",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "46,000"
+              }
+            ],
+            "subtotal": "261,000",
+            "tax": "27,666",
+            "service_charge": "15,660",
+            "discount": null,
+            "total": "304,326",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 6.775567500037141,
+          "harness_wall_s": 6.793317599978764,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3285,
+          "output_tokens": 285,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0050",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "CHOCOLATE ECLAIR",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "26,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "26,000",
+            "cash": "26,000",
+            "change": "0"
+          },
+          "latency_s": 2.5069659000146203,
+          "harness_wall_s": 2.519022800028324,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1732,
+          "output_tokens": 126,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0055",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Cha Keaw L...",
+                "quantity": "x2",
+                "unit_price": null,
+                "price": "60.000"
+              },
+              {
+                "name": "Cha Keaw L...",
+                "quantity": "x2",
+                "unit_price": null,
+                "price": "60.000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "60.000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 3.3702144999988377,
+          "harness_wall_s": 3.382508099952247,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2234,
+          "output_tokens": 163,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0057",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "SEAFOOD MARINARA",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "85,000"
+              },
+              {
+                "name": "CREAMY MARINARA SALMON",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "85,500"
+              },
+              {
+                "name": "LYCHEE ICE TEA",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "77,000"
+              }
+            ],
+            "subtotal": "247,500",
+            "tax": "14,850",
+            "service_charge": "26,235",
+            "discount": null,
+            "total": "288,585",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 4.953905899950769,
+          "harness_wall_s": 4.967201999970712,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2468,
+          "output_tokens": 234,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0064",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "1 WHOLE WHEAT PAN BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "20,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "100,000",
+            "change": "80,000"
+          },
+          "latency_s": 2.7999970000237226,
+          "harness_wall_s": 2.808986200019717,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1376,
+          "output_tokens": 140,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0065",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "BASO TAHU",
+                "quantity": "1",
+                "unit_price": "43.636",
+                "price": "43.636"
+              },
+              {
+                "name": "NASI PUTIH",
+                "quantity": "1",
+                "unit_price": "6.000",
+                "price": "6.000"
+              }
+            ],
+            "subtotal": "49.636",
+            "tax": "4.964",
+            "service_charge": null,
+            "discount": null,
+            "total": "54.600",
+            "cash": "60.100",
+            "change": "5.500"
+          },
+          "latency_s": 5.6892986000166275,
+          "harness_wall_s": 5.704753699945286,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3413,
+          "output_tokens": 195,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0066",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "AIR MINERAL",
+                "quantity": null,
+                "unit_price": null,
+                "price": "7,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "7,000",
+            "cash": "7,000",
+            "change": null
+          },
+          "latency_s": 2.735736500006169,
+          "harness_wall_s": 2.7443696999689564,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1664,
+          "output_tokens": 116,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0071",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Dum Dum Thai Coffee",
+                "quantity": "1",
+                "unit_price": "19.000",
+                "price": "19.000"
+              },
+              {
+                "name": "Ice",
+                "quantity": "1",
+                "unit_price": "1.000",
+                "price": "1.000"
+              }
+            ],
+            "subtotal": "20.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20.000",
+            "cash": "50.000",
+            "change": "30.000"
+          },
+          "latency_s": 4.9404429999995045,
+          "harness_wall_s": 4.949512099963613,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2321,
+          "output_tokens": 188,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0078",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Mineral Water",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "18 000"
+              },
+              {
+                "name": "Teh Tawar Dingin",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "11.000"
+              },
+              {
+                "name": "Soto Betawi",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "116.000"
+              },
+              {
+                "name": "NASI PUTIH",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "9 000"
+              }
+            ],
+            "subtotal": "154 000",
+            "tax": "16 170",
+            "service_charge": "7 700",
+            "discount": null,
+            "total": "177.870",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 7.47333270002855,
+          "harness_wall_s": 7.484789199952502,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2252,
+          "output_tokens": 274,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0081",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "SURIMI",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "29,091"
+              },
+              {
+                "name": "CREAMY CHK CLS FTC",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "42,727"
+              },
+              {
+                "name": "MIX 4FUN CHOCOLATE",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "19,091"
+              },
+              {
+                "name": "GREEN ITSODA PITCHER",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "60,909"
+              },
+              {
+                "name": "SC/R GRILLED STEAK",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "99,091"
+              }
+            ],
+            "subtotal": "250,909",
+            "tax": "25,091",
+            "service_charge": null,
+            "discount": null,
+            "total": "276,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 7.9825729000149295,
+          "harness_wall_s": 7.992053200025111,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2165,
+          "output_tokens": 322,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0082",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "PEARL CHOCO TEA",
+                "quantity": "1",
+                "unit_price": "17.000",
+                "price": "17.000"
+              },
+              {
+                "name": "GREEN TEA LYCHEE",
+                "quantity": "1",
+                "unit_price": "18.000",
+                "price": "18.000"
+              },
+              {
+                "name": "TUTUP SEAL",
+                "quantity": "2",
+                "unit_price": "0",
+                "price": "0"
+              },
+              {
+                "name": "CUP 14 OZ",
+                "quantity": "2",
+                "unit_price": "0",
+                "price": "0"
+              }
+            ],
+            "subtotal": "35.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "35.000",
+            "cash": "100.000",
+            "change": "65.000"
+          },
+          "latency_s": 7.723427799995989,
+          "harness_wall_s": 7.733543800015468,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1730,
+          "output_tokens": 284,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0084",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "HAZELNUT CHOCO NT ( R )",
+                "quantity": "1 x",
+                "unit_price": null,
+                "price": "24,000"
+              },
+              {
+                "name": "PEARL ( R )",
+                "quantity": null,
+                "unit_price": null,
+                "price": "4,000"
+              },
+              {
+                "name": "HAZELNUT CHOCO MT « R)",
+                "quantity": "1 x",
+                "unit_price": null,
+                "price": "24,000"
+              }
+            ],
+            "subtotal": "52,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "52,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 9.795977799978573,
+          "harness_wall_s": 9.808709700009786,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3145,
+          "output_tokens": 227,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0086",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "LEMONADE 22OZ",
+                "quantity": "1",
+                "unit_price": "26,000",
+                "price": "26,000"
+              }
+            ],
+            "subtotal": "26,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "26,000",
+            "cash": "26,000",
+            "change": "0"
+          },
+          "latency_s": 4.50860369997099,
+          "harness_wall_s": 4.517228799988516,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2248,
+          "output_tokens": 139,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0087",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "M-Passion Fruit Mac",
+                "quantity": "1X",
+                "unit_price": "@29,000",
+                "price": "29,000"
+              }
+            ],
+            "subtotal": "29,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "29,000",
+            "cash": "30,000",
+            "change": "1,000"
+          },
+          "latency_s": 4.9268702999688685,
+          "harness_wall_s": 4.937837899953593,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2278,
+          "output_tokens": 141,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0097",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Lemon Tea (L)",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "25.000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "25.000",
+            "cash": "30.000",
+            "change": "5.000"
+          },
+          "latency_s": 5.750444700010121,
+          "harness_wall_s": 5.760188699990977,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2204,
+          "output_tokens": 128,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0099",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Giant Squid",
+                "quantity": "x1",
+                "unit_price": null,
+                "price": "Rp. 39.000"
+              }
+            ],
+            "subtotal": "Rp. 39.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "Rp. 39.000",
+            "cash": "Rp. 50.000",
+            "change": "Rp. 11.000"
+          },
+          "latency_s": 4.419962299987674,
+          "harness_wall_s": 4.429940700007137,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2281,
+          "output_tokens": 150,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        }
+      ]
+    },
+    {
+      "repeat": 3,
+      "predictions": [
+        {
+          "sample_id": "cord-v2-dev-0002",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "S-Ovaltine",
+                "quantity": "50%",
+                "unit_price": "20,000",
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "18,181",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "100,000",
+            "change": "80,000"
+          },
+          "latency_s": 4.202899499970954,
+          "harness_wall_s": 4.210130399966147,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1494,
+          "output_tokens": 143,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0006",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "POTATO SAUSAGE BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "19,000"
+              },
+              {
+                "name": "OREO GREEN TEA SPREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "52,000"
+              },
+              {
+                "name": "WHITE CHOCO BANANA SPREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "52,000"
+              }
+            ],
+            "subtotal": "123,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "123,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 7.106317400000989,
+          "harness_wall_s": 7.1150307999923825,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2231,
+          "output_tokens": 224,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0008",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "TALAM UNGU",
+                "quantity": "3X",
+                "unit_price": "@6500",
+                "price": "19,500"
+              },
+              {
+                "name": "DISC ITEM",
+                "quantity": null,
+                "unit_price": "-40.000%",
+                "price": "-7,800"
+              },
+              {
+                "name": "MIKA KECIL",
+                "quantity": "1X",
+                "unit_price": "@0",
+                "price": "0"
+              }
+            ],
+            "subtotal": "11,700",
+            "tax": null,
+            "service_charge": null,
+            "discount": "-7,800",
+            "total": "11,700",
+            "cash": "20,000",
+            "change": "8,300"
+          },
+          "latency_s": 10.166974899999332,
+          "harness_wall_s": 10.174667200015392,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1671,
+          "output_tokens": 238,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0009",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Tahu Ikan Oma Giok",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20. 000"
+              }
+            ],
+            "subtotal": "20.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20.000",
+            "cash": "20. 000",
+            "change": "0"
+          },
+          "latency_s": 6.529673500044737,
+          "harness_wall_s": 6.543874299968593,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3071,
+          "output_tokens": 133,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0013",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "MINERAL 600 ML",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "7,727"
+              },
+              {
+                "name": "BULGOGI RICE R",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "33,636"
+              }
+            ],
+            "subtotal": "41,364",
+            "tax": "4,136",
+            "service_charge": null,
+            "discount": null,
+            "total": "45,500",
+            "cash": "50,000",
+            "change": "-4,500"
+          },
+          "latency_s": 9.836506400024518,
+          "harness_wall_s": 9.849219499970786,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2755,
+          "output_tokens": 190,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0016",
+          "receipt": {
+            "line_items": [
+              {
+                "name": null,
+                "quantity": "1",
+                "unit_price": "20,000",
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "20,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "100,000",
+            "change": "80,000"
+          },
+          "latency_s": 12.088613100000657,
+          "harness_wall_s": 12.109383400005754,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3222,
+          "output_tokens": 137,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0019",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "FUTAMI 17 GREEN TEA (CLAS",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "12,500"
+              },
+              {
+                "name": "EGG TART",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "13,000"
+              },
+              {
+                "name": "GRAIN CROQUE MONSIEUR",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "17,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "42,500",
+            "cash": "50,000",
+            "change": "7,500"
+          },
+          "latency_s": 4.9481758999754675,
+          "harness_wall_s": 4.963408500014339,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2215,
+          "output_tokens": 232,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0022",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "RedVelvet Nutella",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "280,000"
+              },
+              {
+                "name": "Free Mini Candle",
+                "quantity": ".5",
+                "unit_price": null,
+                "price": null
+              },
+              {
+                "name": "Large Box",
+                "quantity": "1",
+                "unit_price": null,
+                "price": null
+              }
+            ],
+            "subtotal": "280,000",
+            "tax": "28,000",
+            "service_charge": null,
+            "discount": null,
+            "total": "308,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 4.624620599963237,
+          "harness_wall_s": 4.645058800000697,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1773,
+          "output_tokens": 206,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0023",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "BUBBLE GUM",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "18,182"
+              }
+            ],
+            "subtotal": "18,182",
+            "tax": "1,818",
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "20,000",
+            "change": null
+          },
+          "latency_s": 3.43481799995061,
+          "harness_wall_s": 3.45567159994971,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1656,
+          "output_tokens": 133,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0024",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "PAIN AU CHOCOLATE",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "11,000"
+              },
+              {
+                "name": "CHOCO CUSTARD PASTRY",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "12,000"
+              },
+              {
+                "name": "MILK PASTRY ROLL",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "9,000"
+              },
+              {
+                "name": "REAL CHEESE INSIDE BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "13,500"
+              },
+              {
+                "name": "SAUSAGE BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "15,000"
+              },
+              {
+                "name": "HAM CHEESE FLAT BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "80,500",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "80,500",
+            "cash": "100,000",
+            "change": "19,500"
+          },
+          "latency_s": 12.474772299989127,
+          "harness_wall_s": 12.50110560003668,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3193,
+          "output_tokens": 381,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0027",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "THAI ICED TEA (L)",
+                "quantity": "1",
+                "unit_price": "16,363",
+                "price": "16,363"
+              }
+            ],
+            "subtotal": "16,363",
+            "tax": "1,636",
+            "service_charge": null,
+            "discount": null,
+            "total": "17,999",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 6.899665399978403,
+          "harness_wall_s": 6.937406700046267,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 4259,
+          "output_tokens": 136,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0029",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Sabun Beras 1",
+                "quantity": "30000",
+                "unit_price": null,
+                "price": "30000"
+              }
+            ],
+            "subtotal": "30000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": null,
+            "cash": "50000",
+            "change": "20000"
+          },
+          "latency_s": 3.7381929000257514,
+          "harness_wall_s": 3.758760600001551,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1701,
+          "output_tokens": 130,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0030",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "REDBEAN BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "9,000"
+              },
+              {
+                "name": "FRANKFRUT S/USAGE ROLL",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "12,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "21,000",
+            "cash": "50,000",
+            "change": "29,000"
+          },
+          "latency_s": 10.053903399966657,
+          "harness_wall_s": 10.09308309998596,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3538,
+          "output_tokens": 179,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0033",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "GRAINS PAN BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20,500"
+              },
+              {
+                "name": "ICED HIBISCUS LYCHEE TEA",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "37,000"
+              }
+            ],
+            "subtotal": "57,500",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": null,
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 5.88749779999489,
+          "harness_wall_s": 5.905315500043798,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1629,
+          "output_tokens": 169,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0035",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "BLACK PEPPER MEATBALL",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "76,500"
+              },
+              {
+                "name": "QUARTO FORMANGGI PASTA",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "82,500"
+              },
+              {
+                "name": "GREEN TEA WITH CRUMBLE",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "56,000"
+              },
+              {
+                "name": "ORIGINAL BREWED TEA",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "46,000"
+              }
+            ],
+            "subtotal": "261,000",
+            "tax": "27,666",
+            "service_charge": "15,660",
+            "discount": null,
+            "total": "304,326",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 11.307853499951307,
+          "harness_wall_s": 11.334295500011649,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3285,
+          "output_tokens": 285,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0050",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "CHOCOLATE ECLAIR",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "26,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "26,000",
+            "cash": "26,000",
+            "change": "0"
+          },
+          "latency_s": 5.775425700005144,
+          "harness_wall_s": 5.782310999988113,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1732,
+          "output_tokens": 126,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0055",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Cha Keaw L...",
+                "quantity": "x2",
+                "unit_price": null,
+                "price": "60.000"
+              },
+              {
+                "name": "Cha Keaw L...",
+                "quantity": "x2",
+                "unit_price": null,
+                "price": "60.000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "60.000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 5.936991500027943,
+          "harness_wall_s": 5.9455256999935955,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2234,
+          "output_tokens": 163,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0057",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "SEAFOOD MARINARA",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "85,000"
+              },
+              {
+                "name": "CREAMY MARINARA SALMON",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "85,500"
+              },
+              {
+                "name": "LYCHEE ICE TEA",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "77,000"
+              }
+            ],
+            "subtotal": "247,500",
+            "tax": "14,850",
+            "service_charge": "26,235",
+            "discount": null,
+            "total": "288,585",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 12.882309600012377,
+          "harness_wall_s": 12.892735400004312,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2468,
+          "output_tokens": 234,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0064",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "1 WHOLE WHEAT PAN BREAD",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "20,000"
+              }
+            ],
+            "subtotal": "20,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20,000",
+            "cash": "100,000",
+            "change": "80,000"
+          },
+          "latency_s": 6.881441599980462,
+          "harness_wall_s": 6.889880499977153,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1376,
+          "output_tokens": 140,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0065",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "BASO TAHU",
+                "quantity": "1",
+                "unit_price": "43.636",
+                "price": "43.636"
+              },
+              {
+                "name": "NASI PUTIH",
+                "quantity": "1",
+                "unit_price": "6.000",
+                "price": "6.000"
+              }
+            ],
+            "subtotal": "49.636",
+            "tax": "4.964",
+            "service_charge": null,
+            "discount": null,
+            "total": "54.600",
+            "cash": "60.100",
+            "change": "5.500"
+          },
+          "latency_s": 11.346730900055263,
+          "harness_wall_s": 11.363933699962217,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3413,
+          "output_tokens": 195,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0066",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "AIR MINERAL",
+                "quantity": null,
+                "unit_price": null,
+                "price": "7,000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "7,000",
+            "cash": "7,000",
+            "change": null
+          },
+          "latency_s": 4.777092500007711,
+          "harness_wall_s": 4.785301199997775,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1664,
+          "output_tokens": 116,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0071",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Dum Dum Thai Coffee",
+                "quantity": "1",
+                "unit_price": "19.000",
+                "price": "19.000"
+              },
+              {
+                "name": "Ice",
+                "quantity": "1",
+                "unit_price": "1.000",
+                "price": "1.000"
+              }
+            ],
+            "subtotal": "20.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "20.000",
+            "cash": "50.000",
+            "change": "30.000"
+          },
+          "latency_s": 7.6415058999555185,
+          "harness_wall_s": 7.6669989000074565,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2321,
+          "output_tokens": 188,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0078",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Mineral Water",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "18 000"
+              },
+              {
+                "name": "Teh Tawar Dingin",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "11.000"
+              },
+              {
+                "name": "Soto Betawi",
+                "quantity": "2",
+                "unit_price": null,
+                "price": "116.000"
+              },
+              {
+                "name": "NASI PUTIH",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "9 000"
+              }
+            ],
+            "subtotal": "154 000",
+            "tax": "16 170",
+            "service_charge": "7 700",
+            "discount": null,
+            "total": "177.870",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 15.859631000028457,
+          "harness_wall_s": 15.872358799970243,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2252,
+          "output_tokens": 274,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0081",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "SURIMI",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "29,091"
+              },
+              {
+                "name": "CREAMY CHK CLS FTC",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "42,727"
+              },
+              {
+                "name": "MIX 4FUN CHOCOLATE",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "19,091"
+              },
+              {
+                "name": "GREEN ITSODA PITCHER",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "60,909"
+              },
+              {
+                "name": "SC/R GRILLED STEAK",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "99,091"
+              }
+            ],
+            "subtotal": "250,909",
+            "tax": "25,091",
+            "service_charge": null,
+            "discount": null,
+            "total": "276,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 18.963844799960498,
+          "harness_wall_s": 18.98017880000407,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2165,
+          "output_tokens": 322,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0082",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "PEARL CHOCO TEA",
+                "quantity": "1",
+                "unit_price": "17.000",
+                "price": "17.000"
+              },
+              {
+                "name": "GREEN TEA LYCHEE",
+                "quantity": "1",
+                "unit_price": "18.000",
+                "price": "18.000"
+              },
+              {
+                "name": "TUTUP SEAL",
+                "quantity": "2",
+                "unit_price": "0",
+                "price": "0"
+              },
+              {
+                "name": "CUP 14 OZ",
+                "quantity": "2",
+                "unit_price": "0",
+                "price": "0"
+              }
+            ],
+            "subtotal": "35.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "35.000",
+            "cash": "100.000",
+            "change": "65.000"
+          },
+          "latency_s": 13.389075800019782,
+          "harness_wall_s": 13.411663200007752,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 1730,
+          "output_tokens": 284,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0084",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "HAZELNUT CHOCO NT ( R )",
+                "quantity": "1 x",
+                "unit_price": null,
+                "price": "24,000"
+              },
+              {
+                "name": "PEARL ( R )",
+                "quantity": null,
+                "unit_price": null,
+                "price": "4,000"
+              },
+              {
+                "name": "HAZELNUT CHOCO MT « R)",
+                "quantity": "1 x",
+                "unit_price": null,
+                "price": "24,000"
+              }
+            ],
+            "subtotal": "52,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "52,000",
+            "cash": null,
+            "change": null
+          },
+          "latency_s": 14.145789699978195,
+          "harness_wall_s": 14.17776429996593,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 3145,
+          "output_tokens": 227,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0086",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "LEMONADE 22OZ",
+                "quantity": "1",
+                "unit_price": "26,000",
+                "price": "26,000"
+              }
+            ],
+            "subtotal": "26,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "26,000",
+            "cash": "26,000",
+            "change": "0"
+          },
+          "latency_s": 8.98118840000825,
+          "harness_wall_s": 9.007564100029413,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2248,
+          "output_tokens": 139,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0087",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "M-Passion Fruit Mac",
+                "quantity": "1X",
+                "unit_price": "@29,000",
+                "price": "29,000"
+              }
+            ],
+            "subtotal": "29,000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "29,000",
+            "cash": "30,000",
+            "change": "1,000"
+          },
+          "latency_s": 8.672921999997925,
+          "harness_wall_s": 8.698126400006004,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2278,
+          "output_tokens": 141,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0097",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Lemon Tea (L)",
+                "quantity": "1",
+                "unit_price": null,
+                "price": "25.000"
+              }
+            ],
+            "subtotal": null,
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "25.000",
+            "cash": "30.000",
+            "change": "5.000"
+          },
+          "latency_s": 8.153868400026113,
+          "harness_wall_s": 8.173802499950398,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2204,
+          "output_tokens": 128,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        },
+        {
+          "sample_id": "cord-v2-dev-0099",
+          "receipt": {
+            "line_items": [
+              {
+                "name": "Giant Squid",
+                "quantity": "x1",
+                "unit_price": null,
+                "price": "Rp. 39.000"
+              }
+            ],
+            "subtotal": "Rp. 39.000",
+            "tax": null,
+            "service_charge": null,
+            "discount": null,
+            "total": "Rp. 39.000",
+            "cash": "Rp. 50.000",
+            "change": "Rp. 11.000"
+          },
+          "latency_s": 9.620933199999854,
+          "harness_wall_s": 9.644357800018042,
+          "cost_usd": "0",
+          "error": null,
+          "input_tokens": 2281,
+          "output_tokens": 150,
+          "model_served": "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+          "repair_calls": 0,
+          "pipeline_version": null
+        }
+      ]
+    }
+  ],
+  "results": {
+    "summary": {
+      "docs": 30,
+      "repeats": 3,
+      "field_accuracy": {
+        "mean": {
+          "num": 93,
+          "den": 109,
+          "value": 0.8532110091743119
+        },
+        "spread": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "best": 0.8532110091743119,
+        "worst": 0.8532110091743119
+      },
+      "fully_correct": {
+        "mean": {
+          "num": 13,
+          "den": 30,
+          "value": 0.43333333333333335
+        },
+        "spread": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "best": 0.43333333333333335,
+        "worst": 0.43333333333333335
+      },
+      "item_precision": {
+        "mean": {
+          "num": 53,
+          "den": 66,
+          "value": 0.803030303030303
+        },
+        "spread": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "best": 0.803030303030303,
+        "worst": 0.803030303030303
+      },
+      "item_recall": {
+        "mean": {
+          "num": 53,
+          "den": 61,
+          "value": 0.8688524590163934
+        },
+        "spread": {
+          "num": 0,
+          "den": 1,
+          "value": 0.0
+        },
+        "best": 0.8688524590163934,
+        "worst": 0.8688524590163934
+      },
+      "latency_s": {
+        "median_per_doc": 5.3921489999920595,
+        "per_repeat_median_spread": 3.7861606500227936
+      },
+      "input_tokens": {
+        "mean_per_doc": 2373.4666666666667,
+        "reported_for": 90,
+        "per_repeat_mean_spread": 0.0
+      },
+      "output_tokens": {
+        "mean_per_doc": 191.43333333333334,
+        "reported_for": 90,
+        "per_repeat_mean_spread": 0.0
+      },
+      "cost_usd": {
+        "total": "0",
+        "per_doc": "0",
+        "per_repeat_per_doc_spread": "0"
+      },
+      "failed_calls": 0,
+      "repair_calls": 0,
+      "model_served": [
+        "qwen3.5:9b@56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90"
+      ]
+    },
+    "per_repeat": [
+      {
+        "repeat": 1,
+        "field_accuracy": {
+          "num": 93,
+          "den": 109,
+          "value": 0.8532110091743119
+        },
+        "fully_correct": {
+          "num": 13,
+          "den": 30,
+          "value": 0.43333333333333335
+        },
+        "item_precision": {
+          "num": 53,
+          "den": 66,
+          "value": 0.803030303030303
+        },
+        "item_recall": {
+          "num": 53,
+          "den": 61,
+          "value": 0.8688524590163934
+        },
+        "item_exact_precision": {
+          "num": 8,
+          "den": 11,
+          "value": 0.7272727272727273
+        },
+        "item_exact_recall": {
+          "num": 48,
+          "den": 61,
+          "value": 0.7868852459016393
+        },
+        "failed_calls": 0,
+        "per_field": {
+          "subtotal": {
+            "correct": 18,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 6,
+            "absent": 6
+          },
+          "tax": {
+            "correct": 8,
+            "wrong": 1,
+            "missed": 2,
+            "spurious": 0,
+            "absent": 19
+          },
+          "service_charge": {
+            "correct": 2,
+            "wrong": 1,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 27
+          },
+          "discount": {
+            "correct": 0,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 1,
+            "absent": 28
+          },
+          "total": {
+            "correct": 28,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 0,
+            "absent": 1
+          },
+          "cash": {
+            "correct": 19,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 1,
+            "absent": 9
+          },
+          "change": {
+            "correct": 18,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 0,
+            "absent": 11
+          }
+        },
+        "median_latency_s": 5.160720999992918,
+        "input_tokens_mean_per_doc": 2373.4666666666667,
+        "output_tokens_mean_per_doc": 191.43333333333334,
+        "cost_usd_per_doc": "0",
+        "docs": [
+          {
+            "sample_id": "cord-v2-dev-0002",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "missed",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0006",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0008",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "spurious",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 3,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0009",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0013",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0016",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0019",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0022",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 3,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0023",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0024",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 6,
+              "predicted": 6,
+              "matched": 6,
+              "exact": 6
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0027",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0029",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "missed",
+              "total": "absent",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0030",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0033",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "missed",
+              "cash": "missed",
+              "change": "missed"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0035",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 4,
+              "predicted": 4,
+              "matched": 4,
+              "exact": 4
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0050",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0055",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0057",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "wrong",
+              "service_charge": "wrong",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0064",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0065",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0066",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0071",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 2,
+              "matched": 1,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0078",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 4,
+              "predicted": 4,
+              "matched": 4,
+              "exact": 4
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0081",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 5,
+              "predicted": 5,
+              "matched": 5,
+              "exact": 5
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0082",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 4,
+              "predicted": 4,
+              "matched": 4,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0084",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 3,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0086",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "spurious",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0087",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "missed",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0097",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0099",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          }
+        ]
+      },
+      {
+        "repeat": 2,
+        "field_accuracy": {
+          "num": 93,
+          "den": 109,
+          "value": 0.8532110091743119
+        },
+        "fully_correct": {
+          "num": 13,
+          "den": 30,
+          "value": 0.43333333333333335
+        },
+        "item_precision": {
+          "num": 53,
+          "den": 66,
+          "value": 0.803030303030303
+        },
+        "item_recall": {
+          "num": 53,
+          "den": 61,
+          "value": 0.8688524590163934
+        },
+        "item_exact_precision": {
+          "num": 8,
+          "den": 11,
+          "value": 0.7272727272727273
+        },
+        "item_exact_recall": {
+          "num": 48,
+          "den": 61,
+          "value": 0.7868852459016393
+        },
+        "failed_calls": 0,
+        "per_field": {
+          "subtotal": {
+            "correct": 18,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 6,
+            "absent": 6
+          },
+          "tax": {
+            "correct": 8,
+            "wrong": 1,
+            "missed": 2,
+            "spurious": 0,
+            "absent": 19
+          },
+          "service_charge": {
+            "correct": 2,
+            "wrong": 1,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 27
+          },
+          "discount": {
+            "correct": 0,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 1,
+            "absent": 28
+          },
+          "total": {
+            "correct": 28,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 0,
+            "absent": 1
+          },
+          "cash": {
+            "correct": 19,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 1,
+            "absent": 9
+          },
+          "change": {
+            "correct": 18,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 0,
+            "absent": 11
+          }
+        },
+        "median_latency_s": 4.627234549989225,
+        "input_tokens_mean_per_doc": 2373.4666666666667,
+        "output_tokens_mean_per_doc": 191.43333333333334,
+        "cost_usd_per_doc": "0",
+        "docs": [
+          {
+            "sample_id": "cord-v2-dev-0002",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "missed",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0006",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0008",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "spurious",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 3,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0009",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0013",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0016",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0019",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0022",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 3,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0023",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0024",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 6,
+              "predicted": 6,
+              "matched": 6,
+              "exact": 6
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0027",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0029",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "missed",
+              "total": "absent",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0030",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0033",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "missed",
+              "cash": "missed",
+              "change": "missed"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0035",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 4,
+              "predicted": 4,
+              "matched": 4,
+              "exact": 4
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0050",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0055",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0057",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "wrong",
+              "service_charge": "wrong",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0064",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0065",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0066",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0071",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 2,
+              "matched": 1,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0078",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 4,
+              "predicted": 4,
+              "matched": 4,
+              "exact": 4
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0081",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 5,
+              "predicted": 5,
+              "matched": 5,
+              "exact": 5
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0082",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 4,
+              "predicted": 4,
+              "matched": 4,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0084",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 3,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0086",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "spurious",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0087",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "missed",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0097",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0099",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          }
+        ]
+      },
+      {
+        "repeat": 3,
+        "field_accuracy": {
+          "num": 93,
+          "den": 109,
+          "value": 0.8532110091743119
+        },
+        "fully_correct": {
+          "num": 13,
+          "den": 30,
+          "value": 0.43333333333333335
+        },
+        "item_precision": {
+          "num": 53,
+          "den": 66,
+          "value": 0.803030303030303
+        },
+        "item_recall": {
+          "num": 53,
+          "den": 61,
+          "value": 0.8688524590163934
+        },
+        "item_exact_precision": {
+          "num": 8,
+          "den": 11,
+          "value": 0.7272727272727273
+        },
+        "item_exact_recall": {
+          "num": 48,
+          "den": 61,
+          "value": 0.7868852459016393
+        },
+        "failed_calls": 0,
+        "per_field": {
+          "subtotal": {
+            "correct": 18,
+            "wrong": 0,
+            "missed": 0,
+            "spurious": 6,
+            "absent": 6
+          },
+          "tax": {
+            "correct": 8,
+            "wrong": 1,
+            "missed": 2,
+            "spurious": 0,
+            "absent": 19
+          },
+          "service_charge": {
+            "correct": 2,
+            "wrong": 1,
+            "missed": 0,
+            "spurious": 0,
+            "absent": 27
+          },
+          "discount": {
+            "correct": 0,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 1,
+            "absent": 28
+          },
+          "total": {
+            "correct": 28,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 0,
+            "absent": 1
+          },
+          "cash": {
+            "correct": 19,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 1,
+            "absent": 9
+          },
+          "change": {
+            "correct": 18,
+            "wrong": 0,
+            "missed": 1,
+            "spurious": 0,
+            "absent": 11
+          }
+        },
+        "median_latency_s": 8.413395200012019,
+        "input_tokens_mean_per_doc": 2373.4666666666667,
+        "output_tokens_mean_per_doc": 191.43333333333334,
+        "cost_usd_per_doc": "0",
+        "docs": [
+          {
+            "sample_id": "cord-v2-dev-0002",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "missed",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0006",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0008",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "spurious",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 3,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0009",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0013",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0016",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0019",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0022",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 3,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0023",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0024",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 6,
+              "predicted": 6,
+              "matched": 6,
+              "exact": 6
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0027",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0029",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "missed",
+              "total": "absent",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0030",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0033",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "missed",
+              "cash": "missed",
+              "change": "missed"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0035",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 4,
+              "predicted": 4,
+              "matched": 4,
+              "exact": 4
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0050",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0055",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0057",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "wrong",
+              "service_charge": "wrong",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 3,
+              "predicted": 3,
+              "matched": 3,
+              "exact": 3
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0064",
+            "fields": {
+              "subtotal": "spurious",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0065",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 2,
+              "matched": 2,
+              "exact": 2
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0066",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0071",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 2,
+              "matched": 1,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0078",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "correct",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 4,
+              "predicted": 4,
+              "matched": 4,
+              "exact": 4
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0081",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "correct",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 5,
+              "predicted": 5,
+              "matched": 5,
+              "exact": 5
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0082",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 4,
+              "predicted": 4,
+              "matched": 4,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0084",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "absent",
+              "change": "absent"
+            },
+            "items": {
+              "truth": 2,
+              "predicted": 3,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0086",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "spurious",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 0,
+              "exact": 0
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0087",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "missed",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": false
+          },
+          {
+            "sample_id": "cord-v2-dev-0097",
+            "fields": {
+              "subtotal": "absent",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          },
+          {
+            "sample_id": "cord-v2-dev-0099",
+            "fields": {
+              "subtotal": "correct",
+              "tax": "absent",
+              "service_charge": "absent",
+              "discount": "absent",
+              "total": "correct",
+              "cash": "correct",
+              "change": "correct"
+            },
+            "items": {
+              "truth": 1,
+              "predicted": 1,
+              "matched": 1,
+              "exact": 1
+            },
+            "failed": false,
+            "fully_correct": true
+          }
+        ]
+      }
+    ]
+  }
+}

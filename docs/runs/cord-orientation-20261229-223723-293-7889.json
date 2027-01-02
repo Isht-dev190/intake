@@ -1,0 +1,1623 @@
+{
+  "record_format": "cord-orientation-v1",
+  "run_id": "cord-orientation-20261229-223723-293-7889",
+  "date": "2026-12-29T22:37:23.293102+00:00",
+  "git_sha": "6e2d878",
+  "working_tree_dirty": false,
+  "working_tree": {
+    "verified": true,
+    "dirty": false,
+    "dirty_tracked": false,
+    "untracked_count": 0,
+    "untracked_other_count": 0,
+    "untracked_records": []
+  },
+  "purpose": "follow-up 324: Tesseract orientation detection (--psm 0) over every CORD v2 dev and test image",
+  "dataset": {
+    "name": "naver-clova-ix/cord-v2",
+    "revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+    "snapshot": "INTAKE_EVALS_CORD_DIR"
+  },
+  "mode": "run",
+  "command": [
+    "tesseract",
+    "stdin",
+    "stdout",
+    "--psm",
+    "0"
+  ],
+  "user": "10010:10010",
+  "sandbox": [
+    "--rm",
+    "-i",
+    "--pull",
+    "never",
+    "--network",
+    "none",
+    "--ipc",
+    "none",
+    "--read-only",
+    "--tmpfs",
+    "/tmp:size=64m",
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges:true",
+    "--memory",
+    "1g",
+    "--memory-swap",
+    "1g",
+    "--cpus",
+    "1",
+    "--pids-limit",
+    "64",
+    "--user",
+    "10010:10010",
+    "--entrypoint",
+    "tesseract"
+  ],
+  "image": {
+    "image": "intake-parser:dev",
+    "image_id": "sha256:0d5a5828126d1059d08b78619e00153d8961845ea315030208e3c97db76c5628",
+    "label": "00c3164fe2a5f3bfedf34a13a9ddc0cd9c5cf272",
+    "commit": "6e2d878c1d8bbb85d9496e974130989ad66d469d",
+    "matches_commit": false,
+    "note": "the parser image was built from 00c3164fe2a5f3bfedf34a13a9ddc0cd9c5cf272, not the recorded commit 6e2d878c1d8bbb85d9496e974130989ad66d469d: it may run other parse code"
+  },
+  "tesseract": "tesseract 5.5.0",
+  "min_confidence": 2.0,
+  "counts": {
+    "nonzero_at_confidence_ge_2": 2,
+    "images": 200,
+    "detected": 122,
+    "failed": {
+      "too_few_characters": 78
+    },
+    "by_degrees": {
+      "0": 80,
+      "90": 1,
+      "180": 39,
+      "270": 2
+    },
+    "nonzero_any_confidence": 42,
+    "below_min_confidence": 98
+  },
+  "counts_by_split": {
+    "dev": {
+      "nonzero_at_confidence_ge_2": 2,
+      "images": 100,
+      "detected": 64,
+      "failed": {
+        "too_few_characters": 36
+      },
+      "by_degrees": {
+        "0": 42,
+        "90": 0,
+        "180": 20,
+        "270": 2
+      },
+      "nonzero_any_confidence": 22,
+      "below_min_confidence": 49
+    },
+    "test": {
+      "nonzero_at_confidence_ge_2": 0,
+      "images": 100,
+      "detected": 58,
+      "failed": {
+        "too_few_characters": 42
+      },
+      "by_degrees": {
+        "0": 38,
+        "90": 1,
+        "180": 19,
+        "270": 0
+      },
+      "nonzero_any_confidence": 20,
+      "below_min_confidence": 49
+    }
+  },
+  "samples": {
+    "dev": {
+      "cord-v2-dev-0000": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0001": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.28,
+        "script": "Latin",
+        "script_confidence": 7.78,
+        "attempts": 1
+      },
+      "cord-v2-dev-0002": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.91,
+        "script": "Latin",
+        "script_confidence": 3.33,
+        "attempts": 1
+      },
+      "cord-v2-dev-0003": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0004": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.13,
+        "script": "Latin",
+        "script_confidence": 1.67,
+        "attempts": 1
+      },
+      "cord-v2-dev-0005": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.11,
+        "script": "Arabic",
+        "script_confidence": 3.33,
+        "attempts": 1
+      },
+      "cord-v2-dev-0006": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.65,
+        "script": "Greek",
+        "script_confidence": 0.67,
+        "attempts": 1
+      },
+      "cord-v2-dev-0007": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0008": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.83,
+        "script": "Latin",
+        "script_confidence": 1.33,
+        "attempts": 1
+      },
+      "cord-v2-dev-0009": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0010": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.32,
+        "script": "Latin",
+        "script_confidence": 5.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0011": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 5.26,
+        "script": "Latin",
+        "script_confidence": 9.05,
+        "attempts": 1
+      },
+      "cord-v2-dev-0012": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.33,
+        "script": "Latin",
+        "script_confidence": 13.33,
+        "attempts": 1
+      },
+      "cord-v2-dev-0013": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.39,
+        "script": "Latin",
+        "script_confidence": 1.33,
+        "attempts": 1
+      },
+      "cord-v2-dev-0014": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.33,
+        "script": "Cyrillic",
+        "script_confidence": 0.37,
+        "attempts": 1
+      },
+      "cord-v2-dev-0015": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.57,
+        "script": "Latin",
+        "script_confidence": 6.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0016": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0017": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0018": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0019": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.18,
+        "script": "Latin",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0020": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0021": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.76,
+        "script": "Latin",
+        "script_confidence": 2.33,
+        "attempts": 1
+      },
+      "cord-v2-dev-0022": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0023": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.16,
+        "script": "Cyrillic",
+        "script_confidence": 4.44,
+        "attempts": 1
+      },
+      "cord-v2-dev-0024": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.76,
+        "script": "Greek",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0025": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.37,
+        "script": "Arabic",
+        "script_confidence": 13.33,
+        "attempts": 1
+      },
+      "cord-v2-dev-0026": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0027": {
+        "status": "detected",
+        "degrees": 270,
+        "rotate": 90,
+        "confidence": 0.02,
+        "script": "Arabic",
+        "script_confidence": 4.44,
+        "attempts": 1
+      },
+      "cord-v2-dev-0028": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.78,
+        "script": "Arabic",
+        "script_confidence": 0.67,
+        "attempts": 1
+      },
+      "cord-v2-dev-0029": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.38,
+        "script": "Cyrillic",
+        "script_confidence": 0.95,
+        "attempts": 1
+      },
+      "cord-v2-dev-0030": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.83,
+        "script": "Arabic",
+        "script_confidence": 6.67,
+        "attempts": 1
+      },
+      "cord-v2-dev-0031": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0032": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.64,
+        "script": "Latin",
+        "script_confidence": 10.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0033": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0034": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.31,
+        "script": "Cyrillic",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0035": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.12,
+        "script": "Latin",
+        "script_confidence": 2.12,
+        "attempts": 1
+      },
+      "cord-v2-dev-0036": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0037": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0038": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0039": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.91,
+        "script": "Cyrillic",
+        "script_confidence": 1.54,
+        "attempts": 1
+      },
+      "cord-v2-dev-0040": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 5.28,
+        "script": "Latin",
+        "script_confidence": 6.67,
+        "attempts": 1
+      },
+      "cord-v2-dev-0041": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.94,
+        "script": "Latin",
+        "script_confidence": 0.37,
+        "attempts": 1
+      },
+      "cord-v2-dev-0042": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.45,
+        "script": "Latin",
+        "script_confidence": 1.67,
+        "attempts": 1
+      },
+      "cord-v2-dev-0043": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.79,
+        "script": "Latin",
+        "script_confidence": 1.11,
+        "attempts": 1
+      },
+      "cord-v2-dev-0044": {
+        "status": "detected",
+        "degrees": 270,
+        "rotate": 90,
+        "confidence": 0.02,
+        "script": "Arabic",
+        "script_confidence": 4.44,
+        "attempts": 1
+      },
+      "cord-v2-dev-0045": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0046": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0047": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.8,
+        "script": "Latin",
+        "script_confidence": 2.5,
+        "attempts": 1
+      },
+      "cord-v2-dev-0048": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.38,
+        "script": "Latin",
+        "script_confidence": 6.11,
+        "attempts": 1
+      },
+      "cord-v2-dev-0049": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.34,
+        "script": "Cyrillic",
+        "script_confidence": 1.33,
+        "attempts": 1
+      },
+      "cord-v2-dev-0050": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.66,
+        "script": "Cyrillic",
+        "script_confidence": 2.22,
+        "attempts": 1
+      },
+      "cord-v2-dev-0051": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0052": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.62,
+        "script": "Latin",
+        "script_confidence": 2.86,
+        "attempts": 1
+      },
+      "cord-v2-dev-0053": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.83,
+        "script": "Latin",
+        "script_confidence": 5.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0054": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0055": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.26,
+        "script": "Latin",
+        "script_confidence": 2.5,
+        "attempts": 1
+      },
+      "cord-v2-dev-0056": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.92,
+        "script": "Latin",
+        "script_confidence": 1.67,
+        "attempts": 1
+      },
+      "cord-v2-dev-0057": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.75,
+        "script": "Devanagari",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0058": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0059": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0060": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0061": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 4.94,
+        "script": "Latin",
+        "script_confidence": 11.43,
+        "attempts": 1
+      },
+      "cord-v2-dev-0062": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.72,
+        "script": "Latin",
+        "script_confidence": 3.33,
+        "attempts": 1
+      },
+      "cord-v2-dev-0063": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 1.39,
+        "script": "Arabic",
+        "script_confidence": 0.37,
+        "attempts": 1
+      },
+      "cord-v2-dev-0064": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0065": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 1.52,
+        "script": "Arabic",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0066": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.21,
+        "script": "Cyrillic",
+        "script_confidence": 1.11,
+        "attempts": 1
+      },
+      "cord-v2-dev-0067": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0068": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.33,
+        "script": "Latin",
+        "script_confidence": 5.56,
+        "attempts": 1
+      },
+      "cord-v2-dev-0069": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0070": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.72,
+        "script": "Greek",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0071": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0072": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.67,
+        "script": "Cyrillic",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0073": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0074": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.04,
+        "script": "Latin",
+        "script_confidence": 1.67,
+        "attempts": 1
+      },
+      "cord-v2-dev-0075": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.98,
+        "script": "Latin",
+        "script_confidence": 2.42,
+        "attempts": 1
+      },
+      "cord-v2-dev-0076": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.36,
+        "script": "Latin",
+        "script_confidence": 0.95,
+        "attempts": 1
+      },
+      "cord-v2-dev-0077": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.03,
+        "script": "Latin",
+        "script_confidence": 6.67,
+        "attempts": 1
+      },
+      "cord-v2-dev-0078": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.83,
+        "script": "Latin",
+        "script_confidence": 3.33,
+        "attempts": 1
+      },
+      "cord-v2-dev-0079": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.03,
+        "script": "Latin",
+        "script_confidence": 1.03,
+        "attempts": 1
+      },
+      "cord-v2-dev-0080": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0081": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0082": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0083": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.37,
+        "script": "Cyrillic",
+        "script_confidence": 1.67,
+        "attempts": 1
+      },
+      "cord-v2-dev-0084": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0085": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.34,
+        "script": "Arabic",
+        "script_confidence": 0.37,
+        "attempts": 1
+      },
+      "cord-v2-dev-0086": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.17,
+        "script": "Cyrillic",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0087": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0088": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 3.37,
+        "script": "Arabic",
+        "script_confidence": 0.44,
+        "attempts": 1
+      },
+      "cord-v2-dev-0089": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0090": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.07,
+        "script": "Latin",
+        "script_confidence": 3.33,
+        "attempts": 1
+      },
+      "cord-v2-dev-0091": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0092": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.15,
+        "script": "Latin",
+        "script_confidence": 5.56,
+        "attempts": 1
+      },
+      "cord-v2-dev-0093": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 3.27,
+        "script": "Latin",
+        "script_confidence": 0.53,
+        "attempts": 1
+      },
+      "cord-v2-dev-0094": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 3.67,
+        "script": "Cyrillic",
+        "script_confidence": 1.21,
+        "attempts": 1
+      },
+      "cord-v2-dev-0095": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.25,
+        "script": "Latin",
+        "script_confidence": 2.22,
+        "attempts": 1
+      },
+      "cord-v2-dev-0096": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0097": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.9,
+        "script": "Arabic",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-dev-0098": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-dev-0099": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.92,
+        "script": "Latin",
+        "script_confidence": 4.72,
+        "attempts": 1
+      }
+    },
+    "test": {
+      "cord-v2-test-0000": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.05,
+        "script": "Cyrillic",
+        "script_confidence": 6.67,
+        "attempts": 1
+      },
+      "cord-v2-test-0001": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0002": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.14,
+        "script": "Cyrillic",
+        "script_confidence": 1.67,
+        "attempts": 1
+      },
+      "cord-v2-test-0003": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.12,
+        "script": "Cyrillic",
+        "script_confidence": 10.0,
+        "attempts": 1
+      },
+      "cord-v2-test-0004": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0005": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.25,
+        "script": "Arabic",
+        "script_confidence": 5.0,
+        "attempts": 1
+      },
+      "cord-v2-test-0006": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.41,
+        "script": "Arabic",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-test-0007": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0008": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0009": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.84,
+        "script": "Latin",
+        "script_confidence": 8.89,
+        "attempts": 1
+      },
+      "cord-v2-test-0010": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.0,
+        "script": "Greek",
+        "script_confidence": 1.33,
+        "attempts": 1
+      },
+      "cord-v2-test-0011": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.47,
+        "script": "Han",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-test-0012": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0013": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.07,
+        "script": "Arabic",
+        "script_confidence": 3.33,
+        "attempts": 1
+      },
+      "cord-v2-test-0014": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.61,
+        "script": "Latin",
+        "script_confidence": 5.48,
+        "attempts": 1
+      },
+      "cord-v2-test-0015": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0016": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.13,
+        "script": "Latin",
+        "script_confidence": 3.33,
+        "attempts": 1
+      },
+      "cord-v2-test-0017": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0018": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0019": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0020": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0021": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0022": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.15,
+        "script": "Cyrillic",
+        "script_confidence": 2.38,
+        "attempts": 1
+      },
+      "cord-v2-test-0023": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0024": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.22,
+        "script": "Latin",
+        "script_confidence": 1.11,
+        "attempts": 1
+      },
+      "cord-v2-test-0025": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0026": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0027": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.88,
+        "script": "Cyrillic",
+        "script_confidence": 5.0,
+        "attempts": 1
+      },
+      "cord-v2-test-0028": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.78,
+        "script": "Latin",
+        "script_confidence": 2.38,
+        "attempts": 1
+      },
+      "cord-v2-test-0029": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.33,
+        "script": "Greek",
+        "script_confidence": 1.21,
+        "attempts": 1
+      },
+      "cord-v2-test-0030": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0031": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0032": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0033": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0034": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0035": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.77,
+        "script": "Latin",
+        "script_confidence": 1.33,
+        "attempts": 1
+      },
+      "cord-v2-test-0036": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.84,
+        "script": "Latin",
+        "script_confidence": 8.89,
+        "attempts": 1
+      },
+      "cord-v2-test-0037": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.02,
+        "script": "Latin",
+        "script_confidence": 4.44,
+        "attempts": 1
+      },
+      "cord-v2-test-0038": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0039": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0040": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0041": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.26,
+        "script": "Latin",
+        "script_confidence": 5.83,
+        "attempts": 1
+      },
+      "cord-v2-test-0042": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0043": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.41,
+        "script": "Katakana",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-test-0044": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0045": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.11,
+        "script": "Latin",
+        "script_confidence": 0.3,
+        "attempts": 1
+      },
+      "cord-v2-test-0046": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.77,
+        "script": "Latin",
+        "script_confidence": 2.22,
+        "attempts": 1
+      },
+      "cord-v2-test-0047": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.82,
+        "script": "Latin",
+        "script_confidence": 4.44,
+        "attempts": 1
+      },
+      "cord-v2-test-0048": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.39,
+        "script": "Latin",
+        "script_confidence": 2.5,
+        "attempts": 1
+      },
+      "cord-v2-test-0049": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0050": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 1.11,
+        "script": "Latin",
+        "script_confidence": 2.22,
+        "attempts": 1
+      },
+      "cord-v2-test-0051": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.97,
+        "script": "Katakana",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-test-0052": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.42,
+        "script": "Cyrillic",
+        "script_confidence": 1.11,
+        "attempts": 1
+      },
+      "cord-v2-test-0053": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.42,
+        "script": "Latin",
+        "script_confidence": 1.48,
+        "attempts": 1
+      },
+      "cord-v2-test-0054": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.5,
+        "script": "Cyrillic",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-test-0055": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.75,
+        "script": "Greek",
+        "script_confidence": 0.48,
+        "attempts": 1
+      },
+      "cord-v2-test-0056": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.34,
+        "script": "Latin",
+        "script_confidence": 1.11,
+        "attempts": 1
+      },
+      "cord-v2-test-0057": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0058": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.41,
+        "script": "Arabic",
+        "script_confidence": 2.22,
+        "attempts": 1
+      },
+      "cord-v2-test-0059": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 1.66,
+        "script": "Arabic",
+        "script_confidence": 1.28,
+        "attempts": 1
+      },
+      "cord-v2-test-0060": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.2,
+        "script": "Latin",
+        "script_confidence": 8.89,
+        "attempts": 1
+      },
+      "cord-v2-test-0061": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0062": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.54,
+        "script": "Latin",
+        "script_confidence": 6.67,
+        "attempts": 1
+      },
+      "cord-v2-test-0063": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 4.29,
+        "script": "Latin",
+        "script_confidence": 11.67,
+        "attempts": 1
+      },
+      "cord-v2-test-0064": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0065": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0066": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0067": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0068": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0069": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.64,
+        "script": "Latin",
+        "script_confidence": 1.67,
+        "attempts": 1
+      },
+      "cord-v2-test-0070": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0071": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0072": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.05,
+        "script": "Arabic",
+        "script_confidence": 1.67,
+        "attempts": 1
+      },
+      "cord-v2-test-0073": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.9,
+        "script": "Latin",
+        "script_confidence": 4.44,
+        "attempts": 1
+      },
+      "cord-v2-test-0074": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.18,
+        "script": "Cyrillic",
+        "script_confidence": 1.67,
+        "attempts": 1
+      },
+      "cord-v2-test-0075": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0076": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0077": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.36,
+        "script": "Japanese",
+        "script_confidence": 1.33,
+        "attempts": 1
+      },
+      "cord-v2-test-0078": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.72,
+        "script": "Arabic",
+        "script_confidence": 0.56,
+        "attempts": 1
+      },
+      "cord-v2-test-0079": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.52,
+        "script": "Latin",
+        "script_confidence": 1.11,
+        "attempts": 1
+      },
+      "cord-v2-test-0080": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0081": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.35,
+        "script": "Latin",
+        "script_confidence": 2.5,
+        "attempts": 1
+      },
+      "cord-v2-test-0082": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 3.62,
+        "script": "Latin",
+        "script_confidence": 1.28,
+        "attempts": 1
+      },
+      "cord-v2-test-0083": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0084": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 2.95,
+        "script": "Latin",
+        "script_confidence": 0.42,
+        "attempts": 1
+      },
+      "cord-v2-test-0085": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.03,
+        "script": "Latin",
+        "script_confidence": 6.9,
+        "attempts": 1
+      },
+      "cord-v2-test-0086": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.69,
+        "script": "Latin",
+        "script_confidence": 1.67,
+        "attempts": 1
+      },
+      "cord-v2-test-0087": {
+        "status": "detected",
+        "degrees": 90,
+        "rotate": 270,
+        "confidence": 0.18,
+        "script": "Cyrillic",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-test-0088": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.26,
+        "script": "Greek",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-test-0089": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0090": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 1.24,
+        "script": "Cyrillic",
+        "script_confidence": 0.0,
+        "attempts": 1
+      },
+      "cord-v2-test-0091": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0092": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 0.38,
+        "script": "Cyrillic",
+        "script_confidence": 3.33,
+        "attempts": 1
+      },
+      "cord-v2-test-0093": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.88,
+        "script": "Latin",
+        "script_confidence": 5.33,
+        "attempts": 1
+      },
+      "cord-v2-test-0094": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 6.41,
+        "script": "Arabic",
+        "script_confidence": 1.19,
+        "attempts": 1
+      },
+      "cord-v2-test-0095": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0096": {
+        "status": "failed",
+        "reason": "too_few_characters",
+        "attempts": 1
+      },
+      "cord-v2-test-0097": {
+        "status": "detected",
+        "degrees": 180,
+        "rotate": 180,
+        "confidence": 0.38,
+        "script": "Latin",
+        "script_confidence": 1.11,
+        "attempts": 1
+      },
+      "cord-v2-test-0098": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 3.81,
+        "script": "Japanese",
+        "script_confidence": 0.07,
+        "attempts": 1
+      },
+      "cord-v2-test-0099": {
+        "status": "detected",
+        "degrees": 0,
+        "rotate": 0,
+        "confidence": 5.51,
+        "script": "Latin",
+        "script_confidence": 0.29,
+        "attempts": 1
+      }
+    }
+  },
+  "images_in_snapshot": 200,
+  "setup_error": null,
+  "overall": "complete",
+  "limits": [
+    "Tesseract's orientation guess, not a person's: a detection can be wrong, most of all at low confidence; no image was looked at by eye for this record.",
+    "Low-confidence 180-degree guesses on receipt photos are mostly noise until a sample of them is checked by eye: `nonzero_any_confidence` is not a count of rotated photos.",
+    "`too_few_characters` means Tesseract would not guess, not that the photo is upright.",
+    "The confidence threshold is a first value, not calibrated; every detection's confidence is recorded so another threshold can be counted from this record.",
+    "Tesseract's default page segmentation and resolution estimate, as `tesseract stdin stdout --psm 0` gives them; the parser's own OCR path is not run."
+  ]
+}

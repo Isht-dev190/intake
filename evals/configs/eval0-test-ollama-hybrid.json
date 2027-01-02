@@ -1,0 +1,23 @@
+{
+  "name": "ollama/hybrid",
+  "purpose": "published (test)",
+  "provider": "ollama",
+  "input_mode": "hybrid",
+  "thinking": false,
+  "split": "test",
+  "model_requested": "qwen3.5:9b",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": null,
+  "parser_version": null,
+  "image_source": "file",
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": null,
+  "repeats": 3,
+  "gpu": null,
+  "winner_decision": "ADR 0014 note: Eval 0 winner for Ollama (2026-12-29, the maintainer)",
+  "rerun_reason": null,
+  "notes": "Eval 0 published run on the CORD v2 test split (every document, no seed; ADR 0014, 0016), the Ollama winner: qwen3.5:9b in the extract stage's hybrid mode, as eval0-dev-ollama-hybrid.json (the CORD PNG as stored plus our parse stage's parsed_text, think false). The maintainer's winner (ADR 0014 note of 2026-12-29), recorded in evals/configs/winners.json with its dev run IDs; winner_decision must equal that entry's reference, and a second test-split run of this config needs --rerun-reason; the GPU comes from run --gpu or INTAKE_EVALS_GPU; model_source, model_digest_requested, prompt_sha256 (extract.prompt_hash('hybrid')) and parser_version are filled at run time"
+}

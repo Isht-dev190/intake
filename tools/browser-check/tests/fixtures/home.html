@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture overview</title>
+<link rel="icon" href="data:,">
+<style>body{background:#fff;color:#111;font-family:sans-serif}</style>
+</head>
+<body>
+<!-- A stand-in for apps/web's overview (app/page.tsx): the Needs review figure and the
+     "Review queue" line (ReviewQueueLine) in the state ?state= names. -->
+<main>
+<h1>Overview</h1>
+<section aria-labelledby="documents-heading">
+  <h2 id="documents-heading">Documents</h2>
+  <div id="panel"></div>
+</section>
+</main>
+<script>
+const state = new URLSearchParams(location.search).get("state") || "free";
+const panel = document.getElementById("panel");
+const figure = (n) =>
+  '<ul><li><a href="/documents?position=needs_review"><span>' + n + '</span> <span><span aria-hidden="true">!</span> <span>Needs review</span></span></a></li>' +
+  '<li><a href="/documents"><span>9</span> <span>All</span></a></li></ul>';
+const queue = (line, untasked) =>
+  '<section aria-labelledby="review-queue-heading"><h3 id="review-queue-heading">Review queue</h3><p>' + line + '</p>' +
+  (untasked ? '<p>' + untasked + ' document' + (untasked === 1 ? '' : 's') + ' at Needs review ' + (untasked === 1 ? 'has' : 'have') +
+   ' no task the queue offers (reprocessed since, or moved there without one), so they aren’t counted as tasks. ' +
+   '<a href="/documents?position=needs_review">List Needs review</a></p>' : '') + '</section>';
+const claim = ' <a href="/review">Review the oldest receipt first</a>';
+const views = {
+  free: [5, '<span aria-hidden="true">! </span>3 tasks open, 2 free to claim now.' + claim, 2],
+  claimed: [5, '<span aria-hidden="true">◐ </span>2 tasks are open, all held by reviewers now: none can be claimed until a claim lapses (15 minutes after it was taken) or a reviewer decides.', 3],
+  empty: [4, '<span aria-hidden="true">✓ </span>No review task is open.', 4],
+  unknown: [5, '<span aria-hidden="true">– </span>This Intake API doesn’t count review tasks, so only documents are counted here.' + claim, 0],
+  // Wrong: 5 at Needs review and 3 open tasks, but only 1 named as without a task.
+  wrong: [5, '<span aria-hidden="true">! </span>3 tasks open, all free to claim now.' + claim, 1],
+  // Wrong: free tasks with no way to the queue.
+  nolink: [3, '<span aria-hidden="true">! </span>3 tasks open, all free to claim now.', 0],
+  // The API sent no Needs review count: the figure is an en dash.
+  dash: ["–", '<span aria-hidden="true">! </span>3 tasks open, all free to claim now.' + claim, 0],
+  // None of the four states.
+  odd: [3, 'Something else.', 0],
+};
+if (state === "none") {
+  panel.innerHTML = "<p>No documents yet.</p>";
+} else {
+  const [n, line, untasked] = views[state];
+  panel.innerHTML = figure(n) + queue(line, untasked);
+}
+</script>
+</body>
+</html>

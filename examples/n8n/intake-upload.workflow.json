@@ -1,0 +1,155 @@
+{
+  "name": "Intake: upload files from a folder",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Intake upload\nWatches the inbox folder and POSTs each new file to Intake's `POST /documents`.\n\n- API key: the **Intake API key** credential (Header Auth, name `Authorization`, value `Bearer intk_...`).\n- `Idempotency-Key`: the file's SHA-256, so a retry never makes a second document.\n- Edit the folder path and the API URL for your setup. See examples/n8n/README.md.",
+        "height": 300,
+        "width": 420
+      },
+      "id": "5b0f1a52-7d1e-4b8e-9a51-0c6a2f3d9e01",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -360
+      ]
+    },
+    {
+      "parameters": {
+        "triggerOn": "folder",
+        "path": "/data/intake-inbox",
+        "events": [
+          "add"
+        ],
+        "options": {
+          "awaitWriteFinish": true,
+          "ignored": "**/.*"
+        }
+      },
+      "id": "5b0f1a52-7d1e-4b8e-9a51-0c6a2f3d9e02",
+      "name": "New file in inbox",
+      "type": "n8n-nodes-base.localFileTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fileSelector": "={{ $json.path }}",
+        "options": {}
+      },
+      "id": "5b0f1a52-7d1e-4b8e-9a51-0c6a2f3d9e03",
+      "name": "Read file",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The upload's Idempotency-Key: the SHA-256 of the file's bytes. n8n's retries of the HTTP node,\n// and a re-run of the whole execution, send the same key, so Intake returns the first document\n// (200, Idempotent-Replayed: true) instead of creating a second one. The same file dropped into\n// the folder again is the same document too; a different file is always a different key.\nconst crypto = require('crypto');\n\nconst helpers = this.helpers;\nconst items = $input.all();\nconst results = [];\nfor (let index = 0; index < items.length; index++) {\n  const item = items[index];\n  if (!item.binary || !item.binary.data) throw new Error('no file in the data binary property');\n  const bytes = await helpers.getBinaryDataBuffer(index, 'data');\n  const digest = crypto.createHash('sha256').update(bytes).digest('hex');\n  results.push({\n    json: { ...item.json, idempotency_key: `n8n-sha256-${digest}` },\n    binary: item.binary,\n    pairedItem: { item: index },\n  });\n}\nreturn results;\n"
+      },
+      "id": "5b0f1a52-7d1e-4b8e-9a51-0c6a2f3d9e04",
+      "name": "Idempotency key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8000/documents",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotency_key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "5b0f1a52-7d1e-4b8e-9a51-0c6a2f3d9e05",
+      "name": "Upload to Intake",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Intake API key"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "New file in inbox": {
+      "main": [
+        [
+          {
+            "node": "Read file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read file": {
+      "main": [
+        [
+          {
+            "node": "Idempotency key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency key": {
+      "main": [
+        [
+          {
+            "node": "Upload to Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

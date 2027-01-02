@@ -1,0 +1,84 @@
+{
+  "record_format": "ollama-probe-v1",
+  "run_id": "ollama-probe-20261227-121810-788-e922",
+  "date": "2026-12-27T12:18:10.788638+00:00",
+  "git_sha": "c9f004f",
+  "working_tree_dirty": false,
+  "test_mode": false,
+  "target": {
+    "scheme": "http",
+    "address_kind": "ipv4-literal",
+    "in_tailscale_cgnat_100_64_0_0_10": true,
+    "loopback_test_mode": false,
+    "port": 11434,
+    "address_recorded": false
+  },
+  "model_requested": "qwen3.5:9b",
+  "expected_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+  "timeouts_s": {
+    "request": 5.0,
+    "generate": 120.0
+  },
+  "generate_requested": true,
+  "checks": [
+    {
+      "id": "url_tailnet_address",
+      "source": "laptop",
+      "result": "pass",
+      "detail": "literal IPv4 in 100.64.0.0/10, plain http, server root"
+    },
+    {
+      "id": "url_acl_port",
+      "source": "laptop",
+      "result": "pass",
+      "detail": "port 11434, the ACL's"
+    },
+    {
+      "id": "api_version",
+      "source": "laptop",
+      "result": "pass",
+      "detail": "answered",
+      "ollama_version": "0.40.26"
+    },
+    {
+      "id": "api_tags",
+      "source": "laptop",
+      "result": "pass",
+      "detail": "answered",
+      "models_listed": 1
+    },
+    {
+      "id": "model_present",
+      "source": "laptop",
+      "result": "pass",
+      "detail": "listed",
+      "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90"
+    },
+    {
+      "id": "digest_pinned",
+      "source": "laptop",
+      "result": "pass",
+      "detail": "the listed digest is the pinned one"
+    },
+    {
+      "id": "generate_one_token",
+      "source": "laptop",
+      "result": "pass",
+      "detail": "one generation of at most 1 token finished",
+      "elapsed_ms_including_load": 5922
+    },
+    {
+      "id": "gpu_offload",
+      "source": "laptop",
+      "result": "pass",
+      "detail": "100% in GPU memory"
+    }
+  ],
+  "manual_checks": "not recorded (--manual not given)",
+  "overall": "incomplete",
+  "limits": [
+    "Laptop checks show the allowed path (tag:dev to tag:gpu, TCP 11434) works; they cannot show any other path is closed.",
+    "Manual checks are the maintainer's answers, not measurements.",
+    "The address is not recorded, nor a hash of it (reversible over 100.64.0.0/10)."
+  ]
+}

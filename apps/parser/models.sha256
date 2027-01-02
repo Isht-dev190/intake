@@ -1,0 +1,11 @@
+11ad7efa24975ee4b0c3c3a38ed18737f0658a5f75a0a96787b576a78a023361  docling-project--docling-layout-heron/.gitattributes
+175700839bc7808eac6af1d0c23e4f483606ab2276fe01122f4093e61a1a65b6  docling-project--docling-layout-heron/README.md
+fdea30805ce2f5666b147fca941dcdd27ad468e27d6ed21902207d3da056a97d  docling-project--docling-layout-heron/config.json
+e7f78610372b32a7938e480d2c7fa1c3037ee170bd82282a5bd026232f6e6f9e  docling-project--docling-layout-heron/docling_heron_400.png
+00333a43451945aaf89db8ca9c0a17e75d1537c17db60fdb91aa95f4c7929e0c  docling-project--docling-layout-heron/model.safetensors
+cd38cd59999e7a95d68e487fbe5132df3d4e5c32a0836add57e6126ba0c4eaf1  docling-project--docling-layout-heron/preprocessor_config.json
+11ad7efa24975ee4b0c3c3a38ed18737f0658a5f75a0a96787b576a78a023361  docling-project--docling-layout-heron-onnx/.gitattributes
+48de0f07390f6823a225ce8aab348e7b57408534b56b71f1433ed6280456597f  docling-project--docling-layout-heron-onnx/README.md
+c6e67b6cdf64fa245779d0409bb994aa96e8c1790e15ec07a65843628e232180  docling-project--docling-layout-heron-onnx/config.json
+59c81a3a2923042d85034ffc487f8f47e4854117e879aef89b2b9f728fb4922a  docling-project--docling-layout-heron-onnx/model.onnx
+54d086cf0d7d371f7fac36e5d3a0dae31e211298affc816106cc376506799d58  docling-project--docling-layout-heron-onnx/preprocessor_config.json

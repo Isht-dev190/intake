@@ -1,0 +1,5 @@
+# Findings that are not secrets, one gitleaks fingerprint per line (commit:file:rule:line).
+# The Standard Webhooks reference example secret, a public test vector for the signer test.
+c889c33b4315dd5f3872f0a25a94f0e6aaf7bb47:apps/api/tests/test_deliver.py:generic-api-key:73
+# A client idempotency UUID in a probe record (docs/runs), not a credential.
+43be1b3bad703dfb3306b930ffc8a0a4f8d32316:docs/runs/large-upload-20261229-235948-851-515c.json:generic-api-key:25

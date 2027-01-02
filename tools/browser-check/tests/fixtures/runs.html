@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture runs</title>
+<link rel="icon" href="data:,">
+<style>body{background:#fff;color:#111;font-family:sans-serif}</style>
+</head>
+<body>
+<!-- A stand-in for apps/web's /runs summary panel (app/runs/page.tsx ProviderLine), drawing the
+     providers ?providers= names: none, paused, probing, ended, absent (an older API: no line),
+     or wrong (a paused provider shown in colour only). -->
+<main>
+<h1>Runs</h1>
+<section aria-labelledby="summary-heading">
+  <h2 id="summary-heading">Summary · last 24 hours</h2>
+  <div id="line"></div>
+</section>
+</main>
+<script>
+const which = new URLSearchParams(location.search).get("providers") || "none";
+const mark = (symbol, label) => '<span class="text-warn"><span aria-hidden="true">' + symbol + '</span> <span>' + label + '</span></span>';
+const item = (body) => '<ul aria-label="Model providers with a pause not yet cleared"><li>' + body + '</li></ul>';
+const time = '<span>until <time datetime="2026-12-30T12:00:00Z">30 Dec, 12:00</time></span> <code>QuotaExceeded 429</code>';
+const lines = {
+  none: '<p>' + mark("✓", "Model providers: none paused") + '</p>',
+  paused: item(mark("⏸", "gemini: paused") + ' ' + time),
+  probing: item(mark("↻", "ollama: pause over, one call is testing it") + ' <code>QuotaExceeded 429</code>'),
+  ended: item(mark("…", "gemini: pause over, the next call tests it") + ' <span>pause ended <time datetime="2026-12-30T12:00:00Z">30 Dec, 12:00</time></span>'),
+  absent: '',
+  wrong: item('<span class="text-warn"><span aria-hidden="true">⏸</span> <span>gemini</span></span> ' + time),
+};
+document.getElementById("line").innerHTML = lines[which];
+</script>
+</body>
+</html>

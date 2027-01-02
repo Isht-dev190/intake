@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixture</title><link rel="icon" href="data:,"><style>
+body{background:#ffffff;color:#111;font-family:sans-serif}
+@media (prefers-color-scheme: dark){body{background:#111111;color:#eee}}
+:focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+td.narrow{width:4ch;max-width:4ch;word-break:break-all}
+</style></head><body><main><h1>A word broken across lines</h1>
+<!-- The /runs fault (follow-up 522): a model name split mid-word. The sr-only text and a
+     break at the name's own hyphen (second row) must not count. -->
+<table><thead><tr><th>Model</th><th>Other</th></tr></thead><tbody>
+<tr><td class="narrow">baseline<span class="sr-only">hidden words wrap by design</span></td><td>x</td></tr>
+</tbody></table>
+<table style="width:12ch"><thead><tr><th>Model</th></tr></thead><tbody>
+<tr><td>rules-baseline-v1</td></tr>
+</tbody></table></main></body></html>

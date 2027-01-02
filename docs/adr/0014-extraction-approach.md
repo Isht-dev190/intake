@@ -81,6 +81,50 @@ Option 2 is the default, and the input mode is a configuration setting:
 - **Harder:** OCR and layout errors flow into extraction unless the hybrid mode wins. Python owns the schema contract.
 - **Regret risk in 12 months:** a vision-first approach turns out clearly better. Mitigation: the input-mode setting
   and the Eval 0 comparison exist for exactly this.
+- **Note (2026-12-24), how rules-baseline runs are recorded:** the extract stage's `rules` mode
+  (`intake_api.baseline`) writes its runs to `extraction_runs` like model calls, with `input_mode = 'text'` (it reads
+  the parsed text) and `thinking = false`. Those two columns therefore don't tell it apart from a text-first model
+  run: `provider = 'rules'` does (with the baseline's version as `model_requested` and `model_served`, and its
+  `config_hash()` as `prompt_hash`). Queries and reports that compare modes group by provider as well as input mode.
+  The rules read at most 30,000 characters of the text, the text-first prompt's bound, and set `input_truncated`
+  when they read less.
+- **Eval 0 winner for Ollama (2026-12-29, the maintainer):** **hybrid**. On the 30-document dev sample
+  hybrid scored 0.8532 (`eval-20261227-161641-598-2228`) and image-first 0.8364 (`eval-20261227-121951-199-9ee0`),
+  both with spread 0 (selection only (dev), labels unaudited), so under the rule above hybrid wins outright. The spread
+  of 0 comes from deterministic decoding at temperature 0, not a measured noise floor, and the two records come from
+  different commits; the maintainer took the rule as written. Hybrid and the rules baseline now run on the CORD v2
+  test split (`evals/configs/eval0-test-*.json`, which name this note as their `winner_decision`). Gemini has no
+  winner yet (its dev screening stops at the free-tier quota).
+- **Proposed (2026-12-31, changed 2027-01-01, waiting for the maintainer): hybrid without a page image reads the text
+  and always goes to review.** The unset default is per provider, as decided above: Ollama hybrid (its winner), Gemini
+  text (option 2, until it has a winner); `INTAKE_EXTRACT_MODE` still sets one mode for every provider. The decision
+  does not say what hybrid does with a parse that stored no page image (the page was not rendered, was over the reply's
+  budget, or could not be opened). Proposed, and built: that document is extracted in text mode by the same provider,
+  not refused. `extraction_runs` records the mode used (`input_mode` `text`, the text prompt's hash) and the mode asked
+  for (`input_mode_requested` `hybrid`, migration 0041). Validate grounds the values only in the text the model was
+  sent, and sends the document to review whatever the rules say, with the reason first in the verdict
+  (`page_images_read`). Image mode still refuses such a document: it is configured to send no OCR text. A run
+  configured for text is not affected.
+  **Why always review:** text mode reads the same OCR text the values are then grounded in, so an amount the OCR
+  misread can ground and be accepted, where a model that also saw the image could have disagreed with the text. That
+  is so for every text-mode run; here it would happen to a document whose configured mode would have checked.
+  Text-first is also far less accurate on receipt photos: 0.2943 (`eval-20261231-140818-219-4446`) against hybrid's
+  0.9320 (`eval-20261231-135027-894-b5b3`), both receipt-v3, selection only (dev), labels unaudited. How often a parse
+  stores no page image is not measured.
+  **Not covered:** a parse that stored only some of its page images, or more than the 4 that are sent, still runs as
+  hybrid with those, and the rules can accept it. The values of a page that was not sent come from its OCR text alone,
+  so the same risk holds for them (follow-up 976).
+  **For the maintainer, one of:** (a) extract from the text and let validate decide; (b) extract from the text and
+  always send the document to review, as built, the strict default; (c) refuse in hybrid too, which ends the document
+  `dead` (follow-up 976). And whether (b) or (c) should also hold when only some pages were sent.
+- **Evidence (2026-12-30, the assistant): the image-use check.** The check "Model provenance" above asks for has run
+  once: `image-check-20261227-121924-927-5165` (clean c9f004f, `qwen3.5:9b` at digest `56671c2ab938…`,
+  `result: pass`; `python -m intake_evals.image_check`): three synthetic one-colour PNGs (green, red, white), one call
+  each with the same prompt, each colour named correctly out of six offered. Both dev runs above and the hybrid
+  test-split run `eval-20261229-185722-031-075b` name it, and an Eval 0 run in Ollama image-first or hybrid mode
+  refuses to start without a passing record for the pinned digest (`intake_evals.adapters`, `image_check_runs`). It
+  shows the image reaches the model, not that receipt reading uses it well (follow-up 219). For the maintainer: the
+  check gates Ollama only; should Gemini's image-first and hybrid runs be gated by it too?
 
 ## Cost
 $0 at 1x, 10x and 100x: local GPU time (electricity only) and the Gemini free tier on public samples. At 100x the

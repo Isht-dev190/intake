@@ -1,0 +1,49 @@
+{
+  "_note": "SYNTHETIC. Hand-written receipt texts in the shape of our parse stage's output, with hand-written labels, for the CI gate's rules-baseline path (docs/evals/gate.md). Not CORD data; shops, items and prices are invented. Scores on these are test fixtures, never results.",
+  "split": "dev",
+  "samples": [
+    {
+      "id": "synthetic-dev-0001",
+      "text": "WARUNG UJI COBA\nJl. Contoh No. 1\nTelp 000 0000000\n2 NASI GORENG UJI 50.000\nES TEH UJI 1 8.000\nKERUPUK UJI 2 x 2.500 5.000\nSub Total 63.000\nPB1 10% 6.300\nSERVICE 5% 3.150\nTOTAL 72.450\nTUNAI 100.000\nKEMBALI 27.550",
+      "truth": {
+        "line_items": [
+          {"name": "NASI GORENG UJI", "quantity": "2", "unit_price": null, "price": "50.000"},
+          {"name": "ES TEH UJI", "quantity": "1", "unit_price": null, "price": "8.000"},
+          {"name": "KERUPUK UJI", "quantity": "2", "unit_price": "2.500", "price": "5.000"}
+        ],
+        "subtotal": "63.000", "tax": "6.300", "service_charge": "3.150",
+        "total": "72.450", "cash": "100.000", "change": "27.550"
+      }
+    },
+    {
+      "id": "synthetic-dev-0002",
+      "text": "TEST CAFE\n| FLAT WHITE TEST | 1 | 4.50 |\n|---|---|---|\n| MUFFIN TEST | 2 | 7.00 |\nSUBTOTAL 11.50\nTAX 0.92\nTOTAL $12.42\nCASH 20.00\nCHANGE 7.58",
+      "truth": {
+        "line_items": [
+          {"name": "FLAT WHITE TEST", "quantity": "1", "price": "4.50"},
+          {"name": "MUFFIN TEST", "quantity": "2", "price": "7.00"}
+        ],
+        "subtotal": "11.50", "tax": "0.92", "total": "$12.42", "cash": "20.00", "change": "7.58"
+      }
+    },
+    {
+      "id": "synthetic-dev-0003",
+      "text": "TOKO ROTI CONTOH\nROTI TAWAR UJI 15.000\nDiskon Member -1.500\nGRAND TOTAL\n13.500\nDEBIT CARD 13.500",
+      "truth": {
+        "line_items": [{"name": "ROTI TAWAR UJI", "price": "15.000"}],
+        "discount": "-1.500", "total": "13.500"
+      }
+    },
+    {
+      "id": "synthetic-dev-0004",
+      "text": "KEDAI SAMPEL\nMIE AYAM SAMPEL\n20.000\nJUS SAMPEL 12.000\nSUBTTL 32.000\nTTL 32.000\nBAYAR 50.000\nKEMBALIAN 18.000",
+      "truth": {
+        "line_items": [
+          {"name": "MIE AYAM SAMPEL", "price": "20.000"},
+          {"name": "JUS SAMPEL", "price": "12.000"}
+        ],
+        "subtotal": "32.000", "total": "32.000", "cash": "50.000", "change": "18.000"
+      }
+    }
+  ]
+}

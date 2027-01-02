@@ -1,0 +1,20 @@
+{
+  "name": "ollama-27b/hybrid",
+  "purpose": "selection only (dev)",
+  "provider": "ollama",
+  "input_mode": "hybrid",
+  "thinking": false,
+  "split": "dev",
+  "model_requested": "qwen3.5:27b",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": null,
+  "parser_version": null,
+  "image_source": "file",
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": 20261221,
+  "repeats": 3,
+  "notes": "Dev screening of a larger model (the maintainer pulled it 2026-12-31), qwen3.5:27b on Ollama; its own configuration name so the gate never pairs it with the qwen3.5:9b configs; about 17 GB on a 16 GB GPU, so part of it may run on the CPU and its latency does not compare with the 9B's. Run in the extract stage's hybrid mode (ADR 0014): the CORD PNG as stored plus our parse stage's parsed_text, think false; model_requested must equal INTAKE_OLLAMA_MODEL; model_source and model_digest_requested (the tag's full digest from /api/tags), prompt_sha256 (extract.prompt_hash('hybrid')) and parser_version (the parsed_text artefact's producer) are filled at run time"
+}

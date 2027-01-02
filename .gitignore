@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 secrets/
+infra/local/
 *.pem
 *.key
 .claude/settings.local.json
@@ -24,6 +25,8 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 *.tsbuildinfo
+# Browser-check screenshots show dev data: never committed (tools/browser-check/README.md).
+tools/browser-check/screenshots/
 .terraform/
 *.tfstate
 *.tfstate.*
@@ -35,3 +38,17 @@ Thumbs.db
 
 # Local reference material (not part of the repo)
 /*.pdf
+
+# CORD v2 snapshot (fetched by scripts/fetch_cord.py; CC-BY-4.0, not redistributed here)
+evals/data/cord-v2/raw/
+
+# Docling text of CORD v2 samples parsed by our stack (evals/src/intake_evals/adapters.py)
+evals/data/cord-v2/parsed/
+evals/data/cord-v2/calls/
+# The running parser's replies to the adversarial set's PDFs (evals/src/intake_evals/pdf_parse.py)
+evals/data/adversarial-parse/
+# The adversarial set's call cache (evals/src/intake_evals/adversarial.py)
+evals/data/adversarial/
+
+# Database dumps (docs/runbooks/database-restore.md) never go in git.
+*.dump

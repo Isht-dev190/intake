@@ -1,0 +1,25 @@
+// Tailscale policy for Intake (ADR 0004; follow-up 88). Tags only: no login emails, no IPs.
+// Paste into the admin console (Access controls) by hand; the bootstrap step is in
+// docs/runbooks/ollama.md. tag:dev = the development laptop, tag:gpu = the Ollama machine.
+// Nothing else is allowed: this replaces Tailscale's default allow-all policy.
+{
+  "tagOwners": {
+    "tag:dev": ["autogroup:admin"],
+    "tag:gpu": ["autogroup:admin"],
+  },
+
+  // The only permitted connection: the laptop to Ollama's port on the GPU machine.
+  "grants": [
+    {"src": ["tag:dev"], "dst": ["tag:gpu"], "ip": ["tcp:11434"]},
+  ],
+
+  "ssh": [],
+
+  // Checked by the console on every save: a policy that breaks one of these is not saved.
+  // They test the policy's logic only; whether each device carries the right tag is a manual
+  // check (scripts/probe_ollama.py --manual, `devices_tagged`).
+  "tests": [
+    {"src": "tag:dev", "accept": ["tag:gpu:11434"], "deny": ["tag:gpu:22", "tag:gpu:3389", "tag:gpu:11435"]},
+    {"src": "tag:gpu", "deny": ["tag:dev:11434", "tag:dev:22"]},
+  ],
+}

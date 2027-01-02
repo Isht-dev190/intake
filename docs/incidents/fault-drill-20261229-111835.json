@@ -1,0 +1,5006 @@
+{
+  "run_id": "fault-drill-20261229-111835",
+  "kind": "fault drill (ADR 0015 2.4); not an eval, no model calls",
+  "started_at": "2026-12-29T11:18:35.587039+00:00",
+  "finished_at": "2026-12-29T12:07:59.667817+00:00",
+  "commit": "28b96cd",
+  "tree_dirty": true,
+  "working_tree": {
+    "verified": true,
+    "dirty": true,
+    "dirty_tracked": false,
+    "untracked_count": 66,
+    "untracked_other_count": 66,
+    "untracked_records": []
+  },
+  "python": "3.12.16",
+  "procrastinate": "3.12.0",
+  "parse_driver_image": "sha256:8cfdff910e6122d536f01b9b86e9a762b7a6ad2c87f7cea08b3054e052289a26",
+  "scratch_database": "intake_drill",
+  "database_dropped": true,
+  "tenant_id": "50705513-51dc-42af-a9e2-f17f21bbd514",
+  "config": {
+    "retry_policy": {
+      "parse": {
+        "max_attempts": 5,
+        "base_s": 2.0,
+        "cap_s": 300.0,
+        "jitter": "full"
+      },
+      "extract": {
+        "max_attempts": 5,
+        "base_s": 2.0,
+        "cap_s": 300.0,
+        "jitter": "full"
+      },
+      "validate": {
+        "max_attempts": 5,
+        "base_s": 2.0,
+        "cap_s": 300.0,
+        "jitter": "full"
+      },
+      "deliver": {
+        "max_attempts": 10,
+        "base_s": 5.0,
+        "cap_s": 1800.0,
+        "jitter": "full"
+      }
+    },
+    "webhook_outage_s": 300.0,
+    "stalled_after_s": 120.0,
+    "maintenance_schedule": "sweep and stalled check every minute (worker.py)",
+    "fake_model": "drill-fake:0",
+    "held_reply_s": 90.0,
+    "in_flight": 5,
+    "read_ok_ms": 2000.0,
+    "read_sample_interval_s": 0.25,
+    "documents_uploaded": 21,
+    "peer_timeout_s": 15.0,
+    "pause_after_failures": 3,
+    "pause_base_s": 60.0,
+    "long_outage_free_probes": 3,
+    "pause_on_quota": true,
+    "quota_wait_default_s": 900.0,
+    "quota_replies": {
+      "per_minute": {
+        "retry_after_s": 30,
+        "quota_id": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+      },
+      "per_day": {
+        "retry_after_s": 45,
+        "retry_delay_s": 50,
+        "quota_id": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+      }
+    },
+    "bulkhead_default": {
+      "docs": 3,
+      "hold_s": 20.0,
+      "busy_wait_s": 10.0,
+      "busy_retry_s": 30.0
+    },
+    "queue_age_alert_s": 900.0,
+    "queue_age_backdate_s": 960
+  },
+  "setup_error": null,
+  "teardown_error": null,
+  "store_cleanup": {
+    "uploads": {
+      "removed": 21,
+      "left": 0
+    },
+    "artefacts": {
+      "removed": 63,
+      "left": 0
+    }
+  },
+  "passed_count": 11,
+  "faults": [
+    {
+      "fault": "baseline",
+      "expectation": "No fault: one receipt goes from upload to a signed, delivered webhook. The control for the others, and the API read latency to compare with.",
+      "injected": "nothing",
+      "passed": true,
+      "duration_s": 32.9,
+      "checks": [
+        {
+          "name": "delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_48286bf166bb507fa2b482f604843b06",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "API answered every read within 2000 ms",
+          "ok": true,
+          "detail": {
+            "reads": 320,
+            "not_answered": 0,
+            "p95_ms": 31.7,
+            "max_ms": 128.9
+          }
+        }
+      ],
+      "observed": {
+        "upload_to_delivered_s": 32.8,
+        "api_reads": {
+          "reads": 320,
+          "not_answered": 0,
+          "not_answered_examples": [],
+          "p50_ms": 14.0,
+          "p95_ms": 31.7,
+          "max_ms": 128.9,
+          "mean_ms": 17.1
+        },
+        "document": {
+          "document": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "stage_runs": [
+            {
+              "stage": "parse",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 14.23
+            },
+            {
+              "stage": "extract",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.43
+            },
+            {
+              "stage": "validate",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.15
+            },
+            {
+              "stage": "deliver",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 2.42
+            }
+          ],
+          "jobs": [
+            {
+              "queue": "parse",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "extract",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "validate",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "deliver",
+              "status": "succeeded",
+              "attempts": 1
+            }
+          ],
+          "extraction_runs": [
+            {
+              "outcome": "valid",
+              "provider": "ollama",
+              "model_served": "drill-fake:0",
+              "latency_ms": 77
+            }
+          ],
+          "deliveries": [
+            {
+              "event_id": "evt_48286bf166bb507fa2b482f604843b06",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ],
+          "webhooks_received": [
+            {
+              "webhook_id": "evt_48286bf166bb507fa2b482f604843b06",
+              "answered": 200,
+              "signature_ok": true
+            }
+          ]
+        }
+      },
+      "error": null
+    },
+    {
+      "fault": "subtotal-receipt",
+      "expectation": "No fault: the drill receipt with SUBTOTAL 7.75 printed (an honest receipt) is accepted with its total trusted and delivered once, though the parser's layout gives SUBTOTAL and TOTAL on one visible line: `receipt-rules-v8` places the total by its own label there. Under v6 and v7 it went to needs_review (follow-up 610).",
+      "injected": "nothing (a receipt with a subtotal)",
+      "passed": true,
+      "duration_s": 28.3,
+      "checks": [
+        {
+          "name": "reached delivered (follow-up 610)",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "one verdict, accepted, total trusted",
+          "ok": true,
+          "detail": [
+            {
+              "rules_version": "receipt-rules-v8",
+              "decision": "accepted",
+              "total": "trusted"
+            }
+          ]
+        },
+        {
+          "name": "delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_7cdc9e10237d5d0493ad98c78503ee11",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        }
+      ],
+      "observed": {
+        "document": {
+          "document": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "stage_runs": [
+            {
+              "stage": "parse",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 12.63
+            },
+            {
+              "stage": "extract",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.21
+            },
+            {
+              "stage": "validate",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.08
+            },
+            {
+              "stage": "deliver",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.07
+            }
+          ],
+          "jobs": [
+            {
+              "queue": "parse",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "extract",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "validate",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "deliver",
+              "status": "succeeded",
+              "attempts": 1
+            }
+          ],
+          "extraction_runs": [
+            {
+              "outcome": "valid",
+              "provider": "ollama",
+              "model_served": "drill-fake:0",
+              "latency_ms": 47
+            }
+          ],
+          "deliveries": [
+            {
+              "event_id": "evt_7cdc9e10237d5d0493ad98c78503ee11",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ],
+          "webhooks_received": [
+            {
+              "webhook_id": "evt_7cdc9e10237d5d0493ad98c78503ee11",
+              "answered": 200,
+              "signature_ok": true
+            }
+          ]
+        }
+      },
+      "error": null
+    },
+    {
+      "fault": "worker-killed",
+      "expectation": "ADR 0011 acceptance and ADR 0015 2.4: a worker killed mid-job is retried by the maintenance worker's stalled-job check (no heartbeat for 120 s, checked every minute) and the document finishes exactly once in effect.",
+      "injected": "the real `intake-worker extract` process hard-killed (TerminateProcess / SIGKILL) while its model call was held open by the fake Ollama",
+      "passed": true,
+      "duration_s": 183.6,
+      "checks": [
+        {
+          "name": "the model call was in flight when the worker was killed",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "the killed job was left `doing`",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "recovered within 270 s of the kill",
+          "ok": true,
+          "detail": 172.0
+        },
+        {
+          "name": "the lost attempt's stage run was closed as WorkerLost",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_c2bb2241b4a45d99a06c4c9ed1792162",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "API answered every read within 2000 ms",
+          "ok": true,
+          "detail": {
+            "reads": 1842,
+            "not_answered": 0,
+            "p95_ms": 19.4,
+            "max_ms": 89.8
+          }
+        }
+      ],
+      "observed": {
+        "right_after_kill": {
+          "jobs": [
+            {
+              "queue": "parse",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "extract",
+              "status": "doing",
+              "attempts": 0
+            }
+          ],
+          "runs": [
+            {
+              "stage": "parse",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 10.89
+            },
+            {
+              "stage": "extract",
+              "attempt": 1,
+              "outcome": "running",
+              "error_class": null,
+              "seconds": null
+            }
+          ]
+        },
+        "kill_to_delivered_s": 172.0,
+        "api_reads": {
+          "reads": 1842,
+          "not_answered": 0,
+          "not_answered_examples": [],
+          "p50_ms": 14.0,
+          "p95_ms": 19.4,
+          "max_ms": 89.8,
+          "mean_ms": 14.0
+        },
+        "fake_ollama_clients_gone": 0,
+        "document": {
+          "document": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "stage_runs": [
+            {
+              "stage": "parse",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 10.89
+            },
+            {
+              "stage": "extract",
+              "attempt": 1,
+              "outcome": "retrying",
+              "error_class": "WorkerLost",
+              "seconds": 161.65
+            },
+            {
+              "stage": "extract",
+              "attempt": 2,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.34
+            },
+            {
+              "stage": "validate",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.08
+            },
+            {
+              "stage": "deliver",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.15
+            }
+          ],
+          "jobs": [
+            {
+              "queue": "parse",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "extract",
+              "status": "succeeded",
+              "attempts": 2
+            },
+            {
+              "queue": "validate",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "deliver",
+              "status": "succeeded",
+              "attempts": 1
+            }
+          ],
+          "extraction_runs": [
+            {
+              "outcome": "valid",
+              "provider": "ollama",
+              "model_served": "drill-fake:0",
+              "latency_ms": 93
+            }
+          ],
+          "deliveries": [
+            {
+              "event_id": "evt_c2bb2241b4a45d99a06c4c9ed1792162",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ],
+          "webhooks_received": [
+            {
+              "webhook_id": "evt_c2bb2241b4a45d99a06c4c9ed1792162",
+              "answered": 200,
+              "signature_ok": true
+            }
+          ]
+        }
+      },
+      "error": null
+    },
+    {
+      "fault": "provider-down",
+      "expectation": "ADR 0015 2.1/2.3: connection refused is transient; the queue retries with exponential backoff and full jitter, and after 3 failures in a row the provider pause stops the calls: the document defers (`waiting`, `ProviderPaused`, not an attempt) instead of going `dead`. Once the provider is back, the pause's probe succeeds and the document finishes on its own, within 5 attempts and with no operator retry. The API keeps answering.",
+      "injected": "the fake Ollama's listener closed (every connection refused) until the provider pause had started and the document was waiting, then restored on the same port; no operator action",
+      "passed": true,
+      "duration_s": 154.0,
+      "checks": [
+        {
+          "name": "the provider pause started after 3 failures in a row",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 3,
+            "pauses": 1,
+            "paused": true,
+            "cleared": false,
+            "reason": "ProviderUnavailableError",
+            "probing": false,
+            "pause_s": 60.0,
+            "left_s": 59.7
+          }
+        },
+        {
+          "name": "the document waits at `parsed`, not dead",
+          "ok": true,
+          "detail": {
+            "position": "parsed",
+            "stage_status": "waiting",
+            "failed_stage": "extract",
+            "generation": 1
+          }
+        },
+        {
+          "name": "3 attempts called the provider, all ProviderUnavailableError (transient)",
+          "ok": true,
+          "detail": [
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ],
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ],
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ]
+          ]
+        },
+        {
+          "name": "the deferred runs wait on the pause (ProviderPaused, or ProviderProbeFailed)",
+          "ok": true,
+          "detail": [
+            "ProviderPaused"
+          ]
+        },
+        {
+          "name": "API answered every read within 2000 ms",
+          "ok": true,
+          "detail": {
+            "reads": 400,
+            "not_answered": 0,
+            "p95_ms": 40.4,
+            "max_ms": 146.0
+          }
+        },
+        {
+          "name": "delivered within 210 s of the restore, with no operator retry",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "never `dead` while recovering",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "at most 5 attempts called the provider",
+          "ok": true,
+          "detail": 4
+        },
+        {
+          "name": "the probe's success cleared the pause",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 0,
+            "pauses": 0,
+            "paused": false,
+            "cleared": true,
+            "reason": null,
+            "probing": false,
+            "pause_s": null,
+            "left_s": null
+          }
+        },
+        {
+          "name": "delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "one valid extraction",
+          "ok": true,
+          "detail": [
+            "error",
+            "error",
+            "error",
+            "valid"
+          ]
+        },
+        {
+          "name": "one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_fa4bd38b696b51dabc080f066125cc17",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        }
+      ],
+      "observed": {
+        "upload_to_pause_s": 31.8,
+        "pause_when_started": {
+          "consecutive_failures": 3,
+          "pauses": 1,
+          "paused": true,
+          "cleared": false,
+          "reason": "ProviderUnavailableError",
+          "probing": false,
+          "pause_s": 60.0,
+          "left_s": 59.7
+        },
+        "extract_runs_while_down": [
+          {
+            "stage": "extract",
+            "attempt": 1,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 2.2
+          },
+          {
+            "stage": "extract",
+            "attempt": 2,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 2.33
+          },
+          {
+            "stage": "extract",
+            "attempt": 3,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 2.38
+          },
+          {
+            "stage": "extract",
+            "attempt": 4,
+            "outcome": "deferred",
+            "error_class": "ProviderPaused",
+            "seconds": 0.03
+          }
+        ],
+        "api_reads_while_down": {
+          "reads": 400,
+          "not_answered": 0,
+          "not_answered_examples": [],
+          "p50_ms": 16.5,
+          "p95_ms": 40.4,
+          "max_ms": 146.0,
+          "mean_ms": 20.5
+        },
+        "restore_to_delivered_s": 111.3,
+        "pause_after_recovery": {
+          "consecutive_failures": 0,
+          "pauses": 0,
+          "paused": false,
+          "cleared": true,
+          "reason": null,
+          "probing": false,
+          "pause_s": null,
+          "left_s": null
+        },
+        "document": {
+          "document": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "stage_runs": [
+            {
+              "stage": "parse",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 14.45
+            },
+            {
+              "stage": "extract",
+              "attempt": 1,
+              "outcome": "retrying",
+              "error_class": "ProviderUnavailableError",
+              "seconds": 2.2
+            },
+            {
+              "stage": "extract",
+              "attempt": 2,
+              "outcome": "retrying",
+              "error_class": "ProviderUnavailableError",
+              "seconds": 2.33
+            },
+            {
+              "stage": "extract",
+              "attempt": 3,
+              "outcome": "retrying",
+              "error_class": "ProviderUnavailableError",
+              "seconds": 2.38
+            },
+            {
+              "stage": "extract",
+              "attempt": 4,
+              "outcome": "deferred",
+              "error_class": "ProviderPaused",
+              "seconds": 0.03
+            },
+            {
+              "stage": "extract",
+              "attempt": 5,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.1
+            },
+            {
+              "stage": "validate",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.04
+            },
+            {
+              "stage": "deliver",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.04
+            }
+          ],
+          "jobs": [
+            {
+              "queue": "parse",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "extract",
+              "status": "succeeded",
+              "attempts": 4
+            },
+            {
+              "queue": "extract",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "validate",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "deliver",
+              "status": "succeeded",
+              "attempts": 1
+            }
+          ],
+          "extraction_runs": [
+            {
+              "outcome": "error",
+              "provider": "ollama",
+              "model_served": null,
+              "latency_ms": null
+            },
+            {
+              "outcome": "error",
+              "provider": "ollama",
+              "model_served": null,
+              "latency_ms": null
+            },
+            {
+              "outcome": "error",
+              "provider": "ollama",
+              "model_served": null,
+              "latency_ms": null
+            },
+            {
+              "outcome": "valid",
+              "provider": "ollama",
+              "model_served": "drill-fake:0",
+              "latency_ms": 15
+            }
+          ],
+          "deliveries": [
+            {
+              "event_id": "evt_fa4bd38b696b51dabc080f066125cc17",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ],
+          "webhooks_received": [
+            {
+              "webhook_id": "evt_fa4bd38b696b51dabc080f066125cc17",
+              "answered": 200,
+              "signature_ok": true
+            }
+          ]
+        }
+      },
+      "error": null
+    },
+    {
+      "fault": "peer-unreachable",
+      "expectation": "ADR 0015 2.1/2.3 (follow-up 84): a peer that accepts the connection and never answers (a stopped Ollama behind Tailscale can) is a timeout, transient like a refusal: each call waits the Ollama timeout (15 s here), and after 3 failures in a row the provider pause starts and the document defers (`waiting`, `ProviderPaused`) instead of going `dead`. Once a working provider answers on the same address the pause's probe succeeds and the document finishes on its own, within 5 attempts and with no operator retry. The API keeps answering.",
+      "injected": "the fake Ollama's port taken over by a tarpit (a loopback listener that accepts every connection and never answers), the extract worker restarted with INTAKE_OLLAMA_TIMEOUT_S=15 (default 120); after the pause had started and the document was waiting, the tarpit replaced by the working fake on the same port; no operator action",
+      "passed": true,
+      "duration_s": 211.7,
+      "checks": [
+        {
+          "name": "the provider pause started after 3 failures in a row",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 3,
+            "pauses": 1,
+            "paused": true,
+            "cleared": false,
+            "reason": "ProviderUnavailableError",
+            "probing": false,
+            "pause_s": 60.0,
+            "left_s": 59.6
+          }
+        },
+        {
+          "name": "the document waits at `parsed`, not dead",
+          "ok": true,
+          "detail": {
+            "position": "parsed",
+            "stage_status": "waiting",
+            "failed_stage": "extract",
+            "generation": 1
+          }
+        },
+        {
+          "name": "3 attempts called the provider, all ProviderUnavailableError (transient)",
+          "ok": true,
+          "detail": [
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ],
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ],
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ]
+          ]
+        },
+        {
+          "name": "each failed attempt waited the 15 s timeout (a hang, not a refusal)",
+          "ok": true,
+          "detail": [
+            15.14,
+            15.18,
+            15.31
+          ]
+        },
+        {
+          "name": "the tarpit took at least 3 connections and answered none",
+          "ok": true,
+          "detail": 3
+        },
+        {
+          "name": "the deferred runs are ProviderPaused",
+          "ok": true,
+          "detail": [
+            "ProviderPaused"
+          ]
+        },
+        {
+          "name": "API answered every read within 2000 ms",
+          "ok": true,
+          "detail": {
+            "reads": 840,
+            "not_answered": 0,
+            "p95_ms": 28.1,
+            "max_ms": 173.0
+          }
+        },
+        {
+          "name": "delivered within 210 s of the restore, with no operator retry",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "never `dead` while recovering",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "at most 5 attempts called the provider",
+          "ok": true,
+          "detail": 4
+        },
+        {
+          "name": "the probe's success cleared the pause",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 0,
+            "pauses": 0,
+            "paused": false,
+            "cleared": true,
+            "reason": null,
+            "probing": false,
+            "pause_s": null,
+            "left_s": null
+          }
+        },
+        {
+          "name": "delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "one valid extraction",
+          "ok": true,
+          "detail": [
+            "error",
+            "error",
+            "error",
+            "valid"
+          ]
+        },
+        {
+          "name": "one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_73e83349b3ae5224a458928c85caaa94",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        }
+      ],
+      "observed": {
+        "pause_when_started": {
+          "consecutive_failures": 3,
+          "pauses": 1,
+          "paused": true,
+          "cleared": false,
+          "reason": "ProviderUnavailableError",
+          "probing": false,
+          "pause_s": 60.0,
+          "left_s": 59.6
+        },
+        "upload_to_pause_s": 72.5,
+        "first_connection_to_pause_s": 56.0,
+        "tarpit_connections": 3,
+        "extract_runs_while_unreachable": [
+          {
+            "stage": "extract",
+            "attempt": 1,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 15.14
+          },
+          {
+            "stage": "extract",
+            "attempt": 2,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 15.18
+          },
+          {
+            "stage": "extract",
+            "attempt": 3,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 15.31
+          },
+          {
+            "stage": "extract",
+            "attempt": 4,
+            "outcome": "deferred",
+            "error_class": "ProviderPaused",
+            "seconds": 0.06
+          }
+        ],
+        "api_reads_while_unreachable": {
+          "reads": 840,
+          "not_answered": 0,
+          "not_answered_examples": [],
+          "p50_ms": 12.8,
+          "p95_ms": 28.1,
+          "max_ms": 173.0,
+          "mean_ms": 14.7
+        },
+        "restore_to_delivered_s": 121.6,
+        "pause_after_recovery": {
+          "consecutive_failures": 0,
+          "pauses": 0,
+          "paused": false,
+          "cleared": true,
+          "reason": null,
+          "probing": false,
+          "pause_s": null,
+          "left_s": null
+        },
+        "document": {
+          "document": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "stage_runs": [
+            {
+              "stage": "parse",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 11.39
+            },
+            {
+              "stage": "extract",
+              "attempt": 1,
+              "outcome": "retrying",
+              "error_class": "ProviderUnavailableError",
+              "seconds": 15.14
+            },
+            {
+              "stage": "extract",
+              "attempt": 2,
+              "outcome": "retrying",
+              "error_class": "ProviderUnavailableError",
+              "seconds": 15.18
+            },
+            {
+              "stage": "extract",
+              "attempt": 3,
+              "outcome": "retrying",
+              "error_class": "ProviderUnavailableError",
+              "seconds": 15.31
+            },
+            {
+              "stage": "extract",
+              "attempt": 4,
+              "outcome": "deferred",
+              "error_class": "ProviderPaused",
+              "seconds": 0.06
+            },
+            {
+              "stage": "extract",
+              "attempt": 5,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.47
+            },
+            {
+              "stage": "validate",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.14
+            },
+            {
+              "stage": "deliver",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.07
+            }
+          ],
+          "jobs": [
+            {
+              "queue": "parse",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "extract",
+              "status": "succeeded",
+              "attempts": 4
+            },
+            {
+              "queue": "extract",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "validate",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "deliver",
+              "status": "succeeded",
+              "attempts": 1
+            }
+          ],
+          "extraction_runs": [
+            {
+              "outcome": "error",
+              "provider": "ollama",
+              "model_served": null,
+              "latency_ms": null
+            },
+            {
+              "outcome": "error",
+              "provider": "ollama",
+              "model_served": null,
+              "latency_ms": null
+            },
+            {
+              "outcome": "error",
+              "provider": "ollama",
+              "model_served": null,
+              "latency_ms": null
+            },
+            {
+              "outcome": "valid",
+              "provider": "ollama",
+              "model_served": "drill-fake:0",
+              "latency_ms": 47
+            }
+          ],
+          "deliveries": [
+            {
+              "event_id": "evt_73e83349b3ae5224a458928c85caaa94",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ],
+          "webhooks_received": [
+            {
+              "webhook_id": "evt_73e83349b3ae5224a458928c85caaa94",
+              "answered": 200,
+              "signature_ok": true
+            }
+          ]
+        }
+      },
+      "error": null
+    },
+    {
+      "fault": "long-outage",
+      "expectation": "ADR 0015 2.3, follow-up 118: an outage longer than a document's attempts last. With INTAKE_EXTRACT_FREE_PROBES=0 (ADR 0015 as accepted) each failed probe is an attempt: after 3 failures and 2 failed probes the probing document is `dead` at extract, and it stays dead once the provider is back (an operator retry, row 93): this is the expected behaviour, recorded, not a failure. With INTAKE_EXTRACT_FREE_PROBES=3 (the proposed ADR 0015 amendment) the same outage leaves its document waiting: its 2 failed probes defer it (`ProviderProbeFailed`, not attempts), and it is delivered on its own, within 5 attempts, once the provider is back. The API keeps answering.",
+      "injected": "the extract worker restarted with INTAKE_EXTRACT_FREE_PROBES=0, the fake Ollama stopped until the document was dead; the fake restored, the pause's end set to now on the scratch database and a new document probing (a fresh pause for the second half); the worker restarted with INTAKE_EXTRACT_FREE_PROBES=3, the fake stopped until the document had made 2 failed probes, then restored; no operator action",
+      "passed": true,
+      "duration_s": 884.2,
+      "checks": [
+        {
+          "name": "free probes off: the document went dead at extract (expected, ADR 0015 as accepted; follow-up 118) within 510 s",
+          "ok": true,
+          "detail": {
+            "position": "parsed",
+            "stage_status": "dead",
+            "failed_stage": "extract",
+            "generation": 1
+          }
+        },
+        {
+          "name": "free probes off: 5 attempts called the provider (3 failures, then 2 failed probes), all ProviderUnavailableError, the waits ProviderPaused only",
+          "ok": true,
+          "detail": [
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ],
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ],
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ],
+            [
+              "deferred",
+              "ProviderPaused"
+            ],
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ],
+            [
+              "deferred",
+              "ProviderPaused"
+            ],
+            [
+              "dead",
+              "ProviderUnavailableError"
+            ]
+          ]
+        },
+        {
+          "name": "API answered every read within 2000 ms",
+          "ok": true,
+          "detail": {
+            "reads": 2199,
+            "not_answered": 0,
+            "p95_ms": 95.1,
+            "max_ms": 812.9
+          }
+        },
+        {
+          "name": "between: with the provider back, a new document's probe cleared the pause",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 0,
+            "pauses": 0,
+            "paused": false,
+            "cleared": true,
+            "reason": null,
+            "probing": false,
+            "pause_s": null,
+            "left_s": null
+          }
+        },
+        {
+          "name": "free probes off: the dead document stays dead once the provider is back (it needs an operator retry)",
+          "ok": true,
+          "detail": {
+            "position": "parsed",
+            "stage_status": "dead",
+            "failed_stage": "extract",
+            "generation": 1
+          }
+        },
+        {
+          "name": "free probes on: after 3 failures and 2 failed probes (what sent the first document dead) the document waits at `parsed`, not dead",
+          "ok": true,
+          "detail": {
+            "position": "parsed",
+            "stage_status": "waiting",
+            "failed_stage": "extract",
+            "generation": 1
+          }
+        },
+        {
+          "name": "free probes on: only the 3 failures before the pause used attempts; the failed probes deferred as ProviderProbeFailed",
+          "ok": true,
+          "detail": [
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ],
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ],
+            [
+              "retrying",
+              "ProviderUnavailableError"
+            ],
+            [
+              "deferred",
+              "ProviderPaused"
+            ],
+            [
+              "deferred",
+              "ProviderProbeFailed"
+            ],
+            [
+              "deferred",
+              "ProviderProbeFailed"
+            ]
+          ]
+        },
+        {
+          "name": "API answered every read within 2000 ms",
+          "ok": true,
+          "detail": {
+            "reads": 2765,
+            "not_answered": 0,
+            "p95_ms": 36.2,
+            "max_ms": 660.2
+          }
+        },
+        {
+          "name": "free probes on: delivered within 390 s of the restore, with no operator retry",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "free probes on: never `dead`",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "free probes on: at most 5 attempts used",
+          "ok": true,
+          "detail": 4
+        },
+        {
+          "name": "free probes on: the probe's success cleared the pause",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 0,
+            "pauses": 0,
+            "paused": false,
+            "cleared": true,
+            "reason": null,
+            "probing": false,
+            "pause_s": null,
+            "left_s": null
+          }
+        },
+        {
+          "name": "free probes on: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "free probes on: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "free probes on: one valid extraction",
+          "ok": true,
+          "detail": [
+            "error",
+            "error",
+            "error",
+            "error",
+            "error",
+            "valid"
+          ]
+        },
+        {
+          "name": "free probes on: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_2c2773de2a0f5adc9af7ebcdb11f244b",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "free probes on: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        }
+      ],
+      "observed": {
+        "off_upload_to_dead_s": 251.2,
+        "off_extract_runs": [
+          {
+            "stage": "extract",
+            "attempt": 1,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 3.26
+          },
+          {
+            "stage": "extract",
+            "attempt": 2,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 2.34
+          },
+          {
+            "stage": "extract",
+            "attempt": 3,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 2.39
+          },
+          {
+            "stage": "extract",
+            "attempt": 4,
+            "outcome": "deferred",
+            "error_class": "ProviderPaused",
+            "seconds": 0.03
+          },
+          {
+            "stage": "extract",
+            "attempt": 5,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 2.78
+          },
+          {
+            "stage": "extract",
+            "attempt": 6,
+            "outcome": "deferred",
+            "error_class": "ProviderPaused",
+            "seconds": 0.04
+          },
+          {
+            "stage": "extract",
+            "attempt": 7,
+            "outcome": "dead",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 2.24
+          }
+        ],
+        "api_reads_free_probes_off": {
+          "reads": 2199,
+          "not_answered": 0,
+          "not_answered_examples": [],
+          "p50_ms": 16.7,
+          "p95_ms": 95.1,
+          "max_ms": 812.9,
+          "mean_ms": 28.7
+        },
+        "pause_ended_now": 1,
+        "on_upload_to_last_probe_s": 286.8,
+        "on_extract_runs_while_down": [
+          {
+            "stage": "extract",
+            "attempt": 1,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 2.22
+          },
+          {
+            "stage": "extract",
+            "attempt": 2,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 2.35
+          },
+          {
+            "stage": "extract",
+            "attempt": 3,
+            "outcome": "retrying",
+            "error_class": "ProviderUnavailableError",
+            "seconds": 2.12
+          },
+          {
+            "stage": "extract",
+            "attempt": 4,
+            "outcome": "deferred",
+            "error_class": "ProviderPaused",
+            "seconds": 0.02
+          },
+          {
+            "stage": "extract",
+            "attempt": 5,
+            "outcome": "deferred",
+            "error_class": "ProviderProbeFailed",
+            "seconds": 2.26
+          },
+          {
+            "stage": "extract",
+            "attempt": 6,
+            "outcome": "deferred",
+            "error_class": "ProviderProbeFailed",
+            "seconds": 2.25
+          }
+        ],
+        "api_reads_free_probes_on": {
+          "reads": 2765,
+          "not_answered": 0,
+          "not_answered_examples": [],
+          "p50_ms": 14.1,
+          "p95_ms": 36.2,
+          "max_ms": 660.2,
+          "mean_ms": 18.2
+        },
+        "pause_at_restore": {
+          "consecutive_failures": 5,
+          "pauses": 3,
+          "paused": true,
+          "cleared": false,
+          "reason": "ProviderUnavailableError",
+          "probing": false,
+          "pause_s": 240.0,
+          "left_s": 239.5
+        },
+        "restore_to_delivered_s": 301.4,
+        "pause_after_recovery": {
+          "consecutive_failures": 0,
+          "pauses": 0,
+          "paused": false,
+          "cleared": true,
+          "reason": null,
+          "probing": false,
+          "pause_s": null,
+          "left_s": null
+        },
+        "documents": [
+          {
+            "document": {
+              "position": "parsed",
+              "stage_status": "dead",
+              "failed_stage": "extract",
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 10.79
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "retrying",
+                "error_class": "ProviderUnavailableError",
+                "seconds": 3.26
+              },
+              {
+                "stage": "extract",
+                "attempt": 2,
+                "outcome": "retrying",
+                "error_class": "ProviderUnavailableError",
+                "seconds": 2.34
+              },
+              {
+                "stage": "extract",
+                "attempt": 3,
+                "outcome": "retrying",
+                "error_class": "ProviderUnavailableError",
+                "seconds": 2.39
+              },
+              {
+                "stage": "extract",
+                "attempt": 4,
+                "outcome": "deferred",
+                "error_class": "ProviderPaused",
+                "seconds": 0.03
+              },
+              {
+                "stage": "extract",
+                "attempt": 5,
+                "outcome": "retrying",
+                "error_class": "ProviderUnavailableError",
+                "seconds": 2.78
+              },
+              {
+                "stage": "extract",
+                "attempt": 6,
+                "outcome": "deferred",
+                "error_class": "ProviderPaused",
+                "seconds": 0.04
+              },
+              {
+                "stage": "extract",
+                "attempt": 7,
+                "outcome": "dead",
+                "error_class": "ProviderUnavailableError",
+                "seconds": 2.24
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 4
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 2
+              },
+              {
+                "queue": "extract",
+                "status": "failed",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              },
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              },
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              },
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              },
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              }
+            ],
+            "deliveries": [],
+            "webhooks_received": []
+          },
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 14.81
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.24
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.09
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.09
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 31
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_1bb20d94a6e754e1af6a774b9e5e7082",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_1bb20d94a6e754e1af6a774b9e5e7082",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          },
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 13.34
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "retrying",
+                "error_class": "ProviderUnavailableError",
+                "seconds": 2.22
+              },
+              {
+                "stage": "extract",
+                "attempt": 2,
+                "outcome": "retrying",
+                "error_class": "ProviderUnavailableError",
+                "seconds": 2.35
+              },
+              {
+                "stage": "extract",
+                "attempt": 3,
+                "outcome": "retrying",
+                "error_class": "ProviderUnavailableError",
+                "seconds": 2.12
+              },
+              {
+                "stage": "extract",
+                "attempt": 4,
+                "outcome": "deferred",
+                "error_class": "ProviderPaused",
+                "seconds": 0.02
+              },
+              {
+                "stage": "extract",
+                "attempt": 5,
+                "outcome": "deferred",
+                "error_class": "ProviderProbeFailed",
+                "seconds": 2.26
+              },
+              {
+                "stage": "extract",
+                "attempt": 6,
+                "outcome": "deferred",
+                "error_class": "ProviderProbeFailed",
+                "seconds": 2.25
+              },
+              {
+                "stage": "extract",
+                "attempt": 7,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.17
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.07
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.08
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 4
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              },
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              },
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              },
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              },
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              },
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 15
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_2c2773de2a0f5adc9af7ebcdb11f244b",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_2c2773de2a0f5adc9af7ebcdb11f244b",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          }
+        ]
+      },
+      "error": null
+    },
+    {
+      "fault": "quota-429",
+      "expectation": "ADR 0015 2.3 and its amendment (maintainer decision A10), follow-up 84: a 429 defers the document for the provider's Retry-After (bounded to 30 s to 86400 s), never an attempt. A per-minute rate limit counts as one failure and does not pause the provider; a per-day quota (a `PerDay` quota id) with INTAKE_EXTRACT_PAUSE_ON_QUOTA on pauses it at once, for the longer of Retry-After and RetryInfo and at least 900 s (900 s here); readiness is `degraded` with the provider `paused`; the document's retry waits on the pause without calling. When the pause has ended, the next call probes; its success clears the pause and wakes the waiting document.",
+      "injected": "the fake Ollama answering one chat 429 with Retry-After 30 and quota id GenerateRequestsPerMinutePerProjectPerModel-FreeTier, then (a second document) one chat 429 with Retry-After 45, quota id GenerateRequestsPerDayPerProjectPerModel-FreeTier and RetryInfo 50s; after the checks, the pause's end set to now on the scratch database (`end_pause_now`: a stand-in for waiting 900 s) and a third document uploaded",
+      "passed": true,
+      "duration_s": 150.3,
+      "checks": [
+        {
+          "name": "rate limit: the 429 deferred the document (not an attempt)",
+          "ok": true,
+          "detail": [
+            {
+              "stage": "parse",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 13.14
+            },
+            {
+              "stage": "extract",
+              "attempt": 1,
+              "outcome": "deferred",
+              "error_class": "ProviderUnavailableError",
+              "seconds": 0.21
+            }
+          ]
+        },
+        {
+          "name": "rate limit: the deferral waits the Retry-After (30 s)",
+          "ok": true,
+          "detail": 30.0
+        },
+        {
+          "name": "rate limit: counted as one failure, no pause",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 1,
+            "pauses": 0,
+            "paused": false,
+            "cleared": true,
+            "reason": "ProviderUnavailableError 429",
+            "probing": false,
+            "pause_s": null,
+            "left_s": null
+          }
+        },
+        {
+          "name": "rate limit: delivered after the wait, no operator retry",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "rate limit: the next success reset the failure count",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 0,
+            "pauses": 0,
+            "paused": false,
+            "cleared": true,
+            "reason": null,
+            "probing": false,
+            "pause_s": null,
+            "left_s": null
+          }
+        },
+        {
+          "name": "rate limit: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "rate limit: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "rate limit: one valid extraction",
+          "ok": true,
+          "detail": [
+            "error",
+            "valid"
+          ]
+        },
+        {
+          "name": "rate limit: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_50791050e24f517e8ec5badc71075f26",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "rate limit: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "quota: one 429 started the pause (no failures in a row needed)",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 1,
+            "pauses": 1,
+            "paused": true,
+            "cleared": false,
+            "reason": "ProviderUnavailableError 429",
+            "probing": false,
+            "pause_s": 900.0,
+            "left_s": 899.8
+          }
+        },
+        {
+          "name": "quota: the pause was set for 900 s, with reason `ProviderUnavailableError 429`",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 1,
+            "pauses": 1,
+            "paused": true,
+            "cleared": false,
+            "reason": "ProviderUnavailableError 429",
+            "probing": false,
+            "pause_s": 900.0,
+            "left_s": 899.8
+          }
+        },
+        {
+          "name": "quota: the document's own deferral waits the Retry-After (45 s), not the pause",
+          "ok": true,
+          "detail": 45.0
+        },
+        {
+          "name": "quota: readiness is `degraded` (HTTP 200) with the provider `paused`",
+          "ok": true,
+          "detail": {
+            "status_code": 200,
+            "status": "degraded",
+            "providers": [
+              {
+                "provider": "ollama",
+                "state": "paused",
+                "reason": "ProviderUnavailableError 429"
+              }
+            ]
+          }
+        },
+        {
+          "name": "quota: the document's retry deferred on the pause (`ProviderPaused`) without a call",
+          "ok": true,
+          "detail": {
+            "chats_during_wait": 0
+          }
+        },
+        {
+          "name": "API answered every read within 2000 ms",
+          "ok": true,
+          "detail": {
+            "reads": 624,
+            "not_answered": 0,
+            "p95_ms": 15.3,
+            "max_ms": 18.8
+          }
+        },
+        {
+          "name": "quota: the pause's end was brought forward to now",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "quota: the probe's success woke the waiting document (delivered well before its schedule)",
+          "ok": true,
+          "detail": {
+            "schedule_ahead_s_before": 882.2
+          }
+        },
+        {
+          "name": "quota: the probe's success cleared the pause",
+          "ok": true,
+          "detail": {
+            "consecutive_failures": 0,
+            "pauses": 0,
+            "paused": false,
+            "cleared": true,
+            "reason": null,
+            "probing": false,
+            "pause_s": null,
+            "left_s": null
+          }
+        },
+        {
+          "name": "quota doc: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "quota doc: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "quota doc: one valid extraction",
+          "ok": true,
+          "detail": [
+            "error",
+            "valid"
+          ]
+        },
+        {
+          "name": "quota doc: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_9f466960a46d575692dd33928a1bff01",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "quota doc: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "probe doc: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "probe doc: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "probe doc: one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "probe doc: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_7d29440431d75acdb7356afea575a4d8",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "probe doc: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        }
+      ],
+      "observed": {
+        "rate_limit_deferral_s": 30.0,
+        "pause_after_rate_limit": {
+          "consecutive_failures": 1,
+          "pauses": 0,
+          "paused": false,
+          "cleared": true,
+          "reason": "ProviderUnavailableError 429",
+          "probing": false,
+          "pause_s": null,
+          "left_s": null
+        },
+        "upload_to_pause_s": 14.6,
+        "pause_when_started": {
+          "consecutive_failures": 1,
+          "pauses": 1,
+          "paused": true,
+          "cleared": false,
+          "reason": "ProviderUnavailableError 429",
+          "probing": false,
+          "pause_s": 900.0,
+          "left_s": 899.8
+        },
+        "quota_deferral_s": 45.0,
+        "ready_while_paused": {
+          "status_code": 200,
+          "status": "degraded",
+          "providers": [
+            {
+              "provider": "ollama",
+              "state": "paused",
+              "reason": "ProviderUnavailableError 429"
+            }
+          ]
+        },
+        "waiting_job": {
+          "ahead_s": 882.2
+        },
+        "api_reads_while_paused": {
+          "reads": 624,
+          "not_answered": 0,
+          "not_answered_examples": [],
+          "p50_ms": 9.7,
+          "p95_ms": 15.3,
+          "max_ms": 18.8,
+          "mean_ms": 10.1
+        },
+        "end_to_both_delivered_s": 35.3,
+        "pause_after_recovery": {
+          "consecutive_failures": 0,
+          "pauses": 0,
+          "paused": false,
+          "cleared": true,
+          "reason": null,
+          "probing": false,
+          "pause_s": null,
+          "left_s": null
+        },
+        "documents": [
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 13.14
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "deferred",
+                "error_class": "ProviderUnavailableError",
+                "seconds": 0.21
+              },
+              {
+                "stage": "extract",
+                "attempt": 2,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.17
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.03
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.04
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              },
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 0
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_50791050e24f517e8ec5badc71075f26",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_50791050e24f517e8ec5badc71075f26",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          },
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 9.32
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "deferred",
+                "error_class": "ProviderUnavailableError",
+                "seconds": 0.08
+              },
+              {
+                "stage": "extract",
+                "attempt": 2,
+                "outcome": "deferred",
+                "error_class": "ProviderPaused",
+                "seconds": 0.02
+              },
+              {
+                "stage": "extract",
+                "attempt": 3,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.12
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.05
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 1.07
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "error",
+                "provider": "ollama",
+                "model_served": null,
+                "latency_ms": null
+              },
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 14
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_9f466960a46d575692dd33928a1bff01",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_9f466960a46d575692dd33928a1bff01",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          },
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 13.32
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.28
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.05
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.06
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 32
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_7d29440431d75acdb7356afea575a4d8",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_7d29440431d75acdb7356afea575a4d8",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          }
+        ]
+      },
+      "error": null
+    },
+    {
+      "fault": "bulkhead-default",
+      "expectation": "ADR 0015 2.3 (follow-up 84): with the per-provider bulkhead at its default (one Ollama call in flight) and 3 extract jobs at once, one call runs; each other job waits up to 10 s for the slot, then defers (`ProviderBusy`, not an attempt) and comes back; every document is delivered once.",
+      "injected": "the extract worker restarted with --concurrency 3 and INTAKE_OLLAMA_MAX_CONCURRENCY unset (default 1) once 3 documents were parsed; the fake Ollama holding each chat 20 s until the other jobs had deferred, then answering at once",
+      "passed": true,
+      "duration_s": 133.2,
+      "checks": [
+        {
+          "name": "3 documents parsed and waiting for extract",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "the other 2 jobs deferred as ProviderBusy while one call held the slot",
+          "ok": true,
+          "detail": {
+            "18427e7e": 1,
+            "a9ce7629": 0,
+            "4e52fcb4": 1
+          }
+        },
+        {
+          "name": "all 3 delivered within 180 s",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "never more than one call in flight",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "each document called the provider once (the deferrals used no attempt)",
+          "ok": true,
+          "detail": {
+            "18427e7e": 1,
+            "a9ce7629": 1,
+            "4e52fcb4": 1
+          }
+        },
+        {
+          "name": "API answered every read within 2000 ms",
+          "ok": true,
+          "detail": {
+            "reads": 816,
+            "not_answered": 0,
+            "p95_ms": 93.3,
+            "max_ms": 288.0
+          }
+        },
+        {
+          "name": "doc 1: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "doc 1: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "doc 1: one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "doc 1: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_3dc6a46eddf65e76959aaa1919059de2",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "doc 1: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "doc 2: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "doc 2: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "doc 2: one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "doc 2: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_d82a6314dccd5bab8075f77a29d2ef29",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "doc 2: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "doc 3: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "doc 3: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "doc 3: one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "doc 3: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_a49f5970d10250cb8c2664a1bdd3c98e",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "doc 3: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        }
+      ],
+      "observed": {
+        "max_in_flight_while_held": 1,
+        "provider_busy_deferrals": {
+          "18427e7e": 1,
+          "a9ce7629": 0,
+          "4e52fcb4": 1
+        },
+        "api_reads": {
+          "reads": 816,
+          "not_answered": 0,
+          "not_answered_examples": [],
+          "p50_ms": 16.8,
+          "p95_ms": 93.3,
+          "max_ms": 288.0,
+          "mean_ms": 28.8
+        },
+        "documents": [
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 11.04
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "deferred",
+                "error_class": "ProviderBusy",
+                "seconds": 10.19
+              },
+              {
+                "stage": "extract",
+                "attempt": 2,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.23
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.07
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 1.08
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 32
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_3dc6a46eddf65e76959aaa1919059de2",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_3dc6a46eddf65e76959aaa1919059de2",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          },
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 11.24
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 11.44
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.09
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.1
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 10687
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_d82a6314dccd5bab8075f77a29d2ef29",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_d82a6314dccd5bab8075f77a29d2ef29",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          },
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 12.46
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "deferred",
+                "error_class": "ProviderBusy",
+                "seconds": 10.16
+              },
+              {
+                "stage": "extract",
+                "attempt": 2,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 2.16
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.2
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.08
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 202
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_a49f5970d10250cb8c2664a1bdd3c98e",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_a49f5970d10250cb8c2664a1bdd3c98e",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          }
+        ]
+      },
+      "error": null
+    },
+    {
+      "fault": "queue-age",
+      "expectation": "ADR 0015 2.3 (follow-up 84): a stage whose oldest due job has waited past 900 s gets a warning from the maintenance worker's queue-age check (every minute); once the stage's worker is back and the job has run, the next check logs none for it.",
+      "injected": "the validate worker stopped, one document's validate job queued, and that job's queue time set back 960 s on the scratch database (`backdate_queued`; the threshold is the shipped one, there is no setting for it), then the validate worker restarted",
+      "passed": true,
+      "duration_s": 130.1,
+      "checks": [
+        {
+          "name": "no validate queue-age alert in the maintenance log before the fault",
+          "ok": true,
+          "detail": 0
+        },
+        {
+          "name": "the document's validate job is queued",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "the job's queue age is past the 900 s threshold",
+          "ok": true,
+          "detail": 960.009776
+        },
+        {
+          "name": "the maintenance worker logged the validate queue-age alert within 90 s, as a warning",
+          "ok": true,
+          "detail": {
+            "level": "WARNING",
+            "message": "queue age alert: oldest due validate job has waited 0:16:53.633899 (1 due)"
+          }
+        },
+        {
+          "name": "delivered once the validate worker was back",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "the next queue-age check logged no validate alert",
+          "ok": true,
+          "detail": {
+            "checks_since": 1,
+            "alert_lines": 0
+          }
+        },
+        {
+          "name": "API answered every read within 2000 ms",
+          "ok": true,
+          "detail": {
+            "reads": 1331,
+            "not_answered": 0,
+            "p95_ms": 19.0,
+            "max_ms": 120.5
+          }
+        },
+        {
+          "name": "delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_84c2efc2291454c5a05dd7244a001b93",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        }
+      ],
+      "observed": {
+        "queue_age_after_backdate_s": 960.0,
+        "backdate_to_alert_s": 54.1,
+        "alert_line": {
+          "level": "WARNING",
+          "message": "queue age alert: oldest due validate job has waited 0:16:53.633899 (1 due)"
+        },
+        "api_reads": {
+          "reads": 1331,
+          "not_answered": 0,
+          "not_answered_examples": [],
+          "p50_ms": 10.7,
+          "p95_ms": 19.0,
+          "max_ms": 120.5,
+          "mean_ms": 12.0
+        },
+        "document": {
+          "document": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "stage_runs": [
+            {
+              "stage": "parse",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 9.81
+            },
+            {
+              "stage": "extract",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.16
+            },
+            {
+              "stage": "validate",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.14
+            },
+            {
+              "stage": "deliver",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.25
+            }
+          ],
+          "jobs": [
+            {
+              "queue": "parse",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "extract",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "validate",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "deliver",
+              "status": "succeeded",
+              "attempts": 1
+            }
+          ],
+          "extraction_runs": [
+            {
+              "outcome": "valid",
+              "provider": "ollama",
+              "model_served": "drill-fake:0",
+              "latency_ms": 30
+            }
+          ],
+          "deliveries": [
+            {
+              "event_id": "evt_84c2efc2291454c5a05dd7244a001b93",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ],
+          "webhooks_received": [
+            {
+              "webhook_id": "evt_84c2efc2291454c5a05dd7244a001b93",
+              "answered": 200,
+              "signature_ok": true
+            }
+          ]
+        }
+      },
+      "error": null
+    },
+    {
+      "fault": "webhook-500",
+      "expectation": "ADR 0015 2.1 (amendment 2026-12-27) and ADR 0018: a 5xx is transient; deliver retries with backoff and full jitter, up to 10 attempts (at most 2555 s of waits). A receiver down for 300 s is ridden out: the stage never goes `dead`, and the same event (same webhook-id) is delivered once the receiver is back, with no operator retry.",
+      "injected": "the webhook receiver answering 500 for 300 s from the document's first delivery attempt, then 200; no operator action",
+      "passed": true,
+      "duration_s": 866.0,
+      "checks": [
+        {
+          "name": "the first delivery attempt reached the receiver",
+          "ok": true,
+          "detail": {
+            "position": "accepted",
+            "stage_status": "retrying",
+            "failed_stage": "deliver",
+            "generation": 1
+          }
+        },
+        {
+          "name": "the stage never went dead during the outage",
+          "ok": true,
+          "detail": {
+            "position": "accepted",
+            "stage_status": "retrying",
+            "failed_stage": "deliver",
+            "generation": 1
+          }
+        },
+        {
+          "name": "deliver retried during the outage (at least 2 attempts, one event ID)",
+          "ok": true,
+          "detail": 9
+        },
+        {
+          "name": "API answered every read within 2000 ms",
+          "ok": true,
+          "detail": {
+            "reads": 3116,
+            "not_answered": 0,
+            "p95_ms": 49.0,
+            "max_ms": 277.5
+          }
+        },
+        {
+          "name": "delivered with no operator retry",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "the delivery row took more than one attempt",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "status": "delivered",
+              "attempts": 10,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "status": "delivered",
+              "attempts": 10,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 10
+        }
+      ],
+      "observed": {
+        "deliveries_while_failing": [
+          {
+            "event_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+            "status": "failed",
+            "attempts": 9,
+            "last_status_code": 500,
+            "last_error": "HttpStatus"
+          }
+        ],
+        "receiver_requests_while_failing": 9,
+        "api_reads_while_failing": {
+          "reads": 3116,
+          "not_answered": 0,
+          "not_answered_examples": [],
+          "p50_ms": 15.6,
+          "p95_ms": 49.0,
+          "max_ms": 277.5,
+          "mean_ms": 20.5
+        },
+        "delivered_after_restore_s": 534.9,
+        "document": {
+          "document": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          },
+          "stage_runs": [
+            {
+              "stage": "parse",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 14.31
+            },
+            {
+              "stage": "extract",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.21
+            },
+            {
+              "stage": "validate",
+              "attempt": 1,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.09
+            },
+            {
+              "stage": "deliver",
+              "attempt": 1,
+              "outcome": "retrying",
+              "error_class": "DeliveryFailed",
+              "seconds": 0.6
+            },
+            {
+              "stage": "deliver",
+              "attempt": 2,
+              "outcome": "retrying",
+              "error_class": "DeliveryFailed",
+              "seconds": 0.07
+            },
+            {
+              "stage": "deliver",
+              "attempt": 3,
+              "outcome": "retrying",
+              "error_class": "DeliveryFailed",
+              "seconds": 0.08
+            },
+            {
+              "stage": "deliver",
+              "attempt": 4,
+              "outcome": "retrying",
+              "error_class": "DeliveryFailed",
+              "seconds": 0.31
+            },
+            {
+              "stage": "deliver",
+              "attempt": 5,
+              "outcome": "retrying",
+              "error_class": "DeliveryFailed",
+              "seconds": 0.09
+            },
+            {
+              "stage": "deliver",
+              "attempt": 6,
+              "outcome": "retrying",
+              "error_class": "DeliveryFailed",
+              "seconds": 0.08
+            },
+            {
+              "stage": "deliver",
+              "attempt": 7,
+              "outcome": "retrying",
+              "error_class": "DeliveryFailed",
+              "seconds": 0.08
+            },
+            {
+              "stage": "deliver",
+              "attempt": 8,
+              "outcome": "retrying",
+              "error_class": "DeliveryFailed",
+              "seconds": 0.06
+            },
+            {
+              "stage": "deliver",
+              "attempt": 9,
+              "outcome": "retrying",
+              "error_class": "DeliveryFailed",
+              "seconds": 0.08
+            },
+            {
+              "stage": "deliver",
+              "attempt": 10,
+              "outcome": "succeeded",
+              "error_class": null,
+              "seconds": 0.05
+            }
+          ],
+          "jobs": [
+            {
+              "queue": "parse",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "extract",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "validate",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "queue": "deliver",
+              "status": "succeeded",
+              "attempts": 10
+            }
+          ],
+          "extraction_runs": [
+            {
+              "outcome": "valid",
+              "provider": "ollama",
+              "model_served": "drill-fake:0",
+              "latency_ms": 47
+            }
+          ],
+          "deliveries": [
+            {
+              "event_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "status": "delivered",
+              "attempts": 10,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ],
+          "webhooks_received": [
+            {
+              "webhook_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "answered": 500,
+              "signature_ok": true
+            },
+            {
+              "webhook_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "answered": 500,
+              "signature_ok": true
+            },
+            {
+              "webhook_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "answered": 500,
+              "signature_ok": true
+            },
+            {
+              "webhook_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "answered": 500,
+              "signature_ok": true
+            },
+            {
+              "webhook_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "answered": 500,
+              "signature_ok": true
+            },
+            {
+              "webhook_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "answered": 500,
+              "signature_ok": true
+            },
+            {
+              "webhook_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "answered": 500,
+              "signature_ok": true
+            },
+            {
+              "webhook_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "answered": 500,
+              "signature_ok": true
+            },
+            {
+              "webhook_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "answered": 500,
+              "signature_ok": true
+            },
+            {
+              "webhook_id": "evt_35e9b1f4a6895d6ba537f48251dfe1a6",
+              "answered": 200,
+              "signature_ok": true
+            }
+          ]
+        }
+      },
+      "error": null
+    },
+    {
+      "fault": "held-replies",
+      "expectation": "ADR 0015 2.3/2.4: with every model reply held 90 s and 5 extract jobs in flight, slow calls hold worker slots, not database connections or transactions; the API keeps answering reads; the calls finish (under the 120 s Ollama timeout) and every document is delivered.",
+      "injected": "the fake Ollama holding every /api/chat for 90 s; the extract worker restarted with --concurrency 5 once 5 documents were parsed",
+      "passed": true,
+      "duration_s": 150.0,
+      "checks": [
+        {
+          "name": "5 documents parsed and waiting for extract",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "5 model calls held at once",
+          "ok": true,
+          "detail": 5
+        },
+        {
+          "name": "no extract session idle in a transaction while calls were held",
+          "ok": true,
+          "detail": 0
+        },
+        {
+          "name": "API answered every read within 2000 ms",
+          "ok": true,
+          "detail": {
+            "reads": 946,
+            "not_answered": 0,
+            "p95_ms": 24.3,
+            "max_ms": 68.1
+          }
+        },
+        {
+          "name": "doc 1: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "doc 1: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "doc 1: one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "doc 1: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_b3d9612281ca5a889fac551c501ed8c0",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "doc 1: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "doc 2: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "doc 2: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "doc 2: one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "doc 2: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_0f5f30a83b5859a9a62ba7f35be5ac63",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "doc 2: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "doc 3: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "doc 3: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "doc 3: one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "doc 3: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_89b12f225c0f5960935b3ec371df5f52",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "doc 3: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "doc 4: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "doc 4: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "doc 4: one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "doc 4: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_32265c176b575e71804a104ca8390e8c",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "doc 4: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        },
+        {
+          "name": "doc 5: delivered",
+          "ok": true,
+          "detail": {
+            "position": "delivered",
+            "stage_status": "ok",
+            "failed_stage": null,
+            "generation": 1
+          }
+        },
+        {
+          "name": "doc 5: one succeeded extract run",
+          "ok": true,
+          "detail": null
+        },
+        {
+          "name": "doc 5: one valid extraction",
+          "ok": true,
+          "detail": [
+            "valid"
+          ]
+        },
+        {
+          "name": "doc 5: one delivery row, delivered",
+          "ok": true,
+          "detail": [
+            {
+              "event_id": "evt_def66386ee4d54168a152aa3a1ee446c",
+              "status": "delivered",
+              "attempts": 1,
+              "last_status_code": 200,
+              "last_error": null
+            }
+          ]
+        },
+        {
+          "name": "doc 5: one event ID at the receiver, signature valid",
+          "ok": true,
+          "detail": 1
+        }
+      ],
+      "observed": {
+        "extract_db_sessions_while_held": [
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          },
+          {
+            "idle": 7
+          }
+        ],
+        "api_reads_while_held": {
+          "reads": 946,
+          "not_answered": 0,
+          "not_answered_examples": [],
+          "p50_ms": 11.5,
+          "p95_ms": 24.3,
+          "max_ms": 68.1,
+          "mean_ms": 12.7
+        },
+        "extraction_latency_ms": [
+          90141,
+          90015,
+          90016,
+          90016,
+          90030
+        ],
+        "documents": [
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 10.86
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 90.38
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.2
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.09
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 90141
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_b3d9612281ca5a889fac551c501ed8c0",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_b3d9612281ca5a889fac551c501ed8c0",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          },
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 12.45
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 90.39
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.06
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.06
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 90015
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_0f5f30a83b5859a9a62ba7f35be5ac63",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_0f5f30a83b5859a9a62ba7f35be5ac63",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          },
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 11.03
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 90.38
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.07
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.07
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 90016
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_89b12f225c0f5960935b3ec371df5f52",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_89b12f225c0f5960935b3ec371df5f52",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          },
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 10.72
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 90.36
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.07
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.06
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 90016
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_32265c176b575e71804a104ca8390e8c",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_32265c176b575e71804a104ca8390e8c",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          },
+          {
+            "document": {
+              "position": "delivered",
+              "stage_status": "ok",
+              "failed_stage": null,
+              "generation": 1
+            },
+            "stage_runs": [
+              {
+                "stage": "parse",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 9.61
+              },
+              {
+                "stage": "extract",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 90.35
+              },
+              {
+                "stage": "validate",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.05
+              },
+              {
+                "stage": "deliver",
+                "attempt": 1,
+                "outcome": "succeeded",
+                "error_class": null,
+                "seconds": 0.06
+              }
+            ],
+            "jobs": [
+              {
+                "queue": "parse",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "extract",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "validate",
+                "status": "succeeded",
+                "attempts": 1
+              },
+              {
+                "queue": "deliver",
+                "status": "succeeded",
+                "attempts": 1
+              }
+            ],
+            "extraction_runs": [
+              {
+                "outcome": "valid",
+                "provider": "ollama",
+                "model_served": "drill-fake:0",
+                "latency_ms": 90030
+              }
+            ],
+            "deliveries": [
+              {
+                "event_id": "evt_def66386ee4d54168a152aa3a1ee446c",
+                "status": "delivered",
+                "attempts": 1,
+                "last_status_code": 200,
+                "last_error": null
+              }
+            ],
+            "webhooks_received": [
+              {
+                "webhook_id": "evt_def66386ee4d54168a152aa3a1ee446c",
+                "answered": 200,
+                "signature_ok": true
+              }
+            ]
+          }
+        ]
+      },
+      "error": null
+    }
+  ],
+  "api_reads": {
+    "baseline": {
+      "reads": 320,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 14.0,
+      "p95_ms": 31.7,
+      "max_ms": 128.9,
+      "mean_ms": 17.1
+    },
+    "bulkhead-default": {
+      "reads": 852,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 16.6,
+      "p95_ms": 90.1,
+      "max_ms": 288.0,
+      "mean_ms": 28.1
+    },
+    "bulkhead-default/parse": {
+      "reads": 307,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 21.6,
+      "p95_ms": 73.5,
+      "max_ms": 130.9,
+      "mean_ms": 31.7
+    },
+    "held-replies": {
+      "reads": 947,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 11.5,
+      "p95_ms": 24.3,
+      "max_ms": 197.8,
+      "mean_ms": 12.9
+    },
+    "held-replies/after": {
+      "reads": 10,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 10.4,
+      "p95_ms": 86.2,
+      "max_ms": 86.2,
+      "mean_ms": 18.5
+    },
+    "held-replies/parse": {
+      "reads": 561,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 10.6,
+      "p95_ms": 19.7,
+      "max_ms": 610.9,
+      "mean_ms": 13.3
+    },
+    "long-outage": {
+      "reads": 18,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 8.9,
+      "p95_ms": 10.7,
+      "max_ms": 10.7,
+      "mean_ms": 8.9
+    },
+    "long-outage/between": {
+      "reads": 364,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 16.3,
+      "p95_ms": 29.1,
+      "max_ms": 68.9,
+      "mean_ms": 17.9
+    },
+    "long-outage/off": {
+      "reads": 2200,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 16.7,
+      "p95_ms": 95.0,
+      "max_ms": 812.9,
+      "mean_ms": 28.7
+    },
+    "long-outage/on": {
+      "reads": 2766,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 14.1,
+      "p95_ms": 36.2,
+      "max_ms": 660.2,
+      "mean_ms": 18.2
+    },
+    "long-outage/recovery": {
+      "reads": 2994,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 12.3,
+      "p95_ms": 36.6,
+      "max_ms": 829.9,
+      "mean_ms": 16.1
+    },
+    "peer-unreachable": {
+      "reads": 840,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 12.8,
+      "p95_ms": 28.1,
+      "max_ms": 173.0,
+      "mean_ms": 14.7
+    },
+    "peer-unreachable/recovery": {
+      "reads": 1191,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 15.3,
+      "p95_ms": 44.0,
+      "max_ms": 397.1,
+      "mean_ms": 20.4
+    },
+    "provider-down": {
+      "reads": 400,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 16.5,
+      "p95_ms": 40.4,
+      "max_ms": 146.0,
+      "mean_ms": 20.5
+    },
+    "provider-down/recovery": {
+      "reads": 1122,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 13.4,
+      "p95_ms": 20.9,
+      "max_ms": 112.9,
+      "mean_ms": 13.8
+    },
+    "queue-age": {
+      "reads": 1331,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 10.7,
+      "p95_ms": 19.0,
+      "max_ms": 120.5,
+      "mean_ms": 12.0
+    },
+    "quota-429": {
+      "reads": 575,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 8.6,
+      "p95_ms": 13.0,
+      "max_ms": 19.3,
+      "mean_ms": 8.9
+    },
+    "quota-429/quota": {
+      "reads": 624,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 9.7,
+      "p95_ms": 15.3,
+      "max_ms": 18.8,
+      "mean_ms": 10.1
+    },
+    "quota-429/recovery": {
+      "reads": 334,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 11.0,
+      "p95_ms": 79.9,
+      "max_ms": 465.1,
+      "mean_ms": 21.6
+    },
+    "subtotal-receipt": {
+      "reads": 270,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 15.0,
+      "p95_ms": 39.3,
+      "max_ms": 174.8,
+      "mean_ms": 18.6
+    },
+    "webhook-500": {
+      "reads": 3116,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 15.6,
+      "p95_ms": 49.0,
+      "max_ms": 277.5,
+      "mean_ms": 20.5
+    },
+    "webhook-500/recovery": {
+      "reads": 5049,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 16.0,
+      "p95_ms": 40.6,
+      "max_ms": 863.2,
+      "mean_ms": 20.0
+    },
+    "worker-killed": {
+      "reads": 1842,
+      "not_answered": 0,
+      "not_answered_examples": [],
+      "p50_ms": 14.0,
+      "p95_ms": 19.4,
+      "max_ms": 89.8,
+      "mean_ms": 14.0
+    }
+  },
+  "not_covered": [
+    "Stopping a real Ollama over Tailscale: the drill uses fakes only. A closed loopback port (provider-down) and a loopback tarpit that accepts and never answers (peer-unreachable) stand in for a stopped peer; packets dropped on the tailnet (no SYN-ACK at all, a connect timeout) are not injected.",
+    "The peer-unreachable fault runs with the Ollama timeout cut to 15 s; with the 120 s default the pause's failures (3 by default) take about 3 x 120 s plus the backoff (an estimate from the bounds, not run).",
+    "A real 429: the quota-429 fault's 429s come from the fake Ollama with Google-style bodies (a real Ollama sends no quota 429); Gemini is switched off and no remote model call is made. The quota pause's floor is not waited out: its end is set to now on the scratch database, then a new document probes.",
+    "The long-outage fault (follow-up 118) waits out the pauses in a row but not a long one: it restores the provider after the failed probes that send a document dead by default, not at the backoff cap; with free probes on, using them all up (a failed probe becoming an attempt again) is covered by `tests/test_free_probes.py`, not by the drill. Between its halves the pause's end is set to now on the scratch database.",
+    "The queue-age alert is drilled by setting one job's queue time back on the scratch database, not by a stage waiting 15 minutes; Sentry receiving the warning is not drilled (Sentry is off in the drill).",
+    "The bulkhead at its default is drilled in one extract process; the slot leases shared across processes (follow-up 104) are covered by tests, not by the drill. The other faults keep the bulkhead raised to the worker's concurrency (held-replies holds 5 calls).",
+    "Readiness `degraded` is checked through `/healthz/ready` in the quota-429 fault only; the `/runs` screen's provider line is not looked at (follow-up 105).",
+    "The deliver dead letter (a receiver answering 500 until deliver's attempts are used up, then an operator retry): with deliver's 10 attempts it can take up to about 43 minutes, so the webhook-500 fault is a fixed outage that recovers instead; burying and resending dead delivery rows is covered by the deliver tests (`tests/test_deliver.py`).",
+    "Killing the parse driver mid-parse: only the extract worker is killed. The parse stage's crash recovery is covered by `tests/test_crash_recovery.py` with a test worker."
+  ],
+  "events": [
+    {
+      "at": "2026-12-29T11:18:40.959248+00:00",
+      "event": "scratch database built",
+      "database": "intake_drill"
+    },
+    {
+      "at": "2026-12-29T11:18:49.159688+00:00",
+      "event": "API ready",
+      "port": 50539
+    },
+    {
+      "at": "2026-12-29T11:18:49.228521+00:00",
+      "event": "webhook endpoint registered"
+    },
+    {
+      "at": "2026-12-29T11:18:52.907279+00:00",
+      "event": "parse driver started",
+      "container": "intake-drill-parse-80f25fae"
+    },
+    {
+      "at": "2026-12-29T11:18:58.464949+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 25376,
+      "concurrency": 5
+    },
+    {
+      "at": "2026-12-29T11:19:03.504003+00:00",
+      "event": "worker started",
+      "stage": "validate",
+      "pid": 22692,
+      "concurrency": 1
+    },
+    {
+      "at": "2026-12-29T11:19:08.041100+00:00",
+      "event": "worker started",
+      "stage": "deliver",
+      "pid": 24632,
+      "concurrency": 1
+    },
+    {
+      "at": "2026-12-29T11:19:12.582945+00:00",
+      "event": "worker started",
+      "stage": "maintenance",
+      "pid": 38684,
+      "concurrency": 1
+    },
+    {
+      "at": "2026-12-29T11:19:12.582945+00:00",
+      "event": "fault starts",
+      "fault": "baseline"
+    },
+    {
+      "at": "2026-12-29T11:19:45.514271+00:00",
+      "event": "fault ends",
+      "fault": "baseline",
+      "passed": true
+    },
+    {
+      "at": "2026-12-29T11:19:45.514808+00:00",
+      "event": "fault starts",
+      "fault": "subtotal-receipt"
+    },
+    {
+      "at": "2026-12-29T11:20:13.796614+00:00",
+      "event": "fault ends",
+      "fault": "subtotal-receipt",
+      "passed": true
+    },
+    {
+      "at": "2026-12-29T11:20:13.797196+00:00",
+      "event": "fault starts",
+      "fault": "worker-killed"
+    },
+    {
+      "at": "2026-12-29T11:20:25.356579+00:00",
+      "event": "extract worker killed",
+      "pid": 25376
+    },
+    {
+      "at": "2026-12-29T11:20:30.910632+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 35044,
+      "concurrency": 5
+    },
+    {
+      "at": "2026-12-29T11:23:17.424598+00:00",
+      "event": "fault ends",
+      "fault": "worker-killed",
+      "passed": true
+    },
+    {
+      "at": "2026-12-29T11:23:17.424598+00:00",
+      "event": "fault starts",
+      "fault": "provider-down"
+    },
+    {
+      "at": "2026-12-29T11:25:51.399260+00:00",
+      "event": "fault ends",
+      "fault": "provider-down",
+      "passed": true
+    },
+    {
+      "at": "2026-12-29T11:25:51.399260+00:00",
+      "event": "fault starts",
+      "fault": "peer-unreachable"
+    },
+    {
+      "at": "2026-12-29T11:25:53.921376+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 448,
+      "concurrency": 5,
+      "env_changed": [
+        "INTAKE_OLLAMA_TIMEOUT_S"
+      ]
+    },
+    {
+      "at": "2026-12-29T11:29:23.101547+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 39712,
+      "concurrency": 5
+    },
+    {
+      "at": "2026-12-29T11:29:23.101547+00:00",
+      "event": "fault ends",
+      "fault": "peer-unreachable",
+      "passed": true
+    },
+    {
+      "at": "2026-12-29T11:29:23.101547+00:00",
+      "event": "fault starts",
+      "fault": "long-outage"
+    },
+    {
+      "at": "2026-12-29T11:29:25.628745+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 31584,
+      "concurrency": 5,
+      "env_changed": [
+        "INTAKE_EXTRACT_FREE_PROBES"
+      ]
+    },
+    {
+      "at": "2026-12-29T11:34:14.849999+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 15476,
+      "concurrency": 5,
+      "env_changed": [
+        "INTAKE_EXTRACT_FREE_PROBES"
+      ]
+    },
+    {
+      "at": "2026-12-29T11:44:07.317194+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 39968,
+      "concurrency": 5
+    },
+    {
+      "at": "2026-12-29T11:44:07.317717+00:00",
+      "event": "fault ends",
+      "fault": "long-outage",
+      "passed": true
+    },
+    {
+      "at": "2026-12-29T11:44:07.318255+00:00",
+      "event": "fault starts",
+      "fault": "quota-429"
+    },
+    {
+      "at": "2026-12-29T11:46:37.644708+00:00",
+      "event": "fault ends",
+      "fault": "quota-429",
+      "passed": true
+    },
+    {
+      "at": "2026-12-29T11:46:37.644708+00:00",
+      "event": "fault starts",
+      "fault": "bulkhead-default"
+    },
+    {
+      "at": "2026-12-29T11:47:21.788731+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 3420,
+      "concurrency": 3,
+      "env_changed": [
+        "INTAKE_OLLAMA_MAX_CONCURRENCY"
+      ]
+    },
+    {
+      "at": "2026-12-29T11:48:50.878430+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 37784,
+      "concurrency": 5
+    },
+    {
+      "at": "2026-12-29T11:48:50.878430+00:00",
+      "event": "fault ends",
+      "fault": "bulkhead-default",
+      "passed": true
+    },
+    {
+      "at": "2026-12-29T11:48:50.878430+00:00",
+      "event": "fault starts",
+      "fault": "queue-age"
+    },
+    {
+      "at": "2026-12-29T11:50:05.677818+00:00",
+      "event": "worker started",
+      "stage": "validate",
+      "pid": 36628,
+      "concurrency": 1
+    },
+    {
+      "at": "2026-12-29T11:51:00.939202+00:00",
+      "event": "fault ends",
+      "fault": "queue-age",
+      "passed": true
+    },
+    {
+      "at": "2026-12-29T11:51:00.940062+00:00",
+      "event": "fault starts",
+      "fault": "webhook-500"
+    },
+    {
+      "at": "2026-12-29T12:05:26.986372+00:00",
+      "event": "fault ends",
+      "fault": "webhook-500",
+      "passed": true
+    },
+    {
+      "at": "2026-12-29T12:05:26.986372+00:00",
+      "event": "fault starts",
+      "fault": "held-replies"
+    },
+    {
+      "at": "2026-12-29T12:06:25.222349+00:00",
+      "event": "worker started",
+      "stage": "extract",
+      "pid": 28180,
+      "concurrency": 5
+    },
+    {
+      "at": "2026-12-29T12:07:56.977701+00:00",
+      "event": "fault ends",
+      "fault": "held-replies",
+      "passed": true
+    },
+    {
+      "at": "2026-12-29T12:07:59.175608+00:00",
+      "event": "store objects removed",
+      "uploads": {
+        "removed": 21,
+        "left": 0
+      },
+      "artefacts": {
+        "removed": 63,
+        "left": 0
+      }
+    },
+    {
+      "at": "2026-12-29T12:07:59.596106+00:00",
+      "event": "teardown done",
+      "database_dropped": true
+    }
+  ],
+  "log_dir": "(local, not recorded)"
+}

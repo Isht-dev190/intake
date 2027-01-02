@@ -1,0 +1,21 @@
+{
+  "name": "ollama/image-first+level-line",
+  "purpose": "selection only (dev)",
+  "provider": "ollama",
+  "input_mode": "image-first",
+  "thinking": false,
+  "split": "dev",
+  "model_requested": "qwen3.5:9b",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": "d45b9ff84af53c43af9bc8ab72e58ae136f36afcb624988a09dbe4df687da0ec",
+  "prompt_candidate": "level-line",
+  "parser_version": null,
+  "image_source": "file",
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": 20261221,
+  "repeats": 3,
+  "notes": "Prompt candidate level-line (docs/evals/prompt-candidates.md): eval0-dev-ollama-image.json with one stated edit of the extraction prompt, everything else as there; written from these 30 dev documents' errors, so a gain here is in-sample. Compare it with a run of eval0-dev-ollama-image.json on the same parse (compare-prompts)"
+}

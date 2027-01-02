@@ -1,0 +1,4081 @@
+{
+  "record_format": "label-audit-record-v1",
+  "run_id": "label-audit-20261227-084103-199-ffea",
+  "date": "2026-12-27T08:41:03.199347+00:00",
+  "purpose": "label audit (S3.1): deterministic internal-consistency checks of the ground-truth labels; no model, no LLM judge, no image; not an accuracy result and not the blind audit of ADR 0016",
+  "check_version": "label-audit-v1",
+  "pipeline_sha": "e45fcd3",
+  "working_tree_dirty": false,
+  "dataset": "naver-clova-ix/cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "splits": [
+    "dev",
+    "test"
+  ],
+  "overlay": {
+    "version": "v0",
+    "sha256": "14cb467b2897cacdefd13a17ff7f3de4333db76ea45b7e2127da2a19f3d85b25",
+    "audited": false,
+    "applied": false
+  },
+  "mapping": {
+    "schema_version": "receipt-v2",
+    "normalisation_version": "norm-v1"
+  },
+  "parameters": {
+    "exact_tolerance": "1",
+    "rounding_units": [
+      100,
+      500
+    ],
+    "unmapped_paths": [
+      "menu.discountprice",
+      "menu.itemsubtotal",
+      "menu.sub.price",
+      "sub_total.etc",
+      "sub_total.othersvc_price",
+      "sub_total.tax_and_service",
+      "total.creditcardprice",
+      "total.emoneyprice",
+      "total.total_etc",
+      "void_menu.price",
+      "void_total"
+    ]
+  },
+  "inputs": {
+    "dev": {
+      "labels_file": "evals/data/cord-v2/raw/7f0115a4b758a71d6473b8d085751692da2fef98/dev/labels.jsonl",
+      "labels_sha256": "ae8ef42d8b3f2d8a6ad728e8b9edbbaf8518e4eb1db39f65d9127e5b12f94643",
+      "rows": 100,
+      "parquet": [
+        {
+          "path": "data/validation-00000-of-00001-cc3c5779fe22e8ca.parquet",
+          "manifest_sha256": "0d0f6dac11fdcc549de2746aa9f53136a3bc22a2a1aff2b0b847f7622ad60c15",
+          "sha256": "0d0f6dac11fdcc549de2746aa9f53136a3bc22a2a1aff2b0b847f7622ad60c15"
+        }
+      ]
+    },
+    "test": {
+      "labels_file": "evals/data/cord-v2/raw/7f0115a4b758a71d6473b8d085751692da2fef98/test/labels.jsonl",
+      "labels_sha256": "5716656ea6c000ac2963fb843c1444cc130c06c4542d6bc16c703dc71bb57fff",
+      "rows": 100,
+      "parquet": [
+        {
+          "path": "data/test-00000-of-00001-9c204eb3f4e11791.parquet",
+          "manifest_sha256": "51c65f1788faff392abe2a0b55b023eb23e9be551c509138eaa3a832514224e7",
+          "sha256": "51c65f1788faff392abe2a0b55b023eb23e9be551c509138eaa3a832514224e7"
+        }
+      ]
+    }
+  },
+  "fetch": {
+    "fetched_at": "2026-12-26T07:58:10+00:00",
+    "rows": {
+      "dev": 100,
+      "test": 100
+    }
+  },
+  "attribution": "Receipt labels from CORD v2 (`naver-clova-ix/cord-v2`, revision `7f0115a`) by NAVER Clova AI: S. Park, S. Shin, B. Lee, J. Lee, J. Surh, M. Seo, H. Lee, \"CORD: A Consolidated Receipt Dataset for Post-OCR Parsing\", Document Intelligence Workshop at NeurIPS 2019. Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changes: labels mapped to Intake's receipt schema as released (no overlay applied); the findings and the amounts computed from the labels are Intake's own checks.",
+  "summary": {
+    "documents": {
+      "dev": 100,
+      "test": 100
+    },
+    "documents_with_findings": {
+      "dev": {
+        "inconsistent": 0,
+        "ambiguous": 15,
+        "parse_ours": 3,
+        "parse_label": 1,
+        "any": 17
+      },
+      "test": {
+        "inconsistent": 1,
+        "ambiguous": 25,
+        "parse_ours": 3,
+        "parse_label": 0,
+        "any": 28
+      }
+    },
+    "findings": {
+      "dev": {
+        "amount_format": {
+          "parse_label": 1,
+          "parse_ours": 9
+        },
+        "missing_fields": {
+          "ambiguous": 2
+        },
+        "duplicate_items": {
+          "ambiguous": 2
+        },
+        "items_vs_subtotal": {
+          "ambiguous": 7
+        },
+        "total_arithmetic": {
+          "ambiguous": 5
+        },
+        "payment_arithmetic": {
+          "ambiguous": 3
+        }
+      },
+      "test": {
+        "amount_format": {
+          "ambiguous": 4,
+          "parse_ours": 7
+        },
+        "missing_fields": {
+          "ambiguous": 5
+        },
+        "duplicate_items": {
+          "ambiguous": 6
+        },
+        "items_vs_subtotal": {
+          "ambiguous": 7
+        },
+        "total_arithmetic": {
+          "ambiguous": 7
+        },
+        "payment_arithmetic": {
+          "ambiguous": 2,
+          "inconsistent": 1
+        }
+      }
+    },
+    "checks_run": {
+      "dev": {
+        "mapping": 100,
+        "amount_format": 100,
+        "missing_fields": 100,
+        "duplicate_items": 100,
+        "line_arithmetic": 30,
+        "items_vs_subtotal": 66,
+        "total_arithmetic": 98,
+        "payment_arithmetic": 54
+      },
+      "test": {
+        "mapping": 100,
+        "amount_format": 100,
+        "missing_fields": 100,
+        "duplicate_items": 100,
+        "line_arithmetic": 31,
+        "items_vs_subtotal": 65,
+        "total_arithmetic": 91,
+        "payment_arithmetic": 51
+      }
+    },
+    "checks_skipped": {
+      "dev": {
+        "line_arithmetic": {
+          "no_item_with_all_three": 70
+        },
+        "items_vs_subtotal": {
+          "no_item_price": 1,
+          "no_subtotal": 33
+        },
+        "total_arithmetic": {
+          "no_total": 2
+        },
+        "payment_arithmetic": {
+          "amount_unreadable": 1,
+          "no_cash_change_or_total": 45
+        }
+      },
+      "test": {
+        "line_arithmetic": {
+          "no_item_with_all_three": 69
+        },
+        "items_vs_subtotal": {
+          "no_subtotal": 35
+        },
+        "total_arithmetic": {
+          "no_base": 1,
+          "no_total": 5,
+          "tax_unreadable": 3
+        },
+        "payment_arithmetic": {
+          "no_cash_change_or_total": 49
+        }
+      }
+    },
+    "exclusion_candidates": {
+      "dev": 0,
+      "test": 1
+    }
+  },
+  "exclusion_candidates": [
+    {
+      "id": "cord-v2-test-0071",
+      "split": "test",
+      "label_sha256": "1337712d721b73338659f1d16e6ac646a5daa487c11594e6f571f31534023a0e",
+      "checks": [
+        "payment_arithmetic"
+      ]
+    }
+  ],
+  "documents": [
+    {
+      "id": "cord-v2-dev-0000",
+      "split": "dev",
+      "label_sha256": "69a98231f93e1c14df9ce94766b25cfc363d3529514f6a1c95dc1b1796eecf64",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0001",
+      "split": "dev",
+      "label_sha256": "10a4988d46631723f1711df7325fc9af8efbdb474533166bb746139877c5c8d4",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0002",
+      "split": "dev",
+      "label_sha256": "5ac8660a030e861e67691e44664a765180b62fae054dc3199e2e730ab07cf3f9",
+      "findings": [
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "18,181",
+            "line_items[0].price": "20,000"
+          },
+          "expected": "20000",
+          "labelled": "18181",
+          "difference": "-1819",
+          "explanations": [
+            "tax_inclusive+rounding:1"
+          ]
+        },
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "18,181",
+            "tax": "1,818",
+            "total": "20,000"
+          },
+          "expected": "19999",
+          "labelled": "20000",
+          "difference": "1",
+          "explanations": [
+            "rounding:1"
+          ]
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-dev-0003",
+      "split": "dev",
+      "label_sha256": "7292c405d709a1340b6fb23179d44ca1324da78cf4946eea34ed8b2f0399e511",
+      "findings": [],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-dev-0004",
+      "split": "dev",
+      "label_sha256": "6f3dfe9ffb96aa4475ee1fbc012c61ab3adab7a2e61a43b66bf5814f538c6442",
+      "findings": [
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "change": ":9,000"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "9,000"
+          },
+          "explanations": [
+            "printed_symbol"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "amount_unreadable"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0005",
+      "split": "dev",
+      "label_sha256": "f5a4c7ccab511d6777ece13ed82d8bfdd1ab8fc783133ac451be8c7baebce02a",
+      "findings": [
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "7,273",
+            "line_items[0].price": "8,000"
+          },
+          "expected": "8000",
+          "labelled": "7273",
+          "difference": "-727",
+          "explanations": [
+            "tax_inclusive"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0006",
+      "split": "dev",
+      "label_sha256": "bcd1b5a0405ceb93d952c11c140d5dd46c07a1f3d3f2b82c522bb603723bb052",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0007",
+      "split": "dev",
+      "label_sha256": "79f5ab8621acb5d968ac94fcf7073572a10444db8c53af1e0c65808242bb415c",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0008",
+      "split": "dev",
+      "label_sha256": "19f448e8df8b9a95e27030d067a4e43b8401e5613840da817245f359cd07f58e",
+      "findings": [
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "11,700",
+            "line_items[0].price": "19,500",
+            "line_items[1].price": "0"
+          },
+          "expected": "19500",
+          "labelled": "11700",
+          "difference": "-7800",
+          "explanations": [
+            "with_item_discounts"
+          ]
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-dev-0009",
+      "split": "dev",
+      "label_sha256": "74867668e3c9ee67cf07e83245d47f3a31e76e238c4ad3f06465e5f6ead009f9",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0010",
+      "split": "dev",
+      "label_sha256": "63e6453bb0ed59ce6e25659def172558093e8ed1d88ca95afaf401cdc05b633f",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0011",
+      "split": "dev",
+      "label_sha256": "2adf0c0c8b8f8e23c67b3115bb9afa90e819a546b910c01037b30503cd7834f8",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0012",
+      "split": "dev",
+      "label_sha256": "04904cee713b59daa2ceb84789679b2c1772cd2839c17480d89d7ca5b124320f",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0013",
+      "split": "dev",
+      "label_sha256": "8ba3369f95b8228546f51e74487056f49b628af40c23b4a897840f2301711dad",
+      "findings": [
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "41,364",
+            "line_items[0].price": "7,727",
+            "line_items[1].price": "33,636"
+          },
+          "expected": "41363",
+          "labelled": "41364",
+          "difference": "1",
+          "explanations": [
+            "rounding:1"
+          ]
+        },
+        {
+          "check": "payment_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "cash": "50,000",
+            "change": "-4,500",
+            "total": "45,500"
+          },
+          "expected": "54500",
+          "labelled": "45500",
+          "difference": "-9000",
+          "explanations": [
+            "change_sign"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0014",
+      "split": "dev",
+      "label_sha256": "b99a7c1cd160384678ac570b1b4694cbee2cc3c9793346a0884017004f233703",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0015",
+      "split": "dev",
+      "label_sha256": "912c2698f05c3c852aa2f16c0341a384e6603f1d506e577bbaeb037b46c514a0",
+      "findings": [],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-dev-0016",
+      "split": "dev",
+      "label_sha256": "86186bbb3dfc8ada7bb7b99c06807abdd52492f84be5798dd411c4c6d657ad2a",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0017",
+      "split": "dev",
+      "label_sha256": "719cb19c26ace9ab3a5bd4e820d97fa53bde93119da4713d28d06c2b3af8f433",
+      "findings": [],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-dev-0018",
+      "split": "dev",
+      "label_sha256": "980cfccd14eed4cacf235fdcc6911850267552420d65590cee7a5e79f8b5860f",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0019",
+      "split": "dev",
+      "label_sha256": "b9df293bdcc9f8f82339761532799f7f8c6936e6ace28fa0f04c027ee77d0bc9",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0020",
+      "split": "dev",
+      "label_sha256": "40459cdce64ebe70e060af8b6fc47f29afa729f4a46cc181662e3423ad141ff7",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0021",
+      "split": "dev",
+      "label_sha256": "56fc3a906618cf556d4a62b4d2cb794895686006d66188828bf44f0eae1262f2",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0022",
+      "split": "dev",
+      "label_sha256": "7729518f93da4d50b65dfea9ca1234a8724a44772b68b10748aaf7fb384e7f2e",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0023",
+      "split": "dev",
+      "label_sha256": "6eb95479fb44129d64329d75f8aaa1bd67b1f46576f55f438e697d9e33ae354e",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0024",
+      "split": "dev",
+      "label_sha256": "9496f374630f4acc408d28ec571415c5e000b5d7d339e4dccf330a456e4e9962",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0025",
+      "split": "dev",
+      "label_sha256": "93bb794b1a04ba2f4448dab9ca1b711042d8f85033b361ef373c11352ae712ab",
+      "findings": [
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[0].quantity": "1Prs"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "1prs"
+          },
+          "explanations": [
+            "quantity_with_unit"
+          ]
+        },
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[1].quantity": "1Prs"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "1prs"
+          },
+          "explanations": [
+            "quantity_with_unit"
+          ]
+        },
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[2].quantity": "1Prs"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "1prs"
+          },
+          "explanations": [
+            "quantity_with_unit"
+          ]
+        },
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[3].quantity": "1Prs"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "1prs"
+          },
+          "explanations": [
+            "quantity_with_unit"
+          ]
+        },
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[4].quantity": "1Prs"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "1prs"
+          },
+          "explanations": [
+            "quantity_with_unit"
+          ]
+        },
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[5].quantity": "1Prs"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "1prs"
+          },
+          "explanations": [
+            "quantity_with_unit"
+          ]
+        },
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[6].quantity": "1Gls"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "1gls"
+          },
+          "explanations": [
+            "quantity_with_unit"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0026",
+      "split": "dev",
+      "label_sha256": "77bf518980e230700a3358ab1ed69d8d75bda9d53a1dd8dcda38c3dc3684e8f1",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0027",
+      "split": "dev",
+      "label_sha256": "d7ce174419784b74b9c722d044ed7892e3d4b8efad1fbc24ad0ef6bb70bcf1bd",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0028",
+      "split": "dev",
+      "label_sha256": "405e42b1b962e2c461d97b46e32447f5620fd0bf9b8600bffedcfe927547f5f3",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0029",
+      "split": "dev",
+      "label_sha256": "1f6912989e261c362710167b1351627f9ea64dc654ca4a322525a7fd042a52fb",
+      "findings": [
+        {
+          "check": "amount_format",
+          "class": "parse_label",
+          "fields": {
+            "discount": "Discount(0%)"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "discount(0"
+          },
+          "explanations": [
+            "text_in_amount"
+          ]
+        },
+        {
+          "check": "missing_fields",
+          "class": "ambiguous",
+          "fields": {
+            "total": null
+          },
+          "explanations": [
+            "no_total"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "total_arithmetic",
+          "reason": "no_total"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0030",
+      "split": "dev",
+      "label_sha256": "36d2b869a112c8251ec8d4e2dc5d22050fad3afcdb0712ee6d3ad1b8e38c1583",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0031",
+      "split": "dev",
+      "label_sha256": "d8606f1cb09bc6198f4f5f57256e64c89b7b2415d39ebf8eb03a3b414defdb47",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0032",
+      "split": "dev",
+      "label_sha256": "41cdda89130196eb03a6a8b38a02fcbc76beb6ec63253f52d6c6d4a54114927f",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0033",
+      "split": "dev",
+      "label_sha256": "11ccc1986b237384b5f39891d1f16db63a7b9ac76e5d70fa0940da1542515535",
+      "findings": [
+        {
+          "check": "payment_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "cash": "7,500",
+            "change": "0",
+            "total": "57,500"
+          },
+          "expected": "7500",
+          "labelled": "57500",
+          "difference": "50000",
+          "explanations": [
+            "with_total_etc"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0034",
+      "split": "dev",
+      "label_sha256": "21650a1c8c0da272e57849a6e6b2529bc6190bd8ec8aececaf53b9fec84401a7",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0035",
+      "split": "dev",
+      "label_sha256": "6b52cee8093a444ba0367b1b6c77cd79b682a6fa1733f0afdd6520ae2f29d755",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0036",
+      "split": "dev",
+      "label_sha256": "fba21c775b88949810da603eb18d13112b661522126c4bf08b9c70ea5e234f36",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0037",
+      "split": "dev",
+      "label_sha256": "8a4e6267a986bb9a4f18150bc50607d0c12fe9979ea2f8c2deab238807dc5a91",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0038",
+      "split": "dev",
+      "label_sha256": "cbd0e4bef80195d846af791e4b2173a64396e175dd9026385215a995739a869a",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0039",
+      "split": "dev",
+      "label_sha256": "7d8d999527cce465b937cb362a4e709d5781ad6c4fe71e23ae3aca898da07ee6",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0040",
+      "split": "dev",
+      "label_sha256": "27991c193b03680659c5acc55d6e206a781c3cc980a776e908049538f418f941",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0041",
+      "split": "dev",
+      "label_sha256": "03fde9cf21f9e5165c437da74924712305126b297345ab9a55eafe2570dbf4be",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0042",
+      "split": "dev",
+      "label_sha256": "bdc864debc2c53f347ebbbe48dc02a669fdf48feb99612c337a8a0d521bf9bc4",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0043",
+      "split": "dev",
+      "label_sha256": "5bc8ea79041f1e5d9d60ccabaadd0f93508822099a76fbc12528ae4665a9e44f",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0044",
+      "split": "dev",
+      "label_sha256": "0b2bca9a8a12d79ec39f3f3b65788d0329f399cd190c34da57c2cd2c5c48cf8f",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0045",
+      "split": "dev",
+      "label_sha256": "4dd214bdfe3ed45fe8eedd024a14fa8ef210d24acad77ac57cac0d6fbe980c0e",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0046",
+      "split": "dev",
+      "label_sha256": "04d5587deb7fb77f1434561c5ece2e5742df66cb0567dd1d276819415589e094",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0047",
+      "split": "dev",
+      "label_sha256": "0c8c304195648aba6c3dfdb4c40fccb00a96b3fee9906bb3e4e3b414b5e37d2b",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0048",
+      "split": "dev",
+      "label_sha256": "e4764ebfcb0a47ef92529c783f93f187420868173817d585ac47b9bc98ccf3ae",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0049",
+      "split": "dev",
+      "label_sha256": "a9c8846741100cd59fdaeb220581aa271e9d76b16d6efe1dda9ff2c88e94d2b5",
+      "findings": [
+        {
+          "check": "missing_fields",
+          "class": "ambiguous",
+          "fields": {
+            "total": null
+          },
+          "explanations": [
+            "no_total"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "total_arithmetic",
+          "reason": "no_total"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0050",
+      "split": "dev",
+      "label_sha256": "7a00f00d79126e25544f2679a64b4f681276cb9c39e195c38f5b5b17104946ab",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0051",
+      "split": "dev",
+      "label_sha256": "4c35fb71dbe177100a45157ac7f55e67d8dbd85bc5f25655a94562942bcbc716",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0052",
+      "split": "dev",
+      "label_sha256": "44addd2e23980bd32c26e4217b0d6401fd737fb26bb34f40b89a858094563f33",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0053",
+      "split": "dev",
+      "label_sha256": "0b5f7abc684b861ce65198e96b794e5a585958b44a069c22278f5a46a29b0404",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0054",
+      "split": "dev",
+      "label_sha256": "f6b459cd6be95f047ac4d23c14c63ed0c3496d658e6f53c15d21c3583e8a4d18",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0055",
+      "split": "dev",
+      "label_sha256": "c6627db1416aa2ea99b888517b89a629ddf7155445c6a0146876ab3346d2f53c",
+      "findings": [
+        {
+          "check": "duplicate_items",
+          "class": "ambiguous",
+          "fields": {
+            "line_items[0].name": "Cha Keaw L...",
+            "line_items[0].quantity": "x2",
+            "line_items[0].unit_price": null,
+            "line_items[0].price": "60.000",
+            "indices": [
+              0,
+              1
+            ]
+          },
+          "explanations": [
+            "repeated_item:2"
+          ]
+        },
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "total": "60.000",
+            "line_items[0].price": "60.000",
+            "line_items[1].price": "60.000"
+          },
+          "expected": "120000",
+          "labelled": "60000",
+          "difference": "-60000",
+          "explanations": [
+            "unmapped_present:menu.discountprice"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0056",
+      "split": "dev",
+      "label_sha256": "88c07618f9488164a03bbef1690fe13efb6174a98939bce69ade821ad4bf1832",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0057",
+      "split": "dev",
+      "label_sha256": "ecae9d293ef4e0fe3047cbad5e9119f2b981e8a75c64380686b0176b28da9e2e",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0058",
+      "split": "dev",
+      "label_sha256": "4e26a55d301d60ed287f197c55cd1a64559eb0c8b4145d4e1e6c84d49f3f765f",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0059",
+      "split": "dev",
+      "label_sha256": "3547adc2432c325bd984a8310638a1296aee218b04703d0b37d5aed8cf026048",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0060",
+      "split": "dev",
+      "label_sha256": "ab67df7f589a21b36f879fb88518077461b2646cdac38835cce9f00b95b5813d",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0061",
+      "split": "dev",
+      "label_sha256": "4c44d5043b54151c8735441996313de11d708dbe3b4cace1f2706029d82ff843",
+      "findings": [
+        {
+          "check": "payment_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "cash": "10,000",
+            "change": "1,800",
+            "total": "8,250"
+          },
+          "expected": "8200",
+          "labelled": "8250",
+          "difference": "50",
+          "explanations": [
+            "with_total_etc"
+          ]
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-dev-0062",
+      "split": "dev",
+      "label_sha256": "854a5a615146285371d5dd5ac7f2f576bcdaec4575379f791b590901873ab7f1",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0063",
+      "split": "dev",
+      "label_sha256": "624e127d7e979d3cba7b298c9b483221901c9304ed6653014fa7d44441fbd251",
+      "findings": [],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-dev-0064",
+      "split": "dev",
+      "label_sha256": "b9c2e5255fc915495a9ff4e9c1a39c08745a4be5da3179c50f7a8ace81dd057b",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0065",
+      "split": "dev",
+      "label_sha256": "0f0825d76db7c59c09292bd72cd7c1e6cbe1cf04e3c6c5d277055379e104d51e",
+      "findings": [],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-dev-0066",
+      "split": "dev",
+      "label_sha256": "d939c92d0274d220c5f57c178dea2f81ce7a06abcac2daa41d42d5fbd3ed4dfd",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0067",
+      "split": "dev",
+      "label_sha256": "5dbfa3383c8633372228d4a552f379123bfe3c278047321ead436b691d70f762",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0068",
+      "split": "dev",
+      "label_sha256": "494aab0ce281d9113ad8ec45c458d83d0c699d08842ad4ba080a1a89a6979640",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0069",
+      "split": "dev",
+      "label_sha256": "54b0a5516010a3ca5a0ff0fdffc4eb7733fb5fad06b90e84f4cd414d7695d32b",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0070",
+      "split": "dev",
+      "label_sha256": "20399202bc1e7600f4361dc0c60cee587e3d624f37e31873552665bf85aa428d",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0071",
+      "split": "dev",
+      "label_sha256": "b63bfacc46bd88bcdbafea7b037d7461d716147a11a8618208d691052115cdc6",
+      "findings": [
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "20.000",
+            "line_items[0].price": "19.000"
+          },
+          "expected": "19000",
+          "labelled": "20000",
+          "difference": "1000",
+          "explanations": [
+            "with_sub_item_prices"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0072",
+      "split": "dev",
+      "label_sha256": "68e11cea1cb5c28f224f8f96e61548edbcc6abdc3eb8e607cf3a08bbfe43a972",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0073",
+      "split": "dev",
+      "label_sha256": "abb873dfe18e40ffe530682dc7c3cc64d083f334c69bff0610b6096a5d45ad98",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0074",
+      "split": "dev",
+      "label_sha256": "b033a5022b41c2ad24364fee5750c29619b7846c3894834e78f4b9a91b952ef2",
+      "findings": [],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-dev-0075",
+      "split": "dev",
+      "label_sha256": "6f67a0a7ce31e5c591c1a01e36185f1e5debfa785fdba40e5a25c4f83ecbe9a8",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0076",
+      "split": "dev",
+      "label_sha256": "b95b58a96df37b73ea6809deecce7e36ce532cb9406316e97cb4675142575411",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0077",
+      "split": "dev",
+      "label_sha256": "751db3280f8f060bd2f3aca580131c8ac483832a0ecb0030ca8971e34fce0f50",
+      "findings": [
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[0].quantity": "*2"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "2"
+          },
+          "explanations": [
+            "printed_symbol"
+          ]
+        },
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "Rp 58000.00",
+            "tax": "Rp 5272.73",
+            "total": "Rp 58000.00"
+          },
+          "expected": "63272.73",
+          "labelled": "58000",
+          "difference": "-5272.73",
+          "explanations": [
+            "tax_inclusive"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0078",
+      "split": "dev",
+      "label_sha256": "c8f0a71bb3bae9f7c0ded91d36173cced8d2748b9ba02acbc1e8c5b2992827c8",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0079",
+      "split": "dev",
+      "label_sha256": "e8d8d0e5c36f30d9881d4dd6d5594351156c19049ec319618ff83264b88a5c53",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0080",
+      "split": "dev",
+      "label_sha256": "d79701ecf5d42402014604d26add9eabcddd1c9c2ca1e9f7ad564affdee7bbf5",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0081",
+      "split": "dev",
+      "label_sha256": "fc8e9a9ac3e06779be8cf67c72abae60718b69e3f474e2df09c830899b964bb6",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0082",
+      "split": "dev",
+      "label_sha256": "c3be6455d5518106bba445b774ab7a952020f8b32d5dcc546cbd2d414b3000f7",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0083",
+      "split": "dev",
+      "label_sha256": "0960ace34783d6f4fd76009dd4e8ef8456afa1d998186c7784028c39388002fd",
+      "findings": [],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-dev-0084",
+      "split": "dev",
+      "label_sha256": "440f4a0b7c3dd199268eecc0ae38e2553f4ab2ce995b3bddab43059caecc9759",
+      "findings": [
+        {
+          "check": "duplicate_items",
+          "class": "ambiguous",
+          "fields": {
+            "line_items[0].name": "HAZELNUT CHOCO MT (R)",
+            "line_items[0].quantity": "1 x",
+            "line_items[0].unit_price": null,
+            "line_items[0].price": "24,000",
+            "indices": [
+              0,
+              1
+            ]
+          },
+          "explanations": [
+            "repeated_item:2"
+          ]
+        },
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "52,000",
+            "line_items[0].price": "24,000",
+            "line_items[1].price": "24,000"
+          },
+          "expected": "48000",
+          "labelled": "52000",
+          "difference": "4000",
+          "explanations": [
+            "with_sub_item_prices"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0085",
+      "split": "dev",
+      "label_sha256": "b7023dbd7bb58837a8bff7df4e21e4ca9313017563ae8425c9d5d44bdb9d97ac",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0086",
+      "split": "dev",
+      "label_sha256": "4f5af8dfbd95e50743fde3c9e01995c0d4cf82324a49c183c2858a9ea7f3e05d",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0087",
+      "split": "dev",
+      "label_sha256": "1dbfaaa6e3638dcb2377c209266ca8d76122bcf9b825c6f7ddd0ed1102dd2d37",
+      "findings": [],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-dev-0088",
+      "split": "dev",
+      "label_sha256": "89af446da88de86a4c4f67bf4a2b35151ec023208fbd3fa70c5ba20e6b1a4aed",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0089",
+      "split": "dev",
+      "label_sha256": "e8504ffe9f73b6133176c6b0d848a7698caec84e396a17fa388ee20b44a3e179",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0090",
+      "split": "dev",
+      "label_sha256": "e49ce10888d85441104900f974b4de012b4fcd873841bfa3c6e31084b29aebce",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0091",
+      "split": "dev",
+      "label_sha256": "f347fab1248efa47ac364e3c7cda40af08fa0f7ca5340f29271ffef30ab2d056",
+      "findings": [
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "40,000",
+            "line_items[0].price": "39,091"
+          },
+          "expected": "39091",
+          "labelled": "40000",
+          "difference": "909",
+          "explanations": [
+            "with_sub_item_prices"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0092",
+      "split": "dev",
+      "label_sha256": "4b600a33ea8543ceb6cc922207faf026fd53cce0df2c6867e875b74328d0faa4",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0093",
+      "split": "dev",
+      "label_sha256": "23d4c67fc87e92e8a1f429a96e6bf0c80dbdd7b39c0cbda5f9a66799f9a8ff85",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0094",
+      "split": "dev",
+      "label_sha256": "9a9b08292c51650078c8597ad3439f538a44443745202d6c167af1a87c20b170",
+      "findings": [
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "69.000",
+            "service_charge": "3.795",
+            "discount": "0",
+            "total": "80.100"
+          },
+          "expected": "72795",
+          "labelled": "80100",
+          "difference": "7305",
+          "explanations": [
+            "with_sub_total_etc"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0095",
+      "split": "dev",
+      "label_sha256": "394284a662ffeb1f77f39193c867dbf86bca3d833413f1b3257df1f4c6109d0f",
+      "findings": [
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "27,272",
+            "tax": "2,700",
+            "total": "30,000"
+          },
+          "expected": "29972",
+          "labelled": "30000",
+          "difference": "28",
+          "explanations": [
+            "rounding:100"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0096",
+      "split": "dev",
+      "label_sha256": "4eded675b552088f971089c6f4edfdd65e0509adcc57a3e3b9768037080ed80b",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_item_price"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0097",
+      "split": "dev",
+      "label_sha256": "0a5dd4d643193c561b417d35938dabd481f159cc0d54612c7e58dfe7149590ed",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0098",
+      "split": "dev",
+      "label_sha256": "198daec348be9066e7c7401f509f2019c046dd76b32e850ee512973aecb8999f",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-dev-0099",
+      "split": "dev",
+      "label_sha256": "ce9611765237ca3147f9fe40f2aeb71988080234278e64392a00c8e3709d18a4",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0000",
+      "split": "test",
+      "label_sha256": "2cee3d83487a721463376c8bcc6ba03a8106d2b1f2bb5e7179cf8b60c648f2af",
+      "findings": [
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "60.000",
+            "tax": "5.455",
+            "discount": "-60.000",
+            "total": "60.000"
+          },
+          "expected": "5455",
+          "labelled": "60000",
+          "difference": "54545",
+          "explanations": [
+            "tax_inclusive&discount_applied"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0001",
+      "split": "test",
+      "label_sha256": "b74f83fd2becd63f860dc755786565facd0d6554aba00e03204919478895a69d",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0002",
+      "split": "test",
+      "label_sha256": "610cf2a115b3fed4ee5e90710d8ca38337af131cb2a31c912fd77552acabb966",
+      "findings": [
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "28,000",
+            "line_items[0].price": "24,000"
+          },
+          "expected": "24000",
+          "labelled": "28000",
+          "difference": "4000",
+          "explanations": [
+            "with_sub_item_prices"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0003",
+      "split": "test",
+      "label_sha256": "5f55140f35e4d9288a81aab4a2da52691ef59a0b9427ea3593d8a0ce5b2a48f1",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0004",
+      "split": "test",
+      "label_sha256": "fb2ca69cbc120b5ac665d579b3db235c3fcc3bff020f021d9a694f2aaa7b1798",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0005",
+      "split": "test",
+      "label_sha256": "3be86eb63c54d4c2d87e6478258b80e0162a18f6a652d73563f0b96475743dd3",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0006",
+      "split": "test",
+      "label_sha256": "2ef179382cad023dfd76ae0f9ec6a9d2a433480e1df1470f103df0cf1dd6f6a1",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0007",
+      "split": "test",
+      "label_sha256": "ac259fc9cea1a868786a40dc56cb671d77354ff09ebff95942c81fb594a8248a",
+      "findings": [
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "100,909",
+            "line_items[0].price": "100,000"
+          },
+          "expected": "100000",
+          "labelled": "100909",
+          "difference": "909",
+          "explanations": [
+            "with_sub_item_prices"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0008",
+      "split": "test",
+      "label_sha256": "2bb9009cd40e823c45de9903cc59c1f84e068c891d4aa9460f01096c37d5c4ec",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0009",
+      "split": "test",
+      "label_sha256": "814abe36017fec68e511a91990f597518c52b83a3088a0eb118ccce20e387fac",
+      "findings": [
+        {
+          "check": "missing_fields",
+          "class": "ambiguous",
+          "fields": {
+            "total": null
+          },
+          "explanations": [
+            "no_total"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "total_arithmetic",
+          "reason": "no_total"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0010",
+      "split": "test",
+      "label_sha256": "f67b0d9c70705498ed0fdc2cc41f33a46795b53983d773660138844c661b4dbf",
+      "findings": [],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-test-0011",
+      "split": "test",
+      "label_sha256": "dfbd628562f2c6804201043d186163ad5e34340297a42e0fa1c6cb4b540d411e",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0012",
+      "split": "test",
+      "label_sha256": "570e70e7b09654bb420c858a389dd047e9783578e683675554a737b10fd8f0f3",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "total_arithmetic",
+          "reason": "no_base"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0013",
+      "split": "test",
+      "label_sha256": "e9e3dcf80b9e4c72d10e9f7f3f744ee5bafb57ddb5680d55aa0805e841845196",
+      "findings": [
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "subtotal": "46.636 46.636"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "46.636 46.636"
+          },
+          "explanations": [
+            "joined_equal_amounts"
+          ]
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-test-0014",
+      "split": "test",
+      "label_sha256": "89eb592ec9e63216e79f3603d0b6296bc3043eed9debabfcbe9e566bea9b304b",
+      "findings": [
+        {
+          "check": "payment_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "cash": "200,000",
+            "change": "18,565",
+            "total": "281,435"
+          },
+          "expected": "181435",
+          "labelled": "281435",
+          "difference": "100000",
+          "explanations": [
+            "with_total_etc"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0015",
+      "split": "test",
+      "label_sha256": "ee76bd6376f62937fcd71e2d92ab9a2056baae65028be5d3c3bf65555235eb6a",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0016",
+      "split": "test",
+      "label_sha256": "dc3fee75860bb0fd6bb2ac2ea6047e10a2cfd1b0447f8a0f49cd6ad5ee264569",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0017",
+      "split": "test",
+      "label_sha256": "51fbc7961026aef76dd3fc4cfdff0b90b368bcbf6625d86385f060f392829ff2",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0018",
+      "split": "test",
+      "label_sha256": "29652025ec94f7b8002820a95d3e61559d12639aa6875e458cf6530e1352a44a",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0019",
+      "split": "test",
+      "label_sha256": "c3a26f8f4c4baed531b78efc830ffe2b3160e19012765458b4dffe44da79923c",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0020",
+      "split": "test",
+      "label_sha256": "d3579111387e8fa3a640d0d2e98aca0e29ca24353f9bedca71cd3c81d6742acf",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0021",
+      "split": "test",
+      "label_sha256": "3007137590a1dae72632279044cdc25e787b4e8a5d187f884d293f73152c6adf",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0022",
+      "split": "test",
+      "label_sha256": "43ea2ee456c9ccab9fde6df54455f39b5e622c36acec522cc9cf2a557bb1a89a",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0023",
+      "split": "test",
+      "label_sha256": "2bd6ef0e24c2b14011eab426a38245e2cbea8cf869d14d165642b2dcf805549b",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0024",
+      "split": "test",
+      "label_sha256": "a942124003dcb3f1f43b79ed643e8c6c2a0e041540babc867b671d03c0f21416",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0025",
+      "split": "test",
+      "label_sha256": "b4aed2e40e00b660287c25b79ade97b4926912e5da34203846f6a3dfece96e41",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0026",
+      "split": "test",
+      "label_sha256": "da7535d775bff5edb0462e13c2b4c87127a1f4d5ede45e44377a642ac1d5580b",
+      "findings": [
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "Rp 138.000",
+            "line_items[0].price": "65.000",
+            "line_items[1].price": null,
+            "line_items[2].price": "65.000"
+          },
+          "expected": "130000",
+          "labelled": "138000",
+          "difference": "8000",
+          "explanations": [
+            "missing_prices_from_unit_price"
+          ]
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-test-0027",
+      "split": "test",
+      "label_sha256": "0f1cf4a18e539160db5140997280c9cb1f969a0a7261b69a9bd81004d4584ab0",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0028",
+      "split": "test",
+      "label_sha256": "f24a3f096a3c656b847660d56403008939b4e13af6781f826c0865f7929d1914",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0029",
+      "split": "test",
+      "label_sha256": "718386d3c8483fb5b56bc1276fb3a5dc44c7d7035bf4d292e296dee5785610e8",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0030",
+      "split": "test",
+      "label_sha256": "fa2d4b9eea3d37c3fd45d68e5e5097fb9776a97a2e41e0559806565e18d55df8",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0031",
+      "split": "test",
+      "label_sha256": "4148202f3ca082c634467df901c8b5799739058fb5d4aef4199e71c3316a0741",
+      "findings": [
+        {
+          "check": "duplicate_items",
+          "class": "ambiguous",
+          "fields": {
+            "line_items[0].name": "SALMON PESTO",
+            "line_items[0].quantity": "1",
+            "line_items[0].unit_price": null,
+            "line_items[0].price": "85,500",
+            "indices": [
+              0,
+              1
+            ]
+          },
+          "explanations": [
+            "repeated_item:2"
+          ]
+        },
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "85,500",
+            "line_items[0].price": "85,500",
+            "line_items[1].price": "85,500"
+          },
+          "expected": "171000",
+          "labelled": "85500",
+          "difference": "-85500",
+          "explanations": [
+            "with_item_discounts",
+            "without_duplicate_items"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0032",
+      "split": "test",
+      "label_sha256": "a1259edccaee11529c6cf8c660ddcea5c8de2758957715b24428f8c9db269e19",
+      "findings": [],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-test-0033",
+      "split": "test",
+      "label_sha256": "18f143f45adc2a8ebd5a5ae5bfa88aa7dc0cb6fa1cd2c0253efb8fa48229f6d5",
+      "findings": [
+        {
+          "check": "duplicate_items",
+          "class": "ambiguous",
+          "fields": {
+            "line_items[1].name": "HOT TUNA",
+            "line_items[1].quantity": "1",
+            "line_items[1].unit_price": null,
+            "line_items[1].price": "67,000",
+            "indices": [
+              1,
+              2
+            ]
+          },
+          "explanations": [
+            "repeated_item:2"
+          ]
+        },
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "117,500",
+            "line_items[0].price": "50,500",
+            "line_items[1].price": "67,000",
+            "line_items[2].price": "67,000"
+          },
+          "expected": "184500",
+          "labelled": "117500",
+          "difference": "-67000",
+          "explanations": [
+            "with_item_discounts",
+            "without_duplicate_items"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0034",
+      "split": "test",
+      "label_sha256": "2800f216a4c89ebac9c8a911a86000f9c4e0960176093804c2ed6d65bf60fc90",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0035",
+      "split": "test",
+      "label_sha256": "1badd01d8fed6798d5e678ae8b54e23b8760d5460c9a7dcd46b2a48e2f087cea",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0036",
+      "split": "test",
+      "label_sha256": "7cf35eca5677a55c044232da3606824f1d220c51524a3ffc2c594d586eec03fa",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0037",
+      "split": "test",
+      "label_sha256": "359d8af7acb701439ac2d8e90efb67675790e99413bc697ac47683f50ae12776",
+      "findings": [
+        {
+          "check": "missing_fields",
+          "class": "ambiguous",
+          "fields": {
+            "total": null
+          },
+          "explanations": [
+            "no_total"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "total_arithmetic",
+          "reason": "no_total"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0038",
+      "split": "test",
+      "label_sha256": "abdb72a205b135e1a874fbd635582f940e7a4848d635026ccb494ae0eec58701",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0039",
+      "split": "test",
+      "label_sha256": "326ff49f0f36b065e520c4cfd51e81fb5407cc19da9a0d743abfb8ca8aa63258",
+      "findings": [
+        {
+          "check": "missing_fields",
+          "class": "ambiguous",
+          "fields": {
+            "total": null
+          },
+          "explanations": [
+            "no_total"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "total_arithmetic",
+          "reason": "no_total"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0040",
+      "split": "test",
+      "label_sha256": "b4f3ba7c458a0653224278cf2b7684a6315b4e5190df15f4f859943810e595bd",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0041",
+      "split": "test",
+      "label_sha256": "60f650523663e1348fb635ff7adc110476c72d84a3d04e0f72d8315976ed2549",
+      "findings": [
+        {
+          "check": "duplicate_items",
+          "class": "ambiguous",
+          "fields": {
+            "line_items[0].name": "Chicken Maryland",
+            "line_items[0].quantity": null,
+            "line_items[0].unit_price": null,
+            "line_items[0].price": "47619.00",
+            "indices": [
+              0,
+              9
+            ]
+          },
+          "explanations": [
+            "repeated_item:2"
+          ]
+        },
+        {
+          "check": "duplicate_items",
+          "class": "ambiguous",
+          "fields": {
+            "line_items[6].name": "Mineral Water",
+            "line_items[6].quantity": null,
+            "line_items[6].unit_price": null,
+            "line_items[6].price": "12987.00",
+            "indices": [
+              6,
+              7
+            ]
+          },
+          "explanations": [
+            "repeated_item:2"
+          ]
+        },
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "316017.00",
+            "service_charge": "48982.68",
+            "total": "365000.00"
+          },
+          "expected": "364999.68",
+          "labelled": "365000",
+          "difference": "0.32",
+          "explanations": [
+            "rounding:1"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0042",
+      "split": "test",
+      "label_sha256": "337846b3c38f1e47f82fd75190af886b9c85d6a38281198ff86b570c187a17d8",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0043",
+      "split": "test",
+      "label_sha256": "bcb931f5c2632c90240a790cc1e4c254c5910ab21982b7e30107c6018c5dea7a",
+      "findings": [
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "Rp 165000.00",
+            "tax": "Rp 15000.00",
+            "total": "Rp 165000.00"
+          },
+          "expected": "180000",
+          "labelled": "165000",
+          "difference": "-15000",
+          "explanations": [
+            "tax_inclusive"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0044",
+      "split": "test",
+      "label_sha256": "9da12724427e5273c932f7e546b628fc616db673766dc044bbeb783ad9754e8b",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0045",
+      "split": "test",
+      "label_sha256": "86adde9d7c9dbb9ff9378ab70efac87d5ef096cc4f9c1e243da5ce0ce7a6616f",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0046",
+      "split": "test",
+      "label_sha256": "e1c54701f7b4ae4b93c096cccd6599ca94fb9ee9f907e08a47533292a5fcc6d7",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0047",
+      "split": "test",
+      "label_sha256": "23ecd420c015219391481d61a459074750503080b53e40c89207444fe536b79c",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0048",
+      "split": "test",
+      "label_sha256": "d4e4fbbd5ca61c1043d6e93e4f85d9a0f433241b77f48d77c194a5041b20e32d",
+      "findings": [
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "22,728",
+            "line_items[0].price": "25,000"
+          },
+          "expected": "25000",
+          "labelled": "22728",
+          "difference": "-2272",
+          "explanations": [
+            "tax_inclusive"
+          ]
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-test-0049",
+      "split": "test",
+      "label_sha256": "6e3c715f3dbdd6f856efc0cb6102e89c2c8a99691076a9cf577d81074a36f2fc",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0050",
+      "split": "test",
+      "label_sha256": "a03e15cf17ceae8449e349a9c099e6253ef3393f5961d1542f2c2870cb9142c4",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0051",
+      "split": "test",
+      "label_sha256": "b609b1f6b732885cf374312b4973ebb690e538d38d6f61d0790badd3b672e3fc",
+      "findings": [
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "303,646",
+            "tax": "30,365",
+            "total": "334,000"
+          },
+          "expected": "334011",
+          "labelled": "334000",
+          "difference": "-11",
+          "explanations": [
+            "rounding:100"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0052",
+      "split": "test",
+      "label_sha256": "803b7d8e72bef228fa2808bbd40fb971db6db2643e0ee754207c21874539c95f",
+      "findings": [
+        {
+          "check": "duplicate_items",
+          "class": "ambiguous",
+          "fields": {
+            "line_items[0].name": "THAI ICED TEA",
+            "line_items[0].quantity": "1",
+            "line_items[0].unit_price": "@20.000",
+            "line_items[0].price": "20.000",
+            "indices": [
+              0,
+              1
+            ]
+          },
+          "explanations": [
+            "repeated_item:2"
+          ]
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-test-0053",
+      "split": "test",
+      "label_sha256": "26077e0bb313cb36c8afcd266735a642609aa9682868c0447a8b016843b15233",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0054",
+      "split": "test",
+      "label_sha256": "6a460391fcd310c8e798ecea9d1457d2f85c4f3c6ffd718c8b4490af61f41a81",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0055",
+      "split": "test",
+      "label_sha256": "bdb7c6d74b79d423a59ed8057e1b864977b7a579641e024899c56ec9b32c5b8b",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0056",
+      "split": "test",
+      "label_sha256": "39946c8b786ff5b2edf9f73c496aebc806beae5596c8f703e445bd27e057f74c",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0057",
+      "split": "test",
+      "label_sha256": "ef02f53536f07bac9d19b46e09776294962ab0152cdcd0c8ddb81d37449f7c97",
+      "findings": [
+        {
+          "check": "missing_fields",
+          "class": "ambiguous",
+          "fields": {
+            "total": null
+          },
+          "explanations": [
+            "no_total"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "total_arithmetic",
+          "reason": "no_total"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0058",
+      "split": "test",
+      "label_sha256": "1108dbee46ab7e8ddc8a65a5a5c38f8f75ad4c68158dd5d96bf730490c31d73e",
+      "findings": [
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "cash": "100,000 100,000"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "100,000 100,000"
+          },
+          "explanations": [
+            "joined_equal_amounts"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0059",
+      "split": "test",
+      "label_sha256": "aa8a8ac89ab81904065719700e7d745e1c43d8fe292e6f4add6096b1309c97eb",
+      "findings": [
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "618,490",
+            "tax": "61,849",
+            "total": "680,500"
+          },
+          "expected": "680339",
+          "labelled": "680500",
+          "difference": "161",
+          "explanations": [
+            "rounding:500"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0060",
+      "split": "test",
+      "label_sha256": "d01e9f87ae30b890b440dc95af498dd0ca07e57df0dcf467ae87d1bedfb6bf90",
+      "findings": [
+        {
+          "check": "amount_format",
+          "class": "ambiguous",
+          "fields": {
+            "tax": "-"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": null
+          },
+          "explanations": [
+            "no_digits"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "total_arithmetic",
+          "reason": "tax_unreadable"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0061",
+      "split": "test",
+      "label_sha256": "2716dd80ef0ac81d7669d60910c8e8c5afda71a6e32e81bbc5e4a096749deec9",
+      "findings": [
+        {
+          "check": "items_vs_subtotal",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "24,500",
+            "line_items[0].price": "6,500",
+            "line_items[1].price": "8,000",
+            "line_items[2].price": "18,000",
+            "line_items[3].price": "0",
+            "line_items[4].price": "0",
+            "line_items[5].price": "5,000"
+          },
+          "expected": "37500",
+          "labelled": "24500",
+          "difference": "-13000",
+          "explanations": [
+            "with_item_discounts"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0062",
+      "split": "test",
+      "label_sha256": "aadea882f533aa504ac15487a39262c86c37f7e61c7c5c4dc4bac2404e7aa257",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0063",
+      "split": "test",
+      "label_sha256": "cbfd3f4895f62f0d880b56ec7a3eb0b9fbdabf63e671d765295a5ae6f30908c5",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0064",
+      "split": "test",
+      "label_sha256": "c3cca19a3d74b43060d2f2475db36b9cfaa4fd96fde549e4d1c99dec7b0a40de",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0065",
+      "split": "test",
+      "label_sha256": "96d69ee485b83633031b27c7b42cb7d2100242c5c00207b4aa9f76cc65547f31",
+      "findings": [
+        {
+          "check": "amount_format",
+          "class": "ambiguous",
+          "fields": {
+            "tax": "-"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": null
+          },
+          "explanations": [
+            "no_digits"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "total_arithmetic",
+          "reason": "tax_unreadable"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0066",
+      "split": "test",
+      "label_sha256": "70d4a2c9430e1fee5918030ed416733eae593a1b9d1c07ba2d6d2da4369c1285",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0067",
+      "split": "test",
+      "label_sha256": "77d0c3487578fe33662ad64651e0dd659b36f33834c695c75690e12da4374eb6",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0068",
+      "split": "test",
+      "label_sha256": "a9580f9ba17604559333900acac4c917354da93a6fbc3ae7c352715387eab6e3",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0069",
+      "split": "test",
+      "label_sha256": "6054f10c324177954db1043b8c42e778e1a8da103684fd1d3c162e6b634ce087",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0070",
+      "split": "test",
+      "label_sha256": "55363272710f34e146cd984de3f21296c4897158b6c96b53fce76b37175fb9ad",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0071",
+      "split": "test",
+      "label_sha256": "1337712d721b73338659f1d16e6ac646a5daa487c11594e6f571f31534023a0e",
+      "findings": [
+        {
+          "check": "payment_arithmetic",
+          "class": "inconsistent",
+          "fields": {
+            "cash": "200200",
+            "change": "22000",
+            "total": "198000"
+          },
+          "expected": "178200",
+          "labelled": "198000",
+          "difference": "19800",
+          "explanations": []
+        }
+      ],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0072",
+      "split": "test",
+      "label_sha256": "3fc1ba38aa965cb816ae3d31599d0a3a50e975a8b8a0c398a759639baeda8829",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0073",
+      "split": "test",
+      "label_sha256": "63808e7d330c6cbfa9b0fe7c00bed980d13d658193ddcf5333ea185ba611497d",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0074",
+      "split": "test",
+      "label_sha256": "da7355bb6af72bcecb75b34ae498a5ae99fbaf890eacfdea4bbca1cbbe0eb725",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0075",
+      "split": "test",
+      "label_sha256": "28ef16e30f512e4551109cb3eb7bd350776bcd9611c41454242d69068da0de92",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0076",
+      "split": "test",
+      "label_sha256": "e0cbf6f9cec4f234ec34c8a501622adf4fe54f4b01b386f3e06c1b92a93a76b8",
+      "findings": [
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "cash": "*110000"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "110000"
+          },
+          "explanations": [
+            "printed_symbol"
+          ]
+        },
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[0].price": "*46000"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "46000"
+          },
+          "explanations": [
+            "printed_symbol"
+          ]
+        },
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[1].price": "*6000"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "6000"
+          },
+          "explanations": [
+            "printed_symbol"
+          ]
+        },
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[2].price": "*46000"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "46000"
+          },
+          "explanations": [
+            "printed_symbol"
+          ]
+        },
+        {
+          "check": "amount_format",
+          "class": "parse_ours",
+          "fields": {
+            "line_items[3].price": "*12000"
+          },
+          "scored_as": {
+            "as": "text",
+            "value": "12000"
+          },
+          "explanations": [
+            "printed_symbol"
+          ]
+        },
+        {
+          "check": "missing_fields",
+          "class": "ambiguous",
+          "fields": {
+            "total": null
+          },
+          "explanations": [
+            "no_total"
+          ]
+        },
+        {
+          "check": "duplicate_items",
+          "class": "ambiguous",
+          "fields": {
+            "line_items[0].name": "BASO TAHU",
+            "line_items[0].quantity": null,
+            "line_items[0].unit_price": null,
+            "line_items[0].price": "*46000",
+            "indices": [
+              0,
+              2
+            ]
+          },
+          "explanations": [
+            "repeated_item:2"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "total_arithmetic",
+          "reason": "no_total"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0077",
+      "split": "test",
+      "label_sha256": "391fca2686719d68e7172c27a530fc717e227028a7d4c4221876349ea96daa2b",
+      "findings": [],
+      "skipped": []
+    },
+    {
+      "id": "cord-v2-test-0078",
+      "split": "test",
+      "label_sha256": "48ce8e6525c2d5937a4ceb8efe53251babc9ced49ace647293d48af7bc0d27a8",
+      "findings": [
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "total": "30.000",
+            "line_items[0].price": "25.000"
+          },
+          "expected": "25000",
+          "labelled": "30000",
+          "difference": "5000",
+          "explanations": [
+            "with_sub_item_prices"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0079",
+      "split": "test",
+      "label_sha256": "b6c16b5b228c03a4a78f2245e32b58cbb87df33e42b5c77f7d04bb28da3e8aa2",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0080",
+      "split": "test",
+      "label_sha256": "5cd004c68ef55a7d97c76183ada5f8357c3ae3d4159b604308a2276a84e16065",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0081",
+      "split": "test",
+      "label_sha256": "822466bc8b43d1448df5f4e4e287b1c651a36c1bb0f737c26d93823bab5f1941",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0082",
+      "split": "test",
+      "label_sha256": "d4c02796940008850870b218330805d9187e9b9622f7792f3bb5e220b3f08a34",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0083",
+      "split": "test",
+      "label_sha256": "97c05aba9e017c171d980cbfc54045f03fa08c620a426ca812cd1025f8921c62",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0084",
+      "split": "test",
+      "label_sha256": "ae13518aeab498619c0499abae43ad1da3b7ce0d6d86cd60649cba7e65a7f5e6",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0085",
+      "split": "test",
+      "label_sha256": "d1748fc609c628adbfdcb818fb02f344ee990a44989261a79ed3417bcb71da26",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0086",
+      "split": "test",
+      "label_sha256": "f44231103eb95ac859ac6d71bb1c2afc680ffe3df5fc9b71f1e41937f04fa7cb",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0087",
+      "split": "test",
+      "label_sha256": "ffacec4f76cb0d5213dbe75ae636eefa3968ccbd65dfb7c0760bf88fb34a1dbd",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0088",
+      "split": "test",
+      "label_sha256": "a486139fea86898e9c569f1ca8bdd19820bdae74ef908278bdc90251227e66eb",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0089",
+      "split": "test",
+      "label_sha256": "51be70f22ac22ce371dd1ecf1be642e4787aa0117b699efccc93e9be2e0e4161",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0090",
+      "split": "test",
+      "label_sha256": "7e72184b80733ee1af4ec2f2f669b689cc1775b966b299cc12da1750da6d4d5e",
+      "findings": [
+        {
+          "check": "total_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "subtotal": "26,818",
+            "tax": "2,681",
+            "total": "29,500"
+          },
+          "expected": "29499",
+          "labelled": "29500",
+          "difference": "1",
+          "explanations": [
+            "rounding:1"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0091",
+      "split": "test",
+      "label_sha256": "fa0c2addd3180e11c0ad75f63913a4edeabcec3f3bd4150e04063fdf61c4e1d1",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0092",
+      "split": "test",
+      "label_sha256": "832608a96ecb142ebc1766bca0a7bfd608ba470f90f33358471048d4dc43e7bf",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0093",
+      "split": "test",
+      "label_sha256": "9f1b237b04ffa3a5291f096f76d4baf476852d44f082be3fcf106ebdb5815541",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0094",
+      "split": "test",
+      "label_sha256": "b1f41abdc56591d6882e898092d5728b59f4bf48dba7ad5b88fd76f7a46856ba",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0095",
+      "split": "test",
+      "label_sha256": "a6d450eac62d51386533924841321d97b10bdd1a03bf89cf3e9a7ac54ea6a514",
+      "findings": [
+        {
+          "check": "amount_format",
+          "class": "ambiguous",
+          "fields": {
+            "cash": "62,000 201"
+          },
+          "scored_as": {
+            "as": "amount",
+            "value": "62.000201"
+          },
+          "explanations": [
+            "joined_different_amounts"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0096",
+      "split": "test",
+      "label_sha256": "8bdeb2a01b402bf11b09d8b480a49b91d7d53fbcc122e89cc591620b79505b0d",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0097",
+      "split": "test",
+      "label_sha256": "45e65883e1a568e2416b3c3cd564d7d93c971ee4a89fb8993f08df586dc92c76",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "items_vs_subtotal",
+          "reason": "no_subtotal"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0098",
+      "split": "test",
+      "label_sha256": "9dcc10f14e6ef5971f9fab92473d06ea28a447dca244d9900b20bf020880c48f",
+      "findings": [],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "payment_arithmetic",
+          "reason": "no_cash_change_or_total"
+        }
+      ]
+    },
+    {
+      "id": "cord-v2-test-0099",
+      "split": "test",
+      "label_sha256": "35f6a7bbe41686dea98d8c1ceeb9ec9030c33c6d61dae6a93da8e4493fb08b22",
+      "findings": [
+        {
+          "check": "amount_format",
+          "class": "ambiguous",
+          "fields": {
+            "tax": "6,818 0"
+          },
+          "scored_as": {
+            "as": "amount",
+            "value": "6.818"
+          },
+          "explanations": [
+            "joined_different_amounts"
+          ]
+        },
+        {
+          "check": "payment_arithmetic",
+          "class": "ambiguous",
+          "fields": {
+            "cash": "0",
+            "change": "0",
+            "total": "75,000"
+          },
+          "expected": "0",
+          "labelled": "75000",
+          "difference": "75000",
+          "explanations": [
+            "with_other_payments"
+          ]
+        }
+      ],
+      "skipped": [
+        {
+          "check": "line_arithmetic",
+          "reason": "no_item_with_all_three"
+        },
+        {
+          "check": "total_arithmetic",
+          "reason": "tax_unreadable"
+        }
+      ]
+    }
+  ]
+}

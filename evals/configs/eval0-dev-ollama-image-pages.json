@@ -1,0 +1,20 @@
+{
+  "name": "ollama/image-first/page-images",
+  "purpose": "selection only (dev)",
+  "provider": "ollama",
+  "input_mode": "image-first",
+  "thinking": false,
+  "split": "dev",
+  "model_requested": "qwen3.5:9b",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": null,
+  "parser_version": null,
+  "image_source": "parse-page-images",
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": 20261221,
+  "repeats": 3,
+  "notes": "Eval 0 dev screening, qwen3.5:9b on Ollama in the extract stage's image mode (ADR 0014), sending what the extract worker sends (follow-up 220): the parse stage's page images (the page_image artefacts of our parse of each CORD PNG, read as extract; the first MAX_PAGE_IMAGES), no text, think false; selection evidence for the worker's default mode, not a replacement for ollama/image-first; run with --extractor intake_evals.adapters:ollama_image_pages_extractor; model_requested must equal INTAKE_OLLAMA_MODEL; model_source, model_digest_requested (the tag's full digest from /api/tags), prompt_sha256 (extract.prompt_hash('image')) and parser_version (the producer of the parse the page images come from) are filled at run time"
+}

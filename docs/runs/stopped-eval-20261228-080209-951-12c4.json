@@ -1,0 +1,187 @@
+{
+  "record_format": "eval-run-stopped-v1",
+  "status": "stopped",
+  "run_id": "stopped-eval-20261228-080209-951-12c4",
+  "date": "2026-12-28T08:02:09.951651+00:00",
+  "stopped_at": "2026-12-28T08:13:03.273290+00:00",
+  "purpose": "failed: QuotaExhausted",
+  "pipeline_sha": "ec3977a",
+  "working_tree_dirty": false,
+  "configuration": {
+    "name": "gemini/image-first",
+    "purpose": "selection only (dev)",
+    "provider": "gemini",
+    "input_mode": "image-first",
+    "thinking": false,
+    "split": "dev",
+    "model_requested": "gemini-3.6-flash",
+    "model_source": null,
+    "model_digest_requested": null,
+    "prompt_sha256": "e9481d3cfc7994c12b162018d085303e902f0e7ed43059b54e2ed12e088c919d",
+    "parser_version": null,
+    "text_export_sha256": null,
+    "dataset": "cord-v2",
+    "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+    "overlay_version": "v0",
+    "overlay_sha256": "14cb467b2897cacdefd13a17ff7f3de4333db76ea45b7e2127da2a19f3d85b25",
+    "labels_audited": false,
+    "label_exclusions": null,
+    "label_exclusions_sha256": null,
+    "sample_seed": 20261221,
+    "repeats": 3,
+    "notes": "Eval 0 dev screening, Gemini in the extract stage's image mode (ADR 0014): the CORD image straight to the model, no parse step; model_requested must equal INTAKE_GEMINI_MODEL; prompt_sha256 (extract.prompt_hash('image')) is filled at run time; parser_version stays null (no parse); dev sample: 30 ids drawn, 30 after overlay exclusions; gemini image mode, called in-process from the eval (not through the extract worker; nothing written to extraction_runs): each CORD PNG sent as stored, no parse step, with intake_api.extract's image-mode prompt, schema, validation and one repair call; thinking: false = no thinking config sent, so the model's default thinking applies; thought tokens count as output tokens; data guard: gemini allows human review; a sample is passed as public only if is_public_sample=True and its image sha256 matches the committed list for the pinned revision (cord-v2@7f0115a4b758a71d6473b8d085751692da2fef98); pacing: 7 s minimum between calls; transient errors retried up to 3 times (Retry-After or the body's RetryInfo delay up to 300 s, else 10 s doubling with jitter); a daily-quota 429 stops the run; latency is the model calls' time only; cost from configured prices: $0 per 1k input, $0 per 1k output tokens; call cache (evals/data/cord-v2/calls, call-cache-v2): 14 predictions of this configuration had model outputs cached for these samples before the run (repeat 1: 14), from calls made on UTC dates 2026-12-27; each cached raw output is validated again in this run, under schema receipt-v2 with the current validation, and not called again (latency, tokens, cost and served model are the original call's); an invalid first output takes its cached repair only if that answered the same repair request, else the repair is called in this run; every other call is made in this run (from 2026-12-28 UTC)"
+  },
+  "schema": {
+    "version": "receipt-v2",
+    "sha256": "7fa5c741a0027af4b1d25463aaa4c5b444af4bc1fbae701186298f4e81d63a96"
+  },
+  "stop": {
+    "reason_class": "QuotaExhausted",
+    "during": "repeats",
+    "sample_id": "cord-v2-dev-0099",
+    "repeat": 1,
+    "quota_ids": [
+      "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+    ],
+    "retry_delay_s": 85616.0,
+    "http_status": 429
+  },
+  "calls_attempted": 22,
+  "cache_hits": 14,
+  "progress": {
+    "samples": 30,
+    "repeats_configured": 3,
+    "predictions_made": 29,
+    "outcome_counts": {
+      "OutputLimit": 1,
+      "extracted": 28
+    },
+    "per_repeat": [
+      {
+        "repeat": 1,
+        "predictions": [
+          {
+            "sample_id": "cord-v2-dev-0002",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0006",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0008",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0009",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0013",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0016",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0019",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0022",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0023",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0024",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0027",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0029",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0030",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0033",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0035",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0050",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0055",
+            "outcome": "OutputLimit"
+          },
+          {
+            "sample_id": "cord-v2-dev-0057",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0064",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0065",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0066",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0071",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0078",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0081",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0082",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0084",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0086",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0087",
+            "outcome": "extracted"
+          },
+          {
+            "sample_id": "cord-v2-dev-0097",
+            "outcome": "extracted"
+          }
+        ]
+      }
+    ]
+  },
+  "models_served": [
+    "gemini-3.6-flash"
+  ],
+  "note": "A stopped run: not a result. It holds outcome classes and counts only (no receipt, truth, accuracy, latency, token or cost figure); score, gate, gate-ci and winner refuse or skip it. calls_attempted and cache_hits are null when the extractor does not report them."
+}

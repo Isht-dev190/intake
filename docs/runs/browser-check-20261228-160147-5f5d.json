@@ -1,0 +1,1094 @@
+{
+ "run_id": "browser-check-20261228-160147-5f5d",
+ "record_version": 2,
+ "kind": "browser-check",
+ "label": "browser smoke, not an accessibility audit",
+ "started_at": "2026-12-28T16:01:47+00:00",
+ "finished_at": "2026-12-28T16:02:11+00:00",
+ "commit": "6c5569544ba46c2d806e250503f911851d731878",
+ "tree_verified": true,
+ "dirty": false,
+ "dirty_tracked": false,
+ "untracked_count": 0,
+ "untracked_other_count": 0,
+ "untracked_run_records": [],
+ "chrome_version": "159.0.8154.113",
+ "headless": true,
+ "viewport": {
+  "width": 1280,
+  "height": 800
+ },
+ "web_url": "http://127.0.0.1:3010",
+ "showcase_url": null,
+ "showcase_only": false,
+ "allow_writes": false,
+ "screens_checked": [
+  "/",
+  "/documents",
+  "/documents/90cff93b-749a-46ca-a6d9-94d3f8fb8a53",
+  "/documents/203df76a-7e98-4350-b7d6-9b62541ebac3",
+  "/review",
+  "/runs",
+  "/design",
+  "/sign-in",
+  "/integrations/drive",
+  "/documents"
+ ],
+ "dev_data": {
+  "inbox_rows_first_page": 50,
+  "cord_named_rows": 2,
+  "all_cord_named": false,
+  "note": "screenshots are not committed (gitignored folder); this record holds no page text beyond error messages and element descriptions"
+ },
+ "screenshot_dir": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d",
+ "summary": {
+  "screens": 10,
+  "passed": 10,
+  "failed": 0,
+  "not_checked": 0,
+  "skipped_checks": 2
+ },
+ "ok": true,
+ "error": null,
+ "screens": [
+  {
+   "path": "/",
+   "url": "http://127.0.0.1:3010/",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-dark.png"
+   },
+   "facts": {
+    "title": "Overview · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "button[type=button]"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents",
+   "url": "http://127.0.0.1:3010/documents",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/documents",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-documents-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-documents-dark.png"
+   },
+   "facts": {
+    "title": "Documents · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "button[type=button]"
+    ],
+    "document_pages_added": 2
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents/90cff93b-749a-46ca-a6d9-94d3f8fb8a53",
+   "url": "http://127.0.0.1:3010/documents/90cff93b-749a-46ca-a6d9-94d3f8fb8a53",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/documents/90cff93b-749a-46ca-a6d9-94d3f8fb8a53",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-documents-90cff93b-749a-46ca-a6d9-94d3f8fb8a53-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-documents-90cff93b-749a-46ca-a6d9-94d3f8fb8a53-dark.png"
+   },
+   "facts": {
+    "title": "Document · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "button[type=button]"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents/203df76a-7e98-4350-b7d6-9b62541ebac3",
+   "url": "http://127.0.0.1:3010/documents/203df76a-7e98-4350-b7d6-9b62541ebac3",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/documents/203df76a-7e98-4350-b7d6-9b62541ebac3",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-documents-203df76a-7e98-4350-b7d6-9b62541ebac3-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-documents-203df76a-7e98-4350-b7d6-9b62541ebac3-dark.png"
+   },
+   "facts": {
+    "title": "Document · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "button[type=button]"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/review",
+   "url": "http://127.0.0.1:3010/review",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/review",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-review-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-review-dark.png"
+   },
+   "facts": {
+    "title": "Review · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "button[type=button]"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/runs",
+   "url": "http://127.0.0.1:3010/runs",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/runs",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-runs-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-runs-dark.png"
+   },
+   "facts": {
+    "title": "Runs · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "button[type=button]"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/design",
+   "url": "http://127.0.0.1:3010/design",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/design",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-design-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-design-dark.png"
+   },
+   "facts": {
+    "title": "Design · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "button[type=button]"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/sign-in",
+   "url": "http://127.0.0.1:3010/sign-in",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/sign-in",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-sign-in-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-sign-in-dark.png"
+   },
+   "facts": {
+    "title": "Sign in · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "button[type=button]"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/integrations/drive",
+   "url": "http://127.0.0.1:3010/integrations/drive",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3010/integrations/drive",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-integrations-drive-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261228-160147-5f5d/app-integrations-drive-dark.png"
+   },
+   "facts": {
+    "title": "Google Drive · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "button[type=button]"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/documents",
+   "url": "http://127.0.0.1:3010/documents",
+   "build": "interaction",
+   "final_url": "http://127.0.0.1:3010/documents",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "inbox j/k",
+     "status": "pass",
+     "detail": "50 rows: j->0, j->1, k->0"
+    },
+    {
+     "name": "Ctrl+K palette",
+     "status": "pass",
+     "detail": "opened=True, focus inside=True, open after Escape=False"
+    },
+    {
+     "name": "? opens help",
+     "status": "pass",
+     "detail": "opened=True, closed by Escape=True"
+    },
+    {
+     "name": "upload: Choose files button",
+     "status": "pass",
+     "detail": "focusable=True, enabled=True, visible=True"
+    },
+    {
+     "name": "upload: drop zone",
+     "status": "pass",
+     "detail": "zone mentions drop=True, file inputs=1"
+    },
+    {
+     "name": "inbox j keeps the row in view",
+     "status": "pass",
+     "detail": "rows 1 to 50 of 50 each in view"
+    },
+    {
+     "name": "g u goes to /runs",
+     "status": "pass",
+     "detail": "/runs"
+    },
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "review image loads",
+     "status": "skip",
+     "detail": "claiming a review task is a write; run with --allow-writes"
+    },
+    {
+     "name": "upload: one CORD dev PNG",
+     "status": "skip",
+     "detail": "no upload without --allow-writes"
+    }
+   ],
+   "screenshots": {},
+   "facts": {},
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  }
+ ]
+}

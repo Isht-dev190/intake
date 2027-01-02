@@ -1,0 +1,19 @@
+{
+  "name": "ollama/text-first",
+  "purpose": "selection only (dev)",
+  "provider": "ollama",
+  "input_mode": "text-first",
+  "thinking": false,
+  "split": "dev",
+  "model_requested": "qwen3.5:9b",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": null,
+  "parser_version": null,
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": 20261221,
+  "repeats": 3,
+  "notes": "Eval 0 dev screening, qwen3.5:9b on Ollama in the extract stage's text mode (ADR 0014), think false; model_requested must equal INTAKE_OLLAMA_MODEL; model_source and model_digest_requested (the tag's full digest from /api/tags), prompt_sha256 (extract.prompt_hash('text')) and parser_version (the parsed_text artefact's producer) are filled at run time"
+}

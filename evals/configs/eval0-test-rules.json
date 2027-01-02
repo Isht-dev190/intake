@@ -1,0 +1,22 @@
+{
+  "name": "rules",
+  "purpose": "published (test)",
+  "provider": "rules",
+  "input_mode": "rules",
+  "thinking": false,
+  "split": "test",
+  "model_requested": "rules-baseline-v1",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": null,
+  "parser_version": null,
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": null,
+  "repeats": 3,
+  "gpu": null,
+  "winner_decision": "ADR 0014 note: Eval 0 winner for Ollama (2026-12-29, the maintainer)",
+  "rerun_reason": null,
+  "notes": "Eval 0 published run on the CORD v2 test split (every document, no seed; ADR 0014, 0016), rules baseline (ADR 0014 option 1), as eval0-dev-rules.json. Runs under the rules entry of evals/configs/winners.json (the ADR 0014 note of 2026-12-29); winner_decision must equal that entry's reference, and a second test-split run needs --rerun-reason; no GPU (no model call); parser_version and prompt_sha256 (the baseline's config_hash) are filled at run time"
+}

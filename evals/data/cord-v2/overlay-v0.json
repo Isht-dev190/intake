@@ -1,0 +1,8 @@
+{
+  "dataset": "naver-clova-ix/cord-v2",
+  "revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "version": "v0",
+  "audited": false,
+  "exclusions": [],
+  "corrections": []
+}

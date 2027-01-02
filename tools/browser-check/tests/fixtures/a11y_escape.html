@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixture</title><link rel="icon" href="data:,"><style>
+body{background:#ffffff;color:#111;font-family:sans-serif}
+@media (prefers-color-scheme: dark){body{background:#111111;color:#eee}a{color:#93c5fd}}
+:focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0}
+</style><style>
+/* Negative (follow-up 910): the table scrolls inside its box, but the box is not positioned, so the cell's sr-only text (Tailwind's pattern, absolute at its static place) escapes it and widens the page. */
+.box{overflow-x:auto;max-width:100%}
+.box table{width:900px}
+.box td:last-child{text-align:right}
+</style></head><body><header><nav aria-label="Main"><a href="/good.html">Home</a> <a href="/runs">Runs</a></nav></header><main><h1>sr-only text escapes its scroll box</h1>
+<div class="box"><table><caption>Wide</caption><tbody><tr><th scope="row">Row</th><td>Delivered <span id="escape" class="sr-only">status</span></td></tr></tbody></table></div>
+</main></body></html>

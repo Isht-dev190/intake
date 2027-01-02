@@ -1,0 +1,19 @@
+{
+  "name": "rules",
+  "purpose": "selection only (dev)",
+  "provider": "rules",
+  "input_mode": "rules",
+  "thinking": false,
+  "split": "dev",
+  "model_requested": "rules-baseline-v1",
+  "model_source": null,
+  "model_digest_requested": null,
+  "prompt_sha256": null,
+  "parser_version": null,
+  "dataset": "cord-v2",
+  "dataset_revision": "7f0115a4b758a71d6473b8d085751692da2fef98",
+  "overlay_version": "v0",
+  "sample_seed": 20261221,
+  "repeats": 3,
+  "notes": "Eval 0 dev screening, rules baseline (ADR 0014 option 1); parser_version and prompt_sha256 (the baseline's config_hash) are filled at run time"
+}

@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixture</title><link rel="icon" href="data:,"><style>
+body{background:#ffffff;color:#111;font-family:sans-serif}
+@media (prefers-color-scheme: dark){body{background:#111111;color:#eee}}
+:focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
+.primary{background:#1c1917;color:#fafaf9}
+kbd{background:#ffffff;border:1px solid #ccc}
+kbd.ok{color:#1c1917}
+</style></head><body><main><h1>A key hint in a primary button</h1>
+<!-- Follow-up 520: the hint inherits the button's light text on its own white background. The
+     second hint sets its own colour and passes. -->
+<button type="button" class="primary">Next task <kbd>n</kbd></button>
+<button type="button" class="primary">Approve <kbd class="ok">a</kbd></button>
+</main></body></html>

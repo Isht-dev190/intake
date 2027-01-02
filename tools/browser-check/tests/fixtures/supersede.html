@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture review task</title>
+<link rel="icon" href="data:,">
+</head>
+<body>
+<!-- A stand-in for apps/web's review workbench (app/review/review-workbench.tsx) after Next task:
+     one claimed task at generation 1, its result page link (/documents/s1, served as reprocess.html, the query passed on)
+     and Approve. The result page's reprocess sets localStorage "fixture-generation" to 2; then
+     Approve shows the 409 notice "already superseded" with Reload task, and Reload shows the
+     task superseded. Approve before a reprocess "decides" the task (localStorage
+     "fixture-approved"), which the check must never cause.
+     ?approve-wins: Approve goes through even after the reprocess. ?stale: the 409 is the stale
+     generation one. ?no-reload: the notice offers no Reload task. ?colour-only: the outcome's
+     mark has its symbol only. ?decided: the task shown is already approved. ?approve-late: Approve is disabled for 1.5 s, as while the claim settles. ?approve-never: it
+     stays disabled. ?approve-gone: the
+     Approve button goes away once the reprocess is stored (another tab's localStorage write), so
+     the Approve click after a sent reprocess breaks. -->
+<main>
+<h1>Review</h1>
+<p role="status" id="status"></p>
+<div id="notice"></div>
+<div id="task"></div>
+</main>
+<script>
+const q = location.search;
+const mark = (symbol, label) => '<span><span aria-hidden="true">' + symbol + '</span><span>' + label + '</span></span>';
+const OPEN = mark("!", "Open"), SUPERSEDED = q.includes("colour-only") ? '<span><span aria-hidden="true">\u2933</span></span>' : mark("\u2933", "Superseded");
+const render = (status) => {
+  const heading = status === "open" ? OPEN : status === "approved" ? mark("\u2713", "Approved") : SUPERSEDED;
+  let html =
+    '<article aria-labelledby="task-heading"><header><h2 id="task-heading" tabindex="-1"><span>receipt.png</span> <span>' + heading + '</span></h2>' +
+    '<dl><dt>Generation</dt><dd>1</dd><dt>Claimed</dt><dd>by <span>browser-check</span></dd></dl>' +
+    '<p><a href="/documents/s1' + q + '">Open the document\u2019s result page</a></p></header>';
+  if (status === "superseded") {
+    html += '<p role="alert">The document was reprocessed after this task was created (now generation 2, at \u201cReceived\u201d). This task can no longer be decided.</p>' +
+      '<section aria-labelledby="outcome-heading"><h3 id="outcome-heading">' + SUPERSEDED + '</h3>' +
+      '<p>Closed by a reprocess of the document, not decided by a person. The document is now at \u201cReceived\u201d.</p></section>';
+  }
+  if (status === "open") {
+    html += '<section aria-labelledby="decide-heading"><h3 id="decide-heading">Decide</h3><button type="button" id="approve">Approve <kbd>a</kbd></button></section>';
+  }
+  document.getElementById("task").innerHTML = html + "</article>";
+  const approve = document.getElementById("approve");
+  if (approve) approve.addEventListener("click", onApprove);
+};
+const notice = (body) => {
+  const n = document.getElementById("notice");
+  n.innerHTML = '<section role="alert" aria-labelledby="notice-heading"><h2 id="notice-heading"><span aria-hidden="true">\u2717 </span>This task can\u2019t be changed</h2>' +
+    '<p></p><p>Nothing was saved. Take the next task.</p>' +
+    (q.includes("no-reload") ? "" : '<div><button type="button" id="reload">Reload task</button></div>') + '</section>';
+  n.querySelector("p").textContent = body;
+  const reload = document.getElementById("reload");
+  if (reload) reload.addEventListener("click", () => {
+    document.getElementById("status").textContent = "Reloading the task\u2026";
+    setTimeout(() => { n.innerHTML = ""; document.getElementById("status").textContent = ""; render("superseded"); }, 200);
+  });
+};
+function onApprove() {
+  const reprocessed = localStorage.getItem("fixture-generation") === "2";
+  setTimeout(() => {
+    if (!reprocessed || q.includes("approve-wins")) {
+      localStorage.setItem("fixture-approved", "1");
+      document.getElementById("status").innerHTML = '<span aria-hidden="true">\u2713 </span>Approved.';
+      render("approved");
+      return;
+    }
+    notice(q.includes("stale")
+      ? "The document was reprocessed since this task was shown, so this review no longer applies."
+      : "This task was already superseded.");
+  }, 200);
+}
+render(q.includes("decided") ? "approved" : "open");
+if (q.includes("approve-late") || q.includes("approve-never")) {
+  // A claim still settling: Approve shows disabled at first (the workbench's pending transition).
+  const a = document.getElementById("approve");
+  if (a) { a.disabled = true; if (q.includes("approve-late")) setTimeout(() => { a.disabled = false; }, 1500); }
+}
+if (q.includes("approve-gone")) {
+  window.addEventListener("storage", () => { const a = document.getElementById("approve"); if (a) a.remove(); });
+}
+</script>
+</body>
+</html>

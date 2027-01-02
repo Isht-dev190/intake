@@ -1,0 +1,48 @@
+[project]
+name = "intake-parser"
+version = "0.1.0"
+description = "Untrusted-document parser: a supervisor that runs Docling and Tesseract in one fresh child process per document (ADR 0010)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # PDF and image conversion with the local layout model; OCR through the Tesseract CLI
+    # (apt package in the image), so no compiled tesserocr.
+    "docling-slim[convert-core,format-pdf,models-local]==2.159.2",
+    "pydantic>=2.12",
+    # Direct, so the CPU-only wheels below are used (the default Linux wheels bring CUDA).
+    "torch>=2.2.2",
+    "torchvision",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+# The parser only ever runs in its Linux container.
+environments = ["sys_platform == 'linux'"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.mypy]
+strict = true
+packages = ["intake_parser"]
+mypy_path = "src"
+ignore_missing_imports = false

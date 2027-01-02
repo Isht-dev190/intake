@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixture</title><link rel="icon" href="data:,"><style>
+body{background:#ffffff;color:#111;font-family:sans-serif}
+@media (prefers-color-scheme: dark){body{background:#111111;color:#eee}}
+:focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+.box{width:200px;overflow-x:auto}
+</style></head><body><main><h1>A table wider than its box</h1>
+<!-- The /design row fault (follow-up 332): the SHA-256 column behind the box's edge. -->
+<div class="box"><table><thead><tr><th>File</th><th>SHA-256</th></tr></thead><tbody>
+<tr><th scope="row">a.png</th><td style="white-space:nowrap">0123456789ab 0123456789ab 0123456789ab</td></tr>
+</tbody></table></div></main></body></html>

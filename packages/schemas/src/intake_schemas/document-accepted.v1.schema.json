@@ -1,0 +1,314 @@
+{
+  "$defs": {
+    "EventData": {
+      "properties": {
+        "content_type": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Content Type",
+          "type": "string"
+        },
+        "document_id": {
+          "format": "uuid",
+          "title": "Document Id",
+          "type": "string"
+        },
+        "generation": {
+          "description": "A reprocess makes a new generation.",
+          "minimum": 1,
+          "title": "Generation",
+          "type": "integer"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "receipt": {
+          "$ref": "receipt.schema.json",
+          "description": "The receipt, under the receipt schema of `receipt_schema_version` (receipt.schema.json beside this file)."
+        },
+        "receipt_schema_version": {
+          "description": "`intake_schemas.receipt.SCHEMA_VERSION` when the event was built: which receipt schema `receipt` follows.",
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Receipt Schema Version",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "Of the document's bytes.",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "source": {
+          "description": "How the document came in.",
+          "enum": [
+            "upload",
+            "api",
+            "email",
+            "drive",
+            "dataset"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "validation": {
+          "$ref": "#/$defs/Validation"
+        }
+      },
+      "required": [
+        "document_id",
+        "generation",
+        "source",
+        "sha256",
+        "content_type",
+        "receipt_schema_version",
+        "receipt",
+        "validation",
+        "provenance"
+      ],
+      "title": "EventData",
+      "type": "object"
+    },
+    "Provenance": {
+      "properties": {
+        "extraction_run_id": {
+          "format": "uuid",
+          "title": "Extraction Run Id",
+          "type": "string"
+        },
+        "input_mode": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Input Mode",
+          "type": "string"
+        },
+        "model_served": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Model Served"
+        },
+        "pipeline_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Pipeline Version",
+          "type": "string"
+        },
+        "provider": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Provider",
+          "type": "string"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Review"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rules_decision": {
+          "enum": [
+            "accepted",
+            "needs_review"
+          ],
+          "title": "Rules Decision",
+          "type": "string"
+        },
+        "rules_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Rules Version",
+          "type": "string"
+        },
+        "schema_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source": {
+          "description": "`review`: the values as a reviewer approved them; `extraction`: as the model extracted them and the rules accepted them.",
+          "enum": [
+            "extraction",
+            "review"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "validation_result_id": {
+          "format": "uuid",
+          "title": "Validation Result Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "review",
+        "extraction_run_id",
+        "provider",
+        "model_served",
+        "input_mode",
+        "schema_version",
+        "pipeline_version",
+        "validation_result_id",
+        "rules_version",
+        "rules_decision"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "Review": {
+      "properties": {
+        "corrected": {
+          "description": "Whether the reviewer changed any value.",
+          "title": "Corrected",
+          "type": "boolean"
+        },
+        "task_id": {
+          "format": "uuid",
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "corrected"
+      ],
+      "title": "Review",
+      "type": "object"
+    },
+    "RuleOutcome": {
+      "description": "One validation rule's result (`intake_api.rules`); the fields it checked.",
+      "properties": {
+        "fields": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Fields",
+          "type": "array"
+        },
+        "rule": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Rule",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "not_applicable"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "status"
+      ],
+      "title": "RuleOutcome",
+      "type": "object"
+    },
+    "Validation": {
+      "description": "The validation flags: what the deterministic rules made of the extracted values.",
+      "properties": {
+        "decision": {
+          "description": "The rules' decision. `needs_review` here means a reviewer then approved it.",
+          "enum": [
+            "accepted",
+            "needs_review"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "fields": {
+          "additionalProperties": {
+            "enum": [
+              "trusted",
+              "untrusted",
+              "absent"
+            ],
+            "type": "string"
+          },
+          "description": "Per receipt field: `trusted` (found in the document and consistent), `untrusted` (a rule flagged it) or `absent`.",
+          "propertyNames": {
+            "maxLength": 128,
+            "minLength": 1
+          },
+          "title": "Fields",
+          "type": "object"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/RuleOutcome"
+          },
+          "title": "Rules",
+          "type": "array"
+        },
+        "rules_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Rules Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rules_version",
+        "decision"
+      ],
+      "title": "Validation",
+      "type": "object"
+    }
+  },
+  "$id": "https://intake.invalid/schemas/document-accepted.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A delivered document's accepted receipt, its validation flags and its provenance. Never\nthe document's bytes, its filename or its parsed text.",
+  "properties": {
+    "data": {
+      "$ref": "#/$defs/EventData"
+    },
+    "id": {
+      "description": "The delivery id: stable per document generation; deduplicate on it.",
+      "pattern": "^evt_[0-9a-f]{32}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "timestamp": {
+      "description": "When this copy of the event was built (UTC).",
+      "format": "date-time",
+      "title": "Timestamp",
+      "type": "string"
+    },
+    "type": {
+      "const": "document.accepted",
+      "title": "Type",
+      "type": "string"
+    },
+    "version": {
+      "const": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "version",
+    "timestamp",
+    "data"
+  ],
+  "title": "DocumentAcceptedEvent",
+  "type": "object"
+}

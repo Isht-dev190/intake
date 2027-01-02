@@ -1,0 +1,146 @@
+{
+  "record_format": "deliver-network-v1",
+  "run_id": "deliver-network-20261229-204338-488-b69a",
+  "date": "2026-12-29T20:43:38.488261+00:00",
+  "git_sha": "94ab94c",
+  "working_tree_dirty": false,
+  "working_tree": {
+    "verified": true,
+    "dirty": false,
+    "dirty_tracked": false,
+    "untracked_count": 0,
+    "untracked_other_count": 0,
+    "untracked_records": []
+  },
+  "purpose": "follow-up 78: what the deliver service's Compose networks let it reach; probes only, no data sent",
+  "compose_project": "intake-deliver-netprobe",
+  "docker": {
+    "server": "29.9.3 linux/amd64",
+    "operating_system": "Docker Desktop",
+    "images": {
+      "intake-api:dev": {
+        "revision": "101426643856d291d44c39c6601721783227469f"
+      },
+      "intake-parser:dev": {
+        "revision": "101426643856d291d44c39c6601721783227469f"
+      }
+    }
+  },
+  "checks": [
+    {
+      "name": "deliver is on deliver-db and deliver-egress only",
+      "result": "pass",
+      "detail": [
+        "deliver-db",
+        "deliver-egress"
+      ]
+    },
+    {
+      "name": "deliver-db holds db and deliver only",
+      "result": "pass",
+      "detail": [
+        "db",
+        "deliver"
+      ]
+    },
+    {
+      "name": "deliver-egress holds deliver only",
+      "result": "pass",
+      "detail": [
+        "deliver"
+      ]
+    },
+    {
+      "name": "db:5432 connects",
+      "result": "pass",
+      "detail": "connected"
+    },
+    {
+      "name": "objects does not resolve",
+      "result": "pass",
+      "detail": "no name"
+    },
+    {
+      "name": "s3 does not resolve",
+      "result": "pass",
+      "detail": "no name"
+    },
+    {
+      "name": "parser does not resolve",
+      "result": "pass",
+      "detail": "no name"
+    },
+    {
+      "name": "parse-driver does not resolve",
+      "result": "pass",
+      "detail": "no name"
+    },
+    {
+      "name": "other services' default- and parse-network addresses don't connect",
+      "result": "pass",
+      "detail": {
+        "db@default:5432": "timeout",
+        "objects@default:8333": "timeout",
+        "parse-driver@default:8080": "timeout",
+        "parse-driver@parse:8080": "timeout",
+        "parser@parse:8080": "timeout"
+      }
+    },
+    {
+      "name": "exactly one default route, via deliver-egress",
+      "result": "pass",
+      "detail": {
+        "default_routes": 1,
+        "on_deliver_egress": true
+      }
+    },
+    {
+      "name": "internet egress: 1.1.1.1:443 connects and example.com resolves",
+      "result": "pass",
+      "detail": {
+        "1.1.1.1:443": "connected",
+        "example.com": "resolves"
+      }
+    }
+  ],
+  "facts": {
+    "note": "reached at the network level with no credential; nothing was sent, so what answers was not looked at. 'refused' means the host answered with no listener there.",
+    "host.docker.internal": {
+      "resolves": true,
+      "address_class": "private",
+      "api": "connected",
+      "web": "connected",
+      "db": "connected",
+      "s3": "connected"
+    },
+    "egress_gateway": {
+      "api": "refused",
+      "web": "refused",
+      "db": "refused",
+      "s3": "refused"
+    },
+    "ports": {
+      "api": 8000,
+      "web": 3000,
+      "db": 5432,
+      "s3": 8333
+    },
+    "ollama": {
+      "address_class": "tailnet",
+      "tcp": "connected",
+      "address_recorded": false
+    }
+  },
+  "setup_error": null,
+  "teardown": {
+    "down_ok": true,
+    "containers_left": 0
+  },
+  "overall": "pass",
+  "limits": [
+    "One Docker host, as found; Docker Desktop and a Linux host differ (host.docker.internal, the gateway's reach to host ports).",
+    "The parse driver and the deliver worker ran a sleep, not their workers: the networks are compose.yaml's, the processes are not.",
+    "TCP connects only: whether a reachable port answers a request was not tried.",
+    "The Ollama address, when probed, is recorded by class only."
+  ]
+}

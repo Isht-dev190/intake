@@ -1,0 +1,47 @@
+{
+  "record_format": "image-check-v1",
+  "run_id": "image-check-20261227-121924-927-5165",
+  "started_at": "2026-12-27T12:19:24.927825+00:00",
+  "finished_at": "2026-12-27T12:19:25.918883+00:00",
+  "git_sha": "c9f004f",
+  "working_tree_dirty": false,
+  "provider": "ollama",
+  "model_requested": "qwen3.5:9b",
+  "model_digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+  "host_class": "tailnet",
+  "num_ctx": 8192,
+  "image_px": 64,
+  "colours_offered": [
+    "red",
+    "green",
+    "blue",
+    "yellow",
+    "black",
+    "white"
+  ],
+  "trials": [
+    {
+      "colour": "green",
+      "answer": "green",
+      "correct": true,
+      "error": null,
+      "latency_s": 0.485
+    },
+    {
+      "colour": "red",
+      "answer": "red",
+      "correct": true,
+      "error": null,
+      "latency_s": 0.267
+    },
+    {
+      "colour": "white",
+      "answer": "white",
+      "correct": true,
+      "error": null,
+      "latency_s": 0.239
+    }
+  ],
+  "result": "pass",
+  "notes": "image-use check (ADR 0014): synthetic one-colour PNGs, one call each with the same prompt at temperature 0; a model that ignores the image gives one answer to the same prompt, so it can be right on at most one of the distinct colours; replies are recorded as a colour name or 'other', never as text; no document data"
+}

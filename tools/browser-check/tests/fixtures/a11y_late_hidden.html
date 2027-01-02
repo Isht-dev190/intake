@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fixture</title><link rel="icon" href="data:,"><style>
+body{background:#ffffff;color:#111;font-family:sans-serif}
+@media (prefers-color-scheme: dark){body{background:#111111;color:#eee}a{color:#93c5fd}}
+:focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+</style><style>
+/* Negative (wave 27 review H1): 3 header stops, then a hidden stop as main's second stop, and
+   more than 10 stops in all. The 8-stop check before the walk leaves Chrome's focus starting
+   point past it; the walk must start at the first stop again and find it. No backward jump. */
+.zero{width:0;height:0;padding:0;border:0;overflow:hidden}
+</style></head><body><header><nav aria-label="Main"><a href="/good.html">Home</a> <a href="/runs">Runs</a> <a href="/review">Review</a></nav></header><main><h1>A hidden stop early in main</h1><button type="button">Button 1</button>
+<button type="button" class="zero">Zero</button> <button type="button">Button 3</button> <button type="button">Button 4</button> <button type="button">Button 5</button> <button type="button">Button 6</button> <button type="button">Button 7</button> <button type="button">Button 8</button> <button type="button">Button 9</button> <button type="button">Button 10</button> <button type="button">Button 11</button> </main></body></html>

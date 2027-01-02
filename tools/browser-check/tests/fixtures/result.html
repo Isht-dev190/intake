@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture result</title>
+<link rel="icon" href="data:,">
+</head>
+<body>
+<!-- A stand-in for apps/web's document result (components/document-result.tsx): the extracted
+     receipt's fields, each with one data-field-state and its mark in words. With ?bad, the tax
+     shows "Absent" beside a printed value and the first line's price has no field state, so the
+     check must fail. -->
+<main>
+  <h1>cord-v2-dev-0000.png</h1>
+  <section aria-labelledby="receipt-heading">
+    <h2 id="receipt-heading">Extracted receipt</h2>
+    <dl>
+      <div class="contents"><dt>Total</dt><dd><span data-field-state="trusted" data-printed="true"><span class="font-mono whitespace-pre-wrap">18.000</span><span class="text-small"><span class="inline-flex whitespace-nowrap text-ok"><span aria-hidden="true">✓</span><span>Trusted</span></span></span></span></dd></div>
+      <div class="contents"><dt>Tax</dt><dd id="tax"><span data-field-state="absent" data-printed="false"><span class="text-muted italic">not printed</span><span class="text-small"><span class="inline-flex whitespace-nowrap"><span aria-hidden="true">–</span><span>Absent</span></span></span></span></dd></div>
+    </dl>
+    <table>
+      <thead><tr><th>Line</th><th>Name</th><th>Price</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">1</th>
+          <td><span data-field-state="untrusted" data-printed="true"><span class="font-mono whitespace-pre-wrap">TEA</span><span class="text-small"><span class="inline-flex whitespace-nowrap text-warn"><span aria-hidden="true">!</span><span>Check</span></span></span></span></td>
+          <td id="price"><span data-field-state="not_validated" data-printed="true"><span class="font-mono whitespace-pre-wrap">4.50</span><span class="text-small"><span class="inline-flex whitespace-nowrap"><span aria-hidden="true">·</span><span>Not validated</span></span></span></span></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+<script>
+if (location.search.includes("bad")) {
+  const tax = document.querySelector("#tax [data-field-state]");
+  tax.dataset.printed = "true";
+  tax.querySelector(".italic").outerHTML = '<span class="font-mono whitespace-pre-wrap">1.000</span>';
+  document.querySelector("#price [data-field-state]").removeAttribute("data-field-state");
+}
+</script>
+</body>
+</html>

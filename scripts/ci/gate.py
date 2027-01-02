@@ -10,7 +10,14 @@ import sys
 from typing import Any
 
 # Job -> the `changes` output that makes it run. Unlisted jobs run on every event, or on every PR.
-FILTERED_JOBS = {"backend": "backend", "frontend": "frontend", "zizmor": "ci", "ci-scripts": "ci"}
+FILTERED_JOBS = {
+    "backend": "backend",
+    "eval-gate": "backend",
+    "frontend": "frontend",
+    "parser": "parser",
+    "zizmor": "ci",
+    "ci-scripts": "ci",
+}
 
 
 def problems(needs: dict[str, Any]) -> list[str]:

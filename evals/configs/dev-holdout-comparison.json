@@ -1,0 +1,43 @@
+{
+  "format": "paired-comparison-plan-v1",
+  "baseline": "ollama/hybrid/dev-holdout",
+  "candidate": "ollama-27b/hybrid/dev-holdout",
+  "sample_set": "dev-holdout",
+  "resamples": 10000,
+  "seed": 20261231,
+  "confidence": "0.95",
+  "exclusion_sets": [
+    {
+      "name": "without documents looked at by name",
+      "reason": "holdout documents whose image, label values or model output were looked at before the runs (docs/evals/dev-holdout.md)",
+      "ids": [
+        "cord-v2-dev-0000",
+        "cord-v2-dev-0004",
+        "cord-v2-dev-0025",
+        "cord-v2-dev-0077",
+        "cord-v2-dev-0088",
+        "cord-v2-dev-0091",
+        "cord-v2-dev-0093"
+      ]
+    },
+    {
+      "name": "also without documents the label audit flagged or with labelled add-ons",
+      "reason": "the set above, every holdout document with a finding in label-audit-20261227-084103-199-ffea, and every one whose label has an add-on (receipt-v3's mapping was written from counts over all 100 dev labels)",
+      "ids": [
+        "cord-v2-dev-0000",
+        "cord-v2-dev-0004",
+        "cord-v2-dev-0005",
+        "cord-v2-dev-0025",
+        "cord-v2-dev-0049",
+        "cord-v2-dev-0061",
+        "cord-v2-dev-0077",
+        "cord-v2-dev-0088",
+        "cord-v2-dev-0091",
+        "cord-v2-dev-0093",
+        "cord-v2-dev-0094",
+        "cord-v2-dev-0095"
+      ],
+      "labelled_add_ons": true
+    }
+  ]
+}

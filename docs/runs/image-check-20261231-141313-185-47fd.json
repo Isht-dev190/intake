@@ -1,0 +1,60 @@
+{
+  "record_format": "image-check-v1",
+  "run_id": "image-check-20261231-141313-185-47fd",
+  "started_at": "2026-12-31T14:13:13.185512+00:00",
+  "finished_at": "2026-12-31T14:13:54.858011+00:00",
+  "git_sha": "0dbeef6",
+  "working_tree_dirty": true,
+  "working_tree": {
+    "verified": true,
+    "dirty": false,
+    "dirty_tracked": false,
+    "untracked_count": 4,
+    "untracked_other_count": 0,
+    "untracked_records": [
+      "docs/runs/eval-20261231-134906-389-5cdb.json",
+      "docs/runs/eval-20261231-135027-894-b5b3.json",
+      "docs/runs/eval-20261231-135908-958-0ef3.json",
+      "docs/runs/eval-20261231-140818-219-4446.json"
+    ]
+  },
+  "provider": "ollama",
+  "model_requested": "qwen3.5:27b",
+  "model_digest": "64ae5b1d651fb2709d5928ccb8dcfb4bb2cc9c2c8001ac34497e36a6cf905b59",
+  "host_class": "tailnet",
+  "num_ctx": 8192,
+  "image_px": 64,
+  "colours_offered": [
+    "red",
+    "green",
+    "blue",
+    "yellow",
+    "black",
+    "white"
+  ],
+  "trials": [
+    {
+      "colour": "yellow",
+      "answer": "yellow",
+      "correct": true,
+      "error": null,
+      "latency_s": 38.769
+    },
+    {
+      "colour": "red",
+      "answer": "red",
+      "correct": true,
+      "error": null,
+      "latency_s": 1.755
+    },
+    {
+      "colour": "black",
+      "answer": "black",
+      "correct": true,
+      "error": null,
+      "latency_s": 1.149
+    }
+  ],
+  "result": "pass",
+  "notes": "image-use check (ADR 0014): synthetic one-colour PNGs, one call each with the same prompt at temperature 0; a model that ignores the image gives one answer to the same prompt, so it can be right on at most one of the distinct colours; replies are recorded as a colour name or 'other', never as text; no document data"
+}

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture result actions</title>
+<link rel="icon" href="data:,">
+</head>
+<body>
+<!-- A stand-in for the result page's actions (app/documents/[id]/result-actions.tsx) at
+     generation 1: Reprocess… opens the confirm panel, its "Reprocess: extract again" queues
+     generation 2 (localStorage "fixture-generation", read by supersede.html) and says so.
+     ?refused: the API refuses, "Not done". ?moved: the panel starts generation 3 (the document
+     moved), so the check must cancel and send nothing. ?no-button: no Reprocess… at all.
+     Its Status section (components/document-result.tsx) shows the generation stored, else 1
+     (2 with ?g2), at Needs review; ?slow: at Parsed instead; ?accepted: at Accepted; ?dead:
+     Parsed with its stage Failed. -->
+<main>
+<h1>receipt.png</h1>
+<section aria-labelledby="status-heading">
+  <h2 id="status-heading">Status</h2>
+  <dl id="status"></dl>
+</section>
+<section aria-labelledby="actions-heading">
+  <h2 id="actions-heading">Actions</h2>
+  <div id="buttons"></div>
+  <div id="confirm"></div>
+  <div role="status" id="notice"></div>
+</section>
+</main>
+<script>
+const q = location.search;
+const buttons = document.getElementById("buttons"), confirm = document.getElementById("confirm");
+const shownGeneration = localStorage.getItem("fixture-generation") || (q.includes("g2") ? "2" : "1");
+const position = q.includes("slow") || q.includes("dead") ? "Parsed" : q.includes("accepted") ? "Accepted" : "Needs review";
+const stage = q.includes("dead") ? '<span aria-hidden="true">✗</span><span>Failed</span> at extract' : '<span aria-hidden="true">✓</span><span>OK</span>';
+document.getElementById("status").innerHTML = '<dt>Position</dt><dd>' + position + '</dd><dt>Stage status</dt><dd>' + stage + '</dd><dt>Generation</dt><dd>' + shownGeneration + '</dd>';
+if (!q.includes("no-button")) {
+  buttons.innerHTML = '<button type="button" id="open" aria-expanded="false">Reprocess\u2026</button>';
+  document.getElementById("open").addEventListener("click", () => {
+    const starts = q.includes("moved") ? 3 : 2;
+    confirm.innerHTML = '<div role="group" aria-labelledby="confirm-heading"><h3 id="confirm-heading">Reprocess this document?</h3>' +
+      '<p>This starts generation ' + starts + '. Jobs still queued for generation 1 are cancelled, and an open review task for it is closed as superseded.</p>' +
+      '<button type="button" id="go">Reprocess: extract again</button> <button type="button" id="cancel">Cancel</button></div>';
+    document.getElementById("cancel").addEventListener("click", () => { confirm.innerHTML = ""; });
+    document.getElementById("go").addEventListener("click", () => {
+      confirm.innerHTML = "";
+      const notice = document.getElementById("notice");
+      if (q.includes("refused")) {
+        notice.innerHTML = '<p><span><span aria-hidden="true">\u2717</span><span>Not done</span></span> The Intake API answered with an error.</p>';
+        return;
+      }
+      localStorage.setItem("fixture-generation", "2");
+      notice.innerHTML = '<p><span><span aria-hidden="true">\u2713</span><span>Done</span></span> Reprocess queued: generation 2 starts with extraction.</p>';
+    });
+  });
+}
+</script>
+</body>
+</html>

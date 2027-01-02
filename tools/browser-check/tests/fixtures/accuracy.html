@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture runs accuracy</title>
+<link rel="icon" href="data:,">
+<style>body{background:#fff;color:#111;font-family:sans-serif}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}</style>
+</head>
+<body>
+<!-- A stand-in for apps/web's /runs accuracy panel (app/runs/accuracy-panel.tsx ResultCard), for
+     the stand-in API's /api-evals-<variant>/runs/evals (conftest.py EVALS). ?evals= picks what
+     the panel draws: good, missing (a run left out), wrong (another number), nomark (no
+     "Labels unaudited"), hiddenmark (the mark not visible), extra (a card the API doesn't list),
+     withdrawn-unmarked or withdrawn-marked (the withdrawn result in the default list). With
+     withdrawn=1 the withdrawn result is listed too, marked (or unmarked with ?evals=w-unmarked).
+     dup shows a result twice; f-good, f-66 and f-repeats draw the 1/15 result of the API's
+     "fifteenth" variant: right, as "66.7%", or as "50.0%" with "6.7%" only in its repeats. -->
+<main>
+<h1>Runs</h1>
+<section aria-labelledby="accuracy-heading">
+  <h2 id="accuracy-heading">Accuracy</h2>
+  <div id="panel"></div>
+</section>
+</main>
+<script>
+const q = new URLSearchParams(location.search);
+const variant = q.get("evals") || "good";
+const withdrawnView = q.get("withdrawn") === "1";
+const rate = (pct, frac, run) => '<span class="flex flex-col"><span><span class="font-mono">' + pct
+  + '</span> <span class="text-small text-muted">(mean ' + frac + ')</span></span>'
+  + '<span class="text-small text-muted">repeats ' + pct + ' to ' + pct + ', spread 0.0% (0/1)</span>'
+  + '<span class="font-mono"><span class="sr-only">from run </span>' + run + '</span></span>';
+const undef = (run) => '<span class="flex flex-col"><span class="text-muted">Undefined: a repeat scored nothing</span>'
+  + '<span class="font-mono"><span class="sr-only">from run </span>' + run + '</span></span>';
+const R = {
+  a: {id: "a0000000-0000-4000-8000-00000000000a", run: "eval-fixture-a",
+      figure: rate("66.7%", "2/3", "eval-fixture-a"), marks: ["Labels unaudited", "Run from a clean tree"]},
+  b: {id: "b0000000-0000-4000-8000-00000000000b", run: "eval-fixture-b",
+      figure: undef("eval-fixture-b"), marks: ["Labels audited", "Run from a clean tree"]},
+  w: {id: "c0000000-0000-4000-8000-00000000000c", run: "eval-fixture-w",
+      figure: rate("50.0%", "1/2", "eval-fixture-w"), marks: ["Labels unaudited"], withdrawn: true},
+  f: {id: "e0000000-0000-4000-8000-00000000000e", run: "eval-fixture-f",
+      figure: rate("6.7%", "1/15", "eval-fixture-f"), marks: ["Labels unaudited"]},
+  x: {id: "d0000000-0000-4000-8000-00000000000d", run: "eval-fixture-x",
+      figure: rate("10.0%", "1/10", "eval-fixture-x"), marks: ["Labels unaudited"]},
+};
+const card = (r, opts) => {
+  const marks = (r.withdrawn && !opts.unmarked ? ["Withdrawn: no longer a current result"] : []).concat(r.marks);
+  const li = marks.map((m) => '<li' + (opts.hide === m ? ' style="display:none"' : '')
+    + '><span class="text-warn"><span aria-hidden="true">!</span> <span>' + m + '</span></span></li>').join('');
+  return '<li><article aria-labelledby="eval-' + r.id + '"><header><h3 id="eval-' + r.id + '">' + r.run
+    + (r.withdrawn ? '<span class="sr-only"> (withdrawn)</span>' : '') + '</h3>'
+    + '<ul aria-label="What this result is">' + li + '</ul></header>'
+    + '<dl><dt>Field accuracy</dt><dd>' + (opts.figure || r.figure) + '</dd>'
+    + '<dt>Document fully correct</dt><dd>' + rate("25.0%", "1/4", r.run) + '</dd></dl></article></li>';
+};
+let list = [[R.a, {}], [R.b, {}]];
+if (variant === "missing") list = [[R.b, {}]];
+if (variant === "wrong") list = [[R.a, {figure: rate("66.6%", "2/3", "eval-fixture-a")}], [R.b, {}]];
+if (variant === "nomark") list = [[Object.assign({}, R.a, {marks: ["Run from a clean tree"]}), {}], [R.b, {}]];
+if (variant === "hiddenmark") list = [[R.a, {hide: "Labels unaudited"}], [R.b, {}]];
+if (variant === "extra") list.push([R.x, {}]);
+if (variant === "withdrawn-unmarked") list.push([R.w, {unmarked: true}]);
+if (variant === "withdrawn-marked") list.push([R.w, {}]);
+if (withdrawnView && !variant.startsWith("withdrawn-")) list.push([R.w, {unmarked: variant === "w-unmarked"}]);
+if (variant === "empty") list = [];
+if (variant === "dup") list = [[R.a, {}], [R.a, {}], [R.b, {}]];
+if (variant === "f-good") list = [[R.f, {}]];
+if (variant === "f-66") list = [[R.f, {figure: rate("66.7%", "1/15", "eval-fixture-f")}]];
+if (variant === "f-repeats") list = [[R.f, {figure: '<span class="flex flex-col"><span><span class="font-mono">50.0%</span>'
+  + ' <span class="text-small text-muted">(mean 1/15)</span></span><span class="text-small text-muted">repeats 6.7% to 7.0%,'
+  + ' spread 0.3% (1/300)</span><span class="font-mono"><span class="sr-only">from run </span>eval-fixture-f</span></span>'}]];
+document.getElementById("panel").innerHTML = list.length
+  ? '<ol aria-label="Published eval results, newest run first">' + list.map(([r, o]) => card(r, o)).join('') + '</ol>'
+  : '<p>No eval result published yet</p>';
+</script>
+</body>
+</html>

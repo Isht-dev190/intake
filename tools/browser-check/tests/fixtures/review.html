@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture review</title>
+<link rel="icon" href="data:,">
+<style>
+body{background:#fff;color:#111;font-family:sans-serif}
+.frame{position:relative;width:200px}
+.frame img{display:block;width:100%;height:auto}
+.boxes{position:absolute;inset:0;pointer-events:none}
+.boxes span{position:absolute;border:2px solid #111}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+</style>
+</head>
+<body>
+<!-- A stand-in for apps/web's review page (app/review/page-viewer.tsx, receipt-panel.tsx): Next
+     task shows a page image; "Show on page" outlines the value's lines and names them in the
+     summary. ?misfit: the image's shape differs, nothing drawn and the summary says so; ?stray:
+     two outlines for one named line; ?outside: an outline off the image; ?nowhere: on no line;
+     ?absent: no layout for this generation; ?noselect: the press reaches nothing (not pressed,
+     the prompt stays); ?unpressed: outlines drawn but the button not marked pressed. -->
+<main>
+<h1>Review</h1>
+<label for="reviewer">Your name</label> <input id="reviewer">
+<button type="button" id="next">Next task</button>
+<div id="task"></div>
+</main>
+<script>
+const q = location.search;
+const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAoCAIAAABxU02MAAAAIUlEQVR4nO3LMQEAAAwCIPuX1g7bCz/pQ2RZlmVZluWrAXe1VygYjdt3AAAAAElFTkSuQmCC";
+document.getElementById("next").addEventListener("click", () => {
+  const task = document.getElementById("task");
+  task.innerHTML =
+    '<div class="frame"><img alt="The page of receipt.png" src="' + PNG + '"><div class="boxes" aria-hidden="true" data-field-boxes></div></div>' +
+    '<button type="button" id="show" aria-pressed="false"><span aria-hidden="true">□ </span>Show on page<span class="sr-only">: Total</span></button>' +
+    '<div aria-live="polite" data-outline-summary><p>Loading the page layout for field outlines…</p></div>';
+  const summary = task.querySelector("[data-outline-summary]");
+  setTimeout(() => {
+    summary.innerHTML = q.includes("absent")
+      ? '<p>No field outlines: this generation has no layout. Compare the values with the image by eye.</p>'
+      : '<p>Choose <q>Show on page</q> beside a field to outline the lines its value is printed on.</p>';
+  }, 100);
+  task.querySelector("#show").addEventListener("click", (e) => {
+    if (q.includes("noselect")) return;
+    if (!q.includes("unpressed")) e.currentTarget.setAttribute("aria-pressed", "true");
+    if (q.includes("absent")) return;
+    const boxes = task.querySelector("[data-field-boxes]");
+    const box = (l, t, w, h) => '<span data-field-box style="left:' + l + '%;top:' + t + '%;width:' + w + '%;height:' + h + '%"></span>';
+    if (q.includes("misfit")) {
+      summary.innerHTML = '<p data-outline-refused>Total “4.50” is on 1 line of this page, not outlined: the page image has another shape. Compare the values with the image by eye.</p><ol aria-label="Lines that hold the value, not outlined"><li>TOTAL 4.50</li></ol>';
+      return;
+    }
+    if (q.includes("nowhere")) {
+      summary.innerHTML = '<p>Total “4.50” is on no line of the layout a person can see: check it against the image.</p>';
+      return;
+    }
+    boxes.innerHTML = box(5, 75, 50, 5) + (q.includes("stray") ? box(5, 10, 50, 5) : "") + (q.includes("outside") ? box(80, 90, 50, 30) : "");
+    const listed = q.includes("outside") ? '<li>1. TOTAL 4.50</li><li>2. CASH 4.50</li>' : '<li>1. TOTAL 4.50</li>';
+    summary.innerHTML = '<p>Total “4.50”: outlined on 1 line of this page.</p><ol aria-label="Outlined lines, by their number on the image">' + listed + '</ol>';
+  });
+});
+</script>
+</body>
+</html>

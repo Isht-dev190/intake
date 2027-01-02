@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture inbox</title>
+<link rel="icon" href="data:,">
+<style>
+body{background:#ffffff;color:#111;font-family:sans-serif}
+@media (prefers-color-scheme: dark){body{background:#111111;color:#eee}}
+html[data-theme=light] body{background:#ffffff;color:#111}
+html[data-theme=dark] body{background:#111111;color:#eee}
+html[data-theme=dark] a{color:#93c5fd}
+:focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+</style>
+</head>
+<body>
+<!-- A stand-in for apps/web's inbox: the same markup hooks the interactions look for. With
+     ?broken the keyboard handlers are left out, so every interaction check must fail. -->
+<header><nav aria-label="Main"><a href="/documents">Documents</a> <a href="/runs">Runs</a> <button type="button" id="commands">Commands <kbd>Ctrl K</kbd></button> <button type="button" id="keys" aria-haspopup="dialog">Keys</button> <button type="button" id="theme"></button></nav></header>
+<main>
+  <h1>Documents</h1>
+  <nav aria-labelledby="views-heading">
+    <h2 id="views-heading">Views</h2>
+    <ul>
+      <li><a href="/documents" data-view="">All documents</a></li>
+      <li><a href="/documents?position=needs_review" data-view="needs_review">Needs review</a></li>
+    </ul>
+  </nav>
+  <div id="inbox">
+  <p id="poll-line"></p>
+  <div><label for="find">Find on this page</label> <input id="find" type="search"></div>
+  <section>
+    <div>
+      <button type="button" id="choose">Choose files…</button>
+      <input type="file" class="sr-only" tabindex="-1" aria-hidden="true">
+      <p>or drop receipts here.</p>
+    </div>
+  </section>
+  <table>
+    <thead><tr><th>File</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><th scope="row"><a href="/documents/a1">cord-v2-dev-0000.png</a></th><td><span class="text-ok">Delivered</span></td></tr>
+      <tr><th scope="row"><a href="/documents/a2">cord-v2-dev-0001.png</a></th><td><span class="text-warn">Needs review</span></td></tr>
+      <tr><th scope="row"><a href="/documents/a3">synthetic.pdf</a></th><td><span class="text-muted">Received</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+  <table id="uploads" hidden><caption>Uploads from this page</caption><tbody></tbody></table>
+  <p id="runs-view" hidden>Runs</p>
+  <aside id="peek" hidden style="position:sticky;bottom:0;height:160px;background:#eee">Peek</aside>
+</main>
+<dialog aria-label="Command palette"><label for="cmd">Type a command</label><input id="cmd" role="combobox"><div role="listbox" aria-label="Commands"></div></dialog>
+<dialog aria-labelledby="help-h"><h2 id="help-h">Keyboard shortcuts</h2><button type="button" id="help-close">Close</button> <a href="/runs">Runs</a></dialog>
+<script>
+// ?long: 60 rows and a sticky panel at the window's bottom, like the app's peek panel
+// (follow-up 521). The handler scrolls the chosen row clear of it; with ?long&covered it leaves
+// the row where focus() puts it, under the panel, so "inbox j keeps the row in view" fails.
+const long = location.search.includes("long");
+const covered = location.search.includes("covered");
+if (long) {
+  const body = document.querySelector("tbody");
+  for (let i = 3; i < 60; i++) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = '<th scope="row"><a href="/documents/x' + i + '">row-' + i + '.png</a></th><td>Received</td>';
+    body.appendChild(tr);
+  }
+  document.getElementById("peek").hidden = false;
+}
+// The theme switch (components/theme-switch.tsx, lib/theme.ts): System -> Light -> Dark, the
+// saved theme in localStorage and data-theme on <html>. ?theme-broken: the words change, the
+// page doesn't.
+{
+  const names = { system: "System", light: "Light", dark: "Dark" };
+  const order = ["system", "light", "dark"];
+  const read = () => { const t = localStorage.getItem("intake-theme"); return t === "light" || t === "dark" ? t : "system"; };
+  const button = document.getElementById("theme");
+  let theme = read();
+  const apply = () => {
+    if (!location.search.includes("theme-broken")) {
+      if (theme === "system") { localStorage.removeItem("intake-theme"); document.documentElement.removeAttribute("data-theme"); }
+      else { localStorage.setItem("intake-theme", theme); document.documentElement.setAttribute("data-theme", theme); }
+    }
+    const next = order[(order.indexOf(theme) + 1) % 3];
+    button.textContent = "Theme: " + names[theme];
+    button.setAttribute("aria-label", "Theme: " + names[theme] + ". Switch to " + names[next]);
+  };
+  if (theme !== "system") document.documentElement.setAttribute("data-theme", theme);
+  apply();
+  button.addEventListener("click", () => { theme = order[(order.indexOf(theme) + 1) % 3]; apply(); });
+}
+// Polling (app/documents/auto-refresh.tsx, lib/poll.ts): a GET to /documents/poll every
+// interval (?poll=ms, default 1000), none while hidden, one at once when shown again.
+// ?poll-ignores-hidden: it goes on polling while hidden, so the hidden-tab check fails.
+{
+  const ms = Number(new URLSearchParams(location.search).get("poll") || 1000);
+  const line = document.getElementById("poll-line");
+  const ignores = location.search.includes("poll-ignores-hidden");
+  const hidden = () => document.visibilityState === "hidden" && !ignores;
+  let timer = null;
+  const say = () => {
+    line.textContent = hidden() ? "Automatic checks are paused while this tab is hidden."
+      : "Checks for changes every " + (ms / 1000) + (ms === 1000 ? " second." : " seconds.");
+  };
+  const run = () => { timer = null; if (hidden()) { say(); return; } fetch("/documents/poll?inbox=").catch(() => {}); timer = setTimeout(run, ms); };
+  document.addEventListener("visibilitychange", () => {
+    say();
+    if (hidden()) { clearTimeout(timer); timer = null; } else if (timer === null) run();
+  });
+  say();
+  timer = setTimeout(run, ms);
+}
+// Views (app/documents/page.tsx): the chosen one is marked; "Needs review" lists only its rows.
+const position = new URLSearchParams(location.search).get("position") || "";
+for (const a of document.querySelectorAll("a[data-view]")) {
+  if (a.dataset.view === position) a.setAttribute("aria-current", "page");
+}
+if (position === "needs_review") {
+  for (const tr of document.querySelectorAll("#inbox tbody tr")) {
+    if (!tr.textContent.includes("Needs review")) tr.remove();
+  }
+}
+if (!location.search.includes("broken")) {
+  // Uploads (app/documents/upload-panel.tsx): one row per file, Retry when it failed; the rows
+  // live in this page's memory and survive an in-app move (here: history.pushState).
+  document.querySelector("input[type=file]").addEventListener("change", (e) => {
+    for (const file of e.target.files) {
+      const table = document.getElementById("uploads");
+      table.hidden = false;
+      const tr = document.createElement("tr");
+      tr.innerHTML = "<th scope=\"row\"></th><td>Uploading</td><td></td>";
+      tr.querySelector("th").textContent = file.name;
+      table.querySelector("tbody").appendChild(tr);
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/documents/upload");
+      xhr.onerror = () => {
+        tr.querySelector("td").textContent = "Not uploaded";
+        tr.querySelectorAll("td")[1].innerHTML = "<button type=\"button\">Retry</button>";
+      };
+      xhr.send(file);
+      // ?extra-post: a second POST elsewhere, which the no-write check must also abort and count.
+      if (location.search.includes("extra-post")) fetch("/elsewhere", { method: "POST" }).catch(() => {});
+    }
+  });
+  const show = (runs) => {
+    document.getElementById("inbox").hidden = runs;
+    document.getElementById("uploads").hidden = runs || !document.querySelector("#uploads tbody tr");
+    document.getElementById("runs-view").hidden = !runs;
+    document.querySelector("h1").textContent = runs ? "Runs" : "Documents";
+  };
+  document.querySelector("header a[href='/documents']").addEventListener("click", (e) => {
+    e.preventDefault();
+    history.pushState(null, "", "/documents");
+    show(false);
+  });
+  const rows = [...document.querySelectorAll("#inbox tbody tr")];
+  let active = -1;
+  const palette = document.querySelector('dialog[aria-label="Command palette"]');
+  const help = document.querySelector('dialog[aria-labelledby="help-h"]');
+  let pendingG = 0;
+  // The palette (components/command-palette.tsx): typing filters the commands, the first shown is
+  // chosen, Enter runs it and closes the dialog; Escape (native) closes it and returns focus.
+  // ?palette-inert: Enter does nothing. ?palette-wrong: Enter runs another command than the one
+  // chosen. ?palette-loses-focus: focus is dropped to the page once the dialog has closed.
+  // ?palette-ambiguous: a second command matches "Go to runs", so Enter must not be pressed.
+  const COMMANDS = [["Go to documents", "/documents", "g d"], ["Go to the review queue", "/review", "g r"],
+    ["Go to runs", "/runs", "g u"], ["Theme: Dark", null, ""]];
+  if (location.search.includes("palette-ambiguous")) COMMANDS.push(["Go to runs history", "/review", ""]);
+  // ?palette-lookalike: the only match is "Go to runs now", not the label itself.
+  if (location.search.includes("palette-lookalike")) COMMANDS[2] = ["Go to runs now", "/review", ""];
+  const cmdInput = palette.querySelector("input"), cmdList = palette.querySelector("[role=listbox]");
+  let shown = [];
+  const renderCommands = () => {
+    const needle = cmdInput.value.trim().toLowerCase();
+    shown = COMMANDS.filter((c) => c[0].toLowerCase().includes(needle));
+    cmdList.innerHTML = "";
+    shown.forEach((c, i) => {
+      const option = document.createElement("div");
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", String(i === 0));
+      option.innerHTML = '<span aria-hidden="true">' + (i === 0 ? "\u203a" : "") + '</span><span></span> <kbd></kbd>';
+      option.children[1].textContent = c[0];
+      option.children[2].textContent = c[2];
+      cmdList.appendChild(option);
+    });
+  };
+  const openPalette = () => { cmdInput.value = ""; renderCommands(); palette.showModal(); cmdInput.focus(); };
+  cmdInput.addEventListener("input", renderCommands);
+  cmdInput.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (location.search.includes("palette-inert")) return;
+    const command = location.search.includes("palette-wrong") ? COMMANDS[1] : shown[0];
+    palette.close();
+    if (command && command[1]) location.href = command[1];
+  });
+  palette.addEventListener("close", () => {
+    if (location.search.includes("palette-loses-focus")) setTimeout(() => document.activeElement.blur(), 0);
+  });
+  document.getElementById("commands").addEventListener("click", openPalette);
+  const typing = (t) => t instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName);
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (palette.open) palette.close(); else openPalette();
+      return;
+    }
+    // ?help-leaks: keys pressed in the open help reach the inbox, so "keys go no further" fails.
+    const leaks = location.search.includes("help-leaks");
+    if ((document.querySelector("dialog[open]") && !leaks) || typing(e.target)) return;
+    if (e.key === "/") {
+      // ?slash-types: the slash is not held back, so it lands in the field.
+      if (!location.search.includes("slash-types")) e.preventDefault();
+      document.getElementById("find").focus();
+      return;
+    }
+    if (e.key === "Enter" && e.target === document.body && active >= 0) {
+      // ?enter-broken: a row chosen and focus lost, Enter does nothing.
+      if (!location.search.includes("enter-broken")) location.href = rows[active].querySelector("a").href;
+      return;
+    }
+    if (e.key === "j" || e.key === "k") {
+      active = Math.max(0, Math.min(rows.length - 1, active < 0 ? 0 : active + (e.key === "j" ? 1 : -1)));
+      rows.forEach((r, i) => r.toggleAttribute("data-active", i === active));
+      const link = rows[active].querySelector("a");
+      if (long && !covered) {
+        link.focus({ preventScroll: true });
+        const r = rows[active].getBoundingClientRect();
+        const bottom = document.getElementById("peek").getBoundingClientRect().top - 8;
+        if (r.bottom > bottom) window.scrollBy(0, r.bottom - bottom);
+        if (r.top < 0) window.scrollBy(0, r.top - 8);
+      } else {
+        link.focus();
+      }
+    } else if (e.key === "?") {
+      e.preventDefault();
+      help.showModal();
+      document.getElementById("help-close").focus();
+    } else if (e.key === "u" && Date.now() - pendingG < 1000) {
+      history.pushState(null, "", "/runs");
+      show(true);
+    } else if (e.key === "r" && Date.now() - pendingG < 1000) {
+      // ?gr-inert: g r does nothing.
+      if (!location.search.includes("gr-inert")) location.href = "/review";
+    } else if (e.key === "g") {
+      pendingG = Date.now();
+    }
+  });
+  // The app's keyboard help (components/keyboard-help.tsx): Keys opens it with focus on Close,
+  // Tab is kept inside, "?" closes it, keys go no further; Escape (native) returns focus.
+  document.getElementById("find").addEventListener("keydown", (e) => { if (e.key === "Escape") e.target.blur(); });
+  document.getElementById("keys").addEventListener("click", () => {
+    help.showModal();
+    document.getElementById("help-close").focus();
+  });
+  document.getElementById("help-close").addEventListener("click", () => help.close());
+  help.addEventListener("keydown", (e) => {
+    if (!location.search.includes("help-leaks")) e.stopPropagation();
+    if (e.key === "?") { e.preventDefault(); help.close(); return; }
+    if (e.key !== "Tab") return;
+    const items = [...help.querySelectorAll("button, a")];
+    const here = document.activeElement;
+    if (e.shiftKey && here === items[0]) { e.preventDefault(); items[items.length - 1].focus(); }
+    else if (!e.shiftKey && here === items[items.length - 1]) { e.preventDefault(); items[0].focus(); }
+  });
+}
+// ?signed-in: the header's account panel (components/account-menu.tsx) and its Sign out
+// (components/sign-out-button.tsx): with a failed upload row, "Sign out…" opens a warning that
+// Escape closes alone (it marks the event handled), the panel closes on Escape (focus back on
+// its button) and on a click outside. The panel's Escape listener is on document, as React's is.
+// ?leaky: that listener ignores a handled Escape, so the warning's Escape closes the whole
+// panel. ?sticky: the panel's Escape leaves focus where it was. ?covering: the open panel lies
+// over the page's h1, as the app's wide panel does on a narrow window (2026-12-30 live run).
+if (location.search.includes("signed-in")) {
+  const q = location.search;
+  const nav = document.querySelector("header nav");
+  const root = document.createElement("div");
+  root.innerHTML =
+    '<button type="button" id="acct" aria-expanded="false"><span class="sr-only">Account: </span><span>reviewer@example.test</span></button>' +
+    '<div id="panel" hidden><div id="signout"></div></div>';
+  nav.appendChild(root);
+  const acct = root.querySelector("#acct"), panel = root.querySelector("#panel");
+  if (q.includes("covering")) panel.style.cssText = "position:fixed;top:0;left:0;width:60%;height:160px;background:#fff;z-index:10";
+  const area = root.querySelector("#signout");
+  const setOpen = (open) => {
+    panel.hidden = !open;
+    acct.setAttribute("aria-expanded", String(open));
+    if (open) render();
+  };
+  const unsent = () => [...document.querySelectorAll("#uploads tbody tr")]
+    .filter((tr) => tr.textContent.includes("Not uploaded")).length;
+  const render = () => {
+    if (unsent() === 0) { area.innerHTML = '<button type="button">Sign out</button>'; return; }
+    area.innerHTML =
+      '<button type="button" id="ask" aria-expanded="false">Sign out…</button>' +
+      '<div id="confirm" hidden><p id="warn" tabindex="-1">Signing out drops 1 upload row in this tab that isn’t finished (1 failed), and the keys a retry would need.</p>' +
+      '<button type="button">Sign out anyway</button> <button type="button" id="keep">Keep signed in</button></div>';
+    const ask = area.querySelector("#ask"), confirm = area.querySelector("#confirm");
+    const close = () => { confirm.hidden = true; ask.setAttribute("aria-expanded", "false"); ask.focus(); };
+    ask.addEventListener("click", () => {
+      confirm.hidden = false;
+      ask.setAttribute("aria-expanded", "true");
+      area.querySelector("#warn").focus();
+    });
+    area.querySelector("#keep").addEventListener("click", close);
+    closeWarning = close;
+  };
+  let closeWarning = () => {};
+  acct.addEventListener("click", () => setOpen(panel.hidden));
+  // As React does it: the warning's handler runs from a listener on document (React's root),
+  // registered first, so its stopPropagation can't keep the panel's listener below from running.
+  document.addEventListener("keydown", (e) => {
+    const confirm = document.getElementById("confirm");
+    if (e.key !== "Escape" || !confirm || confirm.hidden || !confirm.contains(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeWarning();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (panel.hidden) return;
+    if (e.defaultPrevented && !q.includes("leaky")) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setOpen(false);
+      if (!q.includes("sticky")) acct.focus();
+    }
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!panel.hidden && !root.contains(e.target)) setOpen(false);
+  });
+}
+</script>
+</body>
+</html>

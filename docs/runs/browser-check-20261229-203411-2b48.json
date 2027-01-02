@@ -1,0 +1,259 @@
+{
+ "run_id": "browser-check-20261229-203411-2b48",
+ "record_version": 4,
+ "kind": "browser-check",
+ "label": "browser smoke, not an accessibility audit",
+ "started_at": "2026-12-29T20:34:11+00:00",
+ "finished_at": "2026-12-29T20:34:25+00:00",
+ "commit": "62562ec4989cae4cdf3f9ab8c5708d91ad85d3f8",
+ "tree_verified": true,
+ "dirty": false,
+ "dirty_tracked": false,
+ "untracked_count": 0,
+ "untracked_other_count": 0,
+ "untracked_records": [],
+ "chrome_version": "159.0.8154.113",
+ "headless": true,
+ "viewport": {
+  "width": 1280,
+  "height": 800
+ },
+ "web_url": "http://127.0.0.1:3011",
+ "showcase_url": null,
+ "showcase_only": false,
+ "allow_writes": false,
+ "screens_checked": [
+  "/runs",
+  "/runs?withdrawn=1"
+ ],
+ "sign_in": null,
+ "dev_data": {
+  "note": "screenshots are not committed (gitignored folder); this record holds no page text beyond error messages and element descriptions"
+ },
+ "screenshot_dir": "tools/browser-check/screenshots/browser-check-20261229-203411-2b48",
+ "summary": {
+  "screens": 2,
+  "passed": 2,
+  "failed": 0,
+  "not_checked": 0,
+  "skipped_checks": 0
+ },
+ "ok": true,
+ "error": null,
+ "screens": [
+  {
+   "path": "/runs",
+   "url": "http://127.0.0.1:3011/runs",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3011/runs",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-203411-2b48/app-runs-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-203411-2b48/app-runs-dark.png"
+   },
+   "facts": {
+    "title": "Runs · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  },
+  {
+   "path": "/runs?withdrawn=1",
+   "url": "http://127.0.0.1:3011/runs?withdrawn=1",
+   "build": "app",
+   "final_url": "http://127.0.0.1:3011/runs?withdrawn=1",
+   "http_status": 200,
+   "sign_in_required": false,
+   "navigation_error": "",
+   "console_errors": [],
+   "page_errors": [],
+   "failed_requests": [],
+   "error_responses": [],
+   "checks": [
+    {
+     "name": "http status",
+     "status": "pass",
+     "detail": "HTTP 200"
+    },
+    {
+     "name": "one h1",
+     "status": "pass",
+     "detail": "1 rendered h1"
+    },
+    {
+     "name": "main landmark",
+     "status": "pass",
+     "detail": "1 main landmarks"
+    },
+    {
+     "name": "inputs have an accessible name",
+     "status": "pass",
+     "detail": "all named"
+    },
+    {
+     "name": "images have alt",
+     "status": "pass",
+     "detail": "0 images"
+    },
+    {
+     "name": "images load",
+     "status": "pass",
+     "detail": "no broken image"
+    },
+    {
+     "name": "status not colour-only",
+     "status": "pass",
+     "detail": "every status has text"
+    },
+    {
+     "name": "tables fit their box",
+     "status": "pass",
+     "detail": "every table fits"
+    },
+    {
+     "name": "key hints readable (light)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    },
+    {
+     "name": "no word broken inside a table cell",
+     "status": "pass",
+     "detail": "no short word broken"
+    },
+    {
+     "name": "Tab moves focus",
+     "status": "pass",
+     "detail": "8 elements reached"
+    },
+    {
+     "name": "visible focus indicator",
+     "status": "pass",
+     "detail": "8 of 8 show one"
+    },
+    {
+     "name": "dark mode applies",
+     "status": "pass",
+     "detail": "data-theme='dark', background rgb(12, 10, 9) (light rgb(250, 250, 249))"
+    },
+    {
+     "name": "key hints readable (dark)",
+     "status": "pass",
+     "detail": "every key hint at 3:1 or more"
+    }
+   ],
+   "screenshots": {
+    "light": "tools/browser-check/screenshots/browser-check-20261229-203411-2b48/app-runs-withdrawn-1-light.png",
+    "dark": "tools/browser-check/screenshots/browser-check-20261229-203411-2b48/app-runs-withdrawn-1-dark.png"
+   },
+   "facts": {
+    "title": "Runs · Intake",
+    "images": 0,
+    "images_pending": 0,
+    "focus_order": [
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a",
+     "a"
+    ]
+   },
+   "ok": true,
+   "not_checked": false,
+   "failures": []
+  }
+ ]
+}

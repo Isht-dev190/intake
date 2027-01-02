@@ -1,0 +1,220 @@
+{
+  "run_id": "parse-soak-20261224-043244",
+  "date": "2026-12-24T04:32:44.041704+00:00",
+  "purpose": "measurement: parse soak, one document at a time (ADR 0010 acceptance)",
+  "pipeline_sha": "dd03110",
+  "working_tree_dirty": false,
+  "documents": "synthetic receipts drawn by scripts/parse_soak.py (no real data)",
+  "seed": 20261224,
+  "count": 25,
+  "parsed": 25,
+  "failed_or_timed_out": 0,
+  "seconds_upload_to_parsed": {
+    "median": 6.922,
+    "min": 6.281,
+    "max": 7.141
+  },
+  "machine": "maintainer's dev machine, Docker Desktop (parser: 2 CPUs, 3 GB limit)",
+  "docs": [
+    {
+      "n": 1,
+      "document_id": "dad0f9a0-e25d-4f95-82f7-9368321c94be",
+      "bytes": 16817,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.562
+    },
+    {
+      "n": 2,
+      "document_id": "f424e803-d412-40da-8c68-ea0318e1fbc2",
+      "bytes": 15956,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.281
+    },
+    {
+      "n": 3,
+      "document_id": "6eec10ea-852b-4119-b589-650125a97767",
+      "bytes": 17361,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.297
+    },
+    {
+      "n": 4,
+      "document_id": "7bea19b1-acb3-482f-a9e0-f86ad994878b",
+      "bytes": 24718,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.687
+    },
+    {
+      "n": 5,
+      "document_id": "ee80f1ad-03d8-4eff-8a1f-f397841a8184",
+      "bytes": 21650,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.703
+    },
+    {
+      "n": 6,
+      "document_id": "b87d6427-2c89-437d-ba0d-4bb3d602bca0",
+      "bytes": 16705,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.704
+    },
+    {
+      "n": 7,
+      "document_id": "a091f884-806d-49fc-af27-6dadd4b148ed",
+      "bytes": 16178,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.5
+    },
+    {
+      "n": 8,
+      "document_id": "0d881143-61e4-40f8-b83e-f13d5273b1a7",
+      "bytes": 29347,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.125
+    },
+    {
+      "n": 9,
+      "document_id": "cd80520d-0b33-4eff-a95f-2aa78d0fbb17",
+      "bytes": 21343,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.922
+    },
+    {
+      "n": 10,
+      "document_id": "eb1f6435-d05f-442e-a964-1cee2ff1d0f9",
+      "bytes": 17266,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.906
+    },
+    {
+      "n": 11,
+      "document_id": "04b5f095-07e9-416a-bf8e-7c2bfd608e36",
+      "bytes": 26363,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.922
+    },
+    {
+      "n": 12,
+      "document_id": "6d0b7604-9abd-4c1b-b66d-b00dca02d8fd",
+      "bytes": 18606,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.515
+    },
+    {
+      "n": 13,
+      "document_id": "3b093191-aee0-4c00-a012-c5bd3a4d6ac7",
+      "bytes": 22238,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.922
+    },
+    {
+      "n": 14,
+      "document_id": "8bd5afc3-1905-4ef8-8a83-a7575238e0c6",
+      "bytes": 27776,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.938
+    },
+    {
+      "n": 15,
+      "document_id": "df65217d-7248-4310-a1f3-1878ae7f0673",
+      "bytes": 18436,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.719
+    },
+    {
+      "n": 16,
+      "document_id": "1e79680d-819a-45f9-9710-ca1966d4f7a9",
+      "bytes": 28180,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.938
+    },
+    {
+      "n": 17,
+      "document_id": "3b933e6b-b547-4c2c-9d01-7feb2c2c18a6",
+      "bytes": 30672,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.14
+    },
+    {
+      "n": 18,
+      "document_id": "e491f20d-f145-41da-91c2-adb466a8a237",
+      "bytes": 29579,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.141
+    },
+    {
+      "n": 19,
+      "document_id": "495f6bc6-53fc-4327-89eb-3e6f43ac8347",
+      "bytes": 28883,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.125
+    },
+    {
+      "n": 20,
+      "document_id": "25f4e7e6-bf11-41cd-b882-bdd27a44db9d",
+      "bytes": 16602,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.141
+    },
+    {
+      "n": 21,
+      "document_id": "b8a32714-2789-4954-a2a6-76a09835e42c",
+      "bytes": 25787,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.937
+    },
+    {
+      "n": 22,
+      "document_id": "8f39c401-8442-4c80-a383-20dc92e50fdd",
+      "bytes": 15941,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.125
+    },
+    {
+      "n": 23,
+      "document_id": "7cdd13df-7293-4f55-8433-6d2d36192d4d",
+      "bytes": 30013,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 6.922
+    },
+    {
+      "n": 24,
+      "document_id": "2499378a-1a89-47ae-9e61-933136293672",
+      "bytes": 32019,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.125
+    },
+    {
+      "n": 25,
+      "document_id": "90b40a45-8a33-4d27-8fac-59bd93d011e7",
+      "bytes": 27756,
+      "position": "parsed",
+      "stage_status": "ok",
+      "seconds_upload_to_parsed": 7.14
+    }
+  ]
+}
